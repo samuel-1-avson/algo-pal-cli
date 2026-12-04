@@ -1,0 +1,18 @@
+services:
+  quant-api:
+    build: .
+    container_name: quant-os-api
+    ports:
+      - "8000:8000"
+    environment:
+      - QUANT_OS_LIVE_EXECUTION_ENABLED=false
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    restart: unless-stopped
+
+  quant-worker:
+    build: .
+    container_name: quant-os-headless-worker
+    command: ["python", "-m", "quant_os.bots.worker"]
+    environment:
+      - QUANT_OS_LIVE_EXECUTION_ENABLED=false
+    restart: unless-stopped

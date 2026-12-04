@@ -1,0 +1,8 @@
+{
+  "name": "QUANT//OS — Quantitative Trading Terminal",
+  "description": "Multi-asset ASCII quantitative trading operating system with live Hyperliquid, Kraken, and institutional market feeds, technical analysis, event-driven backtesting, deterministic risk management, paper trading OMS, and Gemini AI research copilot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

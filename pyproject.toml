@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quant-os"
+version = "0.1.0"
+description = "QUANT//OS — Modular Multi-Asset Quantitative Trading Operating System (CLI, Textual TUI, FastAPI, Headless Paper Engine)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "httpx>=0.27.0,<0.29.0",
+    "pydantic>=2.7.0,<3.0.0",
+    "typer>=0.12.0,<1.0.0",
+    "rich>=13.7.0,<14.0.0",
+    "textual>=0.75.0,<2.0.0",
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "ruff>=0.6.0",
+]
+ml = [
+    "numpy>=1.26.0",
+    "pandas>=2.2.0",
+    "scikit-learn>=1.5.0",
+    "xgboost>=2.1.0",
+]
+db = [
+    "sqlalchemy>=2.0.30",
+    "psycopg[binary]>=3.2.0",
+]
+
+[project.scripts]
+quant = "quant_os.cli.main:app"
+
+[tool.setuptools.packages.find]
+include = ["quant_os*"]

@@ -1,0 +1,2324 @@
+# QUANT//OS — Advanced AI-Powered Multi-Asset Quantitative Trading Terminal
+
+## 1. Role and primary objective
+
+Act as a senior quantitative developer, financial systems architect, algorithmic trading engineer, machine learning engineer, cybersecurity specialist and terminal interface designer.
+
+Design and implement a complete, modular, high-performance, production-oriented quantitative trading operating system called **QUANT//OS**.
+
+The platform must combine the capabilities of:
+
+- Bloomberg Terminal
+- TradingView
+- QuantConnect
+- MetaTrader
+- Professional algorithmic trading platforms
+- AI-powered financial research systems
+- Portfolio and institutional risk management systems
+
+Do not simply build a trading dashboard or a visually impressive prototype. Build a functional quantitative trading infrastructure that consumes genuine financial market data, performs technical and quantitative analysis, develops and tests strategies, manages portfolios and executes authorized algorithmic trades.
+
+The application must support three independent but interconnected interfaces:
+
+1. Native command-line interface and interactive terminal UI.
+2. Browser-based ASCII terminal for Google AI Studio.
+3. Headless trading engine for continuous bot execution.
+
+All three interfaces must communicate with the same core trading infrastructure.
+
+The primary objective is to develop a system capable of discovering, testing and executing statistically supported trading strategies while prioritizing capital preservation, reliability, risk-adjusted returns and long-term sustainability.
+
+Do not promise profitability or present historical performance as evidence of guaranteed future returns.
+
+---
+
+## 2. Non-negotiable development requirements
+
+- Use genuine financial market data from documented external APIs.
+- Never fabricate prices, market charts, volume, order books, trading signals or account balances.
+- Do not use randomly generated market data in the operational application.
+- Synthetic data may only be used in isolated automated tests and explicitly labeled demonstration environments.
+- Clearly distinguish live, delayed, historical, testnet and simulated execution.
+- Every market price must include its provider and timestamp.
+- All trading bots must operate through a centralized risk management engine.
+- Paper trading must be enabled by default.
+- Real-money trading must be disabled by default.
+- API credentials and private keys must never appear in frontend code.
+- AI models must not have unrestricted access to funds or order execution.
+- Every trading operation must be recorded and auditable.
+- All major components must be genuinely interconnected.
+- Do not present unfinished integrations as working features.
+- Build working vertical slices before adding additional complexity.
+- Use official API documentation and verify current library compatibility.
+
+---
+
+## 3. Visual identity and ASCII terminal design
+
+Build a professional retro terminal inspired by institutional financial terminals, vintage UNIX systems, MS-DOS, monochrome CRT displays and Bloomberg-style financial interfaces.
+
+### Design requirements
+
+- Pure black or near-black background.
+- Monospaced typography.
+- Amber, phosphor-green and white text themes.
+- ANSI-inspired color formatting.
+- ASCII and Unicode borders.
+- Character-based chart rendering.
+- Compact information-dense layouts.
+- Keyboard-first navigation.
+- Terminal command input.
+- Minimal graphical decoration.
+- Optional CRT scanline effect.
+- Customizable font sizes and panel layouts.
+- Red and green indicators for negative and positive market movements.
+- Accessible high-contrast themes.
+- Strict ASCII compatibility mode.
+
+Avoid conventional modern SaaS dashboard designs, rounded colorful cards, excessive whitespace, gradients and unnecessary animations.
+
+The interface should feel like a powerful financial operating system.
+
+### Main terminal layout
+
+```text
++------------------------------------------------------------------+
+| QUANT//OS | PAPER MODE | UTC | SESSION | FEED STATUS | SYSTEM     |
++------------------+------------------------------+----------------+
+| MARKET WATCH     | LIVE MARKET CHART            | ORDER BOOK     |
+|                  |                              |                |
+| BTC/USD          |  Real OHLCV ASCII Chart      | BID / ASK      |
+| ETH/USD          |                              | MARKET DEPTH   |
+| EUR/USD          |  EMA / VWAP / Bollinger      | SPREAD         |
+| XAU/USD          |                              | ORDER FLOW     |
+| NASDAQ           +------------------------------+----------------+
+| S&P 500          | RSI / MACD / VOLUME / ATR                      |
++------------------+-----------------------------------------------+
+| ACTIVE BOTS      | POSITIONS      | RISK ENGINE | EXECUTION      |
++------------------+-----------------------------------------------+
+| MARKET NEWS | AI ANALYSIS | ALERTS | SYSTEM LOGS                  |
++------------------------------------------------------------------+
+| quant@os:~$                                                      |
++------------------------------------------------------------------+
+```
+
+All displayed financial information must originate from actual connected providers or be clearly identified as unavailable.
+
+### Terminal themes
+
+Implement:
+
+- Classic Bloomberg Amber
+- Phosphor Green
+- Monochrome White
+- DOS Blue
+- Cyber Terminal
+- High Contrast
+
+Allow users to customize panel sizes, layouts, indicator configurations, watchlists and keyboard shortcuts.
+
+---
+
+## 4. Native CLI and terminal commands
+
+Develop a genuine Python-powered command-line and terminal user interface using Textual, Rich and Typer.
+
+Support Windows Terminal, PowerShell, Linux and macOS.
+
+Implement commands similar to:
+
+```bash
+quant terminal
+quant markets
+quant markets crypto
+quant markets forex
+quant markets stocks
+quant markets commodities
+quant markets indices
+
+quant quote BTC/USD
+quant chart BTC/USD --timeframe 15m
+quant chart XAU/USD --timeframe 1h
+quant chart EUR/USD --indicators ema,rsi,macd
+
+quant watchlist list
+quant watchlist add BTC/USD
+quant scanner --market crypto
+
+quant indicators list
+quant orderbook BTC/USD
+quant news
+quant calendar
+quant sentiment BTC/USD
+
+quant strategy list
+quant strategy create
+quant strategy validate
+
+quant backtest momentum --symbol BTC/USD
+quant optimize mean-reversion
+quant research correlation
+quant research regime BTC/USD
+
+quant bot create
+quant bot list
+quant bot start momentum --mode paper
+quant bot pause momentum
+quant bot stop momentum
+quant bot logs momentum
+
+quant portfolio
+quant positions
+quant orders
+quant risk
+quant performance
+
+quant connect hyperliquid --network testnet
+quant connect alpaca --mode paper
+quant connect oanda --mode practice
+
+quant trade preview BTC/USD --side buy
+quant trade confirm <intent-id>
+quant execution cancel <order-id>
+
+quant kill-switch activate
+quant system status
+quant doctor
+
+quant ai ask "Analyze current Bitcoin market conditions"
+quant ai explain momentum
+```
+
+Implement tab completion, command history, autocomplete, contextual help, command validation and useful error messages.
+
+Destructive or real-money commands must require appropriate authorization and confirmation.
+
+---
+
+## 5. Multi-asset market infrastructure
+
+Create a universal market engine supporting the following asset classes.
+
+### Cryptocurrency
+
+Support:
+
+- Bitcoin
+- Ethereum
+- Solana
+- BNB
+- XRP
+- Other exchange-supported cryptocurrencies
+- Spot markets
+- Perpetual futures
+- Derivatives where supported
+- Stablecoin markets
+
+### Forex
+
+Support major, minor and exotic currency pairs where provider coverage permits.
+
+Examples:
+
+- EUR/USD
+- GBP/USD
+- USD/JPY
+- AUD/USD
+- USD/CAD
+- USD/CHF
+- EUR/GBP
+- GBP/JPY
+
+### Commodities
+
+Support available instruments representing:
+
+- Gold
+- Silver
+- Copper
+- Crude oil
+- Brent oil
+- Natural gas
+- Platinum
+- Agricultural commodities
+
+### Stocks
+
+Support:
+
+- NYSE-listed securities
+- NASDAQ-listed securities
+- ETFs
+- Other supported international markets
+
+### Indices
+
+Support market monitoring for:
+
+- S&P 500
+- NASDAQ 100
+- Dow Jones
+- FTSE 100
+- DAX
+- Nikkei 225
+- VIX
+
+Clearly distinguish underlying index values from tradable ETFs, futures, CFDs and tokenized instruments that track them.
+
+Create an extensible instrument registry containing:
+
+- Canonical symbol
+- Provider symbol
+- Instrument type
+- Exchange
+- Asset class
+- Base and quote currency
+- Tick size
+- Lot size
+- Contract multiplier
+- Trading hours
+- Leverage restrictions
+- Price precision
+- Quantity precision
+- Settlement currency
+- Trading availability
+
+Never assume that all instruments are tradable through every provider.
+
+---
+
+## 6. Real-time market data engine
+
+Develop an asynchronous, event-driven market data ingestion pipeline.
+
+Use:
+
+- WebSocket feeds where available.
+- Streaming HTTP where required.
+- REST APIs for historical data and reconciliation.
+- Provider-specific subscription management.
+
+### Market data requirements
+
+Collect and normalize:
+
+- Live bid and ask prices
+- Last traded price
+- OHLCV candles
+- Tick data
+- Trading volume
+- Order book snapshots
+- Incremental order book updates
+- Market depth
+- Open interest
+- Funding rates
+- Liquidation data where available
+- Historical market data
+- Corporate actions
+- Economic releases
+- Trading session information
+
+### Data pipeline
+
+```text
+Market Data Providers
+          |
+          v
+Provider Adapters
+          |
+          v
+Data Validation and Normalization
+          |
+          v
+Real-Time Event Bus
+          |
+          +--> Market Data Storage
+          |
+          +--> Technical Indicators
+          |
+          +--> Quantitative Research
+          |
+          +--> Trading Strategies
+          |
+          +--> AI Analysis
+          |
+          +--> Terminal Interface
+```
+
+Implement:
+
+- Automatic reconnection.
+- Exponential backoff.
+- Heartbeat monitoring.
+- Missing candle detection.
+- Historical backfilling.
+- Duplicate event removal.
+- Sequence validation where supported.
+- Order book resynchronization.
+- Rate limiting.
+- API failover where compatible.
+- Time synchronization.
+- Stale data detection.
+- Data quality scoring.
+- Provider latency measurements.
+
+Each feed must expose one of these statuses:
+
+```text
+LIVE
+DELAYED
+HISTORICAL
+TESTNET
+STALE
+DISCONNECTED
+UNAVAILABLE
+```
+
+Never silently replace unavailable real data with artificial data.
+
+When an instrument's market closes, display its last valid price and closed-market status.
+
+### Data providers
+
+Implement a modular adapter architecture for:
+
+- Hyperliquid
+- Binance
+- Coinbase
+- Kraken
+- Bybit
+- Alpaca
+- Interactive Brokers
+- OANDA
+- Polygon/Massive
+- Twelve Data
+- Finnhub
+- Alpha Vantage
+- FRED
+- Other authorized financial data providers
+
+Prioritize working integrations over the number of supported providers.
+
+Respect provider subscriptions, licensing agreements, redistribution restrictions and geographic availability.
+
+---
+
+## 7. Advanced ASCII charting engine
+
+Build a reusable charting engine capable of rendering genuine financial market data directly within a terminal.
+
+Support:
+
+- ASCII candlestick charts
+- Unicode candlestick charts
+- Line charts
+- OHLC bar charts
+- Area charts
+- Heikin-Ashi charts
+- Renko charts
+- Volume histograms
+- Sparklines
+- ASCII market heatmaps
+- Order book depth charts
+- Volume profile
+- Equity curves
+- Drawdown charts
+- Correlation matrices
+- Spread charts
+- Funding rate charts
+
+### Chart functionality
+
+Implement:
+
+- Real-time updates.
+- Pan and zoom.
+- Crosshair inspection.
+- Historical navigation.
+- Adjustable chart dimensions.
+- Automatic price scaling.
+- Price and time axes.
+- Multi-timeframe analysis.
+- Multiple indicator overlays.
+- Custom support and resistance levels.
+- Entry and exit markers.
+- Stop-loss and take-profit markers.
+- Open position visualization.
+- Strategy signal visualization.
+- Chart snapshots.
+- Market replay.
+
+Support timeframes where provider data permits:
+
+```text
+1s, 5s, 15s, 30s
+1m, 3m, 5m, 15m, 30m
+1h, 2h, 4h, 8h, 12h
+1D, 1W, 1M
+```
+
+If a timeframe is unavailable directly, aggregate it from genuine lower-timeframe data where possible.
+
+Optimize rendering using incremental updates instead of unnecessarily redrawing the entire terminal.
+
+---
+
+## 8. Technical analysis engine
+
+Implement a modular indicator registry with configurable parameters.
+
+### Trend indicators
+
+- Simple Moving Average (SMA)
+- Exponential Moving Average (EMA)
+- Weighted Moving Average (WMA)
+- Hull Moving Average (HMA)
+- MACD
+- Average Directional Index (ADX)
+- Ichimoku Cloud
+- Parabolic SAR
+- Supertrend
+- Donchian Channels
+
+### Momentum indicators
+
+- Relative Strength Index (RSI)
+- Stochastic RSI
+- Stochastic Oscillator
+- Commodity Channel Index (CCI)
+- Rate of Change (ROC)
+- Williams %R
+- Momentum
+
+### Volatility indicators
+
+- Average True Range (ATR)
+- Bollinger Bands
+- Keltner Channels
+- Historical volatility
+- Realized volatility
+- Standard deviation
+- Average True Range percentage
+
+### Volume indicators
+
+- VWAP
+- Anchored VWAP
+- On-Balance Volume
+- Money Flow Index
+- Chaikin Money Flow
+- Accumulation/Distribution
+- Volume Weighted Moving Average
+- Cumulative Volume Delta where suitable trade data exists
+
+### Market structure analysis
+
+- Support and resistance
+- Pivot points
+- Fibonacci retracements
+- Swing highs and lows
+- Break of structure
+- Change of character
+- Price gaps
+- Liquidity zones
+- Market profile
+- Volume profile
+
+Allow users to:
+
+- Add and remove overlays.
+- Change calculation parameters.
+- Save indicator presets.
+- Develop custom indicators.
+- Compare indicators across timeframes.
+- Combine multiple indicator conditions.
+- Use indicators within automated strategies.
+
+Clearly distinguish mathematically defined indicators from heuristic market-structure interpretations.
+
+Avoid look-ahead bias and indicator repainting in trading signals.
+
+---
+
+## 9. Quantitative research laboratory
+
+Build a comprehensive quantitative research environment for discovering and evaluating systematic trading opportunities.
+
+Include:
+
+### Statistical analysis
+
+- Return distributions
+- Rolling mean and variance
+- Z-scores
+- Autocorrelation
+- Cross-correlation
+- Covariance analysis
+- Cointegration testing
+- Stationarity testing
+- Regression analysis
+- Beta and alpha estimation
+- Principal component analysis
+
+### Market regime detection
+
+Identify probabilistic market conditions such as:
+
+- Trending
+- Mean reverting
+- Range bound
+- High volatility
+- Low volatility
+- Liquidity stress
+- Risk-on
+- Risk-off
+
+Use methods such as:
+
+- Hidden Markov Models
+- Clustering
+- Change-point detection
+- Volatility-based classifications
+- Statistical threshold models
+
+### Factor research
+
+Analyze:
+
+- Momentum
+- Value
+- Carry
+- Volatility
+- Quality
+- Liquidity
+- Market sentiment
+- Funding rates
+
+### Cross-market intelligence
+
+Enable:
+
+- Intermarket correlation analysis.
+- Gold versus US dollar analysis.
+- Interest rate sensitivity.
+- Equity index correlation.
+- Crypto and equity correlations.
+- Relative strength analysis.
+- Sector rotation analysis.
+- Cross-asset risk monitoring.
+
+All research must distinguish correlation from causation.
+
+---
+
+## 10. Algorithmic trading engine
+
+Build a deterministic, event-driven strategy execution engine.
+
+The same strategy interface must work in:
+
+- Historical backtesting.
+- Historical market replay.
+- Real-time paper trading.
+- Broker testnet or practice trading.
+- Authorized live trading.
+
+### Strategy lifecycle
+
+```text
+Market Event
+     |
+     v
+Feature Calculation
+     |
+     v
+Strategy Evaluation
+     |
+     v
+Trading Signal
+     |
+     v
+Portfolio Allocation
+     |
+     v
+Pre-Trade Risk Assessment
+     |
+     v
+Order Intent
+     |
+     v
+Execution Engine
+     |
+     v
+Order Monitoring and Reconciliation
+     |
+     v
+Portfolio and Performance Update
+```
+
+Implement a standard strategy interface supporting:
+
+- Initialization.
+- Historical warm-up.
+- Market data events.
+- Candle events.
+- Signal generation.
+- Order events.
+- Fill events.
+- Position monitoring.
+- Scheduled events.
+- Strategy shutdown.
+- State restoration.
+
+Separate signal generation from position sizing and order execution.
+
+### Built-in strategies
+
+Implement configurable research implementations for:
+
+1. Moving average crossover.
+2. RSI mean reversion.
+3. MACD momentum.
+4. Bollinger Band mean reversion.
+5. Trend following.
+6. Breakout trading.
+7. Donchian Channel breakout.
+8. Opening range breakout.
+9. Statistical arbitrage.
+10. Pairs trading.
+11. Funding rate and basis research.
+12. VWAP reversion.
+13. Grid trading with strict exposure limits.
+14. Volatility breakout.
+15. Cross-sectional momentum.
+16. Portfolio rebalancing.
+17. Regime-adaptive trading.
+18. Multi-strategy ensemble trading.
+
+Treat these as testable strategy implementations, not proven profitable strategies.
+
+Strategies that require short selling, simultaneous execution, substantial liquidity or leverage must be disabled unless the necessary capabilities and risk controls are verified.
+
+Do not implement unrestricted martingale systems or uncontrolled loss-recovery strategies.
+
+---
+
+## 11. Strategy builder and optimization laboratory
+
+Create a strategy development workspace where users can build algorithms without modifying the entire application.
+
+Support three methods:
+
+### Rule-based strategy builder
+
+Allow configurable entry and exit conditions such as:
+
+```yaml
+name: momentum_strategy
+market: crypto
+timeframe: 15m
+
+entry:
+  conditions:
+    - ema_20_crosses_above_ema_50
+    - rsi_above_50
+    - volume_above_average
+
+exit:
+  conditions:
+    - ema_20_crosses_below_ema_50
+
+execution:
+  mode: paper
+
+risk:
+  risk_per_trade_percent: 0.5
+  stop_loss_atr_multiplier: 2.0
+  max_open_positions: 3
+  leverage: 1
+```
+
+These are illustrative configuration values, not recommended trading parameters.
+
+### Python strategy SDK
+
+Allow advanced users to create custom Python strategies using a documented strategy interface.
+
+Run untrusted strategy code in isolated processes or containers without unrestricted network, filesystem or credential access.
+
+### AI-assisted strategy generation
+
+Allow users to describe a research hypothesis in natural language.
+
+The AI should:
+
+1. Translate the hypothesis into explicit trading rules.
+2. Explain the proposed strategy.
+3. Identify assumptions.
+4. Generate a versioned strategy configuration.
+5. Validate the configuration.
+6. Run historical research.
+7. Produce a performance report.
+8. Identify weaknesses and failure conditions.
+9. Request user approval before deployment.
+
+### Optimization
+
+Support:
+
+- Grid search
+- Random search
+- Bayesian optimization
+- Optuna
+- Walk-forward optimization
+- Parameter sensitivity analysis
+- Multi-objective optimization
+- Robustness testing
+
+Penalize excessive complexity, turnover, drawdown and unstable parameters.
+
+Do not optimize exclusively for total historical profit.
+
+---
+
+## 12. AI and machine learning trading intelligence
+
+Build a modular AI layer rather than relying on a single language model to make all trading decisions.
+
+### Classical machine learning
+
+Support:
+
+- Logistic Regression
+- Random Forest
+- XGBoost
+- LightGBM
+- Gradient Boosting
+- Regularized linear models
+- Isolation Forest
+
+### Advanced models
+
+Support optional experimentation with:
+
+- LSTM
+- GRU
+- Temporal Convolutional Networks
+- Time-series Transformers
+- Temporal Fusion Transformers
+- Hidden Markov Models
+- Reinforcement learning in isolated research environments
+- Ensemble models
+
+Start with simple, explainable models and introduce complexity only when out-of-sample evidence justifies it.
+
+### ML capabilities
+
+Implement:
+
+- Feature engineering.
+- Feature versioning.
+- Time-series dataset preparation.
+- Data leakage prevention.
+- Time-aware train/validation/test splits.
+- Model training.
+- Hyperparameter optimization.
+- Model calibration.
+- Feature importance.
+- SHAP explanations.
+- Model registry.
+- Experiment tracking.
+- Model performance monitoring.
+- Data drift detection.
+- Concept drift detection.
+- Champion/challenger model comparison.
+- Model rollback.
+
+Use models to estimate:
+
+- Future return distributions.
+- Directional probabilities.
+- Volatility.
+- Market regimes.
+- Liquidity conditions.
+- Signal reliability.
+- Probability of abnormal market behavior.
+
+Do not treat model confidence as a guaranteed probability of profit.
+
+Allow local CPU training and optional CUDA acceleration with NVIDIA GPUs.
+
+Avoid requiring expensive GPU infrastructure for normal terminal operation.
+
+---
+
+## 13. AI agent and copilot infrastructure
+
+Develop specialized AI capabilities with clearly defined responsibilities.
+
+### Market Research Agent
+
+Analyzes real-time and historical market information, technical indicators and market structure.
+
+### News and Sentiment Agent
+
+Processes genuine financial news, economic releases and authorized sentiment sources.
+
+### Quantitative Research Agent
+
+Develops research hypotheses, evaluates statistical evidence and identifies potential strategies.
+
+### Strategy Development Agent
+
+Creates structured strategy configurations and proposes strategy improvements.
+
+### Risk Analysis Agent
+
+Explains portfolio exposure, drawdown, concentration and potential trading risks.
+
+### Execution Monitoring Agent
+
+Monitors order execution quality, failed transactions, slippage and provider connectivity.
+
+### Performance Review Agent
+
+Reviews bot performance and identifies model degradation or strategy weaknesses.
+
+### Portfolio Intelligence Agent
+
+Analyzes allocation, diversification and correlated positions.
+
+### AI copilot
+
+Integrate Google Gemini through a provider abstraction layer. Allow future integration with:
+
+- OpenAI
+- Anthropic
+- DeepInfra
+- Local Ollama models
+- Other compatible inference providers
+
+Support natural-language commands such as:
+
+- Analyze the current Bitcoin market.
+- Explain why my momentum bot entered a trade.
+- Compare the performance of my active bots.
+- Identify correlated portfolio positions.
+- Show which strategies have performed poorly during volatile markets.
+- Generate and backtest a new trend-following strategy.
+- Explain today's major economic events.
+
+All AI outputs must reference the underlying market data, calculations, timestamps or source documents.
+
+Treat external news, webpages and model outputs as untrusted inputs.
+
+### AI execution restrictions
+
+AI agents must never directly control exchange credentials.
+
+They may generate structured trade proposals, but those proposals must pass through:
+
+```text
+AI Proposal
+     |
+Schema Validation
+     |
+Approved Strategy Rules
+     |
+Portfolio Constraints
+     |
+Deterministic Risk Engine
+     |
+Authorization Policy
+     |
+Execution Engine
+```
+
+The AI cannot override risk limits, activate live trading, increase leverage, transfer funds or disable the kill switch.
+
+Do not use an LLM inside latency-sensitive order execution paths.
+
+---
+
+## 14. Trading bot operating system
+
+Create a complete trading bot management infrastructure.
+
+Users must be able to:
+
+- Create bots.
+- Assign strategies.
+- Select trading instruments.
+- Select execution providers.
+- Configure trading sessions.
+- Set starting capital.
+- Define risk limits.
+- Start, pause, resume and stop bots.
+- Schedule execution.
+- Monitor bot health.
+- Inspect signals.
+- View positions and orders.
+- Compare bot performance.
+- Duplicate and version configurations.
+- Export and import strategies.
+
+### Bot categories
+
+Support:
+
+- Momentum bots
+- Trend-following bots
+- Mean-reversion bots
+- Breakout bots
+- Portfolio rebalancing bots
+- Statistical arbitrage research bots
+- Funding rate research bots
+- ML-driven signal bots
+- Regime-adaptive bots
+- Multi-strategy ensemble bots
+
+### Bot lifecycle
+
+```text
+DRAFT
+  |
+VALIDATED
+  |
+BACKTESTED
+  |
+PAPER_TRADING
+  |
+REVIEW_PENDING
+  |
+APPROVED
+  |
+RUNNING / PAUSED / STOPPED / ERROR
+```
+
+Live execution must require separate authorization.
+
+### Bot runtime requirements
+
+- Independent bot state.
+- Heartbeat monitoring.
+- Resource usage monitoring.
+- Persistent configuration.
+- Restart recovery.
+- Order reconciliation.
+- Fault isolation.
+- Duplicate-instance protection.
+- Strategy version pinning.
+- Per-bot capital allocation.
+- Per-bot risk budgets.
+- Centralized portfolio-level exposure limits.
+
+Bots must continue operating through the headless engine when the terminal interface closes.
+
+However, they must not resume opening new live positions automatically after a crash without checking persisted authorization, risk state and account reconciliation.
+
+---
+
+## 15. Trading platform and broker integrations
+
+Build a universal execution adapter system.
+
+Every execution adapter must implement supported capabilities for:
+
+- Authentication
+- Connection health
+- Instrument discovery
+- Account balances
+- Position retrieval
+- Order submission
+- Order cancellation
+- Order modification
+- Fill retrieval
+- Fee information
+- Trading limits
+- Account reconciliation
+
+### Hyperliquid
+
+Prioritize a working Hyperliquid integration.
+
+Support:
+
+- Public mainnet market data.
+- Testnet trading.
+- Authorized mainnet trading.
+- Spot and supported perpetual markets.
+- WebSocket subscriptions.
+- Account and position monitoring.
+- Funding rates.
+- Order book data.
+- Documented order types.
+- Reduce-only operations.
+- Supported stop-loss and take-profit orders.
+- Agent or API wallet authorization.
+
+Use official Hyperliquid documentation and supported signing libraries.
+
+Reference:
+https://hyperliquid.gitbook.io/hyperliquid-docs/
+
+### MetaMask integration
+
+Support:
+
+- Web3 wallet connection.
+- Wallet address verification.
+- User-authorized transaction signing.
+- Read-only portfolio monitoring.
+- Supported token swaps.
+- Documented MetaMask agent-wallet capabilities.
+- Supported perpetual trading through authorized venue integrations.
+
+Do not assume connecting a MetaMask wallet grants unlimited trading permission.
+
+Use delegated or restricted authorization where officially supported.
+
+Never request or store the user's primary wallet recovery phrase.
+
+Do not scrape the MetaMask interface or invent unsupported trading endpoints.
+
+Reference:
+https://docs.metamask.com/
+
+### Additional execution adapters
+
+Implement or prepare verified adapters for:
+
+- Binance
+- Bybit
+- Coinbase
+- Kraken
+- Alpaca
+- Interactive Brokers
+- OANDA
+- MetaTrader 5
+
+MetaTrader 5 integration should use a secure local bridge where required by its terminal-based Python integration.
+
+Support CCXT where appropriate for cryptocurrency exchange abstraction, while retaining native adapters for venue-specific capabilities.
+
+Maintain an explicit capability matrix for each exchange and broker.
+
+Unsupported operations must return clear errors rather than simulated success responses.
+
+---
+
+## 16. Trading and testing environments
+
+Implement five isolated operational modes.
+
+### Mode 1: Research
+
+Read-only historical and real-time market analysis.
+
+No order execution.
+
+### Mode 2: Backtesting
+
+Historical strategy testing using genuine historical market data.
+
+### Mode 3: Paper trading
+
+Use genuine current market prices with virtual funds.
+
+Provide realistic simulated:
+
+- Market orders
+- Limit orders
+- Partial fills
+- Execution delays
+- Trading fees
+- Slippage
+- Spread costs
+- Funding payments
+- Position accounting
+
+### Mode 4: Testnet or broker practice trading
+
+Submit real API orders to supported sandbox environments using test funds or practice balances.
+
+Do not misrepresent testnet prices or liquidity as identical to mainnet conditions.
+
+### Mode 5: Live trading
+
+Execute actual trades with real funds only after explicit user authorization and verified readiness checks.
+
+Maintain separate:
+
+- Credentials
+- Account identifiers
+- Order records
+- Portfolio ledgers
+- Database namespaces
+- Risk policies
+- Provider endpoints
+
+Paper and testnet bots must never silently switch to real-money trading.
+
+---
+
+## 17. Advanced backtesting engine
+
+Develop both vectorized research backtesting and event-driven execution backtesting.
+
+Use the same strategy rules in backtesting and live execution wherever possible.
+
+### Backtesting requirements
+
+- Genuine historical market data.
+- Chronological event processing.
+- Historical bid/ask spreads where available.
+- Trading fees and commissions.
+- Realistic execution models.
+- Partial fills where sufficient data exists.
+- Slippage estimation.
+- Market impact assumptions.
+- Funding costs.
+- Borrowing costs.
+- Corporate actions.
+- Dividend adjustments.
+- Futures contract rollover.
+- Margin accounting.
+- Market hours.
+- Delisting and survivorship bias controls.
+
+Never execute historical orders using information unavailable at the decision timestamp.
+
+When only OHLCV data exists, disclose assumptions about intra-candle price movement and fill ordering.
+
+### Validation methods
+
+Implement:
+
+- Out-of-sample testing.
+- Walk-forward analysis.
+- Time-series cross-validation.
+- Purged cross-validation where appropriate.
+- Embargo periods for overlapping labels.
+- Monte Carlo and block-bootstrap testing.
+- Parameter sensitivity analysis.
+- Transaction-cost stress testing.
+- Strategy capacity estimation.
+- Market regime performance analysis.
+
+### Performance metrics
+
+Calculate:
+
+- Total return
+- Net profit and loss
+- Annualized return
+- Compound annual growth rate
+- Sharpe ratio
+- Sortino ratio
+- Calmar ratio
+- Maximum drawdown
+- Average drawdown
+- Profit factor
+- Win rate
+- Average win and loss
+- Expectancy
+- Risk-reward ratio
+- Exposure
+- Turnover
+- Value at Risk
+- Expected Shortfall
+- Benchmark-relative return
+- Alpha and beta
+
+Specify the calculation assumptions and annualization conventions for each metric.
+
+Compare strategies against appropriate benchmarks and simple baseline strategies.
+
+Export results as JSON, CSV, HTML and Markdown reports.
+
+---
+
+## 18. Institutional-style risk management engine
+
+The risk engine is a mandatory dependency for every order.
+
+Implement both pre-trade and post-trade risk management.
+
+### Pre-trade checks
+
+Validate:
+
+- Available capital.
+- Maximum order size.
+- Maximum notional exposure.
+- Instrument trading eligibility.
+- Current leverage.
+- Margin requirements.
+- Existing portfolio positions.
+- Market data freshness.
+- Bid/ask spread.
+- Estimated slippage.
+- Liquidity availability.
+- Trading session restrictions.
+- Bot authorization.
+- Duplicate order prevention.
+
+### Portfolio risk
+
+Implement:
+
+- Fixed-fractional position sizing.
+- Volatility-adjusted position sizing.
+- ATR-based sizing.
+- Maximum daily loss.
+- Maximum account drawdown.
+- Maximum correlated exposure.
+- Maximum asset-class exposure.
+- Maximum exchange exposure.
+- Position concentration limits.
+- Margin utilization limits.
+- Stop-loss policies.
+- Take-profit policies.
+- Trailing stops where supported.
+
+Allow configurable conservative limits.
+
+Disable leverage by default.
+
+### Circuit breakers
+
+Automatically prevent new risk-increasing orders when:
+
+- Market feeds become stale.
+- Exchange connectivity fails.
+- Account reconciliation fails.
+- Maximum loss limits are breached.
+- Slippage exceeds permitted thresholds.
+- Abnormal volatility is detected.
+- Orders are repeatedly rejected.
+- A bot exceeds its allocated capital.
+- Unexpected model behavior occurs.
+- Credentials or authorization become invalid.
+
+### Emergency controls
+
+Implement:
+
+- Global kill switch.
+- Per-bot kill switch.
+- Cancel-all-orders operation.
+- Freeze-new-positions operation.
+- Reduce-only mode.
+- Authorized emergency position closing.
+
+Clearly explain that cancelling open orders and closing positions are different operations.
+
+Protect existing positions with appropriately authorized risk-reducing actions when new trading is suspended.
+
+---
+
+## 19. Order management and execution system
+
+Build a dedicated Order Management System (OMS) and Execution Management System (EMS).
+
+Support provider-compatible:
+
+- Market orders
+- Limit orders
+- Stop orders
+- Stop-limit orders
+- Post-only orders
+- Reduce-only orders
+- Immediate-or-cancel orders
+- Fill-or-kill orders
+- Bracket orders
+
+Implement order lifecycle management:
+
+```text
+CREATED
+VALIDATED
+RISK_APPROVED
+SUBMITTED
+ACKNOWLEDGED
+PARTIALLY_FILLED
+FILLED
+CANCELED
+REJECTED
+EXPIRED
+UNKNOWN
+```
+
+The UNKNOWN state must trigger reconciliation rather than uncontrolled retries.
+
+Implement:
+
+- Unique client order identifiers.
+- Idempotency.
+- Persistent order intent records.
+- Order retries with reconciliation.
+- Exchange acknowledgments.
+- Execution reports.
+- Trade fill tracking.
+- Commission tracking.
+- Position reconciliation.
+- Order latency measurement.
+- Slippage monitoring.
+
+Provide optional research implementations of:
+
+- TWAP
+- VWAP execution
+- Participation-based execution
+- Smart order routing across compatible venues
+
+Never claim atomic cross-exchange execution when the underlying venues do not support it.
+
+Avoid manipulative trading behavior such as spoofing, layering, wash trading or artificial volume generation.
+
+---
+
+## 20. Portfolio management and financial accounting
+
+Develop a unified multi-asset portfolio management system.
+
+Display:
+
+- Total account equity
+- Available balance
+- Locked funds
+- Realized profit and loss
+- Unrealized profit and loss
+- Daily returns
+- Open positions
+- Asset allocation
+- Exchange allocation
+- Bot allocation
+- Leverage
+- Margin usage
+- Portfolio drawdown
+- Fees
+- Funding payments
+- Currency exposure
+
+Implement:
+
+- Cash ledger.
+- Position ledger.
+- Trade fill ledger.
+- Portfolio snapshots.
+- Multi-currency accounting.
+- Historical equity curves.
+- Benchmark comparisons.
+- Performance attribution.
+- Portfolio rebalancing.
+- Correlation-aware diversification.
+
+Support USD as the default reporting currency and optional reporting currencies such as EUR, GBP and GHS using timestamped exchange rates.
+
+Never confuse account deposits and withdrawals with trading profits.
+
+Use appropriate decimal arithmetic for financial balances, prices and order quantities.
+
+---
+
+## 21. Market intelligence and news system
+
+Develop a financial intelligence module integrating genuine news and economic information.
+
+Support:
+
+- Financial headlines
+- Central bank decisions
+- Federal Reserve announcements
+- Inflation releases
+- Employment reports
+- GDP releases
+- Interest rates
+- Earnings announcements
+- Commodity inventory releases
+- Regulatory announcements
+- Cryptocurrency news
+- Exchange status announcements
+- Economic calendars
+- On-chain metrics where available
+
+Implement:
+
+- News classification.
+- Entity extraction.
+- Asset relevance scoring.
+- Duplicate headline detection.
+- Sentiment analysis.
+- Event impact research.
+- Source credibility indicators.
+- Publication timestamp tracking.
+
+Sources may include authorized news APIs, official central bank feeds, FRED, SEC filings and licensed financial information providers.
+
+Never generate fictional headlines.
+
+Implement optional trading blackout windows around major scheduled economic events.
+
+Distinguish scheduled event times, publication times and the time at which the system received the information.
+
+---
+
+## 22. Market scanner and opportunity detection
+
+Build a configurable real-time scanner.
+
+Support scanning for:
+
+- Unusual volume
+- Price breakouts
+- Momentum acceleration
+- Moving average crossovers
+- Overbought and oversold conditions
+- Volatility expansion
+- Funding rate anomalies
+- Spread anomalies
+- Relative strength
+- Cross-asset divergence
+- Correlation breakdowns
+- Cointegration deviations
+- Unusual order book imbalance
+- Trend reversals
+- Liquidity deterioration
+
+Create an explainable opportunity scoring system considering:
+
+- Signal strength
+- Historical strategy robustness
+- Market regime compatibility
+- Liquidity
+- Estimated trading costs
+- Portfolio diversification
+- Data quality
+- Risk constraints
+
+Opportunity scores must not be presented as probabilities of profit unless statistically calibrated for that purpose.
+
+---
+
+## 23. System architecture
+
+Use an event-driven, modular architecture.
+
+```text
++------------------------------------------------------+
+|                CLIENT INTERFACES                     |
+| Native TUI | CLI | Web Terminal | REST API Clients   |
++--------------------------+---------------------------+
+                           |
++--------------------------v---------------------------+
+|              API AND CONTROL GATEWAY                 |
+| Authentication | Permissions | WebSocket Gateway    |
++--------------------------+---------------------------+
+                           |
++--------------------------v---------------------------+
+|                 CORE TRADING PLATFORM                |
+|                                                      |
+| Market Data Engine    Technical Analysis Engine      |
+| Quant Research        Strategy Engine                |
+| AI Intelligence       Bot Orchestrator               |
+| Backtesting           Portfolio Management           |
+| Risk Engine           Order Management               |
+| Execution Engine      Reconciliation                 |
++--------------------------+---------------------------+
+                           |
++--------------------------v---------------------------+
+|                   EVENT BUS                          |
+| Market Events | Signals | Orders | Fills | Alerts    |
++--------------------------+---------------------------+
+                           |
++--------------------------v---------------------------+
+|               DATA AND STORAGE LAYER                 |
+| PostgreSQL | Redis | Parquet | Model Registry        |
++--------------------------+---------------------------+
+                           |
++--------------------------v---------------------------+
+|               EXTERNAL INTEGRATIONS                  |
+| Exchanges | Brokers | Data APIs | News | AI Models   |
++------------------------------------------------------+
+```
+
+Start with a modular monolith and separate worker processes.
+
+Avoid unnecessary microservices during initial development.
+
+Design clear service boundaries so individual components can later be extracted when performance, reliability or scaling requirements justify it.
+
+---
+
+## 24. Recommended technology stack
+
+### Core backend
+
+- Python 3.12 or another verified compatible modern Python version
+- FastAPI
+- Pydantic
+- Asyncio
+- HTTPX
+- WebSockets
+- SQLAlchemy
+- Alembic
+
+### Native terminal
+
+- Textual
+- Rich
+- Typer
+- Prompt Toolkit
+- Plotext
+- Custom ASCII/Unicode chart rendering
+
+### Browser terminal
+
+- React
+- TypeScript
+- Vite or the native Google AI Studio frontend stack
+- xterm.js
+- CSS terminal themes
+- WebSocket client
+
+### Financial calculations
+
+- NumPy
+- Pandas
+- Polars
+- SciPy
+- Statsmodels
+- Compatible technical indicator libraries
+- Decimal arithmetic
+
+### Machine learning
+
+- Scikit-learn
+- PyTorch
+- XGBoost
+- LightGBM
+- Optuna
+- SHAP
+- MLflow where appropriate
+
+### Backtesting
+
+- Custom event-driven engine
+- VectorBT or equivalent vectorized research library where appropriate
+
+### Trading integrations
+
+- Official exchange SDKs
+- CCXT
+- Hyperliquid SDK
+- Alpaca SDK
+- Broker-specific APIs
+- Web3.py or Ethers.js where appropriate
+
+### Storage
+
+- PostgreSQL
+- TimescaleDB where justified
+- Redis
+- Apache Parquet
+- DuckDB
+- SQLite for lightweight local development
+
+### Event processing
+
+Initially use:
+
+- Asyncio queues
+- Redis Streams where durability is required
+
+For future scaling, evaluate:
+
+- NATS JetStream
+- Kafka
+- Redpanda
+
+### Testing and infrastructure
+
+- Pytest
+- Hypothesis
+- Ruff
+- MyPy
+- Docker
+- Docker Compose
+- GitHub Actions
+- OpenTelemetry
+- Prometheus
+- Grafana
+
+Use pinned, mutually compatible dependency versions and document their licensing requirements.
+
+---
+
+## 25. Project structure
+
+Organize the repository as follows:
+
+```text
+quant-os/
+|
++-- apps/
+|   +-- cli/
+|   +-- tui/
+|   +-- web-terminal/
+|   +-- api/
+|
++-- core/
+|   +-- market_data/
+|   +-- instruments/
+|   +-- indicators/
+|   +-- events/
+|   +-- strategies/
+|   +-- signals/
+|   +-- portfolio/
+|   +-- risk/
+|   +-- execution/
+|   +-- orders/
+|   +-- accounting/
+|   +-- reconciliation/
+|
++-- quant/
+|   +-- statistics/
+|   +-- research/
+|   +-- factors/
+|   +-- optimization/
+|   +-- regimes/
+|   +-- backtesting/
+|   +-- simulation/
+|
++-- ai/
+|   +-- agents/
+|   +-- providers/
+|   +-- models/
+|   +-- features/
+|   +-- training/
+|   +-- inference/
+|   +-- evaluation/
+|   +-- model_registry/
+|
++-- bots/
+|   +-- runtime/
+|   +-- orchestrator/
+|   +-- templates/
+|   +-- scheduler/
+|   +-- monitoring/
+|
++-- integrations/
+|   +-- hyperliquid/
+|   +-- metamask/
+|   +-- binance/
+|   +-- bybit/
+|   +-- alpaca/
+|   +-- oanda/
+|   +-- ibkr/
+|   +-- metatrader/
+|   +-- market_data/
+|   +-- news/
+|
++-- services/
+|   +-- market_worker/
+|   +-- strategy_worker/
+|   +-- execution_worker/
+|   +-- notification_worker/
+|
++-- storage/
+|   +-- repositories/
+|   +-- migrations/
+|   +-- schemas/
+|
++-- infrastructure/
+|   +-- docker/
+|   +-- monitoring/
+|   +-- deployment/
+|
++-- config/
++-- scripts/
++-- tests/
+|   +-- unit/
+|   +-- integration/
+|   +-- contract/
+|   +-- end_to_end/
+|   +-- performance/
+|   +-- security/
+|
++-- docs/
++-- pyproject.toml
++-- docker-compose.yml
++-- .env.example
++-- README.md
++-- AGENTS.md
++-- LICENSE
+```
+
+Maintain clear interfaces between modules.
+
+Avoid circular dependencies, duplicated trading logic and tightly coupled provider integrations.
+
+---
+
+## 26. Database and persistence
+
+Design database schemas for:
+
+- Users
+- Accounts
+- Provider connections
+- Instruments
+- Market ticks
+- OHLCV candles
+- Order books
+- Watchlists
+- Indicators
+- Strategies
+- Strategy versions
+- Trading bots
+- Bot configurations
+- Signals
+- Orders
+- Trade fills
+- Positions
+- Portfolio snapshots
+- Risk events
+- Cash ledger
+- Backtest results
+- Model versions
+- AI research
+- News events
+- Audit logs
+- System health
+
+Use database constraints, transaction isolation and unique identifiers to protect financial consistency.
+
+Use time-series storage and retention policies for high-volume market data.
+
+Store large historical datasets in partitioned Parquet files where appropriate.
+
+---
+
+## 27. API infrastructure
+
+Implement documented REST and WebSocket interfaces.
+
+Example endpoints:
+
+```text
+GET    /api/v1/markets
+GET    /api/v1/instruments
+GET    /api/v1/quotes/{symbol}
+GET    /api/v1/candles/{symbol}
+GET    /api/v1/orderbooks/{symbol}
+GET    /api/v1/indicators
+
+GET    /api/v1/strategies
+POST   /api/v1/strategies
+POST   /api/v1/backtests
+GET    /api/v1/backtests/{id}
+
+GET    /api/v1/bots
+POST   /api/v1/bots
+POST   /api/v1/bots/{id}/start
+POST   /api/v1/bots/{id}/pause
+POST   /api/v1/bots/{id}/stop
+
+GET    /api/v1/portfolio
+GET    /api/v1/positions
+GET    /api/v1/orders
+POST   /api/v1/order-intents
+POST   /api/v1/order-intents/{id}/confirm
+POST   /api/v1/orders/{id}/cancel
+
+GET    /api/v1/risk
+POST   /api/v1/risk/kill-switch
+GET    /api/v1/performance
+
+POST   /api/v1/ai/research
+GET    /api/v1/system/health
+
+WS     /ws/market-data
+WS     /ws/orders
+WS     /ws/bots
+WS     /ws/portfolio
+WS     /ws/system
+```
+
+Implement:
+
+- OpenAPI documentation.
+- Schema validation.
+- Authentication.
+- Authorization.
+- API rate limits.
+- Consistent error formats.
+- WebSocket subscription management.
+- API versioning.
+- Idempotency keys.
+- Request tracing.
+
+---
+
+## 28. Security architecture
+
+Treat this application as financial infrastructure.
+
+Implement:
+
+- Encrypted credential storage.
+- Environment-based secrets.
+- Operating-system keyring integration for local credentials.
+- Role-based access control.
+- API permission restrictions.
+- Read-only provider access where possible.
+- Restricted trading credentials.
+- Separate testnet and mainnet credentials.
+- Secure session management.
+- TLS for remote connections.
+- Audit logging.
+- Dependency scanning.
+- Secret scanning.
+- Input validation.
+- Replay protection.
+- Secure transaction signing.
+- Protection against prompt injection.
+- Bot process isolation.
+
+Do not enable withdrawal permissions for trading bot credentials.
+
+Do not expose unauthenticated order endpoints.
+
+Never allow an AI-generated instruction to become an executable shell command or financial transaction without validation and authorization.
+
+---
+
+## 29. Performance and reliability
+
+Design the system for high-throughput real-time processing without making unsupported claims of institutional HFT capability.
+
+Implement:
+
+- Non-blocking network I/O.
+- Asynchronous subscriptions.
+- Incremental indicator calculations.
+- Bounded queues.
+- Event backpressure.
+- Efficient market data fan-out.
+- Selective caching.
+- Batch database writes.
+- Process isolation for heavy research workloads.
+- Graceful shutdown.
+- Checkpointing.
+- Restart recovery.
+
+Track:
+
+- Market event ingestion latency.
+- Event processing latency.
+- Signal generation latency.
+- Order submission latency.
+- Exchange acknowledgment latency.
+- End-to-end execution latency.
+- CPU usage.
+- Memory usage.
+- Queue depth.
+- Dropped events.
+- Database latency.
+
+Target responsive local terminal updates and benchmark throughput under realistic workloads.
+
+Never claim performance targets have been achieved without measured evidence.
+
+---
+
+## 30. Alerts and notifications
+
+Implement configurable alerts for:
+
+- Price thresholds
+- Indicator crossovers
+- Strategy signals
+- Orders and fills
+- Stop-loss events
+- Take-profit events
+- Risk breaches
+- Maximum drawdown
+- Provider disconnects
+- Stale market data
+- Bot crashes
+- Model drift
+- Major economic releases
+
+Support:
+
+- Terminal alerts
+- Web notifications
+- Email
+- Telegram
+- Discord webhooks
+- Optional SMS
+
+Include alert deduplication, severity levels, cooldowns and notification history.
+
+---
+
+## 31. Strategy health and profitability research
+
+Create a dedicated strategy evaluation system focused on risk-adjusted performance rather than maximizing trading activity.
+
+Implement:
+
+- Strategy health scoring.
+- Rolling expectancy analysis.
+- Rolling Sharpe ratio.
+- Drawdown monitoring.
+- Cost-adjusted profitability analysis.
+- Live-versus-backtest performance comparison.
+- Paper-versus-live execution comparison.
+- Signal decay detection.
+- Model degradation monitoring.
+- Regime-specific profitability analysis.
+- Statistical uncertainty estimates.
+- Strategy diversification.
+
+Create a champion/challenger framework where new strategy versions run in shadow or paper mode before replacing an approved strategy.
+
+Do not allow the system to automatically promote strategies solely because they achieved a higher historical return.
+
+Flag strategies whose apparent profitability disappears under conservative cost assumptions.
+
+---
+
+## 32. Testing and verification
+
+Implement comprehensive tests for:
+
+- Market data normalization.
+- Candle aggregation.
+- Indicator calculation accuracy.
+- Order book consistency.
+- Provider adapter contracts.
+- Strategy determinism.
+- Historical data leakage.
+- Position sizing.
+- Risk limits.
+- Fee calculations.
+- Portfolio accounting.
+- Order lifecycle.
+- Partial fills.
+- Duplicate order prevention.
+- Network failures.
+- Reconnection.
+- Process crashes.
+- Database failures.
+- Kill switches.
+- Paper/live environment isolation.
+- Credential protection.
+
+Test market conditions including:
+
+- Sudden price crashes.
+- Low liquidity.
+- Excessive spreads.
+- Missing data.
+- Out-of-order events.
+- Exchange rejection.
+- Unknown order states.
+- API rate limiting.
+- Bot restart during an active position.
+
+Use recorded, authorized market events for deterministic regression tests.
+
+Keep synthetic fault-injection tests clearly separated from genuine market data.
+
+---
+
+## 33. Google AI Studio implementation instructions
+
+Google AI Studio must initially provide a functional browser-based terminal preview.
+
+The browser terminal must not be the only deliverable.
+
+Build the application in two interconnected layers:
+
+### AI Studio-compatible application
+
+- React and TypeScript terminal interface.
+- xterm.js or equivalent terminal rendering.
+- Server-side market data adapters.
+- Genuine public market data.
+- Real-time chart updates.
+- Configurable indicators.
+- Watchlists.
+- Paper trading controls.
+- Strategy management.
+- System diagnostics.
+
+### Exportable Python quantitative engine
+
+Generate:
+
+- Python CLI.
+- Native Textual TUI.
+- FastAPI backend.
+- Market data ingestion engine.
+- Strategy runtime.
+- Risk engine.
+- Paper trading engine.
+- Backtesting engine.
+- Bot management infrastructure.
+- Docker deployment configuration.
+
+If Google AI Studio cannot run a particular Python service or persistent worker directly in its preview environment, generate the complete source code and documented local execution instructions.
+
+Do not replace unsupported backend functionality with mock data or fake success messages.
+
+Allow the web terminal to connect to the locally running or remotely deployed Python backend.
+
+Keep the authoritative trading state in the core engine rather than duplicating order execution logic in the frontend.
+
+### Local installation
+
+Provide verified installation procedures for Windows, Linux and macOS.
+
+Target commands similar to:
+
+```bash
+python -m venv .venv
+pip install -e .
+quant doctor
+quant terminal
+```
+
+Include the correct platform-specific virtual environment activation commands.
+
+Also support:
+
+```bash
+docker compose up --build
+```
+
+The installation process must document which services and credentials are required.
+
+---
+
+## 34. Implementation roadmap
+
+### Phase 1 — Core real-time terminal
+
+Implement:
+
+- Project architecture.
+- Native terminal foundation.
+- Browser terminal interface.
+- Genuine Hyperliquid public market data.
+- Real-time watchlist.
+- ASCII candlestick charts.
+- Technical indicators.
+- Historical candle retrieval.
+- Feed health monitoring.
+
+Deliver a genuinely working real-time market terminal.
+
+### Phase 2 — Quantitative research
+
+Implement:
+
+- Historical market storage.
+- Quantitative statistics.
+- Strategy SDK.
+- Built-in strategies.
+- Backtesting.
+- Performance reporting.
+- Parameter optimization.
+
+### Phase 3 — Paper trading
+
+Implement:
+
+- Virtual capital.
+- Risk management.
+- Order management.
+- Realistic simulated fills.
+- Portfolio accounting.
+- Trading bot runtime.
+- Automated strategy execution.
+
+### Phase 4 — Exchange and broker connectivity
+
+Implement:
+
+- Hyperliquid testnet.
+- Alpaca paper trading.
+- OANDA practice trading.
+- Authorized MetaMask integration.
+- Additional exchange adapters.
+
+### Phase 5 — AI trading intelligence
+
+Implement:
+
+- AI copilot.
+- News analysis.
+- Market regime detection.
+- ML feature pipelines.
+- Strategy generation.
+- Model evaluation.
+- AI-assisted bot configuration.
+
+### Phase 6 — Advanced quantitative infrastructure
+
+Implement:
+
+- Multi-strategy portfolios.
+- Factor research.
+- Correlation-based exposure management.
+- Strategy ensembles.
+- Shadow trading.
+- Advanced execution research.
+- Performance attribution.
+
+### Phase 7 — Live trading readiness
+
+Complete:
+
+- Security audit.
+- Operational risk assessment.
+- Provider contract testing.
+- Failure recovery testing.
+- Paper trading review.
+- Strategy robustness review.
+- Broker eligibility verification.
+- Live execution approval controls.
+
+Do not activate real-money trading merely because a development phase has been completed.
+
+---
+
+## 35. Documentation deliverables
+
+Create and maintain:
+
+```text
+docs/
+  PROJECT_OVERVIEW.md
+  SYSTEM_ARCHITECTURE.md
+  TECHNICAL_STACK.md
+  MARKET_DATA_ARCHITECTURE.md
+  PROVIDER_CAPABILITY_MATRIX.md
+  TERMINAL_DESIGN.md
+  STRATEGY_SDK.md
+  QUANT_RESEARCH.md
+  BACKTESTING_ENGINE.md
+  AI_ARCHITECTURE.md
+  BOT_RUNTIME.md
+  RISK_MANAGEMENT.md
+  ORDER_MANAGEMENT.md
+  EXECUTION_ENGINE.md
+  PORTFOLIO_ACCOUNTING.md
+  DATABASE_DESIGN.md
+  API_DOCUMENTATION.md
+  SECURITY_ARCHITECTURE.md
+  TESTING_GUIDE.md
+  DEPLOYMENT_GUIDE.md
+  USER_GUIDE.md
+  DEVELOPMENT_ROADMAP.md
+  IMPLEMENTATION_STATUS.md
+  KNOWN_LIMITATIONS.md
+  LIVE_TRADING_READINESS.md
+```
+
+Update documentation as the application evolves.
+
+Maintain an implementation status table identifying every module as:
+
+- Implemented and tested
+- Implemented but unverified
+- Partially implemented
+- Awaiting credentials
+- Awaiting provider access
+- Not implemented
+
+Do not classify placeholders or simulated endpoints as completed integrations.
+
+---
+
+## 36. Acceptance criteria
+
+The initial implementation will only be considered successful when:
+
+1. The terminal displays genuine market data from at least one real provider.
+2. Charts update as new market events arrive.
+3. Historical candle data is retrieved successfully.
+4. Technical indicators are calculated from genuine prices.
+5. Users can customize indicators and chart timeframes.
+6. Data source, timestamp and connection status are visible.
+7. A strategy can be backtested against historical data.
+8. A bot can execute that strategy in paper mode.
+9. Paper orders pass through the risk engine.
+10. Paper fills update the portfolio ledger correctly.
+11. The global kill switch blocks new risk-increasing orders.
+12. Provider disconnections result in visible warnings.
+13. No fabricated market data appears as live data.
+14. Native terminal source code is available and locally runnable.
+15. Documentation and automated tests are present.
+16. Live execution remains locked until independently authorized.
+
+Each additional provider must have its own integration acceptance tests.
+
+---
+
+## 37. Final instructions to the development agent
+
+Before implementation, produce a concise architecture plan, dependency selection and initial repository structure.
+
+Then immediately begin implementing the application.
+
+Do not stop after generating documentation or design proposals.
+
+Build the first complete working vertical slice:
+
+```text
+Real Market Data
+       |
+Normalized Market Events
+       |
+ASCII Chart
+       |
+Technical Indicator
+       |
+Trading Strategy
+       |
+Risk Validation
+       |
+Paper Order
+       |
+Portfolio Update
+       |
+Audit Record
+```
+
+After the first vertical slice works, expand the application in the defined implementation phases.
+
+Prioritize:
+
+1. Data authenticity.
+2. Financial correctness.
+3. Risk management.
+4. Security.
+5. Reliability.
+6. Strategy robustness.
+7. Execution correctness.
+8. Performance.
+9. User experience.
+10. Scalability.
+
+Avoid fake data, decorative but nonfunctional controls, unnecessary complexity and unsupported claims about trading performance.
+
+At the end of every implementation phase, run available tests, report the results, document limitations and identify the next unfinished modules.
+
+Build QUANT//OS as a serious, extensible quantitative trading operating system, not merely a retro-themed trading website.
+
+Begin implementation now.

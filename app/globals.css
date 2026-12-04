@@ -1,0 +1,239 @@
+@import "tailwindcss";
+
+/* QUANT//OS Theme System — Minimalist Architectural Defaults + Classic Terminal Palettes */
+:root,
+[data-theme="obsidian"] {
+  --term-bg: #08090c;
+  --term-surface: #0f1117;
+  --term-surface-alt: #161a24;
+  --term-border: #1e2432;
+  --term-border-strong: #2e374d;
+  --term-fg: #d8dee9;
+  --term-fg-bright: #f8fafc;
+  --term-fg-muted: #7c879c;
+  --term-accent: #10b981;
+  --term-accent-fg: #03150e;
+  --term-up: #22c55e;
+  --term-up-fg: #03150e;
+  --term-down: #ef4444;
+  --term-down-fg: #ffffff;
+  --term-warn: #f59e0b;
+  --term-warn-fg: #140c02;
+  --term-info: #38bdf8;
+  --term-selection: rgba(16, 185, 129, 0.22);
+}
+
+[data-theme="alabaster"] {
+  --term-bg: #f6f7f9;
+  --term-surface: #ffffff;
+  --term-surface-alt: #eef1f6;
+  --term-border: #e2e6ef;
+  --term-border-strong: #c6cfdf;
+  --term-fg: #1e293b;
+  --term-fg-bright: #090d16;
+  --term-fg-muted: #64748b;
+  --term-accent: #0f172a;
+  --term-accent-fg: #ffffff;
+  --term-up: #059669;
+  --term-up-fg: #ffffff;
+  --term-down: #dc2626;
+  --term-down-fg: #ffffff;
+  --term-warn: #d97706;
+  --term-warn-fg: #ffffff;
+  --term-info: #0284c7;
+  --term-selection: rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="amber"] {
+  --term-bg: #070604;
+  --term-surface: #0e0b07;
+  --term-surface-alt: #16110a;
+  --term-border: #362710;
+  --term-border-strong: #6b4b18;
+  --term-fg: #ffb000;
+  --term-fg-bright: #ffd466;
+  --term-fg-muted: #9e7428;
+  --term-accent: #ff8c00;
+  --term-accent-fg: #0a0602;
+  --term-up: #2ee66b;
+  --term-up-fg: #031409;
+  --term-down: #ff4a4a;
+  --term-down-fg: #ffffff;
+  --term-warn: #ffcc00;
+  --term-warn-fg: #0a0602;
+  --term-info: #4cc2ff;
+  --term-selection: rgba(255, 176, 0, 0.22);
+}
+
+[data-theme="green"] {
+  --term-bg: #030905;
+  --term-surface: #07120a;
+  --term-surface-alt: #0c1d11;
+  --term-border: #174023;
+  --term-border-strong: #2d7d44;
+  --term-fg: #33ff66;
+  --term-fg-bright: #9bffb3;
+  --term-fg-muted: #248a41;
+  --term-accent: #00e676;
+  --term-accent-fg: #031409;
+  --term-up: #4aff80;
+  --term-up-fg: #031409;
+  --term-down: #ff5252;
+  --term-down-fg: #ffffff;
+  --term-warn: #ffd740;
+  --term-warn-fg: #0a0602;
+  --term-info: #40c4ff;
+  --term-selection: rgba(51, 255, 102, 0.2);
+}
+
+[data-theme="mono"] {
+  --term-bg: #060606;
+  --term-surface: #0e0e0e;
+  --term-surface-alt: #181818;
+  --term-border: #2a2a2a;
+  --term-border-strong: #525252;
+  --term-fg: #e2e2e2;
+  --term-fg-bright: #ffffff;
+  --term-fg-muted: #8a8a8a;
+  --term-accent: #ffffff;
+  --term-accent-fg: #0a0a0a;
+  --term-up: #34d399;
+  --term-up-fg: #03150e;
+  --term-down: #f87171;
+  --term-down-fg: #1a0404;
+  --term-warn: #fbbf24;
+  --term-warn-fg: #140c02;
+  --term-info: #93c5fd;
+  --term-selection: rgba(255, 255, 255, 0.2);
+}
+
+[data-theme="dos"] {
+  --term-bg: #000042;
+  --term-surface: #000066;
+  --term-surface-alt: #000088;
+  --term-border: #3b55cc;
+  --term-border-strong: #7390ff;
+  --term-fg: #e8eefc;
+  --term-fg-bright: #ffff55;
+  --term-fg-muted: #8ca4e8;
+  --term-accent: #55ffff;
+  --term-accent-fg: #000033;
+  --term-up: #55ff55;
+  --term-up-fg: #002200;
+  --term-down: #ff5555;
+  --term-down-fg: #ffffff;
+  --term-warn: #ffff55;
+  --term-warn-fg: #000033;
+  --term-info: #55ffff;
+  --term-selection: rgba(85, 255, 255, 0.24);
+}
+
+[data-theme="cyber"] {
+  --term-bg: #04070d;
+  --term-surface: #09101c;
+  --term-surface-alt: #101b2e;
+  --term-border: #1b3659;
+  --term-border-strong: #2d629e;
+  --term-fg: #66e0ff;
+  --term-fg-bright: #ccf5ff;
+  --term-fg-muted: #4b89a6;
+  --term-accent: #ffb84d;
+  --term-accent-fg: #090c14;
+  --term-up: #2ee6a6;
+  --term-up-fg: #03150e;
+  --term-down: #ff4d6d;
+  --term-down-fg: #ffffff;
+  --term-warn: #ffc857;
+  --term-warn-fg: #090c14;
+  --term-info: #80bfff;
+  --term-selection: rgba(102, 224, 255, 0.22);
+}
+
+[data-theme="contrast"] {
+  --term-bg: #000000;
+  --term-surface: #000000;
+  --term-surface-alt: #121212;
+  --term-border: #767676;
+  --term-border-strong: #ffffff;
+  --term-fg: #ffffff;
+  --term-fg-bright: #ffff00;
+  --term-fg-muted: #c2c2c2;
+  --term-accent: #ffff00;
+  --term-accent-fg: #000000;
+  --term-up: #00ff66;
+  --term-up-fg: #000000;
+  --term-down: #ff3333;
+  --term-down-fg: #ffffff;
+  --term-warn: #ffff00;
+  --term-warn-fg: #000000;
+  --term-info: #00e5ff;
+  --term-selection: rgba(255, 255, 0, 0.3);
+}
+
+@theme inline {
+  --font-sans: var(--font-sans-ui), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-mono-term), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html,
+body {
+  background-color: var(--term-bg);
+  color: var(--term-fg);
+  font-family: var(--font-sans-ui), system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1), color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+pre,
+code,
+textarea.font-mono,
+.font-mono {
+  font-family: var(--font-mono-term), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background-color: var(--term-selection);
+  color: var(--term-fg-bright);
+}
+
+/* Optional CRT Scanlines Overlay */
+.crt-scanlines::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 60;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.16) 3px,
+    rgba(0, 0, 0, 0.16) 4px
+  );
+}
+
+/* Hairline minimalist scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--term-border-strong);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--term-fg-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
