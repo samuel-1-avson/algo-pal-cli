@@ -37,7 +37,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| P2-T00 | Research and pin venue APIs (Hyperliquid REST/WS, Kraken REST/WS v2, Yahoo, macro calendar sources) into `docs/rust-tui/research/P2-venues.md` | — | researcher | todo |
+| P2-T00 | Research and pin venue APIs (Hyperliquid REST/WS, Kraken REST/WS v2, Yahoo, macro calendar sources) into `docs/rust-tui/research/P2-venues.md` | — | researcher | in-progress |
 | P2-T01 | `ap-data`: normalized `Tick`, `Trade`, `BookSnapshot`, `BookDelta`, `Bar`, `FeedHealth`, and `MarketDataSource` trait | T00 | subagent | todo |
 | P2-T02 | Hyperliquid REST adapter (`metaAndAssetCtxs`, `l2Book`, `candleSnapshot`, funding) with recorded fixtures | T01 | subagent | todo |
 | P2-T03 | Hyperliquid WS adapter (`allMids`, `trades`, `l2Book`, `candle`) with reconnect/backoff/jitter and REST resync | T02 | subagent | todo |
@@ -52,6 +52,26 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | todo |
 | P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | todo |
 | P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | todo |
+
+### P2 task details (owned files and acceptance)
+
+| ID | Owned files | Acceptance commands / checks |
+| --- | --- | --- |
+| P2-T00 | `docs/rust-tui/research/P2-venues.md` | Every endpoint has method, auth, limits, message shape, testnet/prod URL, source link; no secrets |
+| P2-T01 | `crates/ap-data/src/{lib,types,source}.rs` | `cargo nextest run -p ap-data`; normalized-type round-trips |
+| P2-T02 | `crates/ap-data/src/hyperliquid/rest.rs`, `crates/ap-data/tests/fixtures/hyperliquid_rest/**` | Recorded-fixture tests; no network |
+| P2-T03 | `crates/ap-data/src/hyperliquid/ws.rs`, fixtures | Reconnect/resync tests; no network |
+| P2-T04 | `crates/ap-data/src/kraken/rest.rs`, `crates/ap-data/src/symbols.rs` | Explicit symbol-map tests; recorded fixtures |
+| P2-T05 | `crates/ap-data/src/kraken/ws.rs`, fixtures | WS v2 parse/reconnect tests |
+| P2-T06 | `crates/ap-data/src/fx.rs` | Frankfurter/open.er-api fixtures; GHS coverage |
+| P2-T07 | `crates/ap-data/src/yahoo.rs` | `unofficial-sources` feature; session-correct 4h test |
+| P2-T08 | `crates/ap-data/src/session.rs` | Calendar/holiday tests; DST boundaries |
+| P2-T09 | `crates/ap-data/src/bar_builder.rs` | Streaming ≡ batch property test; session-aware boundaries |
+| P2-T10 | `crates/ap-data/src/quality.rs` | Staleness/gap/MAD/divergence tests |
+| P2-T11 | `crates/ap-data/src/history/**`, `crates/ap-cli/src/commands/data.rs` | Parquet/DuckDB round-trip; backfill tests with recorded fixtures |
+| P2-T12 | `crates/ap-data/src/macro_calendar.rs`, `crates/ap-data/calendar_overrides.toml` | Official-source fixtures; override tests |
+| P2-T13 | `crates/ap-cli/src/commands/{quote,candles,book,calendar}.rs` | CLI integration tests against a mock source; `--json` schema |
+| P2-T14 | `docs/rust-tui/reports/PHASE-2.md`, `docs/rust-tui/PROGRESS.md` | 24h soak, history counts, all exit criteria |
 
 ### Local Rust build environment (Windows host)
 
@@ -141,3 +161,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P1-T06/T09 done: full `algopal` CLI tree with real `config path|validate` and completions (29 tests); `ap-testkit` parses all 485 JSON fixtures, types 200 risk cases and 11,720 candles behind `parity` (6 tests); workspace 161 tests green. Dependency policy and audit clean.
 - 2026-12-05: P1-T10 done: `AGENTS.md` updated for the 17-crate workspace and verified commands; the protected-file status-table edit timed out approval and was left unchanged (it still says the workspace was created in Phase 1). D-009 records the typed-fixture boundary; B-06 defers keyring secrets. Starting the Phase 1 gate.
 - 2026-12-05: Phase 1 exit gate: fresh clone green (fmt, clippy, 161 tests, 6 parity, deny, audit, CLI); PHASE-1 report written; stopped for approval. Two recorded deviations: Linux/macOS CI not yet run; quant fixture families are JSON-only until Phase 3.
+- 2026-12-05: Phase 1 approved and merged into `main` (`e431f17`); merged tree green. `phase-2/market-data` created; P2 board finalized [P2-T00]. Researching venue APIs.
