@@ -89,6 +89,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | --- | --- | --- | --- |
 | B-02 | Web lint preset is shallow (no core `no-unused-vars` / `prefer-const`); enabling the TypeScript preset would flag frozen code. Revisit after the Rust port or add targeted rules | P0-T04 | P9 |
 | B-03 | SPY dataset ends with a zero-volume flat Yahoo boundary bar (2026-12-04T21:00Z); consider ignoring zero-volume boundary bars in Rust or re-recording with a D-NNN decision | P0-T05 | P3 |
+| B-04 | Authenticated POST /api/v1/alerts responses still include full webhook URLs (create/delete/toggle/evaluate); redact every alerts response so a TRADER cannot read ADMIN-configured URLs | P0-T07 | P1 |
 
 ---
 

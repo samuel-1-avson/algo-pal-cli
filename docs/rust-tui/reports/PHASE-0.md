@@ -112,6 +112,7 @@ SPY and EUR/USD gaps are session/weekend gaps; reported in `MANIFEST.json`, neve
 | GitHub Actions has not run remotely yet | The workflow is verified locally and parses, but the first push/PR is the real CI test | Watch the first run in Phase 1; fix any runner-only issue there |
 | AI rate limit trusts `x-forwarded-for` / `x-real-ip` | A spoofed header can bypass the limit if the app is exposed directly | The app is localhost-first; keep it behind a trusted proxy if exposed. Rust replaces this layer |
 | Webhook GET is redacted | The current UI does not edit existing webhooks; a future editor needs a write-only path | Keep redaction; add an explicit re-entry/replace flow if webhook editing is added |
+| Authenticated POST /alerts responses still return full webhook URLs (create/delete/toggle/evaluate) | A TRADER can read existing ADMIN-configured webhook URLs by creating a rule; GET is redacted | Brief scoped S4 to GET; redact every alerts response as a follow-up (B-04) |
 | Claimed bot bar is not released on transient failure | A failed evaluation skips that bar rather than risking a double action | Documented in `claimBotBarEvaluation`; acceptable for paper trading |
 | Cached partial bars | Fixed by using the series fetch time as the closure cutoff | Covered by a unit test |
 | Yahoo Finance is unofficial | SPY/EURUSD data can change or rate-limit | Datasets are frozen; Rust keeps Yahoo behind `unofficial-sources` |
