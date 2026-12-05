@@ -134,6 +134,7 @@ dependencies = [
  "ap-core",
  "async-trait",
  "backon",
+ "crc32fast",
  "futures",
  "jiff",
  "reqwest",

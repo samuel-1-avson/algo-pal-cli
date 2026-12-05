@@ -10,6 +10,7 @@ description = "Venue data adapters, normalization, bar building, quality, and hi
 ap-core = { path = "../ap-core" }
 async-trait.workspace = true
 backon.workspace = true
+crc32fast.workspace = true
 futures.workspace = true
 jiff.workspace = true
 reqwest.workspace = true
