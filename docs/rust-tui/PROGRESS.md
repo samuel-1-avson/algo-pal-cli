@@ -89,6 +89,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | --- | --- | --- | --- |
 | B-02 | Web lint preset is shallow (no core `no-unused-vars` / `prefer-const`); enabling the TypeScript preset would flag frozen code. Revisit after the Rust port or add targeted rules | P0-T04 | P9 |
 | B-03 | SPY dataset ends with a zero-volume flat Yahoo boundary bar (2026-12-04T21:00Z); consider ignoring zero-volume boundary bars in Rust or re-recording with a D-NNN decision | P0-T05 | P3 |
+| B-05 | `bots/analyze` with `includeAiBrief` calls the LLM outside the `/api/v1/ai/*` 20/min token bucket; a TRADER can bypass the AI-spend budget. Route it through the same limiter | P0-T07 | P1 |
 
 ---
 
@@ -104,3 +105,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P0-T07 done after reviewer fixes (UI session propagation, per-bar claim, cached partial bars). All Phase 0 tasks done; running the exit gate.
 - 2026-12-05: Phase 0 exit gate passed: fresh clone green (typecheck, lint, 93 tests, fixtures 505/505, build); PHASE-0 report written; P1 draft board added; stopped for approval.
 - 2026-12-05: T07 reviewer follow-up: every alerts response redacted, `evaluate` gated behind TRADER, quote-less snapshots no longer roll the daily baseline, day-roll test made DB-free; 94 tests.
+- 2026-12-05: T07 review nit: the bot bar claim test resets paper state in a `finally`; B-05 records that `bots/analyze` AI briefs bypass the AI token bucket.
