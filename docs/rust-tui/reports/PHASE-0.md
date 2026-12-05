@@ -117,6 +117,8 @@ SPY and EUR/USD gaps are session/weekend gaps; reported in `MANIFEST.json`, neve
 | Yahoo Finance is unofficial | SPY/EURUSD data can change or rate-limit | Datasets are frozen; Rust keeps Yahoo behind `unofficial-sources` |
 | Reference engine still lacks a server-side scheduler (H1) and other audit findings | Only H2/H3/S2/S4 were in Phase 0 scope | The Rust daemon addresses H1; remaining findings stay on the roadmap |
 | `node:sqlite` is experimental (audit S7) | Runtime warning risk | Rust store replaces it |
+| SPY dataset ends with a zero-volume flat Yahoo boundary bar (2026-12-04T21:00Z) | Indicators/backtests see one artificial flat bar | Kept because its period ended and it is not synthetic; Rust should ignore zero-volume boundary bars, or re-record with a D-NNN decision (B-03) |
+| Web lint preset is shallow: only the Next base preset (no core `no-unused-vars` / `prefer-const`) | CI lint is green but narrow; enabling the TypeScript preset would flag frozen code | Revisit after the Rust port or add targeted rules (B-02) |
 
 ## 7. Needs from the human
 
