@@ -40,12 +40,12 @@ The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-arc
 | P1-T00 | Finalize the Phase 1 board and create `phase-1/workspace-core` | — | lead | done |
 | P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 TARGET crates + dev-only `ap-testkit` | T00 | lead | done |
 | P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01, T03 | subagent | todo |
-| P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | todo |
+| P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | in-progress |
 | P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | todo |
-| P1-T05 | `ap-config`: paths, layered `figment` config, validation, `config path|validate` | T01 | subagent | todo |
+| P1-T05 | `ap-config`: paths, layered `figment` config, validation, `config path|validate` | T01 | subagent | in-progress |
 | P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | todo |
 | P1-T07 | `tracing` logging, secret-redaction layer, rolling file logs | T01 | subagent | todo |
-| P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | todo |
+| P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | done |
 | P1-T09 | `ap-testkit`: load every golden fixture into `ap-core` types; parity feature | T02, T03 | test-engineer | todo |
 | P1-T10 | Update root `AGENTS.md` for the Rust workspace commands and layout | T06 | lead | todo |
 | P1-T11 | Phase 1 exit gate, fresh-clone verification, report | all | lead | todo |
@@ -144,3 +144,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: T07 review nit: the bot bar claim test resets paper state in a `finally`; B-05 records that `bots/analyze` AI briefs bypass the AI token bucket.
 - 2026-12-05: Phase 0 approved and merged into `main` (`9c61f26`); `phase-1/workspace-core` created; Phase 1 board finalized [P1-T00].
 - 2026-12-05: P1-T01 done: 17-crate workspace scaffolded; build, `fmt --check`, clippy, nextest (1/1), and `cargo deny check` green.
+- 2026-12-05: P1-T08 done: Rust CI matrix added (Ubuntu/macOS/Windows; fmt, clippy, nextest, deny, audit); local audit clean. T03/T05 in progress.
