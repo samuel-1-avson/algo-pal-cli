@@ -15,9 +15,11 @@
 
 #![warn(missing_docs)]
 
+pub mod hyperliquid;
 pub mod source;
 pub mod types;
 
+pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use source::{DataError, MarketDataSource, validate_depth, validate_symbols};
 pub use types::{
     BackfillRequest, Bar, BookDelta, BookLevel, BookSnapshot, Capabilities, Capability, FeedHealth,
