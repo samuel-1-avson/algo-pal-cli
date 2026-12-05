@@ -38,7 +38,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
 | P2-T00 | Research and pin venue APIs (Hyperliquid REST/WS, Kraken REST/WS v2, Yahoo, macro calendar sources) into `docs/rust-tui/research/P2-venues.md` | — | researcher | done |
-| P2-T01 | `ap-data`: normalized `Tick`, `Trade`, `BookSnapshot`, `BookDelta`, `Bar`, `FeedHealth`, and `MarketDataSource` trait | T00 | subagent | in-progress |
+| P2-T01 | `ap-data`: normalized `Tick`, `Trade`, `BookSnapshot`, `BookDelta`, `Bar`, `FeedHealth`, and `MarketDataSource` trait | T00 | subagent | done |
 | P2-T02 | Hyperliquid REST adapter (`metaAndAssetCtxs`, `l2Book`, `candleSnapshot`, funding) with recorded fixtures | T01 | subagent | todo |
 | P2-T03 | Hyperliquid WS adapter (`allMids`/`fastAssetCtxs`, `trades`, `l2Book`, `candle`) with reconnect/backoff/jitter and REST resync | T02 | subagent | todo |
 | P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | todo |
@@ -107,6 +107,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-007 | 2026-12-05 | P1 | Config monetary limits (`risk.max_order_notional_usd`, `ai.monthly_budget_usd`) are `i64` whole-dollar caps for Phase 1; ledger money remains `Price`/`Qty`/`Money` | Avoids f64 in config and keeps TOML/env parsing simple; the $1 granularity is a conservative ceiling. Revisit with `rust_decimal` when config is wired to the risk engine (P5) |
 | D-008 | 2026-12-05 | P1 | `Price`/`Qty`/`Decimal` serialize as exact decimal strings and accept JSON numbers on input; instants use Unix milliseconds on the wire | Exactness beats float tokens; the golden risk fixtures (numbers) still deserialize. Parity tests compare values, not raw token types; revisit if an API consumer requires numeric JSON |
 | D-009 | 2026-12-05 | P1 | Phase 1 typed fixture coverage is the 200 risk cases (PortfolioState/RiskPolicy/MarketQuote/RiskEvaluation) and the 11,720 frozen candles; the other 485 JSON fixtures are parsed and provenance-checked but typed in Phase 3 | Avoids porting Phase 3 quant models twice; no fixture is left unvalidated. The strict "all golden JSON into ap-core types" exit criterion is recorded as a deviation in the Phase 1 report |
+| D-010 | 2026-12-05 | P2 | `ap-data` is the only normalization boundary: venue payloads become `Tick`/`Trade`/`BookSnapshot`/`BookDelta`/`Bar` with `Price`/`Qty`, venue + internal symbol + `received_at` provenance, and Unix-ms instants. `MarketEvent` is an internally tagged enum (`{"kind":"TRADE",...}`); bars are published only when `open_time + timeframe <= venue now`; an unknown future `Timeframe` fails closed (`i64::MAX`) | Keeps every downstream crate free of venue schemas and prevents a forming bar from reaching strategies. The tagged enum is stable for the daemon/CLI JSON envelope and is covered by 26 round-trip/closure tests |
 
 ---
 
@@ -164,3 +165,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: Phase 1 approved and merged into `main` (`e431f17`); merged tree green. `phase-2/market-data` created; P2 board finalized [P2-T00]. Researching venue APIs.
 - 2026-12-05: P2-T00 done: `P2-venues.md` (747 lines) and `P2-calendars.md` (837 lines) pin endpoints, limits, symbol maps, sessions, provenance, and macro sources with citations. H-04 records the BLS 403 decision; Kraken has no self-service spot testnet; Yahoo stays feature-gated.
 - 2026-12-05: P2-T01 in progress: normalized `ap-data` types and `MarketDataSource` trait; dependencies (`async-trait`, `futures`, `tokio`) added and `cargo check -p ap-data` green.
+- 2026-12-05: P2-T01 done: 26 `ap-data` tests (round-trips, exact decimal strings, inclusive bar close, fail-closed unknown timeframe, object-safe async mock source); workspace 187 tests green; fmt/clippy green. D-010 records the normalization contract.
