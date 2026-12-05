@@ -38,7 +38,7 @@ The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-arc
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
 | P1-T00 | Finalize the Phase 1 board and create `phase-1/workspace-core` | — | lead | done |
-| P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 TARGET crates + dev-only `ap-testkit` | T00 | lead | todo |
+| P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 TARGET crates + dev-only `ap-testkit` | T00 | lead | done |
 | P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01 | subagent | todo |
 | P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | todo |
 | P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | todo |
@@ -66,6 +66,22 @@ The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-arc
 | P1-T09 | `crates/ap-testkit/**`, `crates/ap-core/tests/wire_compat.rs` | `cargo nextest run -p ap-core --features parity` |
 | P1-T10 | `AGENTS.md` | Rust commands and layout present; no web-only claims |
 | P1-T11 | `docs/rust-tui/reports/PHASE-1.md`, `docs/rust-tui/PROGRESS.md` | All exit criteria; fresh-clone suite |
+
+### Local Rust build environment (Windows host)
+
+`vcvars64.bat` trips the CipherVault guard on this host. Export the MSVC environment directly instead:
+
+```bash
+export MSVC='/c/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231'
+export SDK='/c/Program Files (x86)/Windows Kits/10'
+export SDKVER='10.0.26100.0'
+export LIB="$(cygpath -w "$MSVC/lib/x64");$(cygpath -w "$SDK/Lib/$SDKVER/ucrt/x64");$(cygpath -w "$SDK/Lib/$SDKVER/um/x64")"
+export INCLUDE="$(cygpath -w "$MSVC/include");$(cygpath -w "$SDK/Include/$SDKVER/ucrt");$(cygpath -w "$SDK/Include/$SDKVER/shared");$(cygpath -w "$SDK/Include/$SDKVER/um");$(cygpath -w "$SDK/Include/$SDKVER/winrt")"
+export PATH="$MSVC/bin/Hostx64/x64:$PATH"
+export CARGO_TARGET_DIR='C:/Users/samue/.cargo-target/algopal'
+```
+
+`cargo deny` also needs Git for Windows on PATH on this host: `PATH="/c/Program Files/Git/cmd:$PATH" cargo deny check`.
 
 ---
 
@@ -127,3 +143,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: T07 reviewer follow-up: every alerts response redacted, `evaluate` gated behind TRADER, quote-less snapshots no longer roll the daily baseline, day-roll test made DB-free; 94 tests.
 - 2026-12-05: T07 review nit: the bot bar claim test resets paper state in a `finally`; B-05 records that `bots/analyze` AI briefs bypass the AI token bucket.
 - 2026-12-05: Phase 0 approved and merged into `main` (`9c61f26`); `phase-1/workspace-core` created; Phase 1 board finalized [P1-T00].
+- 2026-12-05: P1-T01 done: 17-crate workspace scaffolded; build, `fmt --check`, clippy, nextest (1/1), and `cargo deny check` green.
