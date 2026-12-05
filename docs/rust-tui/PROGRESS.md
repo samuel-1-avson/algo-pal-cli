@@ -38,8 +38,8 @@ Full instructions for every task are in `agent-kit/skills/algopal-phase0-referen
 | ID | Task | Depends on | Owner | Status | Commit | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | P0-T01 | Environment check, reference tag, phase branch, commit planning docs and kit | — | lead | done | 49df44d | Tag pre-existed at 1689d0f; reused. Node 24.20.0, npm 11.19.0, Rust 1.98.1. Kit skills installed to `~/.hermes/skills/algopal/`. |
-| P0-T02 | Untrack runtime DB, fix `.gitignore` | T01 | lead | todo | | |
-| P0-T03 | TypeScript test runner + scripts; npm canonical; get tests green or quarantined | T02 | lead | todo | | |
+| P0-T02 | Untrack runtime DB, fix `.gitignore` | T01 | lead | done | 61fdb1f | `.quant-os-data/` untracked and ignored; dev server smoke test passed (Next 15.5.29, port 3100, stopped). |
+| P0-T03 | TypeScript test runner + scripts; npm canonical; get tests green or quarantined | T02 | lead | done | bacec02 | npm canonical, `bun.lock` removed, `package-lock.json` committed, tsx 4.23.15. `typecheck` green; 75/75 tests pass, 0 skipped. Stale post-1689d0f `generateSampleTickCsv` imports localized in the UI/test; test fixture types aligned with `lib/types.ts`. |
 | P0-T04 | Web CI workflow; remove `ignoreDuringBuilds`; single ESLint config | T03 | subagent | todo | | |
 | P0-T05 | Record frozen candle datasets + manifest | T03 | subagent | todo | | |
 | P0-T06 | Golden fixture exporter + `fixtures:check` | T05 | lead | todo | | |
@@ -58,6 +58,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | ID | Date | Phase | Decision | Reason |
 | --- | --- | --- | --- | --- |
 | D-000 | 2026-12-05 | planning | Build with Hermes Agent as lead orchestrator plus subagents, following `agent-kit/` | Human decision |
+| D-001 | 2026-12-05 | P0 | npm is canonical; `bun.lock` removed and `package-lock.json` committed | The Phase 0 skill specifies npm and CI uses `npm ci`; Bun is not installed on the build host. Reversible via git |
 
 ---
 
@@ -83,7 +84,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 
 | ID | Idea | Raised in | Suggested phase |
 | --- | --- | --- | --- |
-| | | | |
+| B-01 | `tsconfig.tsbuildinfo` is tracked and changes on every typecheck; ignore and untrack it | P0-T03 | P0 |
 
 ---
 
@@ -93,3 +94,4 @@ One line per working session: date, phase, tasks touched, outcome.
 
 - 2026-12-05: planning session created the docs and the agent kit. No build work yet.
 - 2026-12-05: Phase 0 build session started. P0-T01 done (branch, tag verified, planning docs committed).
+- 2026-12-05: P0-T02 done (DB untracked, dev smoke test). P0-T03 done (npm canonical, 75/75 tests, typecheck green).
