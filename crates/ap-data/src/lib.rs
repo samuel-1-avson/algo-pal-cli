@@ -1,3 +1,25 @@
 //! Venue data adapters, normalization, bar building, quality, and history.
 //!
-//! Placeholder crate created in Phase 1; implementation lands in later phases.
+//! Phase 2 starts with the contract every adapter shares: normalized record types
+//! in [`types`] and the object-safe [`MarketDataSource`] trait in [`source`].
+//! Adapters (`hyperliquid`, `kraken`, `fx`, `yahoo`) land in later tasks and must
+//! convert venue payloads into these types at the crate boundary.
+//!
+//! The invariants are enforced by construction:
+//!
+//! - Money and quantities are exact [`ap_core::Price`]/[`ap_core::Qty`] values,
+//!   never `f64`.
+//! - Instants are `jiff::Timestamp` values and serialize as Unix milliseconds.
+//! - A bar is published only when closed; the caller supplies "now".
+//! - Venue and protocol errors are typed [`DataError`]s that carry no secrets.
+
+#![warn(missing_docs)]
+
+pub mod source;
+pub mod types;
+
+pub use source::{DataError, MarketDataSource, validate_depth, validate_symbols};
+pub use types::{
+    BackfillRequest, Bar, BookDelta, BookLevel, BookSnapshot, Capabilities, Capability, FeedHealth,
+    MarketEvent, Tick, Trade, timeframe_millis,
+};
