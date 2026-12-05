@@ -38,7 +38,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
 | P2-T00 | Research and pin venue APIs (Hyperliquid REST/WS, Kraken REST/WS v2, Yahoo, macro calendar sources) into `docs/rust-tui/research/P2-venues.md` | — | researcher | done |
-| P2-T01 | `ap-data`: normalized `Tick`, `Trade`, `BookSnapshot`, `BookDelta`, `Bar`, `FeedHealth`, and `MarketDataSource` trait | T00 | subagent | todo |
+| P2-T01 | `ap-data`: normalized `Tick`, `Trade`, `BookSnapshot`, `BookDelta`, `Bar`, `FeedHealth`, and `MarketDataSource` trait | T00 | subagent | in-progress |
 | P2-T02 | Hyperliquid REST adapter (`metaAndAssetCtxs`, `l2Book`, `candleSnapshot`, funding) with recorded fixtures | T01 | subagent | todo |
 | P2-T03 | Hyperliquid WS adapter (`allMids`/`fastAssetCtxs`, `trades`, `l2Book`, `candle`) with reconnect/backoff/jitter and REST resync | T02 | subagent | todo |
 | P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | todo |
@@ -163,3 +163,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: Phase 1 exit gate: fresh clone green (fmt, clippy, 161 tests, 6 parity, deny, audit, CLI); PHASE-1 report written; stopped for approval. Two recorded deviations: Linux/macOS CI not yet run; quant fixture families are JSON-only until Phase 3.
 - 2026-12-05: Phase 1 approved and merged into `main` (`e431f17`); merged tree green. `phase-2/market-data` created; P2 board finalized [P2-T00]. Researching venue APIs.
 - 2026-12-05: P2-T00 done: `P2-venues.md` (747 lines) and `P2-calendars.md` (837 lines) pin endpoints, limits, symbol maps, sessions, provenance, and macro sources with citations. H-04 records the BLS 403 decision; Kraken has no self-service spot testnet; Yahoo stays feature-gated.
+- 2026-12-05: P2-T01 in progress: normalized `ap-data` types and `MarketDataSource` trait; dependencies (`async-trait`, `futures`, `tokio`) added and `cargo check -p ap-data` green.
