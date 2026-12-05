@@ -18,6 +18,7 @@ figment = { version = "0.10", features = ["toml", "env"] }
 flate2 = "1"
 futures = "0.3"
 jiff = { version = "0.2", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rust_decimal = { version = "1", features = ["serde"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -28,6 +29,7 @@ toml = "0.9"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wiremock = "0.6"
 ulid = { version = "1", features = ["serde"] }
 zeroize = "1"
 
