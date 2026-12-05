@@ -1,0 +1,93 @@
+# Hyperliquid WebSocket fixtures
+
+Recorded **public** market data from Hyperliquid's unauthenticated WebSocket.
+Every message below was received from a `subscribe` to a public market-data
+channel. No account, user, order, or vault channel was subscribed, and no API
+key, signature, cookie, or authorization header was used anywhere in the
+capture. These files are the wire evidence the P2-T03 parser tests run against.
+
+- **Endpoint:** `wss://api.hyperliquid.xyz/ws` (mainnet)
+- **Capture window:** 2026-12-05, 22:56:29Z – 22:56:41Z (UTC)
+- **Method:** one connection, four `subscribe` frames, one message captured per
+  channel; Node 24's built-in `WebSocket` in a throwaway script that is not part
+  of the repository
+- **Stored verbatim:** each file is one complete server frame, byte for byte,
+  with the `{"channel": ..., "data": ...}` envelope included. Nothing was
+  reformatted, re-ordered, trimmed, or synthesized.
+- **Use:** `crates/ap-data/tests/hyperliquid_ws.rs` parses these frames
+  directly; no test opens a socket to the venue.
+
+## Subscription payloads sent
+
+```json
+{"method":"subscribe","subscription":{"type":"allMids"}}
+{"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}
+{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}}
+{"method":"subscribe","subscription":{"type":"candle","coin":"BTC","interval":"1h"}}
+```
+
+Each was acknowledged with a separate
+`{"channel":"subscriptionResponse","data":{...}}` frame, which is not stored
+here: it carries no market data. The adapter sends exactly these four payloads
+(see `subscribe_frames` in `src/hyperliquid/ws.rs`).
+
+## `all_mids.json`
+
+- Channel `allMids`, captured 22:56:40Z.
+- `data = {"mids": {<coin>: "<price string>", ...}}` with **1435 entries**.
+- The map mixes perps (`BTC`, `ETH`, …), spot pairs (`PURR/USDC`), index-like
+  builder names (`xyz:XYZ100`) and numbered spot aliases (`#114910`). That is
+  why the adapter parses only the coins the caller requested: an unrequested
+  entry is never inspected.
+- `BTC` = `43150.0`, `ETH` = `1325.15`, `SOL` = `56.3685`.
+- No timestamps: an `allMids` message carries none, so the adapter leaves
+  `venue_time` empty rather than inventing a time.
+
+## `trades_btc.json`
+
+- Channel `trades`, captured 22:56:29Z.
+- `data` is an **array of 30 prints**, each
+  `{coin, side, px, sz, time, hash, tid, users}`.
+- `side` is `"B"` or `"A"` (buy / sell aggressor). `px` and `sz` are strings;
+  `time` is epoch **milliseconds**; `tid` is a 50-bit integer.
+- All 30 items share only three distinct `hash` values: one block's fills share
+  a transaction hash, so `tid` alone is not globally unique. The adapter keeps
+  `hash:tid` as the trade id and `tid` as the sequence.
+- `users` holds the two public on-chain addresses of the counterparties. It is
+  part of the venue's public tape (the same field appears in the public
+  `recentTrades` REST response), not a credential; the adapter ignores it.
+
+## `l2_book_btc.json`
+
+- Channel `l2Book`, captured 22:56:30Z.
+- `data = {coin, time, levels}` with `levels = [bids, asks]`, **20 levels per
+  side**, best level first.
+- Each level is `{px, sz, n}`: price and size as strings, `n` the number of
+  resting orders.
+- `time = 1796511390275` (epoch milliseconds), best bid `43199.0` × `0.18335`,
+  best ask `43200.0` × `28.42926`.
+- The venue pushes a **full image** on this channel, not deltas: one message
+  replaces the book. There is therefore no sequence bookkeeping to do, and
+  nothing is ever merged across a reconnect.
+
+## `candle_btc_1h.json`
+
+- Channel `candle`, captured 22:56:30Z.
+- `data` is a **single object** here: `{t, T, s, i, o, c, h, l, v, n}`. The
+  documented shape is `Candle[]`, so the adapter accepts either a one-element
+  array or a bare object and rejects anything else.
+- `t = 1796508000000` (open, epoch ms), `T = 1796511599999` (close, epoch ms),
+  `i = "1h"`, `o = 43678.0`, `h = 44049.0`, `l = 43199.0`, `c = 43199.0`,
+  `v = 2680.4184`, `n = 28570`.
+- This bar was **still forming** when captured (`t + 1h` is `1796511600000`,
+  later than the capture instant), which is exactly the case the adapter must
+  drop. `tests/hyperliquid_ws.rs` proves it is dropped at `T` and published at
+  `t + 1h`.
+
+## Regenerating
+
+Re-record with a public `subscribe` on the same URL and the payloads above; do
+not add account channels, credentials, or headers. Keep the envelope intact and
+overwrite these files only with messages of the same channel and coin, then
+update the timestamps and counts in this README and in the test constants
+(`BOOK_TIME_MS`, `CANDLE_OPEN_MS`, …) together.
