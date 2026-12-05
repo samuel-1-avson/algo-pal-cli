@@ -11,14 +11,14 @@
 
 | Criterion (from ROADMAP §4) | Evidence (command + result) | Pass |
 | --- | --- | --- |
-| CI workflow present and passing locally | `.github/workflows/web-ci.yml` runs `npm ci`, typecheck, lint, test, `fixtures:check`, build. Locally and in a fresh clone: typecheck 0, lint 0, 93/93 tests, fixtures 505/505, build 0. Workflow YAML parses. | ✅ |
+| CI workflow present and passing locally | `.github/workflows/web-ci.yml` runs `npm ci`, typecheck, lint, test, `fixtures:check`, build. Locally and in a fresh clone: typecheck 0, lint 0, 94/94 tests, fixtures 505/505, build 0. Workflow YAML parses. | ✅ |
 | Golden fixtures generated deterministically | `npm run fixtures:check` exited 0 twice in the working tree and once in a fresh clone (505 files). `.json` files byte-compared; `.json.gz` compared after gunzip. | ✅ |
 | Database untracked | `git ls-files .quant-os-data` returns 0 files; `.quant-os-data/` and `*.tsbuildinfo` are ignored. | ✅ |
 | ADRs present | `docs/adr/ADR-001.md` … `ADR-012.md` plus `README.md`; all required sections and relative links resolve. | ✅ |
 | Status doc corrected | `docs/IMPLEMENTATION_STATUS.md` reconciled with audit §3/§7, 14 rows with reasons and audit links (commit `2911658`). | ✅ |
 | Rust toolchain ready | rustc/cargo 1.98.1, clippy 0.1.98, rustfmt 1.9.0-stable, cargo-nextest 0.9.152, cargo-deny 0.22.3, cargo-insta 1.49.0, cargo-audit 0.23.0 all report versions. | ✅ |
 
-Additional Phase 0 deliverables: `web-reference-v0` tag at `1689d0f`, npm canonical with `package-lock.json`, 93-test runner, five frozen datasets, 505 golden files, H2/H3/S2/S4 fixes, and 12 ADRs.
+Additional Phase 0 deliverables: `web-reference-v0` tag at `1689d0f`, npm canonical with `package-lock.json`, a 94-test runner, five frozen datasets, 505 golden files, H2/H3/S2/S4 fixes, and 12 ADRs.
 
 ## 2. What was built
 
@@ -33,7 +33,7 @@ Additional Phase 0 deliverables: `web-reference-v0` tag at `1689d0f`, npm canoni
 
 **Test runner, lint, and CI**
 
-- `tsx` test runner: `npm test` discovers 21 test files; 93 tests pass, 0 skipped.
+- `tsx` test runner: `npm test` discovers 21 test files; 94 tests pass, 0 skipped.
 - `npm run typecheck` and `npm run lint` are clean; `.eslintrc.json` deleted; flat ESLint config kept; `next.config.ts` no longer ignores lint during builds.
 - `.github/workflows/web-ci.yml` runs install, typecheck, lint, tests, fixture check, and build.
 
@@ -63,12 +63,12 @@ SPY and EUR/USD gaps are session/weekend gaps; reported in `MANIFEST.json`, neve
 - `fixtures/golden/README.md` records the layout, comparison rules, divergences, gzip policy, and snapshot compaction.
 - `npm run fixtures:check` passed twice and in a fresh clone; three strategy signals and one backtest total-return matched direct calls.
 
-**Interim web fixes** (commit `f9e559b`)
+**Interim web fixes** (commit `f9e559b` plus the alerts-redaction follow-up)
 
 - H2: UTC day-roll helper, persisted `dailyStartAt`, DAY_ROLLED audit, roll before snapshot and every risk evaluation; legacy states roll on first load.
 - H3: bots evaluate only closed bars, with a per-bar claim (`claimBotBarEvaluation`) so concurrent ticks cannot both act; the closure cutoff uses the series fetch time so cached partial bars stay dropped. Bot metrics and analysis also use closed bars.
 - S2: VIEWER/TRADER authorization on engine GET, backtests GET/POST, bot metrics/analyze, portfolio intelligence, and all AI routes; in-process 20 req/min per-IP token bucket for AI with 429 + `Retry-After`.
-- S4: GET /alerts returns only the webhook origin plus `/…redacted`.
+- S4: every alerts response (GET and authenticated create/delete/toggle/evaluate) returns only the webhook origin plus `/…redacted`; `evaluate` requires TRADER.
 - UI session propagation: `AuthTokenContext` / `useAuthHeaders` wired through QuantTerminal and every panel that calls a protected route (reviewer blocker).
 - `.env.example` documents the session-signing variable with an empty value.
 
@@ -79,7 +79,7 @@ SPY and EUR/USD gaps are session/weekend gaps; reported in `MANIFEST.json`, neve
 
 ## 3. Quality metrics
 
-- Tests: 93 total, 18 new, 0 skipped.
+- Tests: 94 total, 19 new, 0 skipped.
 - Golden fixtures: 505 files, 17 MB; gzip above 64 KiB; deterministic re-export.
 - Lint rules downgraded: none.
 - Dataset validation: strictly increasing times, no duplicates, OHLC bounds, no NaN; manifest hashes verified.
@@ -112,7 +112,7 @@ SPY and EUR/USD gaps are session/weekend gaps; reported in `MANIFEST.json`, neve
 | GitHub Actions has not run remotely yet | The workflow is verified locally and parses, but the first push/PR is the real CI test | Watch the first run in Phase 1; fix any runner-only issue there |
 | AI rate limit trusts `x-forwarded-for` / `x-real-ip` | A spoofed header can bypass the limit if the app is exposed directly | The app is localhost-first; keep it behind a trusted proxy if exposed. Rust replaces this layer |
 | Webhook GET is redacted | The current UI does not edit existing webhooks; a future editor needs a write-only path | Keep redaction; add an explicit re-entry/replace flow if webhook editing is added |
-| Authenticated POST /alerts responses still return full webhook URLs (create/delete/toggle/evaluate) | A TRADER can read existing ADMIN-configured webhook URLs by creating a rule; GET is redacted | Brief scoped S4 to GET; redact every alerts response as a follow-up (B-04) |
+| GET /alerts remains unauthenticated | It returns redacted rules/events only; it is not a confidentiality boundary on localhost | Do not expose the web server beyond loopback; the Rust daemon uses authenticated local RPC |
 | Claimed bot bar is not released on transient failure | A failed evaluation skips that bar rather than risking a double action | Documented in `claimBotBarEvaluation`; acceptable for paper trading |
 | Cached partial bars | Fixed by using the series fetch time as the closure cutoff | Covered by a unit test |
 | Yahoo Finance is unofficial | SPY/EURUSD data can change or rate-limit | Datasets are frozen; Rust keeps Yahoo behind `unofficial-sources` |
@@ -154,7 +154,7 @@ Draft Phase 1 task board (not started):
 | P0-T04 | Web CI; remove `ignoreDuringBuilds`; single ESLint config | T03 | subagent | done | d781aa7 |
 | P0-T05 | Record frozen candle datasets + manifest | T03 | subagent | done | 7576156 |
 | P0-T06 | Golden fixture exporter + `fixtures:check` | T05 | lead | done | f438f98 |
-| P0-T07 | Interim web fixes H2, H3, S2, S4 | T06 | subagent | done | f9e559b |
+| P0-T07 | Interim web fixes H2, H3, S2, S4 | T06 | subagent | done | f9e559b + follow-up |
 | P0-T08 | Correct `docs/IMPLEMENTATION_STATUS.md` | T01 | subagent | done | 2911658 |
 | P0-T09 | ADR stubs 001–012 | T01 | subagent | done | e782772 |
 | P0-T10 | Rust toolchain and cargo tools installed and recorded | T01 | lead | done | — |
