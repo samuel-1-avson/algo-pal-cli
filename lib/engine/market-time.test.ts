@@ -132,20 +132,25 @@ test('rollTradingDayIfNeeded resets the baseline and audits exactly once per UTC
 
 test('claimBotBarEvaluation reserves one closed bar per bot', () => {
   resetPaperAccount();
-  const bot = createTradingBot({
-    name: 'claim-test',
-    strategyId: 'ema_crossover',
-    symbol: 'BTC/USD',
-    timeframe: '1h',
-    allocatedCapitalUsd: 10_000,
-    riskPerTradePct: 1,
-    stopLossAtrMult: 2,
-  });
-  const barA = Date.UTC(2026, 5, 15, 12, 0, 0);
-  const barB = barA + 3_600_000;
+  try {
+    const bot = createTradingBot({
+      name: 'claim-test',
+      strategyId: 'ema_crossover',
+      symbol: 'BTC/USD',
+      timeframe: '1h',
+      allocatedCapitalUsd: 10_000,
+      riskPerTradePct: 1,
+      stopLossAtrMult: 2,
+    });
+    const barA = Date.UTC(2026, 5, 15, 12, 0, 0);
+    const barB = barA + 3_600_000;
 
-  assert.equal(claimBotBarEvaluation(bot.id, barA), true);
-  assert.equal(claimBotBarEvaluation(bot.id, barA), false);
-  assert.equal(claimBotBarEvaluation(bot.id, barB), true);
-  assert.equal(claimBotBarEvaluation(bot.id, barB), false);
+    assert.equal(claimBotBarEvaluation(bot.id, barA), true);
+    assert.equal(claimBotBarEvaluation(bot.id, barA), false);
+    assert.equal(claimBotBarEvaluation(bot.id, barB), true);
+    assert.equal(claimBotBarEvaluation(bot.id, barB), false);
+  } finally {
+    // Do not leave the synthetic bot (or its claimed bar) in the local store.
+    resetPaperAccount();
+  }
 });
