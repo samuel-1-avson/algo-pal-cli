@@ -1,0 +1,260 @@
+//! Rendering of command results.
+//!
+//! Human output is plain text: results on stdout, failures on stderr. Machine
+//! output, selected with the global `--json` flag, is exactly one JSON object
+//! per invocation with `schema` `algopal.cli.v1`:
+//!
+//! ```json
+//! {"schema":"algopal.cli.v1","command":"config path","status":"ok","data":{...}}
+//! {"schema":"algopal.cli.v1","command":"quote","status":"unimplemented","availableIn":"Phase 2"}
+//! {"schema":"algopal.cli.v1","command":"config validate","status":"error","error":{"kind":"validation","field":"mode","message":"..."}}
+//! ```
+//!
+//! `status` is one of `ok`, `unimplemented`, or `error`. Implemented commands
+//! carry `data`; stubs carry `availableIn`; failures carry `error`. The
+//! envelope is versioned so scripts, tests, and coding agents can rely on it.
+
+#![allow(clippy::print_stdout)]
+
+use std::io::Write;
+
+use serde_json::{Map, Value};
+
+use crate::error::CliError;
+
+/// Value of the `schema` field in every machine-readable response.
+pub const SCHEMA: &str = "algopal.cli.v1";
+
+/// What a dispatched command produced.
+#[derive(Debug)]
+pub enum Outcome {
+    /// The command ran to completion; `data` is its machine payload.
+    Done {
+        /// Object placed under `data` in the JSON envelope.
+        data: Value,
+    },
+    /// The command is planned for a later phase.
+    Stub {
+        /// Phase from `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4.
+        phase: u8,
+    },
+}
+
+/// Sink for human and machine output.
+pub struct Output {
+    json: bool,
+    writer: Box<dyn Write>,
+}
+
+impl std::fmt::Debug for Output {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Output")
+            .field("json", &self.json)
+            .field("writer", &"<writer>")
+            .finish()
+    }
+}
+
+impl Output {
+    /// Create a sink; `json` selects the machine envelope.
+    #[must_use]
+    pub fn new(json: bool, writer: Box<dyn Write>) -> Self {
+        Self { json, writer }
+    }
+
+    /// Print one human line. Does nothing in JSON mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O error when stdout cannot be written.
+    pub fn text(&mut self, line: &str) -> std::io::Result<()> {
+        if self.json {
+            Ok(())
+        } else {
+            closed_pipe_is_ok(writeln!(self.writer, "{line}"))
+        }
+    }
+
+    /// Write raw bytes, such as a completion script. Does nothing in JSON mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O error when stdout cannot be written.
+    pub fn raw(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.json {
+            Ok(())
+        } else {
+            closed_pipe_is_ok(self.writer.write_all(bytes))
+        }
+    }
+
+    /// Render the final result.
+    ///
+    /// In human mode a completed command has already written its output, so
+    /// only stubs print here. In JSON mode this always emits the envelope.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O error when stdout cannot be written.
+    pub fn finish(&mut self, command: &str, outcome: Outcome) -> std::io::Result<()> {
+        match outcome {
+            Outcome::Done { data } => {
+                if self.json {
+                    let mut envelope = envelope(command, "ok");
+                    envelope.insert("data".to_owned(), data);
+                    self.emit(&Value::Object(envelope))
+                } else {
+                    Ok(())
+                }
+            }
+            Outcome::Stub { phase } => {
+                if self.json {
+                    let mut envelope = envelope(command, "unimplemented");
+                    envelope.insert(
+                        "availableIn".to_owned(),
+                        Value::String(format!("Phase {phase}")),
+                    );
+                    self.emit(&Value::Object(envelope))
+                } else {
+                    closed_pipe_is_ok(writeln!(
+                        self.writer,
+                        "{command} is available in Phase {phase}."
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Render a typed failure.
+    ///
+    /// In JSON mode this is an error envelope on stdout; in human mode it is a
+    /// single stderr line.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying I/O error when stdout cannot be written.
+    pub fn fail(&mut self, command: &str, error: &CliError) -> std::io::Result<()> {
+        if self.json {
+            let mut envelope = envelope(command, "error");
+            envelope.insert("error".to_owned(), error.to_json());
+            self.emit(&Value::Object(envelope))
+        } else {
+            write_stderr(&format!("error: {error}"))
+        }
+    }
+
+    /// Write one compact JSON object followed by a newline.
+    fn emit(&mut self, value: &Value) -> std::io::Result<()> {
+        closed_pipe_is_ok(writeln!(self.writer, "{value}"))
+    }
+}
+
+/// Write one line to stderr, the human channel for failures.
+///
+/// # Errors
+///
+/// Returns the underlying I/O error when stderr cannot be written.
+pub fn write_stderr(line: &str) -> std::io::Result<()> {
+    let stderr = std::io::stderr();
+    let mut handle = stderr.lock();
+    closed_pipe_is_ok(writeln!(handle, "{line}"))
+}
+
+/// Treat a closed downstream pipe as success: `algopal ... | head` is normal.
+fn closed_pipe_is_ok(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
+/// Start an envelope with the three invariant fields.
+fn envelope(command: &str, status: &str) -> Map<String, Value> {
+    let mut map = Map::new();
+    map.insert("schema".to_owned(), Value::String(SCHEMA.to_owned()));
+    map.insert("command".to_owned(), Value::String(command.to_owned()));
+    map.insert("status".to_owned(), Value::String(status.to_owned()));
+    map
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::rc::Rc;
+
+    use serde_json::{Value, json};
+
+    use super::{Outcome, Output, SCHEMA};
+
+    /// In-memory sink that the test keeps a handle to.
+    #[derive(Debug, Clone, Default)]
+    struct SharedBuffer(Rc<RefCell<Vec<u8>>>);
+
+    impl SharedBuffer {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.borrow().clone()).unwrap()
+        }
+    }
+
+    impl Write for SharedBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn render(json_mode: bool, command: &str, outcome: Outcome) -> String {
+        let buffer = SharedBuffer::default();
+        let mut out = Output::new(json_mode, Box::new(buffer.clone()));
+        out.finish(command, outcome).unwrap();
+        buffer.text()
+    }
+
+    #[test]
+    fn stub_prints_the_phase_in_human_mode() {
+        let text = render(false, "quote", Outcome::Stub { phase: 2 });
+
+        assert_eq!(text, "quote is available in Phase 2.\n");
+    }
+
+    #[test]
+    fn stub_reports_unimplemented_in_json_mode() {
+        let text = render(true, "quote", Outcome::Stub { phase: 2 });
+        let value: Value = serde_json::from_str(text.trim()).unwrap();
+
+        assert_eq!(value["schema"], SCHEMA);
+        assert_eq!(value["command"], "quote");
+        assert_eq!(value["status"], "unimplemented");
+        assert_eq!(value["availableIn"], "Phase 2");
+        assert!(value.get("data").is_none());
+    }
+
+    #[test]
+    fn done_reports_ok_with_data_in_json_mode() {
+        let text = render(
+            true,
+            "config path",
+            Outcome::Done {
+                data: json!({"configDir": "/tmp/algopal"}),
+            },
+        );
+        let value: Value = serde_json::from_str(text.trim()).unwrap();
+
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["data"]["configDir"], "/tmp/algopal");
+    }
+
+    #[test]
+    fn done_prints_nothing_extra_in_human_mode() {
+        let text = render(false, "config path", Outcome::Done { data: json!({}) });
+
+        assert!(text.is_empty());
+    }
+}

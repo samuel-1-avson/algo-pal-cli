@@ -1,0 +1,800 @@
+//! The `algopal` command tree.
+//!
+//! Every noun of `TARGET_ARCHITECTURE` section 10.2 is present from Phase 1 so
+//! that help text, shell completions, and scripts see the final surface. What
+//! each leaf does is decided in [`crate::commands`]; most are stubs until their
+//! phase lands.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
+
+/// Terminal-first quantitative research and paper-trading platform.
+///
+/// Paper and testnet only: live trading is a compile-time feature that is
+/// never enabled in a released binary.
+#[derive(Debug, Parser)]
+#[command(
+    name = "algopal",
+    bin_name = "algopal",
+    version,
+    about = "Quantitative research, backtesting, and paper trading",
+    propagate_version = true,
+    disable_help_subcommand = true
+)]
+pub struct Cli {
+    /// Emit one versioned JSON object instead of human-readable text.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Noun to run. Without one, `algopal` opens the TUI (Phase 4).
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Top-level nouns.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run and control the local daemon.
+    Daemon(DaemonArgs),
+    /// Show the latest quote for one or more symbols.
+    Quote(QuoteArgs),
+    /// Print historical candles.
+    Candles(CandlesArgs),
+    /// Print the order book for a symbol.
+    Book(BookArgs),
+    /// Download and inspect historical data.
+    Data(DataArgs),
+    /// Run a backtest over historical bars.
+    Backtest(BacktestArgs),
+    /// Create, validate, and promote strategies.
+    Strategy(StrategyArgs),
+    /// Preview and confirm order intents (paper only).
+    Order(OrderArgs),
+    /// Create and control trading bots.
+    Bots(BotsArgs),
+    /// Show and change risk limits.
+    Risk(RiskArgs),
+    /// Engage the kill switch.
+    Kill(KillArgs),
+    /// Ask the embedded agent a question.
+    Ask(AskArgs),
+    /// Run agents and manage the approval queue.
+    Agent(AgentArgs),
+    /// Serve or administer the MCP server.
+    Mcp(McpArgs),
+    /// Search, install, and inspect WASM plugins.
+    Plugin(PluginArgs),
+    /// Tail, verify, and export the audit log.
+    Audit(AuditArgs),
+    /// Show, edit, and validate configuration.
+    Config(ConfigArgs),
+    /// Read, write, and list keyring secrets.
+    Secrets(SecretsArgs),
+    /// Report build and environment health.
+    Doctor,
+    /// Print shell completion scripts.
+    Completions(CompletionsArgs),
+}
+
+/// `algopal daemon <action>`.
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    /// Daemon action to run.
+    #[command(subcommand)]
+    pub command: DaemonCommand,
+}
+
+/// Daemon lifecycle actions.
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// Run the daemon in the foreground.
+    Run,
+    /// Start the daemon in the background.
+    Start,
+    /// Stop a running daemon.
+    Stop,
+    /// Report daemon health.
+    Status,
+    /// Print or follow the daemon log.
+    Logs(DaemonLogsArgs),
+}
+
+/// Options of `daemon logs`.
+#[derive(Debug, Args)]
+pub struct DaemonLogsArgs {
+    /// Keep streaming new lines instead of printing the current tail.
+    #[arg(long)]
+    pub follow: bool,
+}
+
+/// `algopal quote <symbol>...`.
+#[derive(Debug, Args)]
+pub struct QuoteArgs {
+    /// Instrument symbols, for example `BTC`, `ETH`, `SPY`.
+    #[arg(required = true, value_name = "SYMBOL")]
+    pub symbols: Vec<String>,
+}
+
+/// `algopal candles <symbol>`.
+#[derive(Debug, Args)]
+pub struct CandlesArgs {
+    /// Instrument symbol.
+    pub symbol: String,
+    /// Bar timeframe, for example `1m`, `1h`, or `1d`.
+    #[arg(long, value_name = "TF", default_value = "1h")]
+    pub tf: String,
+    /// Maximum number of bars to print.
+    #[arg(long, value_name = "N", default_value_t = 500)]
+    pub limit: u32,
+    /// Emit CSV instead of a table.
+    #[arg(long)]
+    pub csv: bool,
+}
+
+/// `algopal book <symbol>`.
+#[derive(Debug, Args)]
+pub struct BookArgs {
+    /// Instrument symbol.
+    pub symbol: String,
+    /// Number of price levels per side.
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    pub depth: u16,
+}
+
+/// `algopal data <action>`.
+#[derive(Debug, Args)]
+pub struct DataArgs {
+    /// Data action to run.
+    #[command(subcommand)]
+    pub command: DataCommand,
+}
+
+/// Data actions.
+#[derive(Debug, Subcommand)]
+pub enum DataCommand {
+    /// Download historical bars into the local history store.
+    Backfill(BackfillArgs),
+}
+
+/// Options of `data backfill`.
+#[derive(Debug, Args)]
+pub struct BackfillArgs {
+    /// Instrument symbol.
+    pub symbol: String,
+    /// Bar timeframe.
+    #[arg(long, value_name = "TF", default_value = "1m")]
+    pub tf: String,
+    /// First date to fetch, `YYYY-MM-DD`.
+    #[arg(long, value_name = "DATE")]
+    pub from: String,
+}
+
+/// `algopal backtest`.
+#[derive(Debug, Args)]
+pub struct BacktestArgs {
+    /// Strategy id or file, for example `ema_crossover`.
+    #[arg(long)]
+    pub strategy: String,
+    /// Instrument symbol.
+    #[arg(long)]
+    pub symbol: String,
+    /// Bar timeframe.
+    #[arg(long, value_name = "TF", default_value = "1h")]
+    pub tf: String,
+    /// First date to test, `YYYY-MM-DD`.
+    #[arg(long, value_name = "DATE")]
+    pub from: String,
+    /// Add walk-forward windows.
+    #[arg(long)]
+    pub wf: bool,
+    /// Add combinatorial purged cross-validation.
+    #[arg(long)]
+    pub cpcv: bool,
+}
+
+/// `algopal strategy <action>`.
+#[derive(Debug, Args)]
+pub struct StrategyArgs {
+    /// Strategy action to run.
+    #[command(subcommand)]
+    pub command: StrategyCommand,
+}
+
+/// Strategy actions.
+#[derive(Debug, Subcommand)]
+pub enum StrategyCommand {
+    /// Scaffold a new strategy file.
+    New(StrategyNewArgs),
+    /// Validate a strategy file.
+    Validate(StrategyFileArgs),
+    /// List available strategies.
+    List,
+    /// Show a strategy's metadata and parameters.
+    Show(StrategyIdArgs),
+    /// Explain a strategy's signals bar by bar.
+    Explain(StrategyIdArgs),
+    /// Move a strategy to its next lifecycle stage.
+    Promote(StrategyIdArgs),
+}
+
+/// Arguments of `strategy new`.
+#[derive(Debug, Args)]
+pub struct StrategyNewArgs {
+    /// Optional strategy name; prompts when omitted.
+    #[arg(value_name = "NAME")]
+    pub name: Option<String>,
+}
+
+/// Arguments of `strategy validate`.
+#[derive(Debug, Args)]
+pub struct StrategyFileArgs {
+    /// Strategy file to validate.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+}
+
+/// Arguments naming a strategy.
+#[derive(Debug, Args)]
+pub struct StrategyIdArgs {
+    /// Strategy id.
+    #[arg(value_name = "ID")]
+    pub id: String,
+}
+
+/// `algopal order <action>`.
+#[derive(Debug, Args)]
+pub struct OrderArgs {
+    /// Order action to run.
+    #[command(subcommand)]
+    pub command: OrderCommand,
+}
+
+/// Order actions.
+#[derive(Debug, Subcommand)]
+pub enum OrderCommand {
+    /// Build an order intent and print its id.
+    Preview(OrderPreviewArgs),
+    /// Confirm a previewed intent (paper only; stub in Phase 1).
+    Confirm(OrderConfirmArgs),
+}
+
+/// Arguments of `order preview`.
+#[derive(Debug, Args)]
+pub struct OrderPreviewArgs {
+    /// Instrument symbol.
+    pub symbol: String,
+    /// Side of the order.
+    pub side: Side,
+    /// Exact quantity as a decimal string, never a float.
+    pub qty: String,
+    /// Order type.
+    #[arg(long = "type", value_name = "TYPE", default_value = "market")]
+    pub order_type: OrderKind,
+    /// Limit or stop price as a decimal string.
+    #[arg(long, value_name = "PRICE")]
+    pub price: Option<String>,
+}
+
+/// Arguments of `order confirm`.
+#[derive(Debug, Args)]
+pub struct OrderConfirmArgs {
+    /// Intent id printed by `order preview`.
+    #[arg(value_name = "INTENT-ID")]
+    pub intent_id: String,
+}
+
+/// Side of an order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Side {
+    /// Buy.
+    Buy,
+    /// Sell.
+    Sell,
+}
+
+/// Type of an order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OrderKind {
+    /// Market.
+    Market,
+    /// Limit.
+    Limit,
+    /// Stop.
+    Stop,
+    /// Stop-limit.
+    StopLimit,
+}
+
+/// `algopal bots <action>`.
+#[derive(Debug, Args)]
+pub struct BotsArgs {
+    /// Bot action to run.
+    #[command(subcommand)]
+    pub command: BotsCommand,
+}
+
+/// Bot actions.
+#[derive(Debug, Subcommand)]
+pub enum BotsCommand {
+    /// List configured bots.
+    List,
+    /// Create a bot.
+    Create(BotCreateArgs),
+    /// Start a bot.
+    Start(BotIdArgs),
+    /// Pause a bot.
+    Pause(BotIdArgs),
+    /// Stop a bot.
+    Stop(BotIdArgs),
+    /// Print or follow a bot's log.
+    Logs(BotLogsArgs),
+}
+
+/// Arguments of `bots create`.
+#[derive(Debug, Args)]
+pub struct BotCreateArgs {
+    /// Bot name.
+    pub name: String,
+    /// Strategy the bot trades.
+    #[arg(long)]
+    pub strategy: Option<String>,
+}
+
+/// Arguments naming a bot.
+#[derive(Debug, Args)]
+pub struct BotIdArgs {
+    /// Bot id.
+    pub id: String,
+}
+
+/// Arguments of `bots logs`.
+#[derive(Debug, Args)]
+pub struct BotLogsArgs {
+    /// Bot id.
+    pub id: String,
+    /// Keep streaming new lines instead of printing the current tail.
+    #[arg(long)]
+    pub follow: bool,
+}
+
+/// `algopal risk <action>`.
+#[derive(Debug, Args)]
+pub struct RiskArgs {
+    /// Risk action to run.
+    #[command(subcommand)]
+    pub command: RiskCommand,
+}
+
+/// Risk actions.
+#[derive(Debug, Subcommand)]
+pub enum RiskCommand {
+    /// Show the active risk limits.
+    Show,
+    /// Change one or more risk limits.
+    Set(RiskSetArgs),
+}
+
+/// Arguments of `risk set`.
+#[derive(Debug, Args)]
+pub struct RiskSetArgs {
+    /// Assignments such as `max_daily_loss_pct=2.0`.
+    #[arg(required = true, value_name = "KEY=VALUE")]
+    pub assignments: Vec<String>,
+}
+
+/// `algopal kill <action>`.
+#[derive(Debug, Args)]
+pub struct KillArgs {
+    /// Kill-switch action to run.
+    #[command(subcommand)]
+    pub command: KillCommand,
+}
+
+/// Kill-switch actions.
+#[derive(Debug, Subcommand)]
+pub enum KillCommand {
+    /// Halt new orders and keep positions.
+    Halt,
+    /// Flatten every open position.
+    Flatten,
+    /// Disengage the kill switch.
+    Off,
+}
+
+/// `algopal ask <prompt>`.
+#[derive(Debug, Args)]
+pub struct AskArgs {
+    /// Question for the embedded agent.
+    #[arg(value_name = "PROMPT")]
+    pub prompt: String,
+}
+
+/// `algopal agent <action>`.
+#[derive(Debug, Args)]
+pub struct AgentArgs {
+    /// Agent action to run.
+    #[command(subcommand)]
+    pub command: AgentCommand,
+}
+
+/// Agent actions.
+#[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// Run a named agent routine.
+    Run(AgentRunArgs),
+    /// List pending approvals.
+    Approvals,
+    /// Approve a pending action.
+    Approve(ApprovalIdArgs),
+}
+
+/// Arguments of `agent run`.
+#[derive(Debug, Args)]
+pub struct AgentRunArgs {
+    /// Routine to run, for example `daily-brief`.
+    pub name: String,
+}
+
+/// Arguments naming an approval.
+#[derive(Debug, Args)]
+pub struct ApprovalIdArgs {
+    /// Approval id.
+    pub id: String,
+}
+
+/// `algopal mcp <action>`.
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    /// MCP action to run.
+    #[command(subcommand)]
+    pub command: McpCommand,
+}
+
+/// MCP actions.
+#[derive(Debug, Subcommand)]
+pub enum McpCommand {
+    /// Serve the MCP server.
+    Serve(McpServeArgs),
+    /// Manage MCP client grants.
+    Clients(McpClientsArgs),
+}
+
+/// Transport options of `mcp serve`.
+#[derive(Debug, Args)]
+pub struct McpServeArgs {
+    /// Serve over stdio (the default when no transport is given).
+    #[arg(long, conflicts_with = "http")]
+    pub stdio: bool,
+    /// Serve HTTP on a loopback address, for example `127.0.0.1:7878`.
+    #[arg(long, value_name = "ADDR")]
+    pub http: Option<String>,
+}
+
+/// `algopal mcp clients <action>`.
+#[derive(Debug, Args)]
+pub struct McpClientsArgs {
+    /// Client action to run.
+    #[command(subcommand)]
+    pub command: McpClientsCommand,
+}
+
+/// MCP client actions.
+#[derive(Debug, Subcommand)]
+pub enum McpClientsCommand {
+    /// List MCP clients and their grants.
+    List,
+    /// Grant a client access.
+    Grant(McpClientArgs),
+    /// Revoke a client's access.
+    Revoke(McpClientArgs),
+}
+
+/// Arguments naming an MCP client.
+#[derive(Debug, Args)]
+pub struct McpClientArgs {
+    /// Client name, for example `hermes`.
+    pub name: String,
+}
+
+/// `algopal plugin <action>`.
+#[derive(Debug, Args)]
+pub struct PluginArgs {
+    /// Plugin action to run.
+    #[command(subcommand)]
+    pub command: PluginCommand,
+}
+
+/// Plugin actions.
+#[derive(Debug, Subcommand)]
+pub enum PluginCommand {
+    /// Search the plugin registry.
+    Search(PluginSearchArgs),
+    /// Install a plugin.
+    Install(PluginInstallArgs),
+    /// List installed plugins.
+    List,
+    /// Show a plugin's manifest and capabilities.
+    Inspect(PluginIdArgs),
+    /// Remove an installed plugin.
+    Remove(PluginIdArgs),
+}
+
+/// Arguments of `plugin search`.
+#[derive(Debug, Args)]
+pub struct PluginSearchArgs {
+    /// Search terms.
+    pub query: String,
+}
+
+/// Arguments of `plugin install`.
+#[derive(Debug, Args)]
+pub struct PluginInstallArgs {
+    /// Plugin source: a path or a registry id.
+    pub source: String,
+}
+
+/// Arguments naming a plugin.
+#[derive(Debug, Args)]
+pub struct PluginIdArgs {
+    /// Plugin id.
+    pub id: String,
+}
+
+/// `algopal audit <action>`.
+#[derive(Debug, Args)]
+pub struct AuditArgs {
+    /// Audit action to run.
+    #[command(subcommand)]
+    pub command: AuditCommand,
+}
+
+/// Audit actions.
+#[derive(Debug, Subcommand)]
+pub enum AuditCommand {
+    /// Print or follow the audit log.
+    Tail(AuditTailArgs),
+    /// Verify the hash chain.
+    Verify,
+    /// Export a signed audit bundle.
+    Export(AuditExportArgs),
+}
+
+/// Arguments of `audit tail`.
+#[derive(Debug, Args)]
+pub struct AuditTailArgs {
+    /// Keep streaming new events instead of printing the current tail.
+    #[arg(long)]
+    pub follow: bool,
+}
+
+/// Options of `audit export`.
+#[derive(Debug, Args)]
+pub struct AuditExportArgs {
+    /// Destination file; stdout when omitted.
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
+}
+
+/// `algopal config <action>`.
+#[derive(Debug, Args)]
+pub struct ConfigArgs {
+    /// Configuration action to run.
+    #[command(subcommand)]
+    pub command: ConfigCommand,
+}
+
+/// Configuration actions.
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print the resolved configuration, data, cache, and log directories.
+    Path,
+    /// Open `config.toml` in `$EDITOR`.
+    Edit,
+    /// Load the layered configuration and validate it.
+    Validate,
+}
+
+/// `algopal secrets <action>`.
+#[derive(Debug, Args)]
+pub struct SecretsArgs {
+    /// Secret action to run.
+    #[command(subcommand)]
+    pub command: SecretsCommand,
+}
+
+/// Keyring actions. Values are never printed.
+#[derive(Debug, Subcommand)]
+pub enum SecretsCommand {
+    /// Store a secret in the OS keyring.
+    Set(SecretNameArgs),
+    /// Delete a secret from the OS keyring.
+    Delete(SecretNameArgs),
+    /// List secret names (never values).
+    List,
+}
+
+/// Arguments naming a secret.
+#[derive(Debug, Args)]
+pub struct SecretNameArgs {
+    /// Secret name, for example `anthropic`.
+    pub name: String,
+}
+
+/// `algopal completions <shell>`.
+#[derive(Debug, Args)]
+pub struct CompletionsArgs {
+    /// Shell to generate completions for.
+    #[arg(value_name = "SHELL")]
+    pub shell: Shell,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use clap::{CommandFactory, Parser};
+
+    use super::{Cli, Command};
+
+    /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2.
+    const NOUNS: [&str; 20] = [
+        "daemon",
+        "quote",
+        "candles",
+        "book",
+        "data",
+        "backtest",
+        "strategy",
+        "order",
+        "bots",
+        "risk",
+        "kill",
+        "ask",
+        "agent",
+        "mcp",
+        "plugin",
+        "audit",
+        "config",
+        "secrets",
+        "doctor",
+        "completions",
+    ];
+
+    fn parse(args: &[&str]) -> Cli {
+        let mut raw = vec!["algopal"];
+        raw.extend_from_slice(args);
+        Cli::try_parse_from(raw).unwrap()
+    }
+
+    #[test]
+    fn exposes_every_top_level_noun() {
+        let names: Vec<String> = Cli::command()
+            .get_subcommands()
+            .map(|command| command.get_name().to_owned())
+            .collect();
+
+        assert_eq!(names.len(), NOUNS.len(), "unexpected nouns: {names:?}");
+        for noun in NOUNS {
+            assert!(names.iter().any(|name| name == noun), "missing `{noun}`");
+        }
+    }
+
+    #[test]
+    fn parses_every_leaf_of_the_command_tree() {
+        let samples: &[&[&str]] = &[
+            &["daemon", "run"],
+            &["daemon", "start"],
+            &["daemon", "stop"],
+            &["daemon", "status"],
+            &["daemon", "logs", "--follow"],
+            &["quote", "BTC", "ETH", "SPY"],
+            &["candles", "BTC", "--tf", "1h", "--limit", "500", "--csv"],
+            &["book", "BTC", "--depth", "20"],
+            &[
+                "data",
+                "backfill",
+                "BTC",
+                "--tf",
+                "1m",
+                "--from",
+                "2022-01-01",
+            ],
+            &[
+                "backtest",
+                "--strategy",
+                "ema_crossover",
+                "--symbol",
+                "BTC",
+                "--tf",
+                "1h",
+                "--from",
+                "2023-01-01",
+                "--wf",
+                "--cpcv",
+            ],
+            &["strategy", "new"],
+            &["strategy", "new", "momentum"],
+            &["strategy", "validate", "strategy.toml"],
+            &["strategy", "list"],
+            &["strategy", "show", "ema_crossover"],
+            &["strategy", "explain", "ema_crossover"],
+            &["strategy", "promote", "ema_crossover"],
+            &[
+                "order", "preview", "BTC", "buy", "0.01", "--type", "limit", "--price", "60000",
+            ],
+            &["order", "preview", "BTC", "sell", "1"],
+            &["order", "confirm", "01J0INTENTID"],
+            &["bots", "list"],
+            &["bots", "create", "momentum"],
+            &["bots", "start", "01J0BOT"],
+            &["bots", "pause", "01J0BOT"],
+            &["bots", "stop", "01J0BOT"],
+            &["bots", "logs", "01J0BOT", "--follow"],
+            &["risk", "show"],
+            &["risk", "set", "max_daily_loss_pct=2.0"],
+            &["kill", "halt"],
+            &["kill", "flatten"],
+            &["kill", "off"],
+            &["ask", "summarize my risk and today's catalysts"],
+            &["agent", "run", "daily-brief"],
+            &["agent", "approvals"],
+            &["agent", "approve", "01J0APPROVAL"],
+            &["mcp", "serve", "--stdio"],
+            &["mcp", "serve", "--http", "127.0.0.1:7878"],
+            &["mcp", "clients", "list"],
+            &["mcp", "clients", "grant", "hermes"],
+            &["mcp", "clients", "revoke", "hermes"],
+            &["plugin", "search", "ema"],
+            &["plugin", "install", "./plugins/ema"],
+            &["plugin", "list"],
+            &["plugin", "inspect", "ema"],
+            &["plugin", "remove", "ema"],
+            &["audit", "tail", "--follow"],
+            &["audit", "verify"],
+            &["audit", "export", "--out", "audit.json"],
+            &["config", "path"],
+            &["config", "edit"],
+            &["config", "validate"],
+            &["secrets", "set", "anthropic"],
+            &["secrets", "delete", "anthropic"],
+            &["secrets", "list"],
+            &["doctor"],
+            &["completions", "bash"],
+            &["completions", "zsh"],
+            &["completions", "fish"],
+            &["completions", "powershell"],
+        ];
+
+        for args in samples {
+            parse(args);
+        }
+    }
+
+    #[test]
+    fn bare_invocation_selects_the_tui() {
+        let cli = parse(&[]);
+
+        assert!(cli.command.is_none());
+        assert!(!cli.json);
+    }
+
+    #[test]
+    fn accepts_json_before_and_after_the_noun() {
+        for args in [
+            ["algopal", "--json", "config", "path"],
+            ["algopal", "config", "path", "--json"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(cli.json);
+            assert!(matches!(cli.command, Some(Command::Config(_))));
+        }
+    }
+
+    #[test]
+    fn rejects_an_unknown_noun() {
+        let error = Cli::try_parse_from(["algopal", "teleport"]).unwrap_err();
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+    }
+}
