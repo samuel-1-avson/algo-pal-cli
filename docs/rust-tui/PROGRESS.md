@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P1: Workspace, core types, CLI skeleton** |
+| Current phase | **P1 review — awaiting approval to merge and start P2** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-1/workspace-core` (created from `main` after the Phase 0 merge) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-05 by Phase 1 kickoff |
+| Last updated | 2026-12-05 by the Phase 1 exit gate |
 
 ---
 
@@ -18,7 +18,7 @@
 | Phase | Name | Status | Report |
 | --- | --- | --- | --- |
 | P0 | Prep and reference freeze | done | [PHASE-0](reports/PHASE-0.md) |
-| P1 | Workspace, core types, CLI skeleton | in-progress | — |
+| P1 | Workspace, core types, CLI skeleton | review | [PHASE-1](reports/PHASE-1.md) |
 | P2 | Market data and history store | todo | — |
 | P3 | Quant core with golden parity | todo | — |
 | P4 | TUI v1 | todo | — |
@@ -31,41 +31,27 @@
 
 ---
 
-## Phase 1 task board (active)
+## Phase 2 task board (draft, not started)
 
-The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-archived-task-board). Full Phase 1 instructions are in the ROADMAP §4 and `agent-kit/PHASE_PROMPTS.md` §2.
+The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendix-archived-task-board). Phase 2 starts only after approval; tasks below are a draft and will be finalized then.
 
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| P1-T00 | Finalize the Phase 1 board and create `phase-1/workspace-core` | — | lead | done |
-| P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 TARGET crates + dev-only `ap-testkit` | T00 | lead | done |
-| P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01, T03 | subagent | done |
-| P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | done |
-| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | done |
-| P1-T05 | `ap-config`: paths, layered `figment` config, validation, `config path|validate` | T01 | subagent | done |
-| P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | done |
-| P1-T07 | `tracing` logging, secret-redaction layer, rolling file logs | T01 | subagent | done |
-| P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | done |
-| P1-T09 | `ap-testkit`: load every golden fixture into `ap-core` types; parity feature | T02, T03 | test-engineer | done |
-| P1-T10 | Update root `AGENTS.md` for the Rust workspace commands and layout | T06 | lead | done |
-| P1-T11 | Phase 1 exit gate, fresh-clone verification, report | all | lead | todo |
-
-### Task details (owned files and acceptance)
-
-| ID | Owned files | Acceptance commands |
-| --- | --- | --- |
-| P1-T00 | `docs/rust-tui/PROGRESS.md` | Board committed; branch `phase-1/workspace-core` exists |
-| P1-T01 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, `crates/*/Cargo.toml`, `crates/*/src/lib.rs`, `crates/ap-cli/src/main.rs` | `cargo build --workspace`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo nextest run --workspace`; `cargo deny check` |
-| P1-T02 | `crates/ap-core/src/types.rs`, `crates/ap-core/src/enums.rs` | `cargo nextest run -p ap-core`; wire-name tests |
-| P1-T03 | `crates/ap-core/src/money.rs`, `ids.rs`, `clock.rs`, `error.rs` | `cargo nextest run -p ap-core`; decimal/ULID/clock tests |
-| P1-T04 | `crates/ap-core/instruments.toml`, `crates/ap-core/src/instruments.rs` | `cargo nextest run -p ap-core instruments`; count = 33 |
-| P1-T05 | `crates/ap-config/src/{lib,paths,config,validate}.rs`; `crates/ap-cli/src/commands/config.rs` | `cargo nextest run -p ap-config`; `cargo run -p ap-cli -- config validate` |
-| P1-T06 | `crates/ap-cli/src/**` except `commands/config.rs`; `crates/ap-cli/Cargo.toml` | `cargo run -p ap-cli -- --help`; `--json`; `completions bash` |
-| P1-T07 | `crates/ap-config/src/logging.rs` | `cargo nextest run -p ap-config logging`; redaction smoke |
-| P1-T08 | `.github/workflows/rust-ci.yml` | YAML parse; local full check suite green |
-| P1-T09 | `crates/ap-testkit/**` | `cargo nextest run -p ap-testkit --features parity` |
-| P1-T10 | `AGENTS.md` | Rust commands and layout present; no web-only claims |
-| P1-T11 | `docs/rust-tui/reports/PHASE-1.md`, `docs/rust-tui/PROGRESS.md` | All exit criteria; fresh-clone suite |
+| P2-T00 | Research and pin venue APIs (Hyperliquid REST/WS, Kraken REST/WS v2, Yahoo, macro calendar sources) into `docs/rust-tui/research/P2-venues.md` | — | researcher | todo |
+| P2-T01 | `ap-data`: normalized `Tick`, `Trade`, `BookSnapshot`, `BookDelta`, `Bar`, `FeedHealth`, and `MarketDataSource` trait | T00 | subagent | todo |
+| P2-T02 | Hyperliquid REST adapter (`metaAndAssetCtxs`, `l2Book`, `candleSnapshot`, funding) with recorded fixtures | T01 | subagent | todo |
+| P2-T03 | Hyperliquid WS adapter (`allMids`, `trades`, `l2Book`, `candle`) with reconnect/backoff/jitter and REST resync | T02 | subagent | todo |
+| P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | todo |
+| P2-T05 | Kraken WS v2 adapter (ticker, book, trade) with reconnect | T04 | subagent | todo |
+| P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | todo |
+| P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | todo |
+| P2-T08 | Session calendars + US holiday tables | T01 | subagent | todo |
+| P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | todo |
+| P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | todo |
+| P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | todo |
+| P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | todo |
+| P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | todo |
+| P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | todo |
 
 ### Local Rust build environment (Windows host)
 
@@ -154,3 +140,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P1-T04 done: 33-instrument `instruments.toml` + validated registry (21 tests); workspace 133 tests green. T06 CLI and T09 fixture loader in progress.
 - 2026-12-05: P1-T06/T09 done: full `algopal` CLI tree with real `config path|validate` and completions (29 tests); `ap-testkit` parses all 485 JSON fixtures, types 200 risk cases and 11,720 candles behind `parity` (6 tests); workspace 161 tests green. Dependency policy and audit clean.
 - 2026-12-05: P1-T10 done: `AGENTS.md` updated for the 17-crate workspace and verified commands; the protected-file status-table edit timed out approval and was left unchanged (it still says the workspace was created in Phase 1). D-009 records the typed-fixture boundary; B-06 defers keyring secrets. Starting the Phase 1 gate.
+- 2026-12-05: Phase 1 exit gate: fresh clone green (fmt, clippy, 161 tests, 6 parity, deny, audit, CLI); PHASE-1 report written; stopped for approval. Two recorded deviations: Linux/macOS CI not yet run; quant fixture families are JSON-only until Phase 3.
