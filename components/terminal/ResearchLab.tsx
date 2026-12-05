@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { useAuthHeaders } from './AuthTokenContext';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -113,6 +114,7 @@ export default function ResearchLab({
   onDeployCustomBot,
   onBacktestResult,
 }: ResearchLabProps) {
+  const authHeaders = useAuthHeaders();
   const tradableInstruments = useMemo(
     () => instruments.filter((i) => i.tradableInPaper),
     [instruments]
@@ -225,7 +227,7 @@ export default function ResearchLab({
     try {
       const res = await fetch('/api/v1/ai/research-lab', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(form),
       });
       const json = await res.json();

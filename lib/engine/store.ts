@@ -35,6 +35,7 @@ import {
   dbUpsertOrder,
 } from './db';
 import { DEFAULT_RISK_POLICY, evaluatePreTradeRisk } from './risk';
+import { shouldRollTradingDay } from './market-time';
 
 const INITIAL_CAPITAL_USD = 100_000;
 const PAPER_FEE_BPS = 4;
@@ -48,6 +49,7 @@ export interface PersistedEngineState {
   totalFeesUsd: number;
   peakEquityUsd: number;
   dailyStartEquityUsd: number;
+  dailyStartAt: number;
   positions: PaperPosition[];
   intents: OrderIntent[];
   orders: PaperOrder[];
@@ -92,6 +94,7 @@ function createInitialState(): PersistedEngineState {
     totalFeesUsd: 0,
     peakEquityUsd: INITIAL_CAPITAL_USD,
     dailyStartEquityUsd: INITIAL_CAPITAL_USD,
+    dailyStartAt: now,
     positions: [],
     intents: [],
     orders: [],
@@ -163,6 +166,10 @@ function hydrateState(parsed: PersistedEngineState): PersistedEngineState {
   return {
     ...parsed,
     netDepositsUsd: typeof parsed.netDepositsUsd === 'number' ? parsed.netDepositsUsd : 0,
+    // Legacy states persisted before the day-roll fix have no dailyStartAt.
+    // Epoch marks the roll as due, so the first snapshot replaces the
+    // since-inception baseline with current equity immediately.
+    dailyStartAt: typeof parsed.dailyStartAt === 'number' ? parsed.dailyStartAt : 0,
     lastSnapshotAt: typeof parsed.lastSnapshotAt === 'number' ? parsed.lastSnapshotAt : Date.now(),
     riskPolicy: {
       ...DEFAULT_RISK_POLICY,
@@ -238,6 +245,41 @@ export function appendAudit(
   } catch {
     // Ignore DB write error in read-only fs
   }
+}
+
+/**
+ * Applies the UTC trading-day roll when due: snapshots current equity as the
+ * new daily-loss baseline, stamps dailyStartAt, and appends one DAY_ROLLED
+ * audit record. Returns true when the baseline moved so callers can persist
+ * and recompute portfolio views (dailyPnlPct reads the baseline).
+ * Guarded by shouldRollTradingDay, so a UTC day is rolled at most once here.
+ */
+export function rollTradingDayIfNeeded(
+  state: PersistedEngineState,
+  equityUsd: number,
+  nowMs: number = Date.now()
+): boolean {
+  if (!shouldRollTradingDay(state.dailyStartAt, nowMs)) return false;
+
+  const previousBaselineUsd = state.dailyStartEquityUsd;
+  // Floor at zero: a non-positive baseline would invert the daily PnL
+  // percentage. A busted account is caught by the max-drawdown breaker.
+  state.dailyStartEquityUsd = Number.isFinite(equityUsd)
+    ? Math.max(0, equityUsd)
+    : previousBaselineUsd;
+  state.dailyStartAt = nowMs;
+
+  appendAudit(
+    state,
+    'RISK',
+    'DAY_ROLLED',
+    'SYSTEM',
+    'OK',
+    `UTC trading day ${new Date(nowMs).toISOString().slice(0, 10)}: daily-loss baseline reset from $${previousBaselineUsd.toFixed(
+      2
+    )} to $${state.dailyStartEquityUsd.toFixed(2)} equity.`
+  );
+  return true;
 }
 
 function applyPaperFill(
@@ -678,8 +720,12 @@ export function computePortfolioView(
 export function getEngineSnapshot(quotesMap?: Map<string, MarketQuote>) {
   const state = loadState();
   const reconciled = reconcileWorkingOrders(state, quotesMap);
-  const portfolio = computePortfolioView(state, quotesMap, reconciled);
-  if (reconciled) {
+  let portfolio = computePortfolioView(state, quotesMap, reconciled);
+  const rolled = rollTradingDayIfNeeded(state, portfolio.equityUsd);
+  if (rolled) {
+    portfolio = computePortfolioView(state, quotesMap);
+  }
+  if (reconciled || rolled) {
     saveState(state);
   }
   let customStrategies: CustomStrategyRecord[] = [];
@@ -730,7 +776,11 @@ export function createOrderIntent(params: {
       ? params.stopPrice
       : params.quote.price ?? 0;
 
-  const portfolio = computePortfolioView(state, params.quotesMap);
+  let portfolio = computePortfolioView(state, params.quotesMap);
+  if (rollTradingDayIfNeeded(state, portfolio.equityUsd)) {
+    // Recompute so dailyPnlPct passed to the risk engine uses the new baseline.
+    portfolio = computePortfolioView(state, params.quotesMap);
+  }
   const riskEvaluation = evaluatePreTradeRisk({
     instrument,
     quote: params.quote,
@@ -848,7 +898,11 @@ export function confirmOrderIntent(
   const instrument = findInstrument(intent.symbol);
   if (!instrument) throw new Error(`Unknown symbol: ${intent.symbol}`);
 
-  const portfolioBefore = computePortfolioView(state, quotesMap);
+  let portfolioBefore = computePortfolioView(state, quotesMap);
+  if (rollTradingDayIfNeeded(state, portfolioBefore.equityUsd)) {
+    // Recompute so dailyPnlPct passed to the risk engine uses the new baseline.
+    portfolioBefore = computePortfolioView(state, quotesMap);
+  }
   const livePx = latestQuote.price ?? intent.referencePrice;
   const execBasePrice =
     (intent.orderType === 'LIMIT' || intent.orderType === 'STOP_LIMIT') && intent.limitPrice
@@ -1570,12 +1624,31 @@ export function deployRecommendedBotFleet(autoStart = false): TradingBot[] {
   return created;
 }
 
+/**
+ * Reserves a closed bar for a bot before any async evaluation, so two
+ * concurrent tick_bots requests cannot both act on the same bar. Returns false
+ * when the bar was already claimed. A claimed bar is not released if the
+ * evaluation later fails; the bot waits for the next closed bar, which is safer
+ * than acting twice on one bar.
+ */
+export function claimBotBarEvaluation(botId: string, barTime: number): boolean {
+  const state = loadState();
+  const bot = state.bots.find((b) => b.id === botId);
+  if (!bot) return false;
+  if (typeof bot.lastEvaluatedBarTime === 'number' && bot.lastEvaluatedBarTime >= barTime) {
+    return false;
+  }
+  bot.lastEvaluatedBarTime = barTime;
+  saveState(state);
+  return true;
+}
+
 export function recordBotEvaluation(
   botId: string,
   signal: 'BUY' | 'SELL' | 'HOLD',
   price: number,
   note: string,
-  meta?: { confidence?: number; prediction?: string }
+  meta?: { confidence?: number; prediction?: string; barTime?: number }
 ): TradingBot | null {
   const state = loadState();
   const bot = state.bots.find((b) => b.id === botId);
@@ -1585,6 +1658,7 @@ export function recordBotEvaluation(
   bot.lastPrice = price;
   bot.lastEvaluatedAt = now;
   bot.heartbeatAt = now;
+  if (typeof meta?.barTime === 'number') bot.lastEvaluatedBarTime = meta.barTime;
   if (typeof meta?.confidence === 'number') bot.lastConfidence = meta.confidence;
   if (typeof meta?.prediction === 'string') bot.lastPrediction = meta.prediction;
   bot.logs.unshift({

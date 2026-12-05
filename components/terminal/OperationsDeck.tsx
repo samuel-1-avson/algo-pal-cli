@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useAuthHeaders } from './AuthTokenContext';
 import { motion } from 'motion/react';
 import {
   Activity,
@@ -195,6 +196,7 @@ export default function OperationsDeck({
   onToggleRbac,
   onSelectSymbol,
 }: OperationsDeckProps) {
+  const authHeaders = useAuthHeaders();
   // Order ticket state
   const [side, setSide] = useState<OrderSide>('BUY');
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
@@ -336,7 +338,7 @@ export default function OperationsDeck({
   const handleLoadCorrelation = async () => {
     setCorrLoading(true);
     try {
-      const res = await fetch('/api/v1/backtests?correlation=1');
+      const res = await fetch('/api/v1/backtests?correlation=1', { headers: authHeaders() });
       if (res.ok) {
         const json = await res.json();
         setCorrData(json);

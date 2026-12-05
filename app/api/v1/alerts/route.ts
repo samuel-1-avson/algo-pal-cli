@@ -22,9 +22,29 @@ const VALID_CONDITIONS = new Set<AlertConditionType>([
   'DRAWDOWN_ABOVE',
 ]);
 
+/**
+ * Webhook URLs are credentials (Discord/Slack/Telegram embed the secret in the
+ * path). GET responses expose only the origin plus a fixed marker.
+ */
+function redactWebhookUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    return `${new URL(url).origin}/…redacted`;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function GET() {
   try {
-    return NextResponse.json(listAlertsState());
+    const state = listAlertsState();
+    return NextResponse.json({
+      ...state,
+      rules: state.rules.map((rule) => ({
+        ...rule,
+        webhookUrl: redactWebhookUrl(rule.webhookUrl),
+      })),
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Failed to load alerts' },

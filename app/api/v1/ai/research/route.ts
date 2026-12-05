@@ -7,6 +7,8 @@ import {
 } from '@/lib/market/providers';
 import { computeIndicatorSnapshot } from '@/lib/quant/indicators';
 import { getEngineSnapshot } from '@/lib/engine/store';
+import { authorizeRequest } from '@/lib/engine/auth';
+import { enforceAiRateLimit } from '@/lib/engine/api-guard';
 import {
   runQuantCopilotQuery,
   type QuantAgentRole,
@@ -35,6 +37,12 @@ interface ContextScopes {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = authorizeRequest(req, 'TRADER');
+  if (!auth.allowed) {
+    return NextResponse.json({ error: auth.error }, { status: 403 });
+  }
+  const rateLimited = enforceAiRateLimit(req);
+  if (rateLimited) return rateLimited;
   try {
     const body = (await req.json()) as {
       prompt?: string;

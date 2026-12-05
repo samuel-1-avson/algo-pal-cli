@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAuthHeaders } from './AuthTokenContext';
 import { motion } from 'motion/react';
 import {
   Activity,
@@ -104,6 +105,7 @@ export default function AiBotCommandCenter({
   onTickBots,
   onExecutePredictedTrade,
 }: AiBotCommandCenterProps) {
+  const authHeaders = useAuthHeaders();
   const [prediction, setPrediction] = useState<MarketPredictionBrief | null>(null);
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [aiBriefLoading, setAiBriefLoading] = useState<boolean>(false);
@@ -139,7 +141,7 @@ export default function AiBotCommandCenter({
       try {
         const res = await fetch('/api/v1/bots/analyze', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ symbol, timeframe, includeAiBrief }),
         });
         const json = (await res.json()) as MarketPredictionBrief & { error?: string };
@@ -154,7 +156,7 @@ export default function AiBotCommandCenter({
         setAiBriefLoading(false);
       }
     },
-    []
+    [authHeaders]
   );
 
   useEffect(() => {
@@ -163,7 +165,7 @@ export default function AiBotCommandCenter({
       try {
         const res = await fetch('/api/v1/bots/analyze', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             symbol: selectedSymbol,
             timeframe: selectedTimeframe,
@@ -188,7 +190,7 @@ export default function AiBotCommandCenter({
     return () => {
       cancelled = true;
     };
-  }, [selectedSymbol, selectedTimeframe]);
+  }, [selectedSymbol, selectedTimeframe, authHeaders]);
 
   const filteredAlgos = useMemo(() => {
     if (!prediction) return [];

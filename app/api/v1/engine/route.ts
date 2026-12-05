@@ -12,9 +12,11 @@ import {
   parseAndValidateYamlStrategy,
 } from '@/lib/quant/yaml-strategy';
 import { authorizeRequest } from '@/lib/engine/auth';
+import { candleClosureTime, filterClosedCandles } from '@/lib/engine/market-time';
 import {
   applyBatchBotGovernance,
   cancelAllOpenOrders,
+  claimBotBarEvaluation,
   confirmOrderIntent,
   createOrderIntent,
   createTradingBot,
@@ -59,7 +61,11 @@ async function getQuotesMap(): Promise<Map<string, MarketQuote>> {
   return new Map(quotes.map((q) => [q.symbol, q]));
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = authorizeRequest(req, 'VIEWER');
+  if (!auth.allowed) {
+    return NextResponse.json({ error: auth.error }, { status: 403 });
+  }
   try {
     const quotesMap = await getQuotesMap();
     const snapshot = getEngineSnapshot(quotesMap);
@@ -378,6 +384,7 @@ export async function POST(req: NextRequest) {
         const snap = getEngineSnapshot(quotesMap);
         const activeBots = snap.bots.filter((b) => b.status === 'PAPER_TRADING');
         const evaluations: { botId: string; symbol: string; signal: string; outcome: string }[] = [];
+        const nowMs = Date.now();
 
         for (const bot of activeBots) {
           const quote = quotesMap.get(bot.symbol);
@@ -386,11 +393,25 @@ export async function POST(req: NextRequest) {
             continue;
           }
           const series = await fetchCandlesForSymbol(bot.symbol, bot.timeframe, 120);
-          if (series.candles.length < 35) {
-            recordBotEvaluation(bot.id, 'HOLD', quote.price, 'Warmup: insufficient candles');
+          // Strategies must only see bars whose period had already ended when
+          // this series was fetched. The last fetched candle is normally still
+          // forming and is dropped here; a cached series uses its fetch time.
+          const closedCandles = filterClosedCandles(
+            series.candles,
+            bot.timeframe,
+            candleClosureTime(nowMs, series.fetchedAt)
+          );
+          if (closedCandles.length < 35) {
+            recordBotEvaluation(bot.id, 'HOLD', quote.price, 'Warmup: insufficient closed candles');
             continue;
           }
-          const ind = computeIndicatorSnapshot(series.candles);
+          const lastClosedBarTime = closedCandles[closedCandles.length - 1].time;
+          // Reserve the bar before any further async work, so two concurrent
+          // tick_bots requests cannot both act on it.
+          if (!claimBotBarEvaluation(bot.id, lastClosedBarTime)) {
+            continue;
+          }
+          const ind = computeIndicatorSnapshot(closedCandles);
           const customParsed = bot.customYaml
             ? parseAndValidateYamlStrategy(bot.customYaml)
             : null;
@@ -402,22 +423,22 @@ export async function POST(req: NextRequest) {
           const signal = activeCustom
             ? evaluateYamlStrategyAtBar(
                 activeCustom,
-                series.candles,
+                closedCandles,
                 ind,
-                series.candles.length - 1
+                closedCandles.length - 1
               )
             : evaluateStrategyAtBar(
                 bot.strategyId,
-                series.candles,
+                closedCandles,
                 ind,
-                series.candles.length - 1
+                closedCandles.length - 1
               );
           const latestSnap = getEngineSnapshot(quotesMap);
           const pos = latestSnap.portfolio.positions.find((p) => p.symbol === bot.symbol);
           const atrVal = ind.latest.atr14 ?? quote.price * 0.012;
           const regimeLabel = ind.regime.classification.replace(/_/g, ' ');
           const conf = Math.round(Math.min(92, Math.max(40, ind.regime.confidence * 100)));
-          let outcome = `${series.provider} ${bot.timeframe} (${regimeLabel}) @ ${quote.price} -> ${signal}`;
+          let outcome = `${series.provider} ${bot.timeframe} closed bar @ ${quote.price} -> ${signal}`;
 
           if (signal === 'BUY' && !pos && !latestSnap.riskPolicy.killSwitchActive) {
             const effectiveStopMult = activeCustom?.stopLossAtrMult ?? bot.stopLossAtrMult;
@@ -473,6 +494,7 @@ export async function POST(req: NextRequest) {
           recordBotEvaluation(bot.id, signal, quote.price, outcome, {
             confidence: conf,
             prediction: `${regimeLabel} · ${signal}`,
+            barTime: lastClosedBarTime,
           });
           evaluations.push({ botId: bot.id, symbol: bot.symbol, signal, outcome });
         }

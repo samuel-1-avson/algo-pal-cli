@@ -541,6 +541,8 @@ export interface TradingBot {
   lastConfidence?: number;
   lastPrediction?: string;
   lastEvaluatedAt: number | null;
+  /** Open time (unix ms) of the last closed bar this bot evaluated. */
+  lastEvaluatedBarTime?: number;
   lastPrice: number | null;
   tradesExecuted: number;
   winCount?: number;
