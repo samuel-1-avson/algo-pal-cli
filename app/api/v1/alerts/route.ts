@@ -4,6 +4,8 @@ import {
   deleteAlertRule,
   evaluateAlertRules,
   listAlertsState,
+  redactAlertRule,
+  redactAlertsState,
   toggleAlertRule,
 } from '@/lib/engine/alerts';
 import { authorizeRequest } from '@/lib/engine/auth';
@@ -22,29 +24,10 @@ const VALID_CONDITIONS = new Set<AlertConditionType>([
   'DRAWDOWN_ABOVE',
 ]);
 
-/**
- * Webhook URLs are credentials (Discord/Slack/Telegram embed the secret in the
- * path). GET responses expose only the origin plus a fixed marker.
- */
-function redactWebhookUrl(url?: string): string | undefined {
-  if (!url) return undefined;
-  try {
-    return `${new URL(url).origin}/…redacted`;
-  } catch {
-    return undefined;
-  }
-}
-
 export async function GET() {
   try {
     const state = listAlertsState();
-    return NextResponse.json({
-      ...state,
-      rules: state.rules.map((rule) => ({
-        ...rule,
-        webhookUrl: redactWebhookUrl(rule.webhookUrl),
-      })),
-    });
+    return NextResponse.json(redactAlertsState(state));
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Failed to load alerts' },
@@ -78,7 +61,7 @@ export async function POST(req: NextRequest) {
         cooldownSec: body.cooldownSec ? Number(body.cooldownSec) : 300,
         webhookUrl: body.webhookUrl ? String(body.webhookUrl) : undefined,
       });
-      return NextResponse.json({ rule, ...listAlertsState() });
+      return NextResponse.json({ rule: redactAlertRule(rule), ...redactAlertsState(listAlertsState()) });
     }
 
     if (action === 'delete') {
@@ -87,7 +70,7 @@ export async function POST(req: NextRequest) {
       const id = String(body.id ?? '').trim();
       if (!id) return NextResponse.json({ error: 'Alert rule id is required.' }, { status: 400 });
       deleteAlertRule(id);
-      return NextResponse.json(listAlertsState());
+      return NextResponse.json(redactAlertsState(listAlertsState()));
     }
 
     if (action === 'toggle') {
@@ -96,10 +79,13 @@ export async function POST(req: NextRequest) {
       const id = String(body.id ?? '').trim();
       const enabled = Boolean(body.enabled);
       toggleAlertRule(id, enabled);
-      return NextResponse.json(listAlertsState());
+      return NextResponse.json(redactAlertsState(listAlertsState()));
     }
 
     if (action === 'evaluate') {
+      const auth = authorizeRequest(req, 'TRADER');
+      if (!auth.allowed) return NextResponse.json({ error: auth.error }, { status: 403 });
+
       const quotes = await fetchAllMarketQuotes();
       const quotesMap = new Map(quotes.map((q) => [q.symbol, q]));
       const engine = getEngineSnapshot(quotesMap);
@@ -132,7 +118,7 @@ export async function POST(req: NextRequest) {
         portfolio: engine.portfolio,
         rsiBySymbol,
       });
-      return NextResponse.json({ triggered, ...listAlertsState() });
+      return NextResponse.json({ triggered, ...redactAlertsState(listAlertsState()) });
     }
 
     return NextResponse.json({ error: `Unsupported alert action: ${action}` }, { status: 400 });

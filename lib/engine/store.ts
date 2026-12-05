@@ -225,7 +225,8 @@ export function appendAudit(
   action: string,
   actor: AuditRecord['actor'],
   status: AuditRecord['status'],
-  details: string
+  details: string,
+  persist = true
 ): void {
   const rec: AuditRecord = {
     id: `AUD-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
@@ -240,10 +241,12 @@ export function appendAudit(
   if (state.auditLog.length > 200) {
     state.auditLog = state.auditLog.slice(0, 200);
   }
-  try {
-    dbInsertAudit(rec);
-  } catch {
-    // Ignore DB write error in read-only fs
+  if (persist) {
+    try {
+      dbInsertAudit(rec);
+    } catch {
+      // Ignore DB write error in read-only fs
+    }
   }
 }
 
@@ -257,7 +260,8 @@ export function appendAudit(
 export function rollTradingDayIfNeeded(
   state: PersistedEngineState,
   equityUsd: number,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  persistAudit = true
 ): boolean {
   if (!shouldRollTradingDay(state.dailyStartAt, nowMs)) return false;
 
@@ -277,7 +281,8 @@ export function rollTradingDayIfNeeded(
     'OK',
     `UTC trading day ${new Date(nowMs).toISOString().slice(0, 10)}: daily-loss baseline reset from $${previousBaselineUsd.toFixed(
       2
-    )} to $${state.dailyStartEquityUsd.toFixed(2)} equity.`
+    )} to $${state.dailyStartEquityUsd.toFixed(2)} equity.`,
+    persistAudit
   );
   return true;
 }
@@ -721,7 +726,10 @@ export function getEngineSnapshot(quotesMap?: Map<string, MarketQuote>) {
   const state = loadState();
   const reconciled = reconcileWorkingOrders(state, quotesMap);
   let portfolio = computePortfolioView(state, quotesMap, reconciled);
-  const rolled = rollTradingDayIfNeeded(state, portfolio.equityUsd);
+  // Only roll against live marks. A quote-less snapshot (calendar, bot metrics)
+  // would otherwise stamp the new day's baseline from stale position marks.
+  const hasQuotes = quotesMap instanceof Map && quotesMap.size > 0;
+  const rolled = hasQuotes ? rollTradingDayIfNeeded(state, portfolio.equityUsd) : false;
   if (rolled) {
     portfolio = computePortfolioView(state, quotesMap);
   }

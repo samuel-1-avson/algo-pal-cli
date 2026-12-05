@@ -114,18 +114,18 @@ test('rollTradingDayIfNeeded resets the baseline and audits exactly once per UTC
   const day1 = Date.UTC(2026, 5, 15, 20, 0, 0);
   const state = makeState(day1);
 
-  assert.equal(rollTradingDayIfNeeded(state, 90_000, Date.UTC(2026, 5, 15, 23, 0, 0)), false);
+  assert.equal(rollTradingDayIfNeeded(state, 90_000, Date.UTC(2026, 5, 15, 23, 0, 0), false), false);
   assert.equal(state.dailyStartEquityUsd, 100_000);
   assert.equal(state.auditLog.length, 0);
 
   const nextDay = Date.UTC(2026, 5, 16, 0, 5, 0);
-  assert.equal(rollTradingDayIfNeeded(state, 95_000, nextDay), true);
+  assert.equal(rollTradingDayIfNeeded(state, 95_000, nextDay, false), true);
   assert.equal(state.dailyStartEquityUsd, 95_000);
   assert.equal(state.dailyStartAt, nextDay);
   assert.equal(state.auditLog.filter((record) => record.action === 'DAY_ROLLED').length, 1);
 
   // Later requests on the same UTC day must not append another DAY_ROLLED record.
-  assert.equal(rollTradingDayIfNeeded(state, 99_000, nextDay + 3_600_000), false);
+  assert.equal(rollTradingDayIfNeeded(state, 99_000, nextDay + 3_600_000, false), false);
   assert.equal(state.auditLog.filter((record) => record.action === 'DAY_ROLLED').length, 1);
   assert.equal(state.dailyStartEquityUsd, 95_000);
 });
