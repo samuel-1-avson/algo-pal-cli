@@ -41,7 +41,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T01 | `ap-data`: normalized `Tick`, `Trade`, `BookSnapshot`, `BookDelta`, `Bar`, `FeedHealth`, and `MarketDataSource` trait | T00 | subagent | done |
 | P2-T02 | Hyperliquid REST adapter (`metaAndAssetCtxs`, `l2Book`, `candleSnapshot`, funding) with recorded fixtures | T01 | subagent | done |
 | P2-T03 | Hyperliquid WS adapter (`allMids`/`fastAssetCtxs`, `trades`, `l2Book`, `candle`) with reconnect/backoff/jitter and REST resync | T02 | subagent | done |
-| P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | todo |
+| P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | in-progress |
 | P2-T05 | Kraken WS v2 adapter (ticker, book, trade) with reconnect | T04 | subagent | todo |
 | P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | todo |
 | P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | todo |
@@ -171,3 +171,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P2-T02 done: `HyperliquidRest` parses recorded 200 OK public fixtures (169 candles, 20-level book, 235 asset contexts), drops the forming bar, keeps `None` for venue nulls, and rejects crossed/empty books; 43 `ap-data` tests, 204 workspace tests green. Verification corrected `dayNtlVlm` from `Qty` to USD `Money`; the recorded fixtures match the documented wire shapes exactly.
 - 2026-12-05: P2-T03 in progress: Hyperliquid WS subscriptions (allMids/trades/l2Book/candle), reconnect with jitter, post-reconnect REST book resync, recorded WS fixtures, local-server tests; tokio-tungstenite 0.30 and backon added.
 - 2026-12-05: P2-T03 done: `HyperliquidWs` streams allMids/trades/l2Book/candle from recorded public frames, drops forming bars and unrequested coins, resyncs books from REST on every connect, and reconnects with capped jitter; 28 WS tests (71 ap-data, 232 workspace) plus a live smoke passed. Capabilities now include REST-backed history; B-07 records the `allMids` → `fastAssetCtxs` migration.
+- 2026-12-05: P2-T04 in progress: Kraken REST Ticker/Depth/OHLC, explicit internal-to-Kraken pair map (audit L3), recorded public fixtures, wiremock tests.
