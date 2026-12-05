@@ -1,0 +1,10 @@
+[package]
+name = "ap-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LLM providers, agent runtime, tools, approvals, and memory."
+
+[lints]
+workspace = true

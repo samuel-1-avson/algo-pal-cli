@@ -1,0 +1,20 @@
+[package]
+name = "ap-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The algopal command-line binary."
+
+[[bin]]
+name = "algopal"
+path = "src/main.rs"
+
+[dependencies]
+ap-core = { path = "../ap-core" }
+ap-config = { path = "../ap-config" }
+anyhow.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+[lints]
+workspace = true

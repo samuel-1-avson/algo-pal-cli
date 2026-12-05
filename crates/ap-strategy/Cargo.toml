@@ -1,0 +1,10 @@
+[package]
+name = "ap-strategy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Strategy trait, built-in strategies, and the YAML DSL."
+
+[lints]
+workspace = true

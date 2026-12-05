@@ -1,0 +1,10 @@
+[package]
+name = "ap-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "JSON-RPC IPC over local sockets or named pipes; optional HTTP."
+
+[lints]
+workspace = true

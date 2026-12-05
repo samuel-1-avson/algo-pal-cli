@@ -1,0 +1,10 @@
+[package]
+name = "ap-risk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pre-trade and in-trade risk checks, day roll, and budgets."
+
+[lints]
+workspace = true
