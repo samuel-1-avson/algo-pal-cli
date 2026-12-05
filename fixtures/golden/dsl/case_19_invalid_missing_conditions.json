@@ -1,0 +1,18 @@
+{
+  "function": "parseAndValidateYamlStrategy",
+  "input": {
+    "yamlFile": "dsl/inputs/case_19_invalid_missing_conditions.yaml"
+  },
+  "output": {
+    "parse": {
+      "errors": [
+        "At least one entry condition is required under entry.conditions.",
+        "At least one exit condition is required under exit.conditions."
+      ],
+      "valid": false
+    }
+  },
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

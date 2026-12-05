@@ -1,0 +1,17 @@
+{
+  "function": "parseAndValidateYamlStrategy",
+  "input": {
+    "yamlFile": "dsl/inputs/case_20_invalid_unsupported_condition.yaml"
+  },
+  "output": {
+    "parse": {
+      "errors": [
+        "Unsupported condition \"rm -rf everything\". Allowed examples: ema_20 > ema_50, supertrend_up, rsi_14 < 35, close > vwap."
+      ],
+      "valid": false
+    }
+  },
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

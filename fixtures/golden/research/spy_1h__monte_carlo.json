@@ -1,0 +1,25 @@
+{
+  "function": "runBlockBootstrapMonteCarlo",
+  "input": {
+    "baseBacktest": "spy_1h__ema_crossover",
+    "blockSize": 5,
+    "dataset": "spy_1h",
+    "iterations": 400
+  },
+  "output": {
+    "blockSize": 5,
+    "initialCapital": 100000,
+    "iterations": 400,
+    "medianEquity": 105270.36568380536,
+    "methodology": "Seeded circular block-bootstrap (400 paths, block=5 bars) preserving return volatility clustering.",
+    "p05Equity": 93418.81975930845,
+    "p25Equity": 100195.43197795005,
+    "p75Equity": 109934.61582942704,
+    "p95Equity": 117700.61145078408,
+    "p95MaxDrawdownPct": 11.885255852950543,
+    "probLossPct": 24.5
+  },
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

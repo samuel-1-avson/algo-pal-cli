@@ -1,0 +1,745 @@
+{
+  "function": "parseQuantCommand",
+  "input": {
+    "count": 100
+  },
+  "output": [
+    {
+      "input": "help",
+      "output": {
+        "type": "HELP"
+      }
+    },
+    {
+      "input": "markets",
+      "output": {
+        "assetClass": "ALL",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "markets crypto",
+      "output": {
+        "assetClass": "CRYPTO",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "markets forex",
+      "output": {
+        "assetClass": "FOREX",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "markets commodities",
+      "output": {
+        "assetClass": "COMMODITIES",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "markets stocks",
+      "output": {
+        "assetClass": "STOCKS",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "markets indices",
+      "output": {
+        "assetClass": "INDICES",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "quote BTC/USD",
+      "output": {
+        "symbol": "BTC/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "quote ETH/USD",
+      "output": {
+        "symbol": "ETH/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "quote EUR/USD",
+      "output": {
+        "symbol": "EUR/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "quote XAU/USD",
+      "output": {
+        "symbol": "XAU/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "chart BTC/USD --timeframe 15m",
+      "output": {
+        "symbol": "BTC/USD",
+        "timeframe": "15m",
+        "type": "CHART"
+      }
+    },
+    {
+      "input": "chart ETH/USD --timeframe 1h",
+      "output": {
+        "symbol": "ETH/USD",
+        "timeframe": "1h",
+        "type": "CHART"
+      }
+    },
+    {
+      "input": "chart XAU/USD --timeframe 1h",
+      "output": {
+        "symbol": "XAU/USD",
+        "timeframe": "1h",
+        "type": "CHART"
+      }
+    },
+    {
+      "input": "orderbook BTC/USD",
+      "output": {
+        "symbol": "BTC/USD",
+        "type": "ORDERBOOK"
+      }
+    },
+    {
+      "input": "indicators",
+      "output": {
+        "type": "INDICATORS"
+      }
+    },
+    {
+      "input": "scanner",
+      "output": {
+        "type": "SCANNER"
+      }
+    },
+    {
+      "input": "news",
+      "output": {
+        "type": "NEWS"
+      }
+    },
+    {
+      "input": "backtest ema_crossover --symbol BTC/USD",
+      "output": {
+        "strategyId": "ema_crossover",
+        "symbol": "BTC/USD",
+        "timeframe": null,
+        "type": "BACKTEST"
+      }
+    },
+    {
+      "input": "backtest rsi_mean_reversion --symbol ETH/USD",
+      "output": {
+        "strategyId": "rsi_mean_reversion",
+        "symbol": "ETH/USD",
+        "timeframe": null,
+        "type": "BACKTEST"
+      }
+    },
+    {
+      "input": "backtest macd_momentum --symbol SOL/USD",
+      "output": {
+        "strategyId": "macd_momentum",
+        "symbol": "SOL/USD",
+        "timeframe": null,
+        "type": "BACKTEST"
+      }
+    },
+    {
+      "input": "bot list",
+      "output": {
+        "action": "list",
+        "target": null,
+        "type": "BOT"
+      }
+    },
+    {
+      "input": "bot start btc-ema-crossover",
+      "output": {
+        "action": "start",
+        "target": "btc-ema-crossover",
+        "type": "BOT"
+      }
+    },
+    {
+      "input": "bot pause btc-ema-crossover",
+      "output": {
+        "action": "pause",
+        "target": "btc-ema-crossover",
+        "type": "BOT"
+      }
+    },
+    {
+      "input": "bot stop btc-ema-crossover",
+      "output": {
+        "action": "stop",
+        "target": "btc-ema-crossover",
+        "type": "BOT"
+      }
+    },
+    {
+      "input": "portfolio",
+      "output": {
+        "type": "PORTFOLIO"
+      }
+    },
+    {
+      "input": "positions",
+      "output": {
+        "type": "POSITIONS"
+      }
+    },
+    {
+      "input": "orders",
+      "output": {
+        "type": "ORDERS"
+      }
+    },
+    {
+      "input": "risk",
+      "output": {
+        "type": "RISK"
+      }
+    },
+    {
+      "input": "trade preview BTC/USD --side buy --qty 0.05",
+      "output": {
+        "qty": 0.05,
+        "reduceOnly": false,
+        "side": "BUY",
+        "symbol": "BTC/USD",
+        "type": "TRADE_PREVIEW"
+      }
+    },
+    {
+      "input": "trade confirm ",
+      "output": {
+        "raw": "trade confirm ",
+        "suggestion": "trade preview BTC/USD --side buy --qty 0.05",
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "kill-switch activate",
+      "output": {
+        "action": "activate",
+        "type": "KILL_SWITCH"
+      }
+    },
+    {
+      "input": "kill-switch reset",
+      "output": {
+        "action": "reset",
+        "type": "KILL_SWITCH"
+      }
+    },
+    {
+      "input": "theme amber",
+      "output": {
+        "theme": "amber",
+        "type": "THEME"
+      }
+    },
+    {
+      "input": "theme green",
+      "output": {
+        "theme": "green",
+        "type": "THEME"
+      }
+    },
+    {
+      "input": "theme mono",
+      "output": {
+        "theme": "mono",
+        "type": "THEME"
+      }
+    },
+    {
+      "input": "theme dos",
+      "output": {
+        "theme": "dos",
+        "type": "THEME"
+      }
+    },
+    {
+      "input": "theme cyber",
+      "output": {
+        "theme": "cyber",
+        "type": "THEME"
+      }
+    },
+    {
+      "input": "theme contrast",
+      "output": {
+        "theme": "contrast",
+        "type": "THEME"
+      }
+    },
+    {
+      "input": "ascii on",
+      "output": {
+        "enabled": true,
+        "type": "ASCII"
+      }
+    },
+    {
+      "input": "ascii off",
+      "output": {
+        "enabled": false,
+        "type": "ASCII"
+      }
+    },
+    {
+      "input": "crt on",
+      "output": {
+        "enabled": true,
+        "type": "CRT"
+      }
+    },
+    {
+      "input": "crt off",
+      "output": {
+        "enabled": false,
+        "type": "CRT"
+      }
+    },
+    {
+      "input": "ai ask \"Analyze current Bitcoin market structure and risk\"",
+      "output": {
+        "prompt": "Analyze current Bitcoin market structure and risk",
+        "type": "AI_ASK"
+      }
+    },
+    {
+      "input": "doctor",
+      "output": {
+        "type": "DOCTOR"
+      }
+    },
+    {
+      "input": "clear",
+      "output": {
+        "type": "CLEAR"
+      }
+    },
+    {
+      "input": "",
+      "output": {
+        "type": "HELP"
+      }
+    },
+    {
+      "input": "   ",
+      "output": {
+        "type": "HELP"
+      }
+    },
+    {
+      "input": "quant quote btc/usd",
+      "output": {
+        "symbol": "BTC/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "QUOTE BTC/USD",
+      "output": {
+        "symbol": "BTC/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "  quote   BTC/USD  ",
+      "output": {
+        "symbol": "BTC/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "quote",
+      "output": {
+        "raw": "quote",
+        "suggestion": "quote BTC/USD",
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "quote BTC/USD extra args",
+      "output": {
+        "symbol": "BTC/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "chart BTC/USD -t 1h",
+      "output": {
+        "symbol": "BTC/USD",
+        "timeframe": "1h",
+        "type": "CHART"
+      }
+    },
+    {
+      "input": "chart BTC/USD --timeframe 5m",
+      "output": {
+        "symbol": "BTC/USD",
+        "timeframe": "5m",
+        "type": "CHART"
+      }
+    },
+    {
+      "input": "chart BTC/USD --timeframe 2h",
+      "output": {
+        "symbol": "BTC/USD",
+        "timeframe": null,
+        "type": "CHART"
+      }
+    },
+    {
+      "input": "orderbook ETH/USD",
+      "output": {
+        "symbol": "ETH/USD",
+        "type": "ORDERBOOK"
+      }
+    },
+    {
+      "input": "backtest unknown_strategy --symbol BTC/USD",
+      "output": {
+        "strategyId": "ema_crossover",
+        "symbol": "BTC/USD",
+        "timeframe": null,
+        "type": "BACKTEST"
+      }
+    },
+    {
+      "input": "backtest ema-crossover --symbol eth/usd -t 15m",
+      "output": {
+        "strategyId": "ema_crossover",
+        "symbol": "ETH/USD",
+        "timeframe": "15m",
+        "type": "BACKTEST"
+      }
+    },
+    {
+      "input": "backtest rsi_mean_reversion --symbol SPY --timeframe 1d",
+      "output": {
+        "strategyId": "rsi_mean_reversion",
+        "symbol": "SPY",
+        "timeframe": "1d",
+        "type": "BACKTEST"
+      }
+    },
+    {
+      "input": "backtest",
+      "output": {
+        "strategyId": "ema_crossover",
+        "symbol": "BTC/USD",
+        "timeframe": null,
+        "type": "BACKTEST"
+      }
+    },
+    {
+      "input": "bot",
+      "output": {
+        "action": "list",
+        "target": null,
+        "type": "BOT"
+      }
+    },
+    {
+      "input": "bot start",
+      "output": {
+        "action": "start",
+        "target": null,
+        "type": "BOT"
+      }
+    },
+    {
+      "input": "bot invalid x",
+      "output": {
+        "raw": "bot invalid x",
+        "suggestion": "bot list",
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "bot pause btc-ema",
+      "output": {
+        "action": "pause",
+        "target": "btc-ema",
+        "type": "BOT"
+      }
+    },
+    {
+      "input": "trade preview ETH/USD --side sell --qty 2 --reduce-only",
+      "output": {
+        "qty": 2,
+        "reduceOnly": true,
+        "side": "SELL",
+        "symbol": "ETH/USD",
+        "type": "TRADE_PREVIEW"
+      }
+    },
+    {
+      "input": "trade preview BTC/USD --side hold --qty nope",
+      "output": {
+        "qty": null,
+        "reduceOnly": false,
+        "side": "BUY",
+        "symbol": "BTC/USD",
+        "type": "TRADE_PREVIEW"
+      }
+    },
+    {
+      "input": "trade preview BTC/USD",
+      "output": {
+        "qty": 0.01,
+        "reduceOnly": false,
+        "side": "BUY",
+        "symbol": "BTC/USD",
+        "type": "TRADE_PREVIEW"
+      }
+    },
+    {
+      "input": "trade confirm int-123",
+      "output": {
+        "intentId": "INT-123",
+        "type": "TRADE_CONFIRM"
+      }
+    },
+    {
+      "input": "trade confirm",
+      "output": {
+        "raw": "trade confirm",
+        "suggestion": "trade preview BTC/USD --side buy --qty 0.05",
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "trade",
+      "output": {
+        "raw": "trade",
+        "suggestion": "trade preview BTC/USD --side buy --qty 0.05",
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "kill-switch",
+      "output": {
+        "action": "activate",
+        "type": "KILL_SWITCH"
+      }
+    },
+    {
+      "input": "killswitch reset",
+      "output": {
+        "action": "reset",
+        "type": "KILL_SWITCH"
+      }
+    },
+    {
+      "input": "theme alabaster",
+      "output": {
+        "raw": "theme alabaster",
+        "suggestion": "theme amber",
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "theme invalid",
+      "output": {
+        "raw": "theme invalid",
+        "suggestion": "theme amber",
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "ascii",
+      "output": {
+        "enabled": true,
+        "type": "ASCII"
+      }
+    },
+    {
+      "input": "ascii OFF",
+      "output": {
+        "enabled": false,
+        "type": "ASCII"
+      }
+    },
+    {
+      "input": "crt",
+      "output": {
+        "enabled": true,
+        "type": "CRT"
+      }
+    },
+    {
+      "input": "crt off",
+      "output": {
+        "enabled": false,
+        "type": "CRT"
+      }
+    },
+    {
+      "input": "ai ask \"hello world\"",
+      "output": {
+        "prompt": "hello world",
+        "type": "AI_ASK"
+      }
+    },
+    {
+      "input": "ai explain supertrend",
+      "output": {
+        "prompt": "supertrend",
+        "type": "AI_ASK"
+      }
+    },
+    {
+      "input": "ai ",
+      "output": {
+        "raw": "ai ",
+        "suggestion": "ai ask \"Analyze current Bitcoin market structure and risk\"",
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "system status",
+      "output": {
+        "type": "DOCTOR"
+      }
+    },
+    {
+      "input": "system",
+      "output": {
+        "raw": "system",
+        "suggestion": null,
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "unknown command here",
+      "output": {
+        "raw": "unknown command here",
+        "suggestion": null,
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "help me",
+      "output": {
+        "type": "HELP"
+      }
+    },
+    {
+      "input": "?",
+      "output": {
+        "type": "HELP"
+      }
+    },
+    {
+      "input": "cls",
+      "output": {
+        "type": "CLEAR"
+      }
+    },
+    {
+      "input": "markets all",
+      "output": {
+        "assetClass": "ALL",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "markets fx",
+      "output": {
+        "assetClass": "FOREX",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "markets bonds",
+      "output": {
+        "assetClass": "ALL",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "markets",
+      "output": {
+        "assetClass": "ALL",
+        "type": "MARKETS"
+      }
+    },
+    {
+      "input": "positions extra",
+      "output": {
+        "type": "POSITIONS"
+      }
+    },
+    {
+      "input": "risk now",
+      "output": {
+        "type": "RISK"
+      }
+    },
+    {
+      "input": "doctor please",
+      "output": {
+        "type": "DOCTOR"
+      }
+    },
+    {
+      "input": "quant ",
+      "output": {
+        "raw": "quant ",
+        "suggestion": null,
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "quant",
+      "output": {
+        "raw": "quant",
+        "suggestion": null,
+        "type": "UNKNOWN"
+      }
+    },
+    {
+      "input": "quote btc/usd --json",
+      "output": {
+        "symbol": "BTC/USD",
+        "type": "QUOTE"
+      }
+    },
+    {
+      "input": "chart eth/usd -t 4h",
+      "output": {
+        "symbol": "ETH/USD",
+        "timeframe": "4h",
+        "type": "CHART"
+      }
+    },
+    {
+      "input": "chart eth/usd -t 1w",
+      "output": {
+        "symbol": "ETH/USD",
+        "timeframe": null,
+        "type": "CHART"
+      }
+    }
+  ],
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

@@ -1,0 +1,17 @@
+{
+  "function": "renderAsciiDrawdownCurve",
+  "input": {
+    "height": 3,
+    "points": "240 synthetic points",
+    "strictAscii": true,
+    "width": 40
+  },
+  "output": [
+    "-  0.0% |vvvvvvvvv-vvvvvvvvvvvvvvvvvvvvvvvvvvvvvv|",
+    "        |v   vvvv   vvvv   vvvvv  vvvvv  vvvvv  v|",
+    "-  2.9% |     vv     vv     vv     vv      vv    |"
+  ],
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

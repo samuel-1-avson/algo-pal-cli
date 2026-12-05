@@ -1,0 +1,14 @@
+name: supertrend_rsi_momentum
+description: Declarative causal trend + momentum pullback research strategy
+entry:
+  conditions:
+    - supertrend_up
+    - rsi_14 > 50
+    - cmf_20 > 0
+exit:
+  conditions:
+    - supertrend_down
+risk:
+  risk_per_trade_percent: 1.0
+  stop_loss_atr_multiplier: 2.0
+  leverage: 1

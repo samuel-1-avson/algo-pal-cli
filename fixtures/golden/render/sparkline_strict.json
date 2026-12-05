@@ -1,0 +1,11 @@
+{
+  "function": "renderSparkline",
+  "input": {
+    "strictAscii": true,
+    "values": "btc_1h last 40 closes"
+  },
+  "output": "################^^^^-.._.........._____.",
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}
