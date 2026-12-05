@@ -40,13 +40,13 @@ Full instructions for every task are in `agent-kit/skills/algopal-phase0-referen
 | P0-T01 | Environment check, reference tag, phase branch, commit planning docs and kit | — | lead | done | 49df44d | Tag pre-existed at 1689d0f; reused. Node 24.20.0, npm 11.19.0, Rust 1.98.1. Kit skills installed to `~/.hermes/skills/algopal/`. |
 | P0-T02 | Untrack runtime DB, fix `.gitignore` | T01 | lead | done | 61fdb1f | `.quant-os-data/` untracked and ignored; dev server smoke test passed (Next 15.5.29, port 3100, stopped). |
 | P0-T03 | TypeScript test runner + scripts; npm canonical; get tests green or quarantined | T02 | lead | done | bacec02 | npm canonical, `bun.lock` removed, `package-lock.json` committed, tsx 4.23.15. `typecheck` green; 75/75 tests pass, 0 skipped. Stale post-1689d0f `generateSampleTickCsv` imports localized in the UI/test; test fixture types aligned with `lib/types.ts`. |
-| P0-T04 | Web CI workflow; remove `ignoreDuringBuilds`; single ESLint config | T03 | subagent | todo | | |
-| P0-T05 | Record frozen candle datasets + manifest | T03 | subagent | todo | | |
-| P0-T06 | Golden fixture exporter + `fixtures:check` | T05 | lead | todo | | |
+| P0-T04 | Web CI workflow; remove `ignoreDuringBuilds`; single ESLint config | T03 | subagent | done | d781aa7 | CI workflow added; `.eslintrc.json` deleted; `next.config.ts` cleaned. `eslint.config.mjs` needed no rule downgrades: lint was clean. Verified lint, typecheck, 75/75 tests, build. |
+| P0-T05 | Record frozen candle datasets + manifest | T03 | subagent | done | 7576156 | 3000 BTC 1h, 3000 ETH 15m, 2000 SPY 1h, 3000 EURUSD 1h, 720 PAXG 1d. Closed bars only; gaps reported not filled; MANIFEST hashes verified independently. |
+| P0-T06 | Golden fixture exporter + `fixtures:check` | T05 | lead | done | f438f98 | 485 golden files + 20 DSL inputs, 17 MB. Gzip above 64 KiB (D-002); snapshot scalars (D-003). `fixtures:check` passed twice; 3 signal spot-checks and one backtest total-return matched. |
 | P0-T07 | Interim web fixes H2, H3, S2, S4 | T06 | subagent | todo | | |
 | P0-T08 | Correct `docs/IMPLEMENTATION_STATUS.md` | T01 | subagent | todo | | |
-| P0-T09 | ADR stubs 001–012 | T01 | subagent | todo | | |
-| P0-T10 | Rust toolchain and cargo tools installed and recorded | T01 | lead | todo | | |
+| P0-T09 | ADR stubs 001–012 | T01 | subagent | done | e782772 | 12 ADRs + index; all required sections present; relative link check clean. |
+| P0-T10 | Rust toolchain and cargo tools installed and recorded | T01 | lead | in-progress | | clippy/rustfmt present. cargo-nextest/deny/insta/audit install in progress; MSVC linker needed a VS developer environment (`vcvars64`), not on the bash PATH. |
 | P0-T11 | Exit verification, Phase 0 report, stop for approval | all | lead | todo | | |
 
 ---
@@ -59,6 +59,9 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | --- | --- | --- | --- | --- |
 | D-000 | 2026-12-05 | planning | Build with Hermes Agent as lead orchestrator plus subagents, following `agent-kit/` | Human decision |
 | D-001 | 2026-12-05 | P0 | npm is canonical; `bun.lock` removed and `package-lock.json` committed | The Phase 0 skill specifies npm and CI uses `npm ci`; Bun is not installed on the build host. Reversible via git |
+| D-002 | 2026-12-05 | P0 | Golden fixtures above 64 KiB are written as level-9 `.json.gz`; `fixtures:check` compares decompressed bytes for `.gz` | Keeps the parity set at 17 MB instead of >100 MB and avoids false mismatches from a different zlib build |
+| D-003 | 2026-12-05 | P0 | Snapshot fixtures store the scalar `latest`, `structure`, and `regime` at 50 sampled indices, not full prefix arrays | Full prefix snapshots were over 100 MB; per-indicator series are covered exhaustively by `indicators/` |
+| D-004 | 2026-12-05 | P0 | One risk blackout block case is evaluated at the frozen US NFP timestamp (2026-01-02T13:30Z) instead of the default frozen clock | The reference blackout window is at most ±240 minutes and no high-impact event falls at 2026-01-01T00:00Z, so the block path was otherwise unreachable |
 
 ---
 
@@ -95,3 +98,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: planning session created the docs and the agent kit. No build work yet.
 - 2026-12-05: Phase 0 build session started. P0-T01 done (branch, tag verified, planning docs committed).
 - 2026-12-05: P0-T02 done (DB untracked, dev smoke test). P0-T03 done (npm canonical, 75/75 tests, typecheck green).
+- 2026-12-05: P0-T04/T05/T06/T09 done (CI, datasets, golden fixtures, ADRs). Wave 4 (T07 fixes, T08 status doc) launched; T10 toolchain installing.
