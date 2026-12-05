@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronDown, ChevronUp, TerminalSquare } from 'lucide-react';
+import { Activity, ChevronDown, ChevronUp, TerminalSquare } from 'lucide-react';
 import { CLI_AUTOCOMPLETE_COMMANDS } from '@/lib/terminal/cli-parser';
 
 export interface TerminalLogEntry {
@@ -16,9 +16,18 @@ export interface TerminalLogEntry {
 interface CommandBarProps {
   logs: TerminalLogEntry[];
   onExecute: (command: string) => Promise<void>;
+  executionLogCount?: number;
+  executionLogOpen?: boolean;
+  onToggleExecutionLog?: () => void;
 }
 
-export default function CommandBar({ logs, onExecute }: CommandBarProps) {
+export default function CommandBar({
+  logs,
+  onExecute,
+  executionLogCount,
+  executionLogOpen = false,
+  onToggleExecutionLog,
+}: CommandBarProps) {
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [histIdx, setHistIdx] = useState<number>(-1);
@@ -168,6 +177,23 @@ export default function CommandBar({ logs, onExecute }: CommandBarProps) {
             </button>
           ))}
         </div>
+
+        {onToggleExecutionLog && (
+          <button
+            type="button"
+            onClick={onToggleExecutionLog}
+            aria-label={executionLogOpen ? 'Close real-time execution log window' : 'Open real-time execution log window'}
+            aria-expanded={executionLogOpen}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+              executionLogOpen
+                ? 'border-[var(--term-accent)]/60 bg-[var(--term-accent)]/12 text-[var(--term-accent)]'
+                : 'border-[var(--term-border)] bg-[var(--term-bg)] text-[var(--term-fg-muted)] hover:text-[var(--term-fg-bright)] hover:border-[var(--term-border-strong)]'
+            }`}
+          >
+            <Activity className="h-3 w-3" aria-hidden="true" />
+            <span>Exec Log{typeof executionLogCount === 'number' ? ` (${executionLogCount})` : ''}</span>
+          </button>
+        )}
 
         <button
           type="button"

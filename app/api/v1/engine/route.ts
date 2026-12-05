@@ -13,6 +13,7 @@ import {
 } from '@/lib/quant/yaml-strategy';
 import { authorizeRequest } from '@/lib/engine/auth';
 import {
+  applyBatchBotGovernance,
   cancelAllOpenOrders,
   confirmOrderIntent,
   createOrderIntent,
@@ -26,6 +27,7 @@ import {
   resetPaperAccount,
   saveCustomStrategyRecord,
   setBotStatus,
+  updateBotAllocations,
   updateRiskPolicy,
 } from '@/lib/engine/store';
 import type {
@@ -476,6 +478,87 @@ export async function POST(req: NextRequest) {
         }
 
         return NextResponse.json({ evaluations, state: getEngineSnapshot(quotesMap) });
+      }
+
+      case 'apply_bot_allocations': {
+        const rawUpdates = Array.isArray(body.updates) ? body.updates : [];
+        const sanitized = rawUpdates
+          .slice(0, 40)
+          .map((item) => {
+            const rec = (item ?? {}) as Record<string, unknown>;
+            return {
+              botId: String(rec.botId ?? '').trim(),
+              allocatedCapitalUsd:
+                typeof rec.allocatedCapitalUsd === 'number' && Number.isFinite(rec.allocatedCapitalUsd)
+                  ? rec.allocatedCapitalUsd
+                  : undefined,
+              riskPerTradePct:
+                typeof rec.riskPerTradePct === 'number' && Number.isFinite(rec.riskPerTradePct)
+                  ? rec.riskPerTradePct
+                  : undefined,
+            };
+          })
+          .filter((u) => u.botId.length > 0);
+
+        if (sanitized.length === 0) {
+          return NextResponse.json({ error: 'No valid bot allocation updates provided.' }, { status: 400 });
+        }
+        const updated = updateBotAllocations(
+          sanitized,
+          'RISK_PARITY_REBALANCE',
+          'Applied correlation-adjusted inverse-volatility risk-parity weights'
+        );
+        return NextResponse.json({ updatedCount: updated.length, state: getEngineSnapshot(quotesMap) });
+      }
+
+      case 'apply_regime_routing': {
+        const rawOps = Array.isArray(body.ops) ? body.ops : [];
+        const ops = rawOps
+          .slice(0, 40)
+          .map((item) => {
+            const rec = (item ?? {}) as Record<string, unknown>;
+            const rawOp = String(rec.op ?? '').toLowerCase();
+            return {
+              botId: String(rec.botId ?? '').trim(),
+              op: (rawOp === 'start' || rawOp === 'pause' ? rawOp : 'pause') as 'start' | 'pause',
+            };
+          })
+          .filter((o) => o.botId.length > 0);
+
+        if (ops.length === 0) {
+          return NextResponse.json({ error: 'No regime routing actions required.' }, { status: 400 });
+        }
+        const result = applyBatchBotGovernance(
+          ops,
+          'REGIME_AUTO_ROUTE',
+          'Synced active bot fleet with detected live market regimes'
+        );
+        return NextResponse.json({ ...result, state: getEngineSnapshot(quotesMap) });
+      }
+
+      case 'enforce_drift_guard': {
+        const rawOps = Array.isArray(body.ops) ? body.ops : [];
+        const ops = rawOps
+          .slice(0, 40)
+          .map((item) => {
+            const rec = (item ?? {}) as Record<string, unknown>;
+            const rawOp = String(rec.op ?? '').toLowerCase();
+            return {
+              botId: String(rec.botId ?? '').trim(),
+              op: (rawOp === 'scale_50' ? 'scale_50' : 'pause') as 'pause' | 'scale_50',
+            };
+          })
+          .filter((o) => o.botId.length > 0);
+
+        if (ops.length === 0) {
+          return NextResponse.json({ error: 'No drifting bots flagged for guard enforcement.' }, { status: 400 });
+        }
+        const result = applyBatchBotGovernance(
+          ops,
+          'DRIFT_GUARD_ENFORCED',
+          'Auto-degradation guard applied to drifting bots'
+        );
+        return NextResponse.json({ ...result, state: getEngineSnapshot(quotesMap) });
       }
 
       case 'reset_paper_account': {

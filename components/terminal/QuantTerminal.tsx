@@ -6,6 +6,7 @@ import { ArrowUpRight } from 'lucide-react';
 import { INSTRUMENT_REGISTRY, findInstrument } from '@/lib/market/instruments';
 import { startLiveMarketWebSockets } from '@/lib/market/ws-client';
 import { parseQuantCommand } from '@/lib/terminal/cli-parser';
+import { buildExecutionLogStream } from '@/lib/terminal/execution-log-stream';
 import type {
   AlertConditionType,
   AlertRule,
@@ -41,26 +42,75 @@ import type {
   TradingBot,
   WalkForwardResult,
 } from '@/lib/types';
+import dynamic from 'next/dynamic';
 import TopStatusBar from './TopStatusBar';
 import WorkspaceNavRail, { WORKSPACE_ORDER, type WorkspaceId } from './WorkspaceNavRail';
-import CommandPalette from './CommandPalette';
-import MarketWatchPanel from './MarketWatchPanel';
-import AsciiChartPanel from './AsciiChartPanel';
-import OrderBookPanel from './OrderBookPanel';
-import OperationsDeck, { type OpsTab } from './OperationsDeck';
-import IntelligenceStrip, { type IntelTab } from './IntelligenceStrip';
+import type { OpsTab } from './OperationsDeck';
+import type { IntelTab } from './IntelligenceStrip';
 import CommandBar, { type TerminalLogEntry } from './CommandBar';
 import AsciiTerminalStrip from './AsciiTerminalStrip';
 import AsciiDataVisualizer from './AsciiDataVisualizer';
 import AsciiTelemetryBar from './AsciiTelemetryBar';
-import StrategyManager from './StrategyManager';
-import ResearchLab from './ResearchLab';
-import AiStrategyArchitectLab from './AiStrategyArchitectLab';
-import QuantAiChatWorkspace, {
-  type AiChatContextScopes,
-  type AiTranscriptEntry,
-  type ChatDepth,
+import type {
+  AiChatContextScopes,
+  AiTranscriptEntry,
+  ChatDepth,
 } from './QuantAiChatWorkspace';
+
+const PanelSkeleton = () => (
+  <div className="rounded-xl border border-[var(--term-border)] bg-[var(--term-panel)] p-6 font-mono text-xs text-[var(--term-fg-muted)]">
+    Loading terminal module...
+  </div>
+);
+
+const CommandPalette = dynamic(() => import('./CommandPalette'), { ssr: false });
+const MarketWatchPanel = dynamic(() => import('./MarketWatchPanel'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const AsciiChartPanel = dynamic(() => import('./AsciiChartPanel'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const OrderBookPanel = dynamic(() => import('./OrderBookPanel'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const OperationsDeck = dynamic(() => import('./OperationsDeck'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const IntelligenceStrip = dynamic(() => import('./IntelligenceStrip'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const StrategyManager = dynamic(() => import('./StrategyManager'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const ResearchLab = dynamic(() => import('./ResearchLab'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const BacktestEngine = dynamic(() => import('./BacktestEngine'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const AiStrategyArchitectLab = dynamic(() => import('./AiStrategyArchitectLab'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const QuantAiChatWorkspace = dynamic(() => import('./QuantAiChatWorkspace'), {
+  ssr: false,
+});
+const ExecutionLogTerminal = dynamic(() => import('./ExecutionLogTerminal'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
+const PortfolioIntelligenceSuite = dynamic(() => import('./PortfolioIntelligenceSuite'), {
+  ssr: false,
+  loading: PanelSkeleton,
+});
 
 interface ProviderHealthRow {
   provider: string;
@@ -108,6 +158,7 @@ export default function QuantTerminal() {
   const [opsTab, setOpsTab] = useState<OpsTab>('EXECUTION');
   const [intelTab, setIntelTab] = useState<IntelTab>('AI');
   const [aiDrawerOpen, setAiDrawerOpen] = useState<boolean>(false);
+  const [execLogPopoutOpen, setExecLogPopoutOpen] = useState<boolean>(false);
   const [chartExpanded, setChartExpanded] = useState<boolean>(false);
   const [externalYamlDraft, setExternalYamlDraft] = useState<{ yaml: string; nonce: number } | null>(null);
 
@@ -717,6 +768,42 @@ export default function QuantTerminal() {
     appendLog('SQLite paper ledger reset to $100,000.00 virtual USD.', 'warn');
   }, [callEngineAction, appendLog]);
 
+  const handleApplyRiskParity = useCallback(
+    async (updates: { botId: string; allocatedCapitalUsd: number }[]) => {
+      const json = await callEngineAction({ action: 'apply_bot_allocations', updates });
+      const count = typeof json.updatedCount === 'number' ? json.updatedCount : updates.length;
+      appendLog(
+        `Rebalanced ${count} bot allocation(s) using correlation-adjusted risk parity.`,
+        'ok'
+      );
+    },
+    [callEngineAction, appendLog]
+  );
+
+  const handleApplyRegimeRouting = useCallback(
+    async (ops: { botId: string; op: 'start' | 'pause' }[]) => {
+      const json = await callEngineAction({ action: 'apply_regime_routing', ops });
+      const count = Array.isArray(json.updatedIds) ? json.updatedIds.length : ops.length;
+      appendLog(
+        `Regime Router synchronized ${count} bot(s) with detected live market regimes.`,
+        'ok'
+      );
+    },
+    [callEngineAction, appendLog]
+  );
+
+  const handleEnforceDriftGuard = useCallback(
+    async (ops: { botId: string; op: 'pause' | 'scale_50' }[]) => {
+      const json = await callEngineAction({ action: 'enforce_drift_guard', ops });
+      const count = Array.isArray(json.updatedIds) ? json.updatedIds.length : ops.length;
+      appendLog(
+        `Drift Guard enforced protection across ${count} drifting bot(s).`,
+        'warn'
+      );
+    },
+    [callEngineAction, appendLog]
+  );
+
   // Auth / RBAC Handlers (token held strictly in React state)
   const handleClaimAdmin = useCallback(async (passcode: string) => {
     const res = await fetch('/api/v1/auth', {
@@ -1267,6 +1354,44 @@ export default function QuantTerminal() {
 
   const fontSizeClass = fontSize === 'sm' ? 'text-[11px]' : fontSize === 'lg' ? 'text-[13px]' : 'text-xs';
   const runningBotsCount = (engine?.bots ?? []).filter((b) => b.status === 'PAPER_TRADING').length;
+
+  const executionLogRecords = useMemo(() => {
+    const latestTs = Math.max(
+      engine?.portfolio?.updatedAt ?? 0,
+      engine?.orders[0]?.updatedAt ?? 0,
+      engine?.auditLog[0]?.timestamp ?? 0,
+      alertEvents[0]?.triggeredAt ?? 0,
+      scannerAlerts[0]?.timestamp ?? 0,
+      cliLogs[cliLogs.length - 1]?.time ?? 0
+    );
+    return buildExecutionLogStream({
+      orders: engine?.orders ?? [],
+      intents: engine?.intents ?? [],
+      bots: engine?.bots ?? [],
+      auditLog: engine?.auditLog ?? [],
+      alertEvents,
+      scannerAlerts,
+      blackoutStatus,
+      riskPolicy: engine?.riskPolicy ?? null,
+      portfolio: engine?.portfolio ?? null,
+      providers,
+      wsConnectedCount,
+      wsTicks,
+      marketError,
+      cliLogs,
+      nowMs: latestTs > 0 ? latestTs : 1_700_000_000_000,
+    });
+  }, [
+    engine,
+    alertEvents,
+    scannerAlerts,
+    blackoutStatus,
+    providers,
+    wsConnectedCount,
+    wsTicks,
+    marketError,
+    cliLogs,
+  ]);
   const workspaceMeta: Record<WorkspaceId, { title: string; subtitle: string }> = {
     RESEARCH: {
       title: 'Quant Research & Strategy Lab',
@@ -1502,6 +1627,36 @@ export default function QuantTerminal() {
                     />
                   </div>
                   <div className="lg:col-span-12">
+                    <ExecutionLogTerminal
+                      records={executionLogRecords}
+                      wsConnectedCount={wsConnectedCount}
+                      wsTicks={wsTicks}
+                      activeBotCount={runningBotsCount}
+                      killSwitchActive={engine?.riskPolicy.killSwitchActive ?? false}
+                      onPopOut={() => setExecLogPopoutOpen(true)}
+                      onSelectSymbol={(sym) => {
+                        setSelectedSymbol(sym);
+                        navigateWorkspace('MARKETS');
+                      }}
+                    />
+                  </div>
+                  <div className="lg:col-span-12">
+                    <PortfolioIntelligenceSuite
+                      selectedSymbol={selectedSymbol}
+                      selectedTimeframe={selectedTimeframe}
+                      bots={engine?.bots ?? []}
+                      orders={engine?.orders ?? []}
+                      killSwitchActive={engine?.riskPolicy.killSwitchActive ?? false}
+                      onApplyRiskParity={handleApplyRiskParity}
+                      onApplyRegimeRouting={handleApplyRegimeRouting}
+                      onEnforceDriftGuard={handleEnforceDriftGuard}
+                      onSelectSymbol={(sym) => {
+                        setSelectedSymbol(sym);
+                        navigateWorkspace('MARKETS');
+                      }}
+                    />
+                  </div>
+                  <div className="lg:col-span-12">
                     <ResearchLab
                       selectedSymbol={selectedSymbol}
                       selectedTimeframe={selectedTimeframe}
@@ -1511,6 +1666,19 @@ export default function QuantTerminal() {
                       onSaveCustomStrategy={handleSaveCustomStrategy}
                       onDeployCustomBot={handleCreateBot}
                       onBacktestResult={(bt, mc) => {
+                        setBacktestResult(bt);
+                        setMonteCarloResult(mc);
+                      }}
+                    />
+                  </div>
+                  <div className="lg:col-span-12">
+                    <BacktestEngine
+                      selectedSymbol={selectedSymbol}
+                      selectedTimeframe={selectedTimeframe}
+                      liveCandles={candleSeries?.candles ?? []}
+                      customStrategies={engine?.customStrategies ?? []}
+                      externalYamlDraft={externalYamlDraft}
+                      onReportGenerated={(bt, mc) => {
                         setBacktestResult(bt);
                         setMonteCarloResult(mc);
                       }}
@@ -1678,61 +1846,75 @@ export default function QuantTerminal() {
               )}
 
               {activeWorkspace === 'EXECUTION' && (
-                <OperationsDeck
-                  activeTab={opsTab === 'BOTS' ? 'BOTS' : 'EXECUTION'}
-                  visibleTabs={['EXECUTION', 'BOTS']}
-                  onTabChange={setOpsTab}
-                  selectedSymbol={selectedSymbol}
-                  selectedTimeframe={selectedTimeframe}
-                  candles={candleSeries?.candles ?? []}
-                  indicators={indicators}
-                  instruments={INSTRUMENT_REGISTRY}
-                  selectedQuote={selectedQuote}
-                  portfolio={engine?.portfolio ?? null}
-                  orders={engine?.orders ?? []}
-                  intents={engine?.intents ?? []}
-                  bots={engine?.bots ?? []}
-                  customStrategies={engine?.customStrategies ?? []}
-                  riskPolicy={engine?.riskPolicy ?? null}
-                  auditLog={engine?.auditLog ?? []}
-                  authStatus={authStatus}
-                  strictAscii={strictAscii}
-                  backtestResult={backtestResult}
-                  monteCarloResult={monteCarloResult}
-                  optimizationResult={optimizationResult}
-                  walkForwardResult={walkForwardResult}
-                  backtestLoading={backtestLoading}
-                  backtestError={backtestError}
-                  onRunBacktest={handleRunBacktest}
-                  onRunOptimization={handleRunOptimization}
-                  onRunWalkForward={handleRunWalkForward}
-                  onYamlBacktestResult={(res, mc) => {
-                    setBacktestResult(res);
-                    setMonteCarloResult(mc);
-                  }}
-                  onSaveCustomStrategy={handleSaveCustomStrategy}
-                  onDeleteCustomStrategy={handleDeleteCustomStrategy}
-                  onPreviewOrder={handlePreviewOrder}
-                  onConfirmOrder={handleConfirmOrder}
-                  onCancelAllOrders={handleCancelAllOrders}
-                  onDepositWithdraw={handleDepositWithdraw}
-                  onUpdateRisk={handleUpdateRisk}
-                  onCreateBot={handleCreateBot}
-                  onBotAction={handleBotAction}
-                  onDeleteBot={handleDeleteBot}
-                  onDeployBotFleet={handleDeployBotFleet}
-                  onTickBots={handleTickBots}
-                  onExecutePredictedTrade={handleExecutePredictedTrade}
-                  onResetPaperAccount={handleResetPaperAccount}
-                  onClaimAdmin={handleClaimAdmin}
-                  onLogin={handleLogin}
-                  onLogout={handleLogout}
-                  onToggleRbac={handleToggleRbac}
-                  onSelectSymbol={(sym) => {
-                    setSelectedSymbol(sym);
-                    navigateWorkspace('MARKETS');
-                  }}
-                />
+                <div className="space-y-4">
+                  <ExecutionLogTerminal
+                    records={executionLogRecords}
+                    wsConnectedCount={wsConnectedCount}
+                    wsTicks={wsTicks}
+                    activeBotCount={runningBotsCount}
+                    killSwitchActive={engine?.riskPolicy.killSwitchActive ?? false}
+                    onPopOut={() => setExecLogPopoutOpen(true)}
+                    onSelectSymbol={(sym) => {
+                      setSelectedSymbol(sym);
+                      navigateWorkspace('MARKETS');
+                    }}
+                  />
+                  <OperationsDeck
+                    activeTab={opsTab === 'BOTS' ? 'BOTS' : 'EXECUTION'}
+                    visibleTabs={['EXECUTION', 'BOTS']}
+                    onTabChange={setOpsTab}
+                    selectedSymbol={selectedSymbol}
+                    selectedTimeframe={selectedTimeframe}
+                    candles={candleSeries?.candles ?? []}
+                    indicators={indicators}
+                    instruments={INSTRUMENT_REGISTRY}
+                    selectedQuote={selectedQuote}
+                    portfolio={engine?.portfolio ?? null}
+                    orders={engine?.orders ?? []}
+                    intents={engine?.intents ?? []}
+                    bots={engine?.bots ?? []}
+                    customStrategies={engine?.customStrategies ?? []}
+                    riskPolicy={engine?.riskPolicy ?? null}
+                    auditLog={engine?.auditLog ?? []}
+                    authStatus={authStatus}
+                    strictAscii={strictAscii}
+                    backtestResult={backtestResult}
+                    monteCarloResult={monteCarloResult}
+                    optimizationResult={optimizationResult}
+                    walkForwardResult={walkForwardResult}
+                    backtestLoading={backtestLoading}
+                    backtestError={backtestError}
+                    onRunBacktest={handleRunBacktest}
+                    onRunOptimization={handleRunOptimization}
+                    onRunWalkForward={handleRunWalkForward}
+                    onYamlBacktestResult={(res, mc) => {
+                      setBacktestResult(res);
+                      setMonteCarloResult(mc);
+                    }}
+                    onSaveCustomStrategy={handleSaveCustomStrategy}
+                    onDeleteCustomStrategy={handleDeleteCustomStrategy}
+                    onPreviewOrder={handlePreviewOrder}
+                    onConfirmOrder={handleConfirmOrder}
+                    onCancelAllOrders={handleCancelAllOrders}
+                    onDepositWithdraw={handleDepositWithdraw}
+                    onUpdateRisk={handleUpdateRisk}
+                    onCreateBot={handleCreateBot}
+                    onBotAction={handleBotAction}
+                    onDeleteBot={handleDeleteBot}
+                    onDeployBotFleet={handleDeployBotFleet}
+                    onTickBots={handleTickBots}
+                    onExecutePredictedTrade={handleExecutePredictedTrade}
+                    onResetPaperAccount={handleResetPaperAccount}
+                    onClaimAdmin={handleClaimAdmin}
+                    onLogin={handleLogin}
+                    onLogout={handleLogout}
+                    onToggleRbac={handleToggleRbac}
+                    onSelectSymbol={(sym) => {
+                      setSelectedSymbol(sym);
+                      navigateWorkspace('MARKETS');
+                    }}
+                  />
+                </div>
               )}
 
               {activeWorkspace === 'INTELLIGENCE' && (
@@ -1782,6 +1964,20 @@ export default function QuantTerminal() {
 
               {activeWorkspace === 'GOVERNANCE' && (
                 <div className="space-y-4">
+                  <PortfolioIntelligenceSuite
+                    selectedSymbol={selectedSymbol}
+                    selectedTimeframe={selectedTimeframe}
+                    bots={engine?.bots ?? []}
+                    orders={engine?.orders ?? []}
+                    killSwitchActive={engine?.riskPolicy.killSwitchActive ?? false}
+                    onApplyRiskParity={handleApplyRiskParity}
+                    onApplyRegimeRouting={handleApplyRegimeRouting}
+                    onEnforceDriftGuard={handleEnforceDriftGuard}
+                    onSelectSymbol={(sym) => {
+                      setSelectedSymbol(sym);
+                      navigateWorkspace('MARKETS');
+                    }}
+                  />
                   <OperationsDeck
                     activeTab="RISK"
                     visibleTabs={['RISK']}
@@ -1926,7 +2122,57 @@ export default function QuantTerminal() {
         )}
       </AnimatePresence>
 
-      <CommandBar logs={cliLogs} onExecute={handleCliExecute} />
+      {/* Global Pop-Out Real-Time Execution Log Terminal Window */}
+      <AnimatePresence>
+        {execLogPopoutOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              onClick={() => setExecLogPopoutOpen(false)}
+              className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[2px]"
+              aria-hidden="true"
+            />
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Pop-Out Execution Log Terminal"
+              initial={{ opacity: 0, y: 18, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.98 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              className="fixed inset-x-4 bottom-14 top-14 z-50 mx-auto flex max-w-6xl flex-col justify-center pointer-events-none"
+            >
+              <div className="pointer-events-auto w-full">
+                <ExecutionLogTerminal
+                  records={executionLogRecords}
+                  wsConnectedCount={wsConnectedCount}
+                  wsTicks={wsTicks}
+                  activeBotCount={runningBotsCount}
+                  killSwitchActive={engine?.riskPolicy.killSwitchActive ?? false}
+                  isOverlay
+                  onCloseOverlay={() => setExecLogPopoutOpen(false)}
+                  onSelectSymbol={(sym) => {
+                    setExecLogPopoutOpen(false);
+                    setSelectedSymbol(sym);
+                    navigateWorkspace('MARKETS');
+                  }}
+                />
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      <CommandBar
+        logs={cliLogs}
+        onExecute={handleCliExecute}
+        executionLogCount={executionLogRecords.length}
+        executionLogOpen={execLogPopoutOpen}
+        onToggleExecutionLog={() => setExecLogPopoutOpen((v) => !v)}
+      />
 
       <CommandPalette
         open={paletteOpen}

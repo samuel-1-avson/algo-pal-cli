@@ -1368,6 +1368,138 @@ export function setBotStatus(botId: string, action: 'start' | 'pause' | 'stop'):
   return bot;
 }
 
+export function updateBotAllocations(
+  updates: { botId: string; allocatedCapitalUsd?: number; riskPerTradePct?: number }[],
+  auditAction = 'RISK_PARITY_REBALANCE',
+  auditReason = 'Updated bot capital allocations.'
+): TradingBot[] {
+  const state = loadState();
+  const now = Date.now();
+  const modified: TradingBot[] = [];
+
+  for (const item of updates) {
+    const bot = state.bots.find((b) => b.id === item.botId);
+    if (!bot) continue;
+    let changed = false;
+
+    if (typeof item.allocatedCapitalUsd === 'number' && Number.isFinite(item.allocatedCapitalUsd)) {
+      const clampedCap = Math.round(Math.max(500, Math.min(250_000, item.allocatedCapitalUsd)));
+      if (Math.abs(clampedCap - bot.allocatedCapitalUsd) >= 1) {
+        bot.allocatedCapitalUsd = clampedCap;
+        changed = true;
+      }
+    }
+    if (typeof item.riskPerTradePct === 'number' && Number.isFinite(item.riskPerTradePct)) {
+      const clampedRisk = Math.round(Math.max(0.1, Math.min(3.0, item.riskPerTradePct)) * 100) / 100;
+      if (Math.abs(clampedRisk - bot.riskPerTradePct) >= 0.01) {
+        bot.riskPerTradePct = clampedRisk;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      bot.heartbeatAt = now;
+      bot.logs.unshift({
+        time: now,
+        level: 'RISK',
+        message: `${auditAction}: Capital $${bot.allocatedCapitalUsd.toLocaleString()} · Risk ${bot.riskPerTradePct.toFixed(2)}%/trade`,
+      });
+      if (bot.logs.length > 30) bot.logs = bot.logs.slice(0, 30);
+      modified.push(bot);
+    }
+  }
+
+  if (modified.length > 0) {
+    appendAudit(
+      state,
+      'RISK',
+      auditAction,
+      'USER',
+      'OK',
+      `${auditReason} (${modified.length} bot(s) updated: ${modified.map((b) => `${b.name}=$${b.allocatedCapitalUsd}`).join(', ')})`
+    );
+    saveState(state);
+  }
+  return modified;
+}
+
+export function applyBatchBotGovernance(
+  ops: { botId: string; op: 'start' | 'pause' | 'scale_50' }[],
+  auditAction: string,
+  auditReason: string
+): { updatedCount: number; blockedByKillSwitch: number } {
+  const state = loadState();
+  const now = Date.now();
+  let updatedCount = 0;
+  let blockedByKillSwitch = 0;
+  const details: string[] = [];
+
+  for (const item of ops) {
+    const bot = state.bots.find((b) => b.id === item.botId);
+    if (!bot) continue;
+
+    if (item.op === 'start') {
+      if (state.riskPolicy.killSwitchActive) {
+        blockedByKillSwitch++;
+        continue;
+      }
+      if (bot.status !== 'PAPER_TRADING') {
+        bot.status = 'PAPER_TRADING';
+        bot.heartbeatAt = now;
+        bot.logs.unshift({
+          time: now,
+          level: 'INFO',
+          message: `${auditAction}: Bot activated (PAPER_TRADING) by automated governance.`,
+        });
+        if (bot.logs.length > 30) bot.logs = bot.logs.slice(0, 30);
+        updatedCount++;
+        details.push(`${bot.name}:START`);
+      }
+    } else if (item.op === 'pause') {
+      if (bot.status !== 'PAUSED') {
+        bot.status = 'PAUSED';
+        bot.heartbeatAt = now;
+        bot.logs.unshift({
+          time: now,
+          level: 'RISK',
+          message: `${auditAction}: Bot paused by portfolio governance guard.`,
+        });
+        if (bot.logs.length > 30) bot.logs = bot.logs.slice(0, 30);
+        updatedCount++;
+        details.push(`${bot.name}:PAUSE`);
+      }
+    } else if (item.op === 'scale_50') {
+      const nextCap = Math.max(500, Math.round((bot.allocatedCapitalUsd * 0.5) / 50) * 50);
+      const nextRisk = Math.max(0.15, Math.round(bot.riskPerTradePct * 0.5 * 100) / 100);
+      bot.allocatedCapitalUsd = nextCap;
+      bot.riskPerTradePct = nextRisk;
+      bot.heartbeatAt = now;
+      bot.logs.unshift({
+        time: now,
+        level: 'RISK',
+        message: `${auditAction}: Allocation scaled -50% to $${nextCap.toLocaleString()} (${nextRisk}% risk).`,
+      });
+      if (bot.logs.length > 30) bot.logs = bot.logs.slice(0, 30);
+      updatedCount++;
+      details.push(`${bot.name}:SCALE_50($${nextCap})`);
+    }
+  }
+
+  if (updatedCount > 0 || blockedByKillSwitch > 0) {
+    appendAudit(
+      state,
+      'RISK',
+      auditAction,
+      'USER',
+      blockedByKillSwitch > 0 && updatedCount === 0 ? 'BLOCKED' : 'OK',
+      `${auditReason} — ${details.join(', ')}${blockedByKillSwitch > 0 ? ` (${blockedByKillSwitch} start blocked by kill switch)` : ''}`
+    );
+    saveState(state);
+  }
+
+  return { updatedCount, blockedByKillSwitch };
+}
+
 export function deleteTradingBot(botId: string): boolean {
   const state = loadState();
   const idx = state.bots.findIndex((b) => b.id === botId || b.name === botId);
