@@ -1,0 +1,8 @@
+# Algo Pal: keep text files LF so golden fixtures are byte-identical on every OS.
+* text=auto eol=lf
+
+# Pre-compressed fixture payloads are binary and must never be normalized.
+*.json.gz binary
+*.png binary
+*.jpg binary
+*.ico binary

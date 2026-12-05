@@ -1,0 +1,21 @@
+{
+  "function": "renderDensitySparkTape",
+  "input": {
+    "max": 1,
+    "strictAscii": false,
+    "values": [
+      0.1,
+      0.25,
+      0.5,
+      0.75,
+      0.95,
+      0.3,
+      0.6
+    ],
+    "width": 16
+  },
+  "output": "░░░░░░░░░░▒▓██▒▓",
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

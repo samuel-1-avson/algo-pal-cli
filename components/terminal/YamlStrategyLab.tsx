@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { useAuthHeaders } from './AuthTokenContext';
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -44,6 +45,7 @@ export default function YamlStrategyLab({
   onDeleteCustomStrategy,
   onBacktestYamlResult,
 }: YamlStrategyLabProps) {
+  const authHeaders = useAuthHeaders();
   const hasExternalDraft = Boolean(externalYamlDraft && externalYamlDraft.nonce > 0 && externalYamlDraft.yaml);
   const [yamlText, setYamlText] = useState<string>(() =>
     hasExternalDraft && externalYamlDraft ? externalYamlDraft.yaml : DEFAULT_CUSTOM_YAML
@@ -77,7 +79,7 @@ export default function YamlStrategyLab({
     try {
       const res = await fetch('/api/v1/backtests', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           mode: 'yaml_backtest',
           symbol: selectedSymbol,
@@ -107,7 +109,7 @@ export default function YamlStrategyLab({
     try {
       const res = await fetch('/api/v1/ai/strategy-gen', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           hypothesis: hypothesis.trim(),
           symbol: selectedSymbol,

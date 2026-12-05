@@ -5,3 +5,11 @@ coverage/
 *.log
 .env*
 !.env.example
+.quant-os-data/
+__pycache__/
+*.pyc
+target/
+.env*.local
+fixtures/**/*.tmp
+*.tsbuildinfo
+fixtures/.golden-check/

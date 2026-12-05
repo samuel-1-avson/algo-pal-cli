@@ -1,0 +1,67 @@
+{
+  "function": "runWalkForwardValidation",
+  "input": {
+    "dataset": "spy_1h",
+    "params": {
+      "feeBps": 4,
+      "initialCapital": 100000,
+      "slippageBps": 3,
+      "strategyId": "ema_crossover"
+    }
+  },
+  "output": {
+    "avgInSampleSharpe": 1.0750583170024315,
+    "avgOutOfSampleSharpe": 2.9594345463890437,
+    "combinedOosReturnPct": 9.421969028140209,
+    "generatedAt": 1767225600000,
+    "oosEfficiencyRatio": 2.7528130331020453,
+    "strategyId": "ema_crossover",
+    "symbol": "SPY",
+    "timeframe": "1h",
+    "verdict": "ROBUST",
+    "windows": [
+      {
+        "inSampleReturnPct": -3.575041296347714,
+        "inSampleSharpe": -3.9653084289380143,
+        "oosMaxDrawdownPct": 2.0804273175879278,
+        "oosTrades": 2,
+        "outOfSampleReturnPct": 12.970537352933869,
+        "outOfSampleSharpe": 13.161522567706895,
+        "selectedParams": {
+          "riskPerTradePct": 1,
+          "stopLossAtrMult": 1.5
+        },
+        "windowIndex": 1
+      },
+      {
+        "inSampleReturnPct": 3.330440910617384,
+        "inSampleSharpe": 6.4506408011327485,
+        "oosMaxDrawdownPct": 0.7232806953918969,
+        "oosTrades": 3,
+        "outOfSampleReturnPct": 0.7255575022055564,
+        "outOfSampleSharpe": 3.2580015091331576,
+        "selectedParams": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 3
+        },
+        "windowIndex": 2
+      },
+      {
+        "inSampleReturnPct": 0.6662800593691354,
+        "inSampleSharpe": 0.73984257881256,
+        "oosMaxDrawdownPct": 4.610750688029588,
+        "oosTrades": 5,
+        "outOfSampleReturnPct": -3.838849388700226,
+        "outOfSampleSharpe": -7.541220437672921,
+        "selectedParams": {
+          "riskPerTradePct": 1,
+          "stopLossAtrMult": 2.2
+        },
+        "windowIndex": 3
+      }
+    ]
+  },
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

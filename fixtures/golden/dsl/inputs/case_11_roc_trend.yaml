@@ -1,0 +1,13 @@
+name: roc_trend
+description: "ROC trend with HMA"
+entry:
+  conditions:
+    - roc_12 > 0
+    - close > hma_20
+exit:
+  conditions:
+    - roc_12 < 0
+risk:
+  risk_per_trade_percent: 1.0
+  stop_loss_atr_multiplier: 2.0
+  leverage: 1

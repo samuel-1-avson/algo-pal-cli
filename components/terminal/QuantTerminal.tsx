@@ -51,6 +51,7 @@ import CommandBar, { type TerminalLogEntry } from './CommandBar';
 import AsciiTerminalStrip from './AsciiTerminalStrip';
 import AsciiDataVisualizer from './AsciiDataVisualizer';
 import AsciiTelemetryBar from './AsciiTelemetryBar';
+import { AuthTokenContext } from './AuthTokenContext';
 import type {
   AiChatContextScopes,
   AiTranscriptEntry,
@@ -336,14 +337,14 @@ export default function QuantTerminal() {
 
   const fetchEngine = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/engine', { cache: 'no-store' });
+      const res = await fetch('/api/v1/engine', { cache: 'no-store', headers: authHeaders() });
       if (!res.ok) return;
       const json = (await res.json()) as EngineStatePayload;
       setEngine(json);
     } catch {
       // keep previous state on transient failure
     }
-  }, []);
+  }, [authHeaders]);
 
   const fetchAuthStatus = useCallback(async () => {
     try {
@@ -488,7 +489,7 @@ export default function QuantTerminal() {
       try {
         const res = await fetch('/api/v1/backtests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders(),
           body: JSON.stringify({ mode: 'backtest', ...params }),
         });
         const json = await res.json();
@@ -503,7 +504,7 @@ export default function QuantTerminal() {
         setBacktestLoading(false);
       }
     },
-    []
+    [authHeaders]
   );
 
   const handleRunOptimization = useCallback(
@@ -520,7 +521,7 @@ export default function QuantTerminal() {
       try {
         const res = await fetch('/api/v1/backtests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders(),
           body: JSON.stringify({ mode: 'optimize', ...params }),
         });
         const json = await res.json();
@@ -532,7 +533,7 @@ export default function QuantTerminal() {
         setBacktestLoading(false);
       }
     },
-    []
+    [authHeaders]
   );
 
   const handleRunWalkForward = useCallback(
@@ -549,7 +550,7 @@ export default function QuantTerminal() {
       try {
         const res = await fetch('/api/v1/backtests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders(),
           body: JSON.stringify({ mode: 'walk_forward', ...params }),
         });
         const json = await res.json();
@@ -561,7 +562,7 @@ export default function QuantTerminal() {
         setBacktestLoading(false);
       }
     },
-    []
+    [authHeaders]
   );
 
   const callEngineAction = useCallback(
@@ -930,7 +931,7 @@ export default function QuantTerminal() {
 
         const res = await fetch('/api/v1/ai/research', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders(),
           body: JSON.stringify({
             agent,
             prompt,
@@ -982,7 +983,7 @@ export default function QuantTerminal() {
         setAiLoading(false);
       }
     },
-    [selectedSymbol, selectedTimeframe]
+    [selectedSymbol, selectedTimeframe, authHeaders]
   );
 
   const handleAppendLocalAiMessage = useCallback((entry: AiTranscriptEntry) => {
@@ -1416,6 +1417,7 @@ export default function QuantTerminal() {
   };
 
   return (
+    <AuthTokenContext.Provider value={authToken}>
     <div
       className={`min-h-screen flex flex-col bg-[var(--term-bg)] text-[var(--term-fg)] ${fontSizeClass} ${
         crtEnabled ? 'crt-scanlines' : ''
@@ -2189,5 +2191,6 @@ export default function QuantTerminal() {
         onToggleKillSwitch={handleToggleKillSwitch}
       />
     </div>
+    </AuthTokenContext.Provider>
   );
 }

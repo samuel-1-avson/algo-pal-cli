@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAuthHeaders } from './AuthTokenContext';
 import { motion } from 'motion/react';
 import {
   ArrowUpRight,
@@ -78,6 +79,7 @@ export default function StrategyManager({
   onOpenBotCenter,
   defaultFilter = 'ALL',
 }: StrategyManagerProps) {
+  const authHeaders = useAuthHeaders();
   const [filter, setFilter] = useState<StrategyFilterMode>(defaultFilter);
   const [sortBy, setSortBy] = useState<StrategySortKey>('STATUS');
   const [showBars, setShowBars] = useState<boolean>(true);
@@ -98,7 +100,7 @@ export default function StrategyManager({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/v1/bots/metrics', { cache: 'no-store' });
+      const res = await fetch('/api/v1/bots/metrics', { cache: 'no-store', headers: authHeaders() });
       const json = await res.json();
       if (!res.ok) {
         throw new Error(json.error ?? 'Failed to evaluate bot metrics');
@@ -110,7 +112,7 @@ export default function StrategyManager({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [authHeaders]);
 
   useEffect(() => {
     let active = true;

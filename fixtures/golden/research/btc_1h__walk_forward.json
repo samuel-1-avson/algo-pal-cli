@@ -1,0 +1,67 @@
+{
+  "function": "runWalkForwardValidation",
+  "input": {
+    "dataset": "btc_1h",
+    "params": {
+      "feeBps": 4,
+      "initialCapital": 100000,
+      "slippageBps": 3,
+      "strategyId": "ema_crossover"
+    }
+  },
+  "output": {
+    "avgInSampleSharpe": 1.21449163096585,
+    "avgOutOfSampleSharpe": -3.0809495052125535,
+    "combinedOosReturnPct": -7.8409882905347335,
+    "generatedAt": 1767225600000,
+    "oosEfficiencyRatio": -2.5368223433226653,
+    "strategyId": "ema_crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "verdict": "OVERFIT_WARNING",
+    "windows": [
+      {
+        "inSampleReturnPct": 12.588602381317266,
+        "inSampleSharpe": 5.605126845471867,
+        "oosMaxDrawdownPct": 2.6922902241813933,
+        "oosTrades": 6,
+        "outOfSampleReturnPct": 0.9188220396897232,
+        "outOfSampleSharpe": 1.5933745724315656,
+        "selectedParams": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 3
+        },
+        "windowIndex": 1
+      },
+      {
+        "inSampleReturnPct": 5.111415845770825,
+        "inSampleSharpe": 2.4637255054060376,
+        "oosMaxDrawdownPct": 6.4393071862894935,
+        "oosTrades": 8,
+        "outOfSampleReturnPct": -6.17772633209663,
+        "outOfSampleSharpe": -6.311993232612484,
+        "selectedParams": {
+          "riskPerTradePct": 1,
+          "stopLossAtrMult": 1.5
+        },
+        "windowIndex": 2
+      },
+      {
+        "inSampleReturnPct": -5.580180797242559,
+        "inSampleSharpe": -4.425377457980354,
+        "oosMaxDrawdownPct": 4.064754663302442,
+        "oosTrades": 5,
+        "outOfSampleReturnPct": -2.6670955969681964,
+        "outOfSampleSharpe": -4.524229855456741,
+        "selectedParams": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 1.5
+        },
+        "windowIndex": 3
+      }
+    ]
+  },
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

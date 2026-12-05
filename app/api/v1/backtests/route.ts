@@ -10,6 +10,7 @@ import {
   runWalkForwardValidation,
 } from '@/lib/quant/research';
 import { backtestYamlStrategy, parseAndValidateYamlStrategy } from '@/lib/quant/yaml-strategy';
+import { authorizeRequest } from '@/lib/engine/auth';
 import type { StrategyId, Timeframe } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -18,6 +19,10 @@ const VALID_TFS: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
 const VALID_STRATEGIES = new Set<StrategyId>(STRATEGY_REGISTRY.map((s) => s.id));
 
 export async function GET(req: NextRequest) {
+  const auth = authorizeRequest(req, 'VIEWER');
+  if (!auth.allowed) {
+    return NextResponse.json({ error: auth.error }, { status: 403 });
+  }
   const corr = req.nextUrl.searchParams.get('correlation');
   if (corr === '1') {
     try {
@@ -58,6 +63,10 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = authorizeRequest(req, 'TRADER');
+  if (!auth.allowed) {
+    return NextResponse.json({ error: auth.error }, { status: 403 });
+  }
   try {
     const body = (await req.json()) as {
       mode?: 'backtest' | 'optimize' | 'walk_forward' | 'yaml_backtest';

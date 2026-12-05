@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { useAuthHeaders } from './AuthTokenContext';
 import {
   AlertTriangle,
   Bot,
@@ -119,6 +120,7 @@ export default function AiStrategyArchitectLab({
   onLoadYamlToLab,
   onBacktestResult,
 }: AiStrategyArchitectLabProps) {
+  const authHeaders = useAuthHeaders();
   const tradableInstruments = useMemo(
     () => instruments.filter((i) => i.tradableInPaper),
     [instruments]
@@ -165,7 +167,7 @@ export default function AiStrategyArchitectLab({
     try {
       const res = await fetch('/api/v1/ai/strategy-architect', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           description: trimmed,
           symbol,

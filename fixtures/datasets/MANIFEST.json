@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-05T18:29:48.164Z",
+  "datasets": [
+    {
+      "id": "btc_1h",
+      "file": "btc_1h.json",
+      "symbol": "BTC/USD",
+      "provider": "HYPERLIQUID",
+      "timeframe": "1h",
+      "count": 3000,
+      "first_timestamp": 1785693600000,
+      "last_timestamp": 1796490000000,
+      "gaps": 0,
+      "sha256": "43f7e24579e6b215fe4637fdc0e6e7cfad21ad3e088714517b28b3fb24b2f910"
+    },
+    {
+      "id": "eth_15m",
+      "file": "eth_15m.json",
+      "symbol": "ETH/USD",
+      "provider": "HYPERLIQUID",
+      "timeframe": "15m",
+      "count": 3000,
+      "first_timestamp": 1793794500000,
+      "last_timestamp": 1796493600000,
+      "gaps": 0,
+      "sha256": "4673138fe4f9cb1d846e74e260786efdfc057b4497728204f9e8903addb6fc87"
+    },
+    {
+      "id": "spy_1h",
+      "file": "spy_1h.json",
+      "symbol": "SPY",
+      "provider": "YAHOO_FINANCE",
+      "timeframe": "1h",
+      "count": 2000,
+      "first_timestamp": 1760535000000,
+      "last_timestamp": 1796418000000,
+      "gaps": 291,
+      "sha256": "f8016c97a922b7f56738e869e102894d2cb6e23763c88d997e07550e1b874327"
+    },
+    {
+      "id": "eurusd_1h",
+      "file": "eurusd_1h.json",
+      "symbol": "EUR/USD",
+      "provider": "YAHOO_FINANCE",
+      "timeframe": "1h",
+      "count": 3000,
+      "first_timestamp": 1781208000000,
+      "last_timestamp": 1796421600000,
+      "gaps": 25,
+      "sha256": "bbf25318b6ecc03a493fcf7fb5e31eb201c6cb89003368ca47ea96b9a85270b3"
+    },
+    {
+      "id": "paxg_1d",
+      "file": "paxg_1d.json",
+      "symbol": "PAXG/USD",
+      "provider": "KRAKEN",
+      "timeframe": "1d",
+      "count": 720,
+      "first_timestamp": 1734220800000,
+      "last_timestamp": 1796342400000,
+      "gaps": 0,
+      "sha256": "84f3b0b63444ba87f347c61fdc3230b80b0f13f2ae622a050720d8750b84394f"
+    }
+  ]
+}

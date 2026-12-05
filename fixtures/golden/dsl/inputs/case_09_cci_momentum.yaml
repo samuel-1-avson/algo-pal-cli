@@ -1,0 +1,13 @@
+name: cci_momentum
+description: "CCI momentum"
+entry:
+  conditions:
+    - cci_20 > 100
+    - adx_14 > 25
+exit:
+  conditions:
+    - cci_20 < -100
+risk:
+  risk_per_trade_percent: 1.0
+  stop_loss_atr_multiplier: 2.0
+  leverage: 1

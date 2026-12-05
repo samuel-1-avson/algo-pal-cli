@@ -1,0 +1,14 @@
+name: ema_pullback
+description: "Pullback into trend"
+entry:
+  conditions:
+    - close > ema_50
+    - rsi_14 < 40
+    - supertrend_up
+exit:
+  conditions:
+    - close < ema_20
+risk:
+  risk_per_trade_percent: 0.5
+  stop_loss_atr_multiplier: 1.2
+  leverage: 1

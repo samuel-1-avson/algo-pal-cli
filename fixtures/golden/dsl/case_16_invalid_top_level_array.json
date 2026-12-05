@@ -1,0 +1,17 @@
+{
+  "function": "parseAndValidateYamlStrategy",
+  "input": {
+    "yamlFile": "dsl/inputs/case_16_invalid_top_level_array.yaml"
+  },
+  "output": {
+    "parse": {
+      "errors": [
+        "Top-level YAML must be a mapping object."
+      ],
+      "valid": false
+    }
+  },
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

@@ -1,0 +1,17 @@
+{
+  "function": "parseAndValidateYamlStrategy",
+  "input": {
+    "yamlFile": "dsl/inputs/case_17_invalid_yaml_syntax.yaml"
+  },
+  "output": {
+    "parse": {
+      "errors": [
+        "YAML syntax error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\nname: [unclosed\n\n^\n"
+      ],
+      "valid": false
+    }
+  },
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

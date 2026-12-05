@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { runAiStrategyArchitect } from '@/lib/gemini';
+import { authorizeRequest } from '@/lib/engine/auth';
+import { enforceAiRateLimit } from '@/lib/engine/api-guard';
 import { findInstrument } from '@/lib/market/instruments';
 import { fetchCandlesForSymbol } from '@/lib/market/providers';
 import { computeIndicatorSnapshot } from '@/lib/quant/indicators';
@@ -65,6 +67,12 @@ function buildValidatedStrategy(
 }
 
 export async function POST(req: NextRequest) {
+  const auth = authorizeRequest(req, 'TRADER');
+  if (!auth.allowed) {
+    return NextResponse.json({ error: auth.error }, { status: 403 });
+  }
+  const rateLimited = enforceAiRateLimit(req);
+  if (rateLimited) return rateLimited;
   try {
     const body = (await req.json()) as Record<string, unknown>;
     const description = String(body.description ?? '').trim();

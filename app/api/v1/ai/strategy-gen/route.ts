@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ThinkingLevel } from '@google/genai';
 import { getGeminiClient, QUANT_AI_MODEL } from '@/lib/gemini';
+import { authorizeRequest } from '@/lib/engine/auth';
+import { enforceAiRateLimit } from '@/lib/engine/api-guard';
 import { fetchCandlesForSymbol } from '@/lib/market/providers';
 import { findInstrument } from '@/lib/market/instruments';
 import {
@@ -16,6 +18,12 @@ export const dynamic = 'force-dynamic';
 const VALID_TFS: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
 
 export async function POST(req: NextRequest) {
+  const auth = authorizeRequest(req, 'TRADER');
+  if (!auth.allowed) {
+    return NextResponse.json({ error: auth.error }, { status: 403 });
+  }
+  const rateLimited = enforceAiRateLimit(req);
+  if (rateLimited) return rateLimited;
   try {
     const body = (await req.json()) as {
       hypothesis?: string;

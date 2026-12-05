@@ -1,0 +1,13 @@
+name: stoch_reversion
+description: "Stochastic reversion"
+entry:
+  conditions:
+    - stoch_k < 25
+    - rsi_14 < 40
+exit:
+  conditions:
+    - stoch_k > 75
+risk:
+  risk_per_trade_percent: 1.0
+  stop_loss_atr_multiplier: 2.0
+  leverage: 1

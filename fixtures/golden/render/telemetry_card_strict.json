@@ -1,0 +1,12 @@
+{
+  "function": "renderAsciiTelemetryCard",
+  "input": {
+    "strictAscii": true,
+    "symbol": "BTC/USD",
+    "timeframe": "1h"
+  },
+  "output": "+--------------------------------------------------------------+\n| LIVE TELEMETRY // BTC/USD (1h) [HYPERLIQUID]                 |\n+--------------------------------------------------------------+\n| PRICE: 44,412.0    24H: +0.84%    STATUS: LIVE               |\n| RSI(14)  [######........]  44.7  REGIME: TRENDING_DOWN       |\n| STOCH %K [###########...]    78  ADX: 52.7  ST: DOWN         |\n| L2 BOOK  [########......]  61%B  SPREAD: 0.17bps             |\n+--------------------------------------------------------------+\n| EQUITY: $104,250.00   DD: -0.00%   POSITIONS: 1 (PAPER)      |\n+--------------------------------------------------------------+",
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

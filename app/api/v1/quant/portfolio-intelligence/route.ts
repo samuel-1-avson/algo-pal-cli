@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { fetchAllMarketQuotes, fetchCandlesForSymbol } from '@/lib/market/providers';
 import { findInstrument } from '@/lib/market/instruments';
 import { getEngineSnapshot } from '@/lib/engine/store';
+import { authorizeRequest } from '@/lib/engine/auth';
 import { buildPortfolioIntelligenceReport } from '@/lib/quant/portfolio-intelligence';
 import type { Candle, Timeframe } from '@/lib/types';
 
@@ -19,6 +20,10 @@ const VALID_TIMEFRAMES = new Set<Timeframe>(['1m', '5m', '15m', '1h', '4h', '1d'
  *   4. Post-Trade Execution Quality (TCA + MAE/MFE)
  */
 export async function GET(req: NextRequest) {
+  const auth = authorizeRequest(req, 'VIEWER');
+  if (!auth.allowed) {
+    return NextResponse.json({ error: auth.error }, { status: 403 });
+  }
   try {
     const rawSymbol = req.nextUrl.searchParams.get('symbol')?.trim().toUpperCase();
     const rawTf = req.nextUrl.searchParams.get('timeframe')?.trim() as Timeframe | undefined;

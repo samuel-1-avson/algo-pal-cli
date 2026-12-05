@@ -98,7 +98,33 @@ export function createAlertRule(input: {
   return rule;
 }
 
-export function listAlertsState(): { rules: AlertRule[]; events: AlertTriggerEvent[] } {
+export interface AlertsState {
+  rules: AlertRule[];
+  events: AlertTriggerEvent[];
+}
+
+/**
+ * Webhook URLs are credentials (Discord/Slack/Telegram embed the secret in the
+ * path). Every API response exposes only the origin plus a fixed marker.
+ */
+export function redactWebhookUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    return `${new URL(url).origin}/…redacted`;
+  } catch {
+    return undefined;
+  }
+}
+
+export function redactAlertRule(rule: AlertRule): AlertRule {
+  return { ...rule, webhookUrl: redactWebhookUrl(rule.webhookUrl) };
+}
+
+export function redactAlertsState(state: AlertsState): AlertsState {
+  return { ...state, rules: state.rules.map(redactAlertRule) };
+}
+
+export function listAlertsState(): AlertsState {
   return {
     rules: dbListAlertRules(),
     events: dbListAlertEvents(30),

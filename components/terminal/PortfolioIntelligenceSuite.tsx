@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAuthHeaders } from './AuthTokenContext';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -118,6 +119,7 @@ export default function PortfolioIntelligenceSuite({
   onEnforceDriftGuard,
   onSelectSymbol,
 }: PortfolioIntelligenceSuiteProps) {
+  const authHeaders = useAuthHeaders();
   const [activeTab, setActiveTab] = useState<GovernanceTabId>('DRIFT');
   const [report, setReport] = useState<PortfolioIntelligenceReport | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -145,6 +147,7 @@ export default function PortfolioIntelligenceSuite({
       });
       const res = await fetch(`/api/v1/quant/portfolio-intelligence?${qs.toString()}`, {
         cache: 'no-store',
+        headers: authHeaders(),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load portfolio intelligence');
@@ -154,7 +157,7 @@ export default function PortfolioIntelligenceSuite({
     } finally {
       setLoading(false);
     }
-  }, [selectedSymbol, selectedTimeframe]);
+  }, [selectedSymbol, selectedTimeframe, authHeaders]);
 
   useEffect(() => {
     let active = true;
@@ -166,6 +169,7 @@ export default function PortfolioIntelligenceSuite({
         });
         const res = await fetch(`/api/v1/quant/portfolio-intelligence?${qs.toString()}`, {
           cache: 'no-store',
+          headers: authHeaders(),
         });
         const data = await res.json();
         if (!active) return;
@@ -184,7 +188,7 @@ export default function PortfolioIntelligenceSuite({
     return () => {
       active = false;
     };
-  }, [selectedSymbol, selectedTimeframe, fleetSignature]);
+  }, [selectedSymbol, selectedTimeframe, fleetSignature, authHeaders]);
 
   const handleEnforceAllDrift = async () => {
     if (!report) return;

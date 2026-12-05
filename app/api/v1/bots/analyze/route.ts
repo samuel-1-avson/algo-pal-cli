@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { fetchCandlesForSymbol, fetchOrderBookForSymbol } from '@/lib/market/providers';
 import { generateMarketPrediction } from '@/lib/quant/algo-predictor';
 import { runAiStrategistBrief } from '@/lib/gemini';
+import { authorizeRequest } from '@/lib/engine/auth';
+import { candleClosureTime, filterClosedCandles } from '@/lib/engine/market-time';
 import type { Timeframe } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -9,6 +11,10 @@ export const dynamic = 'force-dynamic';
 const VALID_TIMEFRAMES = new Set<Timeframe>(['1m', '5m', '15m', '1h', '4h', '1d']);
 
 export async function POST(req: NextRequest) {
+  const auth = authorizeRequest(req, 'TRADER');
+  if (!auth.allowed) {
+    return NextResponse.json({ error: auth.error }, { status: 403 });
+  }
   try {
     const body = (await req.json()) as {
       symbol?: string;
@@ -26,10 +32,15 @@ export async function POST(req: NextRequest) {
       fetchOrderBookForSymbol(symbol),
     ]);
 
-    if (!series.candles || series.candles.length < 35) {
+    const closedCandles = filterClosedCandles(
+      series.candles ?? [],
+      timeframe,
+      candleClosureTime(Date.now(), series.fetchedAt)
+    );
+    if (closedCandles.length < 35) {
       return NextResponse.json(
         {
-          error: `Insufficient historical candles for ${symbol} ${timeframe} (${series.candles?.length ?? 0} received; provider ${series.provider}).`,
+          error: `Insufficient closed candles for ${symbol} ${timeframe} (${closedCandles.length} received; provider ${series.provider}).`,
         },
         { status: 422 }
       );
@@ -38,7 +49,7 @@ export async function POST(req: NextRequest) {
     const prediction = generateMarketPrediction({
       symbol,
       timeframe,
-      candles: series.candles,
+      candles: closedCandles,
       provider: series.provider,
       orderBook,
     });

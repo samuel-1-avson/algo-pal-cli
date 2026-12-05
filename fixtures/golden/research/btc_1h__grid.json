@@ -1,0 +1,212 @@
+{
+  "function": "runParameterGridOptimization",
+  "input": {
+    "dataset": "btc_1h",
+    "params": {
+      "feeBps": 4,
+      "initialCapital": 100000,
+      "slippageBps": 3,
+      "strategyId": "ema_crossover"
+    }
+  },
+  "output": {
+    "bestTrial": {
+      "maxDrawdownPct": 11.06749856901381,
+      "params": {
+        "riskPerTradePct": 0.5,
+        "stopLossAtrMult": 1.8
+      },
+      "robustScore": 0.49942853228802364,
+      "sharpeRatio": 1.9095533176400952,
+      "totalReturnPct": 12.026496646870015,
+      "totalTrades": 26
+    },
+    "generatedAt": 1767225600000,
+    "objectiveNote": "Ranked by risk-adjusted Robust Score = clipped Sharpe - 0.15*MaxDD% - turnover penalty (never raw profit alone).",
+    "provider": "HYPERLIQUID",
+    "strategyId": "ema_crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "trials": [
+      {
+        "maxDrawdownPct": 11.06749856901381,
+        "params": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 1.8
+        },
+        "robustScore": 0.49942853228802364,
+        "sharpeRatio": 1.9095533176400952,
+        "totalReturnPct": 12.026496646870015,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 12.08364196095185,
+        "params": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 1.2
+        },
+        "robustScore": 0.45488712216849647,
+        "sharpeRatio": 2.017433416311274,
+        "totalReturnPct": 13.905932402970473,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 10.312043050101371,
+        "params": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 2.5
+        },
+        "robustScore": 0.3986545485484505,
+        "sharpeRatio": 1.6954610060636561,
+        "totalReturnPct": 8.601848646465529,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 9.080615042397522,
+        "params": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 3.2
+        },
+        "robustScore": 0.35239054293592065,
+        "sharpeRatio": 1.464482799295549,
+        "totalReturnPct": 5.896790724668492,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 16.119671842265344,
+        "params": {
+          "riskPerTradePct": 1,
+          "stopLossAtrMult": 1.2
+        },
+        "robustScore": -0.6440254368085034,
+        "sharpeRatio": 1.5239253395312982,
+        "totalReturnPct": 11.709155504636742,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 16.58894949712057,
+        "params": {
+          "riskPerTradePct": 1.5,
+          "stopLossAtrMult": 1.2
+        },
+        "robustScore": -0.8179643915980359,
+        "sharpeRatio": 1.4203780329700495,
+        "totalReturnPct": 11.084186436531834,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 16.58894949712057,
+        "params": {
+          "riskPerTradePct": 2,
+          "stopLossAtrMult": 1.2
+        },
+        "robustScore": -0.8179643915980359,
+        "sharpeRatio": 1.4203780329700495,
+        "totalReturnPct": 11.084186436531834,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 15.771419601821037,
+        "params": {
+          "riskPerTradePct": 1,
+          "stopLossAtrMult": 3.2
+        },
+        "robustScore": -1.1373514696768718,
+        "sharpeRatio": 0.9783614705962836,
+        "totalReturnPct": 5.982862587865849,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 17.959227105602206,
+        "params": {
+          "riskPerTradePct": 1,
+          "stopLossAtrMult": 1.8
+        },
+        "robustScore": -1.3114832116875423,
+        "sharpeRatio": 1.1324008541527883,
+        "totalReturnPct": 8.180221644865538,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 16.63812162840358,
+        "params": {
+          "riskPerTradePct": 1,
+          "stopLossAtrMult": 2.5
+        },
+        "robustScore": -1.3300119241590362,
+        "sharpeRatio": 0.9157063201015011,
+        "totalReturnPct": 5.866706348113396,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 20.1056942160216,
+        "params": {
+          "riskPerTradePct": 1.5,
+          "stopLossAtrMult": 1.8
+        },
+        "robustScore": -1.9765334009444802,
+        "sharpeRatio": 0.7893207314587597,
+        "totalReturnPct": 5.649993724665546,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 20.749999972709727,
+        "params": {
+          "riskPerTradePct": 2,
+          "stopLossAtrMult": 1.8
+        },
+        "robustScore": -2.184685939943753,
+        "sharpeRatio": 0.6778140559627059,
+        "totalReturnPct": 4.808874129699412,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 19.68283114988164,
+        "params": {
+          "riskPerTradePct": 1.5,
+          "stopLossAtrMult": 3.2
+        },
+        "robustScore": -2.277190641467101,
+        "sharpeRatio": 0.4252340310151452,
+        "totalReturnPct": 2.3994125794514836,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 20.86128727597838,
+        "params": {
+          "riskPerTradePct": 1.5,
+          "stopLossAtrMult": 2.5
+        },
+        "robustScore": -2.3560503023470587,
+        "sharpeRatio": 0.5231427890496986,
+        "totalReturnPct": 3.3207150373730983,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 22.053790898429774,
+        "params": {
+          "riskPerTradePct": 2,
+          "stopLossAtrMult": 2.5
+        },
+        "robustScore": -2.7231412935437476,
+        "sharpeRatio": 0.3349273412207184,
+        "totalReturnPct": 1.800496765980206,
+        "totalTrades": 26
+      },
+      {
+        "maxDrawdownPct": 22.39420696246849,
+        "params": {
+          "riskPerTradePct": 2,
+          "stopLossAtrMult": 3.2
+        },
+        "robustScore": -2.9249174079817943,
+        "sharpeRatio": 0.18421363638847943,
+        "totalReturnPct": 0.5338869246063696,
+        "totalTrades": 26
+      }
+    ]
+  },
+  "schema": 1,
+  "source_commit": "1689d0f49b4ade94708b9fce824d31ac45e7e38c",
+  "source_tag": "web-reference-v0"
+}

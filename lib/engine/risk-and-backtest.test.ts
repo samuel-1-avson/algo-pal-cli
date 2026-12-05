@@ -9,6 +9,7 @@ function makePortfolio(overrides?: Partial<PortfolioState>): PortfolioState {
   return {
     mode: 'PAPER',
     startingCapitalUsd: 100_000,
+    netDepositsUsd: 100_000,
     cashBalanceUsd: 100_000,
     lockedMarginUsd: 0,
     equityUsd: 100_000,
@@ -21,6 +22,8 @@ function makePortfolio(overrides?: Partial<PortfolioState>): PortfolioState {
     dailyPnlPct: 0,
     leverage: 0,
     positions: [],
+    equityHistory: [],
+    attribution: [],
     openOrdersCount: 0,
     filledOrdersCount: 0,
     updatedAt: Date.now(),
