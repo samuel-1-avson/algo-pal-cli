@@ -85,9 +85,12 @@ test('buildProChartGeometry folds live WebSocket quote into trailing candle when
     symbol: 'BTC/USD',
     name: 'Bitcoin',
     assetClass: 'CRYPTO',
+    instrumentType: 'PERPETUAL',
+    exchange: 'Hyperliquid',
     price: 62500,
     bid: 62499,
     ask: 62501,
+    prevClose: 61300,
     change24h: 1200,
     changePct24h: 2.0,
     high24h: 62600,
@@ -95,11 +98,13 @@ test('buildProChartGeometry folds live WebSocket quote into trailing candle when
     volume24h: 100000,
     provider: 'HYPERLIQUID',
     status: 'LIVE',
+    sessionState: 'OPEN_24_7',
     timestamp: Date.now(),
     receivedAt: Date.now(),
     latencyMs: 30,
-    tradable: true,
-    note: '',
+    dataQualityScore: 99,
+    tradableInPaper: true,
+    tradableNote: '',
   };
 
   const liveGeom = buildProChartGeometry({

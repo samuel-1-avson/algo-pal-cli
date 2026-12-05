@@ -59,9 +59,12 @@ test('mergeLiveQuoteIntoCandles updates trailing candle close/high/low immutably
     symbol: 'BTC/USD',
     name: 'Bitcoin',
     assetClass: 'CRYPTO',
+    instrumentType: 'PERPETUAL',
+    exchange: 'Hyperliquid',
     price: 110,
     bid: 109.9,
     ask: 110.1,
+    prevClose: 100,
     change24h: 10,
     changePct24h: 10,
     high24h: 112,
@@ -69,11 +72,13 @@ test('mergeLiveQuoteIntoCandles updates trailing candle close/high/low immutably
     volume24h: 50000,
     provider: 'HYPERLIQUID',
     status: 'LIVE',
+    sessionState: 'OPEN_24_7',
     timestamp: Date.now(),
     receivedAt: Date.now(),
     latencyMs: 25,
-    tradable: true,
-    note: '',
+    dataQualityScore: 99,
+    tradableInPaper: true,
+    tradableNote: '',
   };
 
   const merged = mergeLiveQuoteIntoCandles(candles, quote);
