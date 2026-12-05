@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P0 review — awaiting approval to merge and start P1** |
+| Current phase | **P1: Workspace, core types, CLI skeleton** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
-| Active branch | `phase-0/reference-freeze` (created by P0-T01) |
-| Reference tag | `web-reference-v0` → `1689d0f` (pre-existed from the planning session; verified and reused by P0-T01) |
-| Last updated | 2026-12-05 by Phase 0 exit gate |
+| Active branch | `phase-1/workspace-core` (created from `main` after the Phase 0 merge) |
+| Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
+| Last updated | 2026-12-05 by Phase 1 kickoff |
 
 ---
 
@@ -17,8 +17,8 @@
 
 | Phase | Name | Status | Report |
 | --- | --- | --- | --- |
-| P0 | Prep and reference freeze | review | [PHASE-0](reports/PHASE-0.md) |
-| P1 | Workspace, core types, CLI skeleton | todo | — |
+| P0 | Prep and reference freeze | done | [PHASE-0](reports/PHASE-0.md) |
+| P1 | Workspace, core types, CLI skeleton | in-progress | — |
 | P2 | Market data and history store | todo | — |
 | P3 | Quant core with golden parity | todo | — |
 | P4 | TUI v1 | todo | — |
@@ -31,22 +31,41 @@
 
 ---
 
-## Next phase task board: P1 (draft, not started)
+## Phase 1 task board (active)
 
-The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-archived-task-board). Full Phase 1 instructions are in the ROADMAP §4.
+The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-archived-task-board). Full Phase 1 instructions are in the ROADMAP §4 and `agent-kit/PHASE_PROMPTS.md` §2.
 
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 empty `ap-*` crates | — | lead | todo |
-| P1-T02 | `ap-core`: port `lib/types.ts` domain types with wire-compatible serde | T01 | subagent | todo |
+| P1-T00 | Finalize the Phase 1 board and create `phase-1/workspace-core` | — | lead | done |
+| P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 TARGET crates + dev-only `ap-testkit` | T00 | lead | todo |
+| P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01 | subagent | todo |
 | P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | todo |
-| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids | T02 | subagent | todo |
-| P1-T05 | `ap-config`: paths, layered figment config, validation, `config path|validate` | T01 | subagent | todo |
+| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | todo |
+| P1-T05 | `ap-config`: paths, layered `figment` config, validation, `config path|validate` | T01 | subagent | todo |
 | P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | todo |
-| P1-T07 | `tracing` logging, secret redaction, rolling file logs | T01 | subagent | todo |
+| P1-T07 | `tracing` logging, secret-redaction layer, rolling file logs | T01 | subagent | todo |
 | P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | todo |
-| P1-T09 | `ap-testkit`: deserialize every golden fixture into `ap-core` types | T02, T03 | test-engineer | todo |
-| P1-T10 | Phase 1 exit gate and report | all | lead | todo |
+| P1-T09 | `ap-testkit`: load every golden fixture into `ap-core` types; parity feature | T02, T03 | test-engineer | todo |
+| P1-T10 | Update root `AGENTS.md` for the Rust workspace commands and layout | T06 | lead | todo |
+| P1-T11 | Phase 1 exit gate, fresh-clone verification, report | all | lead | todo |
+
+### Task details (owned files and acceptance)
+
+| ID | Owned files | Acceptance commands |
+| --- | --- | --- |
+| P1-T00 | `docs/rust-tui/PROGRESS.md` | Board committed; branch `phase-1/workspace-core` exists |
+| P1-T01 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, `crates/*/Cargo.toml`, `crates/*/src/lib.rs`, `crates/ap-cli/src/main.rs` | `cargo build --workspace`; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo nextest run --workspace`; `cargo deny check` |
+| P1-T02 | `crates/ap-core/src/types.rs`, `crates/ap-core/src/enums.rs` | `cargo nextest run -p ap-core`; wire-name tests |
+| P1-T03 | `crates/ap-core/src/money.rs`, `ids.rs`, `clock.rs`, `error.rs` | `cargo nextest run -p ap-core`; decimal/ULID/clock tests |
+| P1-T04 | `crates/ap-core/instruments.toml`, `crates/ap-core/src/instruments.rs` | `cargo nextest run -p ap-core instruments`; count = 33 |
+| P1-T05 | `crates/ap-config/src/{lib,paths,config,validate}.rs`; `crates/ap-cli/src/commands/config.rs` | `cargo nextest run -p ap-config`; `cargo run -p ap-cli -- config validate` |
+| P1-T06 | `crates/ap-cli/src/**` except `commands/config.rs`; `crates/ap-cli/Cargo.toml` | `cargo run -p ap-cli -- --help`; `--json`; `completions bash` |
+| P1-T07 | `crates/ap-config/src/logging.rs` | `cargo nextest run -p ap-config logging`; redaction smoke |
+| P1-T08 | `.github/workflows/rust-ci.yml` | YAML parse; local full check suite green |
+| P1-T09 | `crates/ap-testkit/**`, `crates/ap-core/tests/wire_compat.rs` | `cargo nextest run -p ap-core --features parity` |
+| P1-T10 | `AGENTS.md` | Rust commands and layout present; no web-only claims |
+| P1-T11 | `docs/rust-tui/reports/PHASE-1.md`, `docs/rust-tui/PROGRESS.md` | All exit criteria; fresh-clone suite |
 
 ---
 
@@ -62,6 +81,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-003 | 2026-12-05 | P0 | Snapshot fixtures store the scalar `latest`, `structure`, and `regime` at 50 sampled indices, not full prefix arrays | Full prefix snapshots were over 100 MB; per-indicator series are covered exhaustively by `indicators/` |
 | D-004 | 2026-12-05 | P0 | One risk blackout block case is evaluated at the frozen US NFP timestamp (2026-01-02T13:30Z) instead of the default frozen clock | The reference blackout window is at most ±240 minutes and no high-impact event falls at 2026-01-01T00:00Z, so the block path was otherwise unreachable |
 | D-005 | 2026-12-05 | P0 | The web UI propagates the in-memory operator session credential to all panels through `AuthTokenContext`; every authenticated API call sends the required authorization header | The S2 VIEWER/TRADER gates otherwise break AI, backtest, bot-metrics, portfolio, and engine views after RBAC is enabled (reviewer blocker) |
+| D-006 | 2026-12-05 | P1 | Add a dev-only `ap-testkit` crate (not in TARGET_ARCHITECTURE §5) for golden-fixture loaders and comparison helpers; only ever a `[dev-dependencies]` entry | Shared by ap-core/ap-indicators/ap-strategy parity tests and recommended by `algopal-rust-engineering`; the skill's suggested ID D-003 was already used in P0, so D-006 is used |
 
 ---
 
@@ -106,3 +126,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: Phase 0 exit gate passed: fresh clone green (typecheck, lint, 93 tests, fixtures 505/505, build); PHASE-0 report written; P1 draft board added; stopped for approval.
 - 2026-12-05: T07 reviewer follow-up: every alerts response redacted, `evaluate` gated behind TRADER, quote-less snapshots no longer roll the daily baseline, day-roll test made DB-free; 94 tests.
 - 2026-12-05: T07 review nit: the bot bar claim test resets paper state in a `finally`; B-05 records that `bots/analyze` AI briefs bypass the AI token bucket.
+- 2026-12-05: Phase 0 approved and merged into `main` (`9c61f26`); `phase-1/workspace-core` created; Phase 1 board finalized [P1-T00].
