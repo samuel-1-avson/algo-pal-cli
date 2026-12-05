@@ -37,6 +37,8 @@ pub enum Capability {
     Book,
     /// Executed trade prints.
     Trades,
+    /// Streaming subscriptions (as opposed to request/response only).
+    Streaming,
     /// `OHLCV` candles and bars.
     Candles,
     /// Perpetual funding rates.
@@ -52,6 +54,7 @@ impl Capability {
         match self {
             Self::Book => "BOOK",
             Self::Trades => "TRADES",
+            Self::Streaming => "STREAMING",
             Self::Candles => "CANDLES",
             Self::Funding => "FUNDING",
             Self::OpenInterest => "OPEN_INTEREST",
@@ -78,6 +81,12 @@ pub struct Capabilities {
     pub book: bool,
     /// Whether the source provides executed trade prints.
     pub trades: bool,
+    /// Whether the source can stream subscriptions.
+    ///
+    /// `false` for request/response sources such as the Hyperliquid REST
+    /// adapter; `subscribe` returns [`crate::DataError::UnsupportedCapability`]
+    /// with [`Capability::Streaming`] rather than pretending to stream.
+    pub streaming: bool,
     /// Whether the source provides `OHLCV` candles.
     pub candles: bool,
     /// Whether the source provides perpetual funding rates.
@@ -98,6 +107,7 @@ impl Capabilities {
         match capability {
             Capability::Book => self.book,
             Capability::Trades => self.trades,
+            Capability::Streaming => self.streaming,
             Capability::Candles => self.candles,
             Capability::Funding => self.funding,
             Capability::OpenInterest => self.open_interest,
@@ -708,6 +718,7 @@ mod tests {
         Capabilities {
             book: true,
             trades: true,
+            streaming: true,
             candles: true,
             funding: false,
             open_interest: false,
@@ -939,6 +950,7 @@ mod tests {
         assert_eq!(value["openInterest"], json!(false));
         assert_eq!(value["unofficial"], json!(false));
         assert!(capabilities.supports(Capability::Book));
+        assert!(capabilities.supports(Capability::Streaming));
         assert!(capabilities.supports(Capability::Candles));
         assert!(!capabilities.supports(Capability::Funding));
         assert!(!capabilities.supports(Capability::OpenInterest));
@@ -951,6 +963,7 @@ mod tests {
         for (capability, wire) in [
             (Capability::Book, "BOOK"),
             (Capability::Trades, "TRADES"),
+            (Capability::Streaming, "STREAMING"),
             (Capability::Candles, "CANDLES"),
             (Capability::Funding, "FUNDING"),
             (Capability::OpenInterest, "OPEN_INTEREST"),

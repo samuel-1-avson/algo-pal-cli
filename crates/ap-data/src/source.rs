@@ -184,6 +184,7 @@ mod tests {
         Capabilities {
             book: true,
             trades: true,
+            streaming: true,
             candles: true,
             funding: false,
             open_interest: false,
