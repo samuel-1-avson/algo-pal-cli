@@ -1,0 +1,116 @@
+# AGENTS.md: Algo Pal (QUANT//OS)
+
+This file is loaded automatically by Hermes Agent and its subagents, and by most other coding agents. Read it fully before doing anything.
+
+## 1. What this project is
+
+Two codebases live in this repository during the transition:
+
+| Part | Path | Status |
+| --- | --- | --- |
+| **Web reference** (Next.js 15 + TypeScript, built in Google AI Studio) | `app/`, `components/`, `lib/`, `quant_os/` (Python) | **Frozen executable specification.** Bug fixes only, and only when a task says so |
+| **Algo Pal** (Rust TUI + daemon + CLI + MCP server) | `Cargo.toml`, `crates/ap-*` (created in Phase 1) | **What we are building** |
+
+Algo Pal is a terminal-first quantitative research and paper-trading platform with embedded AI agents, an MCP server, and WASM plugins. It is paper and testnet only. Live trading is a compile-time feature that stays off.
+
+## 2. Source of truth (read in this order)
+
+1. `docs/rust-tui/PROGRESS.md`: **current phase, task board, decisions, blockers. Always read first and keep it updated.**
+2. `docs/rust-tui/ROADMAP_AND_IMPLEMENTATION_PLAN.md`: phases, deliverables, exit criteria, port map, parity contract, Definition of Done.
+3. `docs/rust-tui/TARGET_ARCHITECTURE.md`: the design to implement.
+4. `docs/rust-tui/FEATURES_AND_TECH_STACK.md`: features by priority, chosen crates.
+5. `docs/audit/AUDIT_REPORT.md` and `docs/audit/ARCHITECTURE_CURRENT.md`: what the web reference does, including its known bugs (do not port the bugs).
+6. `agent-kit/skills/*/SKILL.md`: working procedures. These are also installed into `~/.hermes/skills/algopal/`.
+
+If documents disagree: PROGRESS.md decisions > ROADMAP > TARGET_ARCHITECTURE > FEATURES. Record any deviation from the plan as a decision in PROGRESS.md (`D-NNN`) with a reason.
+
+## 3. Golden rules (never break these)
+
+1. **No live trading.** Never write code that places real-money orders outside the `live` Cargo feature, and never enable that feature. Never ask for, store, or use real exchange credentials.
+2. **No secrets in the repo, logs, or chat.** Secrets come from the OS keyring or environment variables at runtime. `.env*` files (except `.env.example`) are never committed.
+3. **Money is exact.** `rust_decimal`-based `Price`/`Qty`/`Money` in Rust. Never `f64` for money or quantities.
+4. **No lookahead.** Strategies see closed bars only. Fills happen at the next bar's open in backtests.
+5. **Parity first.** Ported quant code must match `fixtures/golden/` (see the `algopal-parity-testing` skill). Intentional differences are listed in ROADMAP §6.3.
+6. **One writer.** In the Rust engine, only the OMS/ledger actor mutates trading state, and every mutation is an event carrying an `Actor`.
+7. **Destructive git operations need the human.** No force-push, history rewrite, tag deletion, branch deletion, or `git reset --hard` on shared branches without explicit approval in chat.
+8. **Stay in scope.** Do the current task. New ideas go to the Backlog section of PROGRESS.md.
+9. **Verify, then claim.** Never mark a task done without running its acceptance commands and seeing them pass. Report failures honestly.
+
+## 4. Repository map
+
+```text
+AGENTS.md                      this file
+agent-kit/                     orchestration kit: skills, prompts, templates (for Hermes)
+docs/audit/                    audit of the web reference (historical record, do not rewrite)
+docs/rust-tui/                 architecture, features, roadmap, PROGRESS.md, reports/
+docs/adr/                      architecture decision records (created in Phase 0)
+app/ components/ lib/          web reference (TypeScript)
+quant_os/ tests/               Python sidecar (reference only)
+scripts/                       fixture recording and export scripts (Phase 0)
+fixtures/datasets/             frozen candle datasets (never re-record without a decision)
+fixtures/golden/               golden outputs from the web reference (parity contract)
+Cargo.toml, crates/ap-*        Rust workspace (Phase 1+)
+.github/workflows/             CI
+```
+
+## 5. Commands
+
+**Web reference (TypeScript)**
+
+| Purpose | Command |
+| --- | --- |
+| Install | `npm ci` (npm is canonical once Phase 0 commits `package-lock.json`) |
+| Typecheck | `npm run typecheck` |
+| Lint | `npm run lint` |
+| Unit tests | `npm test` |
+| Export golden fixtures | `npm run fixtures:export` |
+| Verify fixtures are reproducible | `npm run fixtures:check` |
+
+The `typecheck`, `test`, and `fixtures:*` scripts are added in Phase 0.
+
+**Rust (Phase 1+)**
+
+| Purpose | Command |
+| --- | --- |
+| Build | `cargo build --workspace` |
+| Test | `cargo nextest run --workspace` |
+| Parity tests | `cargo nextest run --workspace --features parity` |
+| Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Format check | `cargo fmt --all --check` |
+| Dependency policy | `cargo deny check` |
+| TUI snapshots | `cargo insta review` |
+
+## 6. Workflow (lead agent)
+
+Follow the `algopal-orchestrator` skill. In short:
+
+1. Read `PROGRESS.md`.
+2. Pick the next ready task.
+3. Do it yourself, or delegate it with a complete brief (`agent-kit/templates/DELEGATION_BRIEF.md`).
+4. Run its acceptance commands yourself.
+5. Commit.
+6. Update `PROGRESS.md`.
+7. At a phase end, run the exit criteria, write `docs/rust-tui/reports/PHASE-N.md`, and stop for approval if autonomy is `gated`.
+
+**Branches and commits**
+
+- Branches: one per phase, `phase-N/<slug>` (for example `phase-0/reference-freeze`), created from `main`.
+- Commit messages: Conventional Commits with the task id, for example `feat(ap-core): add Money newtype [P1-T04]`. One logical change per commit.
+- Do not push and do not merge into `main` unless the human has said so in chat.
+
+## 7. If you are a subagent
+
+- You received a brief with a **task id, files you own, files you must not touch, and acceptance commands**. Stay inside it.
+- Read the skill files your brief lists before writing code.
+- **Do not** run `git commit`, `git push`, `git checkout`, `git reset`, `git stash`, or any branch operation. The lead agent commits.
+- Format only your own crate or files (`cargo fmt -p <crate>`, `npx prettier --write <files>`), never the whole repo.
+- Do not add dependencies outside your brief. If you need one, stop and report it.
+- If something is ambiguous or blocked, stop and report. Do not guess at architecture.
+- End with the report format in your brief: summary, files changed, commands run with results, open issues.
+
+## 8. Environment notes
+
+- Recommended runtime: **WSL2 (Ubuntu)** on Windows. Native-Windows Hermes is beta.
+- The repo may sit inside OneDrive. Keep build output out of it: `export CARGO_TARGET_DIR="$HOME/.cargo-target/algopal"`. Never commit `target/` or `node_modules/`.
+- Toolchains: Node 22 LTS (22.13 or newer, required by `node:sqlite`) or Node 24, Rust stable via rustup, Python 3.11+ (reference only), git.
+- The CI matrix covers Linux, macOS, and Windows for Rust. Write path and IPC code that works on all three.

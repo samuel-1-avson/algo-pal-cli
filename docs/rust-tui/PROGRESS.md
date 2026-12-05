@@ -1,0 +1,94 @@
+# Algo Pal: Build Progress
+
+> **Single source of truth for build state.** The lead agent updates this file after every task. Subagents do not edit it.
+> Status values: `todo` · `in-progress` · `blocked` · `review` · `done` · `skipped` (with reason)
+
+| Field | Value |
+| --- | --- |
+| Current phase | **P0: Prep and reference freeze** |
+| Autonomy mode | `gated` (stop at each phase end for human approval) |
+| Active branch | `phase-0/reference-freeze` (to be created by P0-T01) |
+| Reference tag | `web-reference-v0` (to be created by P0-T01) |
+| Last updated | 2026-12-05 by planning session (no build work yet) |
+
+---
+
+## Phase status
+
+| Phase | Name | Status | Report |
+| --- | --- | --- | --- |
+| P0 | Prep and reference freeze | todo | — |
+| P1 | Workspace, core types, CLI skeleton | todo | — |
+| P2 | Market data and history store | todo | — |
+| P3 | Quant core with golden parity | todo | — |
+| P4 | TUI v1 | todo | — |
+| P5 | Engine, OMS, risk, bots, daemon | todo | — |
+| P6 | AI and agents | todo | — |
+| P7 | MCP, plugins, coding agents | todo | — |
+| P8 | Testnet and broker paper venues | todo | — |
+| P9 | Hardening and v1.0 | todo | — |
+| P10 | Gated live trading (post-1.0) | not planned | — |
+
+---
+
+## Current phase task board: P0
+
+Full instructions for every task are in `agent-kit/skills/algopal-phase0-reference-freeze/SKILL.md`.
+
+| ID | Task | Depends on | Owner | Status | Commit | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| P0-T01 | Environment check, reference tag, phase branch, commit planning docs and kit | — | lead | todo | | |
+| P0-T02 | Untrack runtime DB, fix `.gitignore` | T01 | lead | todo | | |
+| P0-T03 | TypeScript test runner + scripts; npm canonical; get tests green or quarantined | T02 | lead | todo | | |
+| P0-T04 | Web CI workflow; remove `ignoreDuringBuilds`; single ESLint config | T03 | subagent | todo | | |
+| P0-T05 | Record frozen candle datasets + manifest | T03 | subagent | todo | | |
+| P0-T06 | Golden fixture exporter + `fixtures:check` | T05 | lead | todo | | |
+| P0-T07 | Interim web fixes H2, H3, S2, S4 | T06 | subagent | todo | | |
+| P0-T08 | Correct `docs/IMPLEMENTATION_STATUS.md` | T01 | subagent | todo | | |
+| P0-T09 | ADR stubs 001–012 | T01 | subagent | todo | | |
+| P0-T10 | Rust toolchain and cargo tools installed and recorded | T01 | lead | todo | | |
+| P0-T11 | Exit verification, Phase 0 report, stop for approval | all | lead | todo | | |
+
+---
+
+## Decisions log
+
+Format: `D-NNN | date | phase | decision | reason | alternatives considered`
+
+| ID | Date | Phase | Decision | Reason |
+| --- | --- | --- | --- | --- |
+| D-000 | 2026-12-05 | planning | Build with Hermes Agent as lead orchestrator plus subagents, following `agent-kit/` | Human decision |
+
+---
+
+## Blockers and needs-human
+
+| ID | Raised | Task | What is needed | Status |
+| --- | --- | --- | --- | --- |
+| | | | | |
+
+---
+
+## Human action items (the agent must not do these)
+
+| ID | Item | Why |
+| --- | --- | --- |
+| H-01 | If an admin passcode was ever claimed in the web app, treat it as exposed and rotate it. Decide whether to purge `.quant-os-data/` from git history (requires a force-push) | The SQLite DB was pushed to GitHub (audit S5) |
+| H-02 | Provide testnet/paper API keys (Hyperliquid testnet, Alpaca paper, OANDA practice) in the OS keyring when Phase 8 starts | Agents never handle real credentials |
+| H-03 | Provide LLM provider API keys via environment or keyring when Phase 6 starts | Same |
+
+---
+
+## Backlog (out-of-scope ideas captured during work)
+
+| ID | Idea | Raised in | Suggested phase |
+| --- | --- | --- | --- |
+| | | | |
+
+---
+
+## Session log
+
+One line per working session: date, phase, tasks touched, outcome.
+
+- 2026-12-05: planning session created the docs and the agent kit. No build work yet.
