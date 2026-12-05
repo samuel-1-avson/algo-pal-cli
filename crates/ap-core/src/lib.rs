@@ -1,3 +1,11 @@
-//! Domain types, money and quantity newtypes, ids, clock, and errors.
+//! Algo Pal domain core.
 //!
-//! Placeholder crate created in Phase 1; implementation lands in later phases.
+//! Money and quantity newtypes, identifiers, time, and the shared domain types
+//! ported from the TypeScript reference.
+
+pub mod clock;
+pub mod enums;
+pub mod error;
+pub mod ids;
+pub mod money;
+pub mod types;

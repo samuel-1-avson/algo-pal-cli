@@ -39,7 +39,7 @@ The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-arc
 | --- | --- | --- | --- | --- |
 | P1-T00 | Finalize the Phase 1 board and create `phase-1/workspace-core` | — | lead | done |
 | P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 TARGET crates + dev-only `ap-testkit` | T00 | lead | done |
-| P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01 | subagent | todo |
+| P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01, T03 | subagent | todo |
 | P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | todo |
 | P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | todo |
 | P1-T05 | `ap-config`: paths, layered `figment` config, validation, `config path|validate` | T01 | subagent | todo |

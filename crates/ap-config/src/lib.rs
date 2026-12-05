@@ -1,3 +1,9 @@
-//! Layered configuration, filesystem paths, secrets, and logging setup.
+//! Algo Pal configuration, paths, secrets, and logging.
 //!
-//! Placeholder crate created in Phase 1; implementation lands in later phases.
+//! Layered configuration is loaded with figment; paths follow the platform
+//! conventions in `TARGET_ARCHITECTURE` section 11.
+
+pub mod config;
+pub mod logging;
+pub mod paths;
+pub mod validate;
