@@ -44,9 +44,9 @@ Full instructions for every task are in `agent-kit/skills/algopal-phase0-referen
 | P0-T05 | Record frozen candle datasets + manifest | T03 | subagent | done | 7576156 | 3000 BTC 1h, 3000 ETH 15m, 2000 SPY 1h, 3000 EURUSD 1h, 720 PAXG 1d. Closed bars only; gaps reported not filled; MANIFEST hashes verified independently. |
 | P0-T06 | Golden fixture exporter + `fixtures:check` | T05 | lead | done | f438f98 | 485 golden files + 20 DSL inputs, 17 MB. Gzip above 64 KiB (D-002); snapshot scalars (D-003). `fixtures:check` passed twice; 3 signal spot-checks and one backtest total-return matched. |
 | P0-T07 | Interim web fixes H2, H3, S2, S4 | T06 | subagent | todo | | |
-| P0-T08 | Correct `docs/IMPLEMENTATION_STATUS.md` | T01 | subagent | todo | | |
+| P0-T08 | Correct `docs/IMPLEMENTATION_STATUS.md` | T01 | subagent | done | 2911658 | Corrected against audit §3/§7; 14 feature rows with reasons + audit links; link check clean. |
 | P0-T09 | ADR stubs 001–012 | T01 | subagent | done | e782772 | 12 ADRs + index; all required sections present; relative link check clean. |
-| P0-T10 | Rust toolchain and cargo tools installed and recorded | T01 | lead | in-progress | | clippy/rustfmt present. cargo-nextest/deny/insta/audit install in progress; MSVC linker needed a VS developer environment (`vcvars64`), not on the bash PATH. |
+| P0-T10 | Rust toolchain and cargo tools installed and recorded | T01 | lead | done | | rustc/cargo 1.98.1, clippy 0.1.98, rustfmt 1.9.0-stable, nextest 0.9.152, deny 0.22.3, insta 1.49.0, audit 0.23.0. `CARGO_TARGET_DIR` persisted for bash and PowerShell. cargo tools need a VS developer environment (`vcvars64`) on this host. |
 | P0-T11 | Exit verification, Phase 0 report, stop for approval | all | lead | todo | | |
 
 ---
@@ -87,7 +87,6 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 
 | ID | Idea | Raised in | Suggested phase |
 | --- | --- | --- | --- |
-| B-01 | `tsconfig.tsbuildinfo` is tracked and changes on every typecheck; ignore and untrack it | P0-T03 | P0 |
 
 ---
 
@@ -99,3 +98,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: Phase 0 build session started. P0-T01 done (branch, tag verified, planning docs committed).
 - 2026-12-05: P0-T02 done (DB untracked, dev smoke test). P0-T03 done (npm canonical, 75/75 tests, typecheck green).
 - 2026-12-05: P0-T04/T05/T06/T09 done (CI, datasets, golden fixtures, ADRs). Wave 4 (T07 fixes, T08 status doc) launched; T10 toolchain installing.
+- 2026-12-05: P0-T08 done (status matrix corrected). P0-T10 done (all cargo tools installed). B-01 fixed (tsbuildinfo untracked, LF attributes added). T07 under independent review.
