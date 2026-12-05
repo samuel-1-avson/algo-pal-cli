@@ -43,11 +43,11 @@ The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-arc
 | P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | done |
 | P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | done |
 | P1-T05 | `ap-config`: paths, layered `figment` config, validation, `config path|validate` | T01 | subagent | done |
-| P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | in-progress |
+| P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | done |
 | P1-T07 | `tracing` logging, secret-redaction layer, rolling file logs | T01 | subagent | done |
 | P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | done |
-| P1-T09 | `ap-testkit`: load every golden fixture into `ap-core` types; parity feature | T02, T03 | test-engineer | in-progress |
-| P1-T10 | Update root `AGENTS.md` for the Rust workspace commands and layout | T06 | lead | todo |
+| P1-T09 | `ap-testkit`: load every golden fixture into `ap-core` types; parity feature | T02, T03 | test-engineer | done |
+| P1-T10 | Update root `AGENTS.md` for the Rust workspace commands and layout | T06 | lead | done |
 | P1-T11 | Phase 1 exit gate, fresh-clone verification, report | all | lead | todo |
 
 ### Task details (owned files and acceptance)
@@ -100,6 +100,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-006 | 2026-12-05 | P1 | Add a dev-only `ap-testkit` crate (not in TARGET_ARCHITECTURE §5) for golden-fixture loaders and comparison helpers; only ever a `[dev-dependencies]` entry | Shared by ap-core/ap-indicators/ap-strategy parity tests and recommended by `algopal-rust-engineering`; the skill's suggested ID D-003 was already used in P0, so D-006 is used |
 | D-007 | 2026-12-05 | P1 | Config monetary limits (`risk.max_order_notional_usd`, `ai.monthly_budget_usd`) are `i64` whole-dollar caps for Phase 1; ledger money remains `Price`/`Qty`/`Money` | Avoids f64 in config and keeps TOML/env parsing simple; the $1 granularity is a conservative ceiling. Revisit with `rust_decimal` when config is wired to the risk engine (P5) |
 | D-008 | 2026-12-05 | P1 | `Price`/`Qty`/`Decimal` serialize as exact decimal strings and accept JSON numbers on input; instants use Unix milliseconds on the wire | Exactness beats float tokens; the golden risk fixtures (numbers) still deserialize. Parity tests compare values, not raw token types; revisit if an API consumer requires numeric JSON |
+| D-009 | 2026-12-05 | P1 | Phase 1 typed fixture coverage is the 200 risk cases (PortfolioState/RiskPolicy/MarketQuote/RiskEvaluation) and the 11,720 frozen candles; the other 485 JSON fixtures are parsed and provenance-checked but typed in Phase 3 | Avoids porting Phase 3 quant models twice; no fixture is left unvalidated. The strict "all golden JSON into ap-core types" exit criterion is recorded as a deviation in the Phase 1 report |
 
 ---
 
@@ -128,6 +129,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-02 | Web lint preset is shallow (no core `no-unused-vars` / `prefer-const`); enabling the TypeScript preset would flag frozen code. Revisit after the Rust port or add targeted rules | P0-T04 | P9 |
 | B-03 | SPY dataset ends with a zero-volume flat Yahoo boundary bar (2026-12-04T21:00Z); consider ignoring zero-volume boundary bars in Rust or re-recording with a D-NNN decision | P0-T05 | P3 |
 | B-05 | `bots/analyze` with `includeAiBrief` calls the LLM outside the `/api/v1/ai/*` 20/min token bucket; a TRADER can bypass the AI-spend budget. Route it through the same limiter | P0-T07 | P1 |
+| B-06 | Implement keyring-backed `algopal secrets set|delete|list`; currently Phase 6 stubs | P1-T06 | P6 |
 
 ---
 
@@ -150,3 +152,5 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P1-T03/P1-T05 done: money/ids/clock/errors (42 tests) and ap-config paths/figment/validation (41 tests); workspace 84 tests green. T05 paths fixed to TARGET §11 via `BaseDirs`; config reuses `ap_core::Currency`; D-007 records whole-dollar config caps.
 - 2026-12-05: P1-T02/P1-T07 done: domain types/enums (18 tests) and logging/redaction (10 tests); workspace 112 tests green. D-008 records exact decimal strings on the wire; T04 instrument registry prepared.
 - 2026-12-05: P1-T04 done: 33-instrument `instruments.toml` + validated registry (21 tests); workspace 133 tests green. T06 CLI and T09 fixture loader in progress.
+- 2026-12-05: P1-T06/T09 done: full `algopal` CLI tree with real `config path|validate` and completions (29 tests); `ap-testkit` parses all 485 JSON fixtures, types 200 risk cases and 11,720 candles behind `parity` (6 tests); workspace 161 tests green. Dependency policy and audit clean.
+- 2026-12-05: P1-T10 done: `AGENTS.md` updated for the 17-crate workspace and verified commands; the protected-file status-table edit timed out approval and was left unchanged (it still says the workspace was created in Phase 1). D-009 records the typed-fixture boundary; B-06 defers keyring secrets. Starting the Phase 1 gate.
