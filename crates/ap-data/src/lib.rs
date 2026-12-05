@@ -16,11 +16,15 @@
 #![warn(missing_docs)]
 
 pub mod hyperliquid;
+pub mod kraken;
 pub mod source;
+pub mod symbols;
 pub mod types;
 
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
+pub use kraken::{KRAKEN_PUBLIC, KrakenRest};
 pub use source::{DataError, MarketDataSource, validate_depth, validate_symbols};
+pub use symbols::{KRAKEN_PAIRS, KrakenPair, kraken_pair_for_symbol, symbol_for_kraken_pair};
 pub use types::{
     BackfillRequest, Bar, BookDelta, BookLevel, BookSnapshot, Capabilities, Capability, FeedHealth,
     MarketEvent, Tick, Trade, timeframe_millis,
