@@ -7,9 +7,9 @@
 | --- | --- |
 | Current phase | **P0: Prep and reference freeze** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
-| Active branch | `phase-0/reference-freeze` (to be created by P0-T01) |
-| Reference tag | `web-reference-v0` (to be created by P0-T01) |
-| Last updated | 2026-12-05 by planning session (no build work yet) |
+| Active branch | `phase-0/reference-freeze` (created by P0-T01) |
+| Reference tag | `web-reference-v0` → `1689d0f` (pre-existed from the planning session; verified and reused by P0-T01) |
+| Last updated | 2026-12-05 by Phase 0 build session |
 
 ---
 
@@ -37,7 +37,7 @@ Full instructions for every task are in `agent-kit/skills/algopal-phase0-referen
 
 | ID | Task | Depends on | Owner | Status | Commit | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| P0-T01 | Environment check, reference tag, phase branch, commit planning docs and kit | — | lead | todo | | |
+| P0-T01 | Environment check, reference tag, phase branch, commit planning docs and kit | — | lead | done | 49df44d | Tag pre-existed at 1689d0f; reused. Node 24.20.0, npm 11.19.0, Rust 1.98.1. Kit skills installed to `~/.hermes/skills/algopal/`. |
 | P0-T02 | Untrack runtime DB, fix `.gitignore` | T01 | lead | todo | | |
 | P0-T03 | TypeScript test runner + scripts; npm canonical; get tests green or quarantined | T02 | lead | todo | | |
 | P0-T04 | Web CI workflow; remove `ignoreDuringBuilds`; single ESLint config | T03 | subagent | todo | | |
@@ -92,3 +92,4 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 One line per working session: date, phase, tasks touched, outcome.
 
 - 2026-12-05: planning session created the docs and the agent kit. No build work yet.
+- 2026-12-05: Phase 0 build session started. P0-T01 done (branch, tag verified, planning docs committed).
