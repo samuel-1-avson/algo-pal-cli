@@ -49,7 +49,11 @@ quant_os/ tests/               Python sidecar (reference only)
 scripts/                       fixture recording and export scripts (Phase 0)
 fixtures/datasets/             frozen candle datasets (never re-record without a decision)
 fixtures/golden/               golden outputs from the web reference (parity contract)
-Cargo.toml, crates/ap-*        Rust workspace (Phase 1+)
+Cargo.toml                     Rust workspace manifest (17 crates)
+crates/ap-*                    Rust crates: core, config, data, store, indicators, strategy,
+                               backtest, risk, oms, engine, ai, mcp, plugin, api, tui, cli, testkit
+rust-toolchain.toml            pinned stable toolchain (clippy + rustfmt)
+deny.toml, rustfmt.toml        dependency policy and formatting
 .github/workflows/             CI
 ```
 
@@ -66,7 +70,7 @@ Cargo.toml, crates/ap-*        Rust workspace (Phase 1+)
 | Export golden fixtures | `npm run fixtures:export` |
 | Verify fixtures are reproducible | `npm run fixtures:check` |
 
-The `typecheck`, `test`, and `fixtures:*` scripts are added in Phase 0.
+The web reference commands remain available for fixture regeneration and parity investigations; npm is canonical and `package-lock.json` is committed.
 
 **Rust (Phase 1+)**
 
@@ -74,10 +78,13 @@ The `typecheck`, `test`, and `fixtures:*` scripts are added in Phase 0.
 | --- | --- |
 | Build | `cargo build --workspace` |
 | Test | `cargo nextest run --workspace` |
-| Parity tests | `cargo nextest run --workspace --features parity` |
+| Parity tests | `cargo nextest run -p ap-testkit --features parity` |
+| CLI help | `cargo run -p ap-cli -- --help` |
+| Config | `cargo run -p ap-cli -- config path` · `cargo run -p ap-cli -- config validate` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format check | `cargo fmt --all --check` |
 | Dependency policy | `cargo deny check` |
+| Security advisories | `cargo audit` |
 | TUI snapshots | `cargo insta review` |
 
 ## 6. Workflow (lead agent)
@@ -110,7 +117,8 @@ Follow the `algopal-orchestrator` skill. In short:
 
 ## 8. Environment notes
 
-- Recommended runtime: **WSL2 (Ubuntu)** on Windows. Native-Windows Hermes is beta.
-- The repo may sit inside OneDrive. Keep build output out of it: `export CARGO_TARGET_DIR="$HOME/.cargo-target/algopal"`. Never commit `target/` or `node_modules/`.
+- Recommended runtime: **WSL2 (Ubuntu)** on Windows. Native Windows is verified for the Rust workspace; `cargo` needs the MSVC environment exported directly because `vcvars64.bat` trips the CipherVault guard. See `docs/rust-tui/PROGRESS.md` §Local Rust build environment.
+- The repo may sit inside OneDrive. Keep build output out of it: `export CARGO_TARGET_DIR="C:/Users/samue/.cargo-target/algopal"`. Never commit `target/` or `node_modules/`.
+- `cargo deny` and `cargo audit` need Git for Windows on PATH on this host: `PATH="/c/Program Files/Git/cmd:$PATH" cargo deny check`.
 - Toolchains: Node 22 LTS (22.13 or newer, required by `node:sqlite`) or Node 24, Rust stable via rustup, Python 3.11+ (reference only), git.
 - The CI matrix covers Linux, macOS, and Windows for Rust. Write path and IPC code that works on all three.

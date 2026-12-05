@@ -1,0 +1,10 @@
+[package]
+name = "ap-indicators"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Streaming and batch technical indicators."
+
+[lints]
+workspace = true

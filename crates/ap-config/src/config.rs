@@ -1,0 +1,731 @@
+//! Layered application configuration and defaults.
+//!
+//! Values are layered, lowest priority first:
+//!
+//! 1. built-in defaults ([`AppConfig::default`], mirroring
+//!    `TARGET_ARCHITECTURE` section 11),
+//! 2. `config.toml` inside [`AppPaths::config_dir`],
+//! 3. `ALGOPAL_*` environment variables, with `__` separating nested keys
+//!    (for example `ALGOPAL_RISK__MAX_DAILY_LOSS_PCT=1.5`),
+//! 4. explicit [`ConfigOverrides`] supplied by CLI flags.
+//!
+//! Every configuration struct rejects unknown keys, so a typo in `config.toml`
+//! is an error instead of a silently ignored setting. Loaded values are
+//! validated before they are returned; see [`crate::validate`].
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use figment::providers::{Format, Serialized, Toml};
+use figment::value::{Dict, Map, Value};
+use figment::{Error as FigmentError, Figment, Metadata, Profile, Provider};
+use serde::{Deserialize, Serialize};
+
+use crate::paths::AppPaths;
+use crate::validate::{ValidationError, validate};
+
+/// Prefix of every configuration environment variable.
+const ENV_PREFIX: &str = "ALGOPAL_";
+
+/// Nesting separator for environment variables (`ALGOPAL_RISK__MAX_GROSS_LEVERAGE`).
+const ENV_NEST_SEPARATOR: &str = "__";
+
+/// Environment variables consumed by [`AppPaths`], not by the config tree.
+const PATH_ENV_KEYS: [&str; 4] = ["config_dir", "data_dir", "cache_dir", "log_dir"];
+
+/// Operating mode of the engine.
+///
+/// `live` requires a build with the `live` Cargo feature and is always rejected
+/// by [`crate::validate::validate`]; it exists in the type only so that the
+/// error explains why, instead of reporting an unknown value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Mode {
+    /// Simulated trading against recorded or live market data.
+    Paper,
+    /// Trading against a venue testnet with test funds.
+    Testnet,
+    /// Real-money trading. Never valid in builds without the `live` feature.
+    Live,
+}
+
+/// Currency used for reports and risk limits.
+///
+/// Re-exported from `ap_core` so the config and trading layers share one type.
+pub use ap_core::Currency;
+
+/// Risk limits enforced by the risk engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RiskConfig {
+    /// Largest single order notional, in whole US dollars. Must be positive.
+    pub max_order_notional_usd: i64,
+    /// Maximum loss per trading day, as a percentage of equity.
+    pub max_daily_loss_pct: f64,
+    /// Maximum peak-to-trough drawdown, as a percentage of equity.
+    pub max_drawdown_pct: f64,
+    /// Maximum gross leverage (sum of absolute notionals over equity).
+    pub max_gross_leverage: f64,
+}
+
+impl Default for RiskConfig {
+    fn default() -> Self {
+        Self {
+            max_order_notional_usd: 5_000,
+            max_daily_loss_pct: 2.0,
+            max_drawdown_pct: 10.0,
+            max_gross_leverage: 2.0,
+        }
+    }
+}
+
+/// Configuration of a single AI provider.
+///
+/// Secrets are never stored here: `key` is a reference of the form
+/// `keyring:<name>` or `env:<VAR>`, resolved at runtime.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiProviderConfig {
+    /// Secret reference, never an inline key.
+    pub key: Option<String>,
+    /// Base URL for OpenAI-compatible or local providers.
+    pub base_url: Option<String>,
+}
+
+/// Embedded AI agent configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiConfig {
+    /// Provider used when a request does not name one.
+    pub default_provider: String,
+    /// Monthly spend ceiling in whole US dollars. Must not be negative.
+    pub monthly_budget_usd: i64,
+    /// Per-provider settings, keyed by provider name.
+    pub providers: BTreeMap<String, AiProviderConfig>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "anthropic".to_owned(),
+            AiProviderConfig {
+                key: Some("keyring:anthropic".to_owned()),
+                base_url: None,
+            },
+        );
+        providers.insert(
+            "ollama".to_owned(),
+            AiProviderConfig {
+                key: None,
+                base_url: Some("http://127.0.0.1:11434".to_owned()),
+            },
+        );
+        Self {
+            default_provider: "anthropic".to_owned(),
+            monthly_budget_usd: 25,
+            providers,
+        }
+    }
+}
+
+/// MCP server configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    /// Whether the stdio transport is available.
+    pub stdio: bool,
+    /// Optional HTTP transport, off by default.
+    pub http: McpHttpConfig,
+    /// Authorized MCP clients.
+    pub clients: Vec<McpClientConfig>,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            stdio: true,
+            http: McpHttpConfig::default(),
+            clients: Vec::new(),
+        }
+    }
+}
+
+/// HTTP transport settings for the MCP server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpHttpConfig {
+    /// Whether the HTTP transport is enabled. Off by default.
+    pub enabled: bool,
+    /// Socket address to bind. Must be loopback when enabled.
+    pub bind: String,
+}
+
+impl Default for McpHttpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: "127.0.0.1:7878".to_owned(),
+        }
+    }
+}
+
+/// A client allowed to call the MCP server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpClientConfig {
+    /// Client name, for example `hermes`.
+    pub name: String,
+    /// Permission tier, `T0` through `T4`.
+    pub tier: String,
+    /// Expiry date (`YYYY-MM-DD`) after which the grant stops working.
+    pub expires: String,
+}
+
+/// Fully resolved configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    /// Operating mode; `paper` or `testnet`.
+    pub mode: Mode,
+    /// Timezone of the trading-day boundary. Only `UTC` is supported.
+    pub timezone: String,
+    /// Currency used for reports.
+    pub reporting_currency: Currency,
+    /// Risk limits.
+    pub risk: RiskConfig,
+    /// AI agent settings.
+    pub ai: AiConfig,
+    /// MCP server settings.
+    pub mcp: McpConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Paper,
+            timezone: "UTC".to_owned(),
+            reporting_currency: Currency::Usd,
+            risk: RiskConfig::default(),
+            ai: AiConfig::default(),
+            mcp: McpConfig::default(),
+        }
+    }
+}
+
+/// Highest-priority overrides, typically mapped from CLI flags.
+///
+/// `None` fields are omitted from the merge, so they never mask lower layers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ConfigOverrides {
+    /// Override of [`AppConfig::mode`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Override of [`AppConfig::timezone`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Override of [`AppConfig::reporting_currency`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reporting_currency: Option<Currency>,
+}
+
+/// Errors raised while loading or validating configuration.
+///
+/// No variant ever carries a secret value; provider keys are only ever
+/// validated as references.
+#[derive(Debug, thiserror::Error)]
+#[allow(clippy::module_name_repetitions)]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// Application directories could not be resolved.
+    #[error(transparent)]
+    Paths(#[from] crate::paths::PathError),
+    /// The configuration file exists but could not be read.
+    #[error("could not read configuration file `{path}`: {source}")]
+    ReadFile {
+        /// File that failed to be read.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The configuration file is not valid TOML or does not match the schema.
+    #[error("configuration file `{path}` is invalid: {source}")]
+    Figment {
+        /// File the values came from (or would come from).
+        path: PathBuf,
+        /// Figment error naming the offending key path.
+        #[source]
+        source: Box<FigmentError>,
+    },
+    /// Values parsed correctly but violate a rule.
+    #[error("invalid configuration: {0}")]
+    Validation(#[from] ValidationError),
+}
+
+/// Load the layered configuration, including the `config.toml` file.
+///
+/// Layering is defaults < file < `ALGOPAL_*` environment < overrides. The file
+/// is optional; a missing file is not an error and no directory is created.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::ReadFile`] when the file exists but cannot be read,
+/// [`ConfigError::Figment`] for malformed TOML or unknown/invalid keys, and
+/// [`ConfigError::Validation`] when a value violates a rule.
+pub fn load(paths: &AppPaths) -> Result<AppConfig, ConfigError> {
+    load_with_overrides(paths, None)
+}
+
+/// Load the layered configuration with CLI-level overrides applied on top.
+///
+/// # Errors
+///
+/// Same as [`load`].
+pub fn load_with_overrides(
+    paths: &AppPaths,
+    overrides: Option<&ConfigOverrides>,
+) -> Result<AppConfig, ConfigError> {
+    let file = read_config_file(paths)?;
+    let env = process_env();
+    load_from_with_overrides(paths, file.as_deref(), &env, overrides)
+}
+
+/// Pure loader for hermetic tests: takes the file contents and the environment
+/// overrides explicitly instead of touching the filesystem or process
+/// environment.
+///
+/// `file` is `None` when no configuration file is present. `env` is a map of
+/// full variable names (`ALGOPAL_*`) to string values, exactly as the process
+/// environment would expose them; variables that belong to [`AppPaths`] are
+/// ignored here.
+///
+/// # Errors
+///
+/// Same as [`load`], except [`ConfigError::ReadFile`] cannot occur because the
+/// caller supplies the contents.
+pub fn load_from(
+    paths: &AppPaths,
+    file: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> Result<AppConfig, ConfigError> {
+    load_from_with_overrides(paths, file, env, None)
+}
+
+/// [`load_from`] with explicit overrides as the highest-priority layer.
+///
+/// # Errors
+///
+/// Same as [`load_from`].
+pub fn load_from_with_overrides(
+    paths: &AppPaths,
+    file: Option<&str>,
+    env: &BTreeMap<String, String>,
+    overrides: Option<&ConfigOverrides>,
+) -> Result<AppConfig, ConfigError> {
+    let mut figment = Figment::new()
+        .merge(Serialized::defaults(AppConfig::default()))
+        .merge(Toml::string(file.unwrap_or_default()))
+        .merge(MapEnv::new(env));
+
+    if let Some(overrides) = overrides {
+        figment = figment.merge(Serialized::defaults(overrides));
+    }
+
+    let config = figment
+        .extract::<AppConfig>()
+        .map_err(|source| ConfigError::Figment {
+            path: paths.config_file(),
+            source: Box::new(source),
+        })?;
+
+    validate(&config)?;
+    Ok(config)
+}
+
+/// Read `config.toml` from the config directory, if it exists.
+fn read_config_file(paths: &AppPaths) -> Result<Option<String>, ConfigError> {
+    let path = paths.config_file();
+    match std::fs::read_to_string(&path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(ConfigError::ReadFile { path, source }),
+    }
+}
+
+/// Collect every `ALGOPAL_*` variable from the process environment.
+fn process_env() -> BTreeMap<String, String> {
+    std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let key = key.into_string().ok()?;
+            if !key.starts_with(ENV_PREFIX) {
+                return None;
+            }
+            Some((key, value.into_string().ok()?))
+        })
+        .collect()
+}
+
+/// Figment provider over a caller-supplied environment map.
+///
+/// It mirrors [`figment::providers::Env`]: keys lose the `ALGOPAL_` prefix, are
+/// lowercased, and `__` separates nested keys. Values keep figment's TOML-like
+/// scalar parsing, so `true`, `2.0`, and `paper` deserialize correctly.
+#[derive(Debug)]
+struct MapEnv<'a> {
+    vars: &'a BTreeMap<String, String>,
+}
+
+impl<'a> MapEnv<'a> {
+    const fn new(vars: &'a BTreeMap<String, String>) -> Self {
+        Self { vars }
+    }
+}
+
+impl Provider for MapEnv<'_> {
+    fn metadata(&self) -> Metadata {
+        Metadata::named("`ALGOPAL_` environment overrides")
+    }
+
+    fn data(&self) -> Result<Map<Profile, Dict>, FigmentError> {
+        let mut dict = Dict::new();
+
+        for (raw_key, raw_value) in self.vars {
+            let Some(suffix) = raw_key.strip_prefix(ENV_PREFIX) else {
+                continue;
+            };
+            let key = suffix.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+
+            let segments: Vec<&str> = key.split(ENV_NEST_SEPARATOR).collect();
+            if segments.iter().any(|segment| segment.is_empty()) {
+                continue;
+            }
+            if segments.len() == 1 && PATH_ENV_KEYS.contains(&segments[0]) {
+                continue;
+            }
+
+            // `Value`'s `FromStr` is infallible.
+            let value = raw_value
+                .parse::<Value>()
+                .unwrap_or_else(|never| match never {});
+            merge_dict(&mut dict, nest(segments.as_slice(), value));
+        }
+
+        Ok(Profile::Default.collect(dict))
+    }
+}
+
+/// Wrap `value` in dictionaries for each path segment.
+fn nest(segments: &[&str], value: Value) -> Dict {
+    let mut dict = Dict::new();
+    if let Some((head, rest)) = segments.split_first() {
+        let nested = if rest.is_empty() {
+            value
+        } else {
+            Value::from(nest(rest, value))
+        };
+        dict.insert((*head).to_owned(), nested);
+    }
+    dict
+}
+
+/// Deep-merge `other` into `into`, preserving sibling keys added earlier.
+fn merge_dict(into: &mut Dict, other: Dict) {
+    for (key, value) in other {
+        match (into.remove(&key), value) {
+            (Some(Value::Dict(tag, mut left)), Value::Dict(_, right)) => {
+                merge_dict(&mut left, right);
+                into.insert(key, Value::Dict(tag, left));
+            }
+            (_, value) => {
+                into.insert(key, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{
+        AppConfig, ConfigError, ConfigOverrides, Currency, Mode, load_from,
+        load_from_with_overrides,
+    };
+    use crate::paths::AppPaths;
+
+    /// Paths under the system temp directory; never the real user directories.
+    fn temp_paths(name: &str) -> AppPaths {
+        let root = std::env::temp_dir().join(format!(
+            "algopal-ap-config-tests/{name}-{}",
+            std::process::id()
+        ));
+        AppPaths {
+            config_dir: root.join("cfg"),
+            data_dir: root.join("data"),
+            cache_dir: root.join("cache"),
+            log_dir: root.join("logs"),
+        }
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn empty_env() -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
+    #[test]
+    fn defaults_match_the_target_architecture() {
+        let config = AppConfig::default();
+
+        assert_eq!(config.mode, Mode::Paper);
+        assert_eq!(config.timezone, "UTC");
+        assert_eq!(config.reporting_currency, Currency::Usd);
+        assert_eq!(config.risk.max_order_notional_usd, 5_000);
+        assert_eq!(config.risk.max_daily_loss_pct, 2.0);
+        assert_eq!(config.risk.max_drawdown_pct, 10.0);
+        assert_eq!(config.risk.max_gross_leverage, 2.0);
+        assert_eq!(config.ai.default_provider, "anthropic");
+        assert_eq!(config.ai.monthly_budget_usd, 25);
+        assert_eq!(
+            config.ai.providers["anthropic"].key.as_deref(),
+            Some("keyring:anthropic")
+        );
+        assert_eq!(
+            config.ai.providers["ollama"].base_url.as_deref(),
+            Some("http://127.0.0.1:11434")
+        );
+        assert!(config.mcp.stdio);
+        assert!(!config.mcp.http.enabled);
+        assert_eq!(config.mcp.http.bind, "127.0.0.1:7878");
+        assert!(config.mcp.clients.is_empty());
+    }
+
+    #[test]
+    fn load_from_returns_defaults_without_file_or_env() {
+        let paths = temp_paths("defaults");
+
+        let config = load_from(&paths, None, &empty_env()).unwrap();
+
+        assert_eq!(config, AppConfig::default());
+    }
+
+    #[test]
+    fn load_from_applies_file_values_over_defaults() {
+        let paths = temp_paths("file");
+        let file = r#"
+mode = "testnet"
+reporting_currency = "EUR"
+
+[risk]
+max_order_notional_usd = 750
+max_daily_loss_pct = 3.5
+max_gross_leverage = 4.0
+
+[ai]
+monthly_budget_usd = 0
+
+[mcp]
+stdio = false
+
+[[mcp.clients]]
+name = "hermes"
+tier = "T1"
+expires = "2027-03-01"
+"#;
+
+        let config = load_from(&paths, Some(file), &empty_env()).unwrap();
+
+        assert_eq!(config.mode, Mode::Testnet);
+        assert_eq!(config.reporting_currency, Currency::Eur);
+        assert_eq!(config.risk.max_order_notional_usd, 750);
+        assert_eq!(config.risk.max_daily_loss_pct, 3.5);
+        assert_eq!(config.risk.max_gross_leverage, 4.0);
+        assert_eq!(config.ai.monthly_budget_usd, 0);
+        // Untouched keys keep their defaults.
+        assert_eq!(config.risk.max_drawdown_pct, 10.0);
+        assert_eq!(
+            config.ai.providers["anthropic"].key.as_deref(),
+            Some("keyring:anthropic")
+        );
+        assert!(!config.mcp.stdio);
+        assert_eq!(config.mcp.clients.len(), 1);
+        assert_eq!(config.mcp.clients[0].name, "hermes");
+    }
+
+    #[test]
+    fn environment_overrides_file_values() {
+        let paths = temp_paths("env");
+        let file = r#"
+mode = "testnet"
+[risk]
+max_daily_loss_pct = 3.5
+"#;
+        let env = env(&[
+            ("ALGOPAL_MODE", "paper"),
+            ("ALGOPAL_RISK__MAX_DAILY_LOSS_PCT", "1.5"),
+        ]);
+
+        let config = load_from(&paths, Some(file), &env).unwrap();
+
+        assert_eq!(config.mode, Mode::Paper);
+        assert_eq!(config.risk.max_daily_loss_pct, 1.5);
+    }
+
+    #[test]
+    fn explicit_overrides_beat_environment_and_file() {
+        let paths = temp_paths("overrides");
+        let file = r#"
+mode = "paper"
+reporting_currency = "EUR"
+"#;
+        let env = env(&[("ALGOPAL_MODE", "testnet")]);
+        let overrides = ConfigOverrides {
+            mode: Some(Mode::Paper),
+            timezone: None,
+            reporting_currency: Some(Currency::Ghs),
+        };
+
+        let config = load_from_with_overrides(&paths, Some(file), &env, Some(&overrides)).unwrap();
+
+        assert_eq!(config.mode, Mode::Paper);
+        assert_eq!(config.reporting_currency, Currency::Ghs);
+    }
+
+    #[test]
+    fn unknown_top_level_key_is_rejected() {
+        let paths = temp_paths("unknown-top");
+
+        let error =
+            load_from(&paths, Some("max_daily_loss_pct = 2.0\n"), &empty_env()).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Figment { .. }), "{error}");
+    }
+
+    #[test]
+    fn unknown_nested_key_is_rejected() {
+        let paths = temp_paths("unknown-nested");
+
+        let error =
+            load_from(&paths, Some("[risk]\nmax_daily_loss = 2.0\n"), &empty_env()).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Figment { .. }), "{error}");
+    }
+
+    #[test]
+    fn live_mode_is_rejected() {
+        let paths = temp_paths("live");
+
+        let error = load_from(&paths, Some("mode = \"live\"\n"), &empty_env()).unwrap_err();
+
+        assert!(matches!(
+            error,
+            ConfigError::Validation(ref issue) if issue.field() == "mode"
+        ));
+    }
+
+    #[test]
+    fn unknown_mode_value_is_rejected() {
+        let paths = temp_paths("bad-mode");
+
+        let error = load_from(&paths, Some("mode = \"daytrading\"\n"), &empty_env()).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Figment { .. }), "{error}");
+    }
+
+    #[test]
+    fn unsupported_currency_is_rejected() {
+        let paths = temp_paths("bad-currency");
+
+        let error =
+            load_from(&paths, Some("reporting_currency = \"JPY\"\n"), &empty_env()).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Figment { .. }), "{error}");
+    }
+
+    #[test]
+    fn unsupported_timezone_is_rejected() {
+        let paths = temp_paths("bad-timezone");
+
+        let error = load_from(
+            &paths,
+            Some("timezone = \"America/New_York\"\n"),
+            &empty_env(),
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            ConfigError::Validation(ref issue) if issue.field() == "timezone"
+        ));
+    }
+
+    #[test]
+    fn malformed_toml_is_rejected() {
+        let paths = temp_paths("bad-toml");
+
+        let error = load_from(&paths, Some("mode = [not valid\n"), &empty_env()).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Figment { .. }), "{error}");
+    }
+
+    #[test]
+    fn path_environment_variables_do_not_pollute_the_config_tree() {
+        let paths = temp_paths("path-env");
+        let env = env(&[
+            ("ALGOPAL_CONFIG_DIR", "/tmp/elsewhere"),
+            ("ALGOPAL_DATA_DIR", "/tmp/elsewhere-data"),
+            ("ALGOPAL_CACHE_DIR", "/tmp/elsewhere-cache"),
+            ("ALGOPAL_LOG_DIR", "/tmp/elsewhere-logs"),
+        ]);
+
+        let config = load_from(&paths, None, &env).unwrap();
+
+        assert_eq!(config, AppConfig::default());
+    }
+
+    #[test]
+    fn read_config_file_returns_none_when_missing() {
+        let paths = temp_paths("missing-file");
+
+        let contents = super::read_config_file(&paths).unwrap();
+
+        assert!(contents.is_none());
+        assert!(!paths.config_dir.exists());
+    }
+
+    #[test]
+    fn read_config_file_reads_existing_file() {
+        let paths = temp_paths("present-file");
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::write(paths.config_file(), "mode = \"testnet\"\n").unwrap();
+
+        let contents = super::read_config_file(&paths).unwrap();
+
+        assert_eq!(contents.as_deref(), Some("mode = \"testnet\"\n"));
+
+        let _ = std::fs::remove_dir_all(&paths.config_dir);
+    }
+
+    #[test]
+    fn load_from_never_creates_directories() {
+        let paths = temp_paths("no-write");
+
+        let _ = load_from(&paths, Some("mode = \"paper\"\n"), &empty_env()).unwrap();
+
+        assert!(!paths.config_dir.exists());
+        assert!(!paths.data_dir.exists());
+        assert!(!paths.cache_dir.exists());
+        assert!(!paths.log_dir.exists());
+    }
+}

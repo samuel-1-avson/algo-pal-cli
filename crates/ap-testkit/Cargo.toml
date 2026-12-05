@@ -1,0 +1,20 @@
+[package]
+name = "ap-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Test-only fixture loaders and comparison helpers."
+
+[features]
+parity = []
+
+[dependencies]
+ap-core = { path = "../ap-core" }
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

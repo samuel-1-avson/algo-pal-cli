@@ -1,0 +1,10 @@
+[package]
+name = "ap-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Actors, event bus, scheduler, bot runtime, and alert engine."
+
+[lints]
+workspace = true

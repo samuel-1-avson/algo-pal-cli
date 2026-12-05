@@ -1,0 +1,10 @@
+[package]
+name = "ap-backtest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Event-driven simulator, cost models, research, and statistics."
+
+[lints]
+workspace = true

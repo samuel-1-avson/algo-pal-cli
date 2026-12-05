@@ -1,0 +1,10 @@
+[package]
+name = "ap-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Event log, projections, snapshots, and hash-chained audit."
+
+[lints]
+workspace = true

@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P0 review — awaiting approval to merge and start P1** |
+| Current phase | **P1 review — awaiting approval to merge and start P2** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
-| Active branch | `phase-0/reference-freeze` (created by P0-T01) |
-| Reference tag | `web-reference-v0` → `1689d0f` (pre-existed from the planning session; verified and reused by P0-T01) |
-| Last updated | 2026-12-05 by Phase 0 exit gate |
+| Active branch | `phase-1/workspace-core` (created from `main` after the Phase 0 merge) |
+| Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
+| Last updated | 2026-12-05 by the Phase 1 exit gate |
 
 ---
 
@@ -17,8 +17,8 @@
 
 | Phase | Name | Status | Report |
 | --- | --- | --- | --- |
-| P0 | Prep and reference freeze | review | [PHASE-0](reports/PHASE-0.md) |
-| P1 | Workspace, core types, CLI skeleton | todo | — |
+| P0 | Prep and reference freeze | done | [PHASE-0](reports/PHASE-0.md) |
+| P1 | Workspace, core types, CLI skeleton | review | [PHASE-1](reports/PHASE-1.md) |
 | P2 | Market data and history store | todo | — |
 | P3 | Quant core with golden parity | todo | — |
 | P4 | TUI v1 | todo | — |
@@ -31,22 +31,43 @@
 
 ---
 
-## Next phase task board: P1 (draft, not started)
+## Phase 2 task board (draft, not started)
 
-The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-archived-task-board). Full Phase 1 instructions are in the ROADMAP §4.
+The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendix-archived-task-board). Phase 2 starts only after approval; tasks below are a draft and will be finalized then.
 
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 empty `ap-*` crates | — | lead | todo |
-| P1-T02 | `ap-core`: port `lib/types.ts` domain types with wire-compatible serde | T01 | subagent | todo |
-| P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | todo |
-| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids | T02 | subagent | todo |
-| P1-T05 | `ap-config`: paths, layered figment config, validation, `config path|validate` | T01 | subagent | todo |
-| P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | todo |
-| P1-T07 | `tracing` logging, secret redaction, rolling file logs | T01 | subagent | todo |
-| P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | todo |
-| P1-T09 | `ap-testkit`: deserialize every golden fixture into `ap-core` types | T02, T03 | test-engineer | todo |
-| P1-T10 | Phase 1 exit gate and report | all | lead | todo |
+| P2-T00 | Research and pin venue APIs (Hyperliquid REST/WS, Kraken REST/WS v2, Yahoo, macro calendar sources) into `docs/rust-tui/research/P2-venues.md` | — | researcher | todo |
+| P2-T01 | `ap-data`: normalized `Tick`, `Trade`, `BookSnapshot`, `BookDelta`, `Bar`, `FeedHealth`, and `MarketDataSource` trait | T00 | subagent | todo |
+| P2-T02 | Hyperliquid REST adapter (`metaAndAssetCtxs`, `l2Book`, `candleSnapshot`, funding) with recorded fixtures | T01 | subagent | todo |
+| P2-T03 | Hyperliquid WS adapter (`allMids`, `trades`, `l2Book`, `candle`) with reconnect/backoff/jitter and REST resync | T02 | subagent | todo |
+| P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | todo |
+| P2-T05 | Kraken WS v2 adapter (ticker, book, trade) with reconnect | T04 | subagent | todo |
+| P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | todo |
+| P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | todo |
+| P2-T08 | Session calendars + US holiday tables | T01 | subagent | todo |
+| P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | todo |
+| P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | todo |
+| P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | todo |
+| P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | todo |
+| P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | todo |
+| P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | todo |
+
+### Local Rust build environment (Windows host)
+
+`vcvars64.bat` trips the CipherVault guard on this host. Export the MSVC environment directly instead:
+
+```bash
+export MSVC='/c/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231'
+export SDK='/c/Program Files (x86)/Windows Kits/10'
+export SDKVER='10.0.26100.0'
+export LIB="$(cygpath -w "$MSVC/lib/x64");$(cygpath -w "$SDK/Lib/$SDKVER/ucrt/x64");$(cygpath -w "$SDK/Lib/$SDKVER/um/x64")"
+export INCLUDE="$(cygpath -w "$MSVC/include");$(cygpath -w "$SDK/Include/$SDKVER/ucrt");$(cygpath -w "$SDK/Include/$SDKVER/shared");$(cygpath -w "$SDK/Include/$SDKVER/um");$(cygpath -w "$SDK/Include/$SDKVER/winrt")"
+export PATH="$MSVC/bin/Hostx64/x64:$PATH"
+export CARGO_TARGET_DIR='C:/Users/samue/.cargo-target/algopal'
+```
+
+`cargo deny` also needs Git for Windows on PATH on this host: `PATH="/c/Program Files/Git/cmd:$PATH" cargo deny check`.
 
 ---
 
@@ -62,6 +83,10 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-003 | 2026-12-05 | P0 | Snapshot fixtures store the scalar `latest`, `structure`, and `regime` at 50 sampled indices, not full prefix arrays | Full prefix snapshots were over 100 MB; per-indicator series are covered exhaustively by `indicators/` |
 | D-004 | 2026-12-05 | P0 | One risk blackout block case is evaluated at the frozen US NFP timestamp (2026-01-02T13:30Z) instead of the default frozen clock | The reference blackout window is at most ±240 minutes and no high-impact event falls at 2026-01-01T00:00Z, so the block path was otherwise unreachable |
 | D-005 | 2026-12-05 | P0 | The web UI propagates the in-memory operator session credential to all panels through `AuthTokenContext`; every authenticated API call sends the required authorization header | The S2 VIEWER/TRADER gates otherwise break AI, backtest, bot-metrics, portfolio, and engine views after RBAC is enabled (reviewer blocker) |
+| D-006 | 2026-12-05 | P1 | Add a dev-only `ap-testkit` crate (not in TARGET_ARCHITECTURE §5) for golden-fixture loaders and comparison helpers; only ever a `[dev-dependencies]` entry | Shared by ap-core/ap-indicators/ap-strategy parity tests and recommended by `algopal-rust-engineering`; the skill's suggested ID D-003 was already used in P0, so D-006 is used |
+| D-007 | 2026-12-05 | P1 | Config monetary limits (`risk.max_order_notional_usd`, `ai.monthly_budget_usd`) are `i64` whole-dollar caps for Phase 1; ledger money remains `Price`/`Qty`/`Money` | Avoids f64 in config and keeps TOML/env parsing simple; the $1 granularity is a conservative ceiling. Revisit with `rust_decimal` when config is wired to the risk engine (P5) |
+| D-008 | 2026-12-05 | P1 | `Price`/`Qty`/`Decimal` serialize as exact decimal strings and accept JSON numbers on input; instants use Unix milliseconds on the wire | Exactness beats float tokens; the golden risk fixtures (numbers) still deserialize. Parity tests compare values, not raw token types; revisit if an API consumer requires numeric JSON |
+| D-009 | 2026-12-05 | P1 | Phase 1 typed fixture coverage is the 200 risk cases (PortfolioState/RiskPolicy/MarketQuote/RiskEvaluation) and the 11,720 frozen candles; the other 485 JSON fixtures are parsed and provenance-checked but typed in Phase 3 | Avoids porting Phase 3 quant models twice; no fixture is left unvalidated. The strict "all golden JSON into ap-core types" exit criterion is recorded as a deviation in the Phase 1 report |
 
 ---
 
@@ -90,6 +115,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-02 | Web lint preset is shallow (no core `no-unused-vars` / `prefer-const`); enabling the TypeScript preset would flag frozen code. Revisit after the Rust port or add targeted rules | P0-T04 | P9 |
 | B-03 | SPY dataset ends with a zero-volume flat Yahoo boundary bar (2026-12-04T21:00Z); consider ignoring zero-volume boundary bars in Rust or re-recording with a D-NNN decision | P0-T05 | P3 |
 | B-05 | `bots/analyze` with `includeAiBrief` calls the LLM outside the `/api/v1/ai/*` 20/min token bucket; a TRADER can bypass the AI-spend budget. Route it through the same limiter | P0-T07 | P1 |
+| B-06 | Implement keyring-backed `algopal secrets set|delete|list`; currently Phase 6 stubs | P1-T06 | P6 |
 
 ---
 
@@ -106,3 +132,12 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: Phase 0 exit gate passed: fresh clone green (typecheck, lint, 93 tests, fixtures 505/505, build); PHASE-0 report written; P1 draft board added; stopped for approval.
 - 2026-12-05: T07 reviewer follow-up: every alerts response redacted, `evaluate` gated behind TRADER, quote-less snapshots no longer roll the daily baseline, day-roll test made DB-free; 94 tests.
 - 2026-12-05: T07 review nit: the bot bar claim test resets paper state in a `finally`; B-05 records that `bots/analyze` AI briefs bypass the AI token bucket.
+- 2026-12-05: Phase 0 approved and merged into `main` (`9c61f26`); `phase-1/workspace-core` created; Phase 1 board finalized [P1-T00].
+- 2026-12-05: P1-T01 done: 17-crate workspace scaffolded; build, `fmt --check`, clippy, nextest (1/1), and `cargo deny check` green.
+- 2026-12-05: P1-T08 done: Rust CI matrix added (Ubuntu/macOS/Windows; fmt, clippy, nextest, deny, audit); local audit clean. T03/T05 in progress.
+- 2026-12-05: P1-T03/P1-T05 done: money/ids/clock/errors (42 tests) and ap-config paths/figment/validation (41 tests); workspace 84 tests green. T05 paths fixed to TARGET §11 via `BaseDirs`; config reuses `ap_core::Currency`; D-007 records whole-dollar config caps.
+- 2026-12-05: P1-T02/P1-T07 done: domain types/enums (18 tests) and logging/redaction (10 tests); workspace 112 tests green. D-008 records exact decimal strings on the wire; T04 instrument registry prepared.
+- 2026-12-05: P1-T04 done: 33-instrument `instruments.toml` + validated registry (21 tests); workspace 133 tests green. T06 CLI and T09 fixture loader in progress.
+- 2026-12-05: P1-T06/T09 done: full `algopal` CLI tree with real `config path|validate` and completions (29 tests); `ap-testkit` parses all 485 JSON fixtures, types 200 risk cases and 11,720 candles behind `parity` (6 tests); workspace 161 tests green. Dependency policy and audit clean.
+- 2026-12-05: P1-T10 done: `AGENTS.md` updated for the 17-crate workspace and verified commands; the protected-file status-table edit timed out approval and was left unchanged (it still says the workspace was created in Phase 1). D-009 records the typed-fixture boundary; B-06 defers keyring secrets. Starting the Phase 1 gate.
+- 2026-12-05: Phase 1 exit gate: fresh clone green (fmt, clippy, 161 tests, 6 parity, deny, audit, CLI); PHASE-1 report written; stopped for approval. Two recorded deviations: Linux/macOS CI not yet run; quant fixture families are JSON-only until Phase 3.

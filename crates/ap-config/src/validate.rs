@@ -1,0 +1,433 @@
+//! Validation of loaded configuration values.
+//!
+//! Parsing proves that a value has the right type; this module proves that it
+//! is safe to run with. Every violation is reported as a [`ValidationError`]
+//! carrying the dotted field path (for example `risk.max_gross_leverage`) and a
+//! message that never contains a secret value.
+//!
+//! Rules enforced in Phase 1:
+//!
+//! - `mode` is `paper` or `testnet`; `live` is always rejected.
+//! - `reporting_currency` is one of USD, EUR, GBP, GHS (enforced by the type).
+//! - `timezone` is `UTC` until the day-roll work lands.
+//! - risk percentages are finite and within `0..=100`, leverage within
+//!   `1..=10`, and the order notional is positive.
+//! - the AI monthly budget is not negative, and provider keys are references
+//!   (`keyring:<name>` or `env:<VAR>`), never inline values.
+//! - an enabled MCP HTTP transport binds a loopback address; `0.0.0.0` and
+//!   `::` are rejected even when the transport is disabled.
+
+use std::net::SocketAddr;
+
+use crate::config::{AiConfig, AppConfig, Currency, McpConfig, Mode, RiskConfig};
+
+/// Currencies accepted for reporting and risk limits.
+const SUPPORTED_CURRENCIES: [Currency; 4] =
+    [Currency::Usd, Currency::Eur, Currency::Gbp, Currency::Ghs];
+
+/// A single configuration rule violation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{field}`: {message}")]
+pub struct ValidationError {
+    field: String,
+    message: String,
+}
+
+impl ValidationError {
+    /// Create an error for `field` (a dotted path such as `risk.max_daily_loss_pct`).
+    #[must_use]
+    pub fn new(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Dotted path of the offending setting.
+    #[must_use]
+    pub fn field(&self) -> &str {
+        &self.field
+    }
+
+    /// Human-readable explanation; never contains a secret value.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// Validate a fully resolved configuration.
+///
+/// # Errors
+///
+/// Returns the first [`ValidationError`] encountered, naming its field path.
+pub fn validate(config: &AppConfig) -> Result<(), ValidationError> {
+    check_mode(config.mode)?;
+    check_timezone(&config.timezone)?;
+    check_currency(config.reporting_currency)?;
+    check_risk(&config.risk)?;
+    check_ai(&config.ai)?;
+    check_mcp(&config.mcp)?;
+    Ok(())
+}
+
+/// `live` is never allowed: it needs the `live` Cargo feature and explicit
+/// confirmation, neither of which exists in Phase 1.
+fn check_mode(mode: Mode) -> Result<(), ValidationError> {
+    match mode {
+        Mode::Paper | Mode::Testnet => Ok(()),
+        Mode::Live => Err(ValidationError::new(
+            "mode",
+            "live trading is not supported; use `paper` or `testnet`",
+        )),
+    }
+}
+
+/// Only UTC is supported until the trading-day boundary is timezone-aware.
+fn check_timezone(timezone: &str) -> Result<(), ValidationError> {
+    if timezone == "UTC" {
+        Ok(())
+    } else {
+        Err(ValidationError::new(
+            "timezone",
+            "only `UTC` is supported in Phase 1",
+        ))
+    }
+}
+
+/// The currency type already restricts the set; this keeps a single place for
+/// future non-enumerated currencies and documents the contract.
+fn check_currency(currency: Currency) -> Result<(), ValidationError> {
+    if SUPPORTED_CURRENCIES.contains(&currency) {
+        Ok(())
+    } else {
+        Err(ValidationError::new(
+            "reporting_currency",
+            "must be one of `USD`, `EUR`, `GBP`, or `GHS`",
+        ))
+    }
+}
+
+fn check_risk(risk: &RiskConfig) -> Result<(), ValidationError> {
+    check_percentage("risk.max_daily_loss_pct", risk.max_daily_loss_pct)?;
+    check_percentage("risk.max_drawdown_pct", risk.max_drawdown_pct)?;
+
+    let leverage = risk.max_gross_leverage;
+    if !leverage.is_finite() || !(1.0..=10.0).contains(&leverage) {
+        return Err(ValidationError::new(
+            "risk.max_gross_leverage",
+            "must be a finite number between 1 and 10",
+        ));
+    }
+
+    if risk.max_order_notional_usd <= 0 {
+        return Err(ValidationError::new(
+            "risk.max_order_notional_usd",
+            "must be greater than zero",
+        ));
+    }
+
+    Ok(())
+}
+
+fn check_percentage(field: &str, value: f64) -> Result<(), ValidationError> {
+    if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+        return Err(ValidationError::new(
+            field,
+            "must be a finite percentage between 0 and 100",
+        ));
+    }
+    Ok(())
+}
+
+fn check_ai(ai: &AiConfig) -> Result<(), ValidationError> {
+    if ai.monthly_budget_usd < 0 {
+        return Err(ValidationError::new(
+            "ai.monthly_budget_usd",
+            "must not be negative",
+        ));
+    }
+
+    for (name, provider) in &ai.providers {
+        let Some(key) = &provider.key else {
+            continue;
+        };
+        let is_keyring = key
+            .strip_prefix("keyring:")
+            .is_some_and(|reference| !reference.is_empty());
+        let is_env = key
+            .strip_prefix("env:")
+            .is_some_and(|reference| !reference.is_empty());
+        if !is_keyring && !is_env {
+            return Err(ValidationError::new(
+                format!("ai.providers.{name}.key"),
+                "must be a `keyring:<name>` or `env:<VAR>` reference; inline values are not allowed",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn check_mcp(mcp: &McpConfig) -> Result<(), ValidationError> {
+    let bind = mcp.http.bind.trim();
+    let Ok(address) = bind.parse::<SocketAddr>() else {
+        return Err(ValidationError::new(
+            "mcp.http.bind",
+            "must be a socket address such as `127.0.0.1:7878`",
+        ));
+    };
+
+    if address.ip().is_unspecified() {
+        return Err(ValidationError::new(
+            "mcp.http.bind",
+            "must not bind an unspecified address (`0.0.0.0` or `::`)",
+        ));
+    }
+
+    if mcp.http.enabled && !address.ip().is_loopback() {
+        return Err(ValidationError::new(
+            "mcp.http.bind",
+            "must bind a loopback address (`127.0.0.1` or `::1`)",
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use crate::config::{AiProviderConfig, AppConfig, Currency, McpHttpConfig, Mode, RiskConfig};
+
+    use super::validate;
+
+    fn assert_field(config: &AppConfig, expected: &str) {
+        let error = validate(config).unwrap_err();
+        assert_eq!(error.field(), expected, "{error}");
+    }
+
+    #[test]
+    fn default_config_is_valid() {
+        validate(&AppConfig::default()).unwrap();
+    }
+
+    #[test]
+    fn accepts_paper_and_testnet() {
+        for mode in [Mode::Paper, Mode::Testnet] {
+            let config = AppConfig {
+                mode,
+                ..AppConfig::default()
+            };
+            validate(&config).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_live_mode() {
+        let config = AppConfig {
+            mode: Mode::Live,
+            ..AppConfig::default()
+        };
+
+        assert_field(&config, "mode");
+    }
+
+    #[test]
+    fn rejects_non_utc_timezone() {
+        let config = AppConfig {
+            timezone: "Europe/London".to_owned(),
+            ..AppConfig::default()
+        };
+
+        assert_field(&config, "timezone");
+    }
+
+    #[test]
+    fn accepts_every_supported_currency() {
+        for currency in [Currency::Usd, Currency::Eur, Currency::Gbp, Currency::Ghs] {
+            let config = AppConfig {
+                reporting_currency: currency,
+                ..AppConfig::default()
+            };
+            validate(&config).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_negative_monthly_budget() {
+        let mut config = AppConfig::default();
+        config.ai.monthly_budget_usd = -1;
+
+        assert_field(&config, "ai.monthly_budget_usd");
+    }
+
+    #[test]
+    fn rejects_out_of_range_daily_loss() {
+        for value in [-0.1, 100.1, f64::NAN, f64::INFINITY] {
+            let config = AppConfig {
+                risk: RiskConfig {
+                    max_daily_loss_pct: value,
+                    ..RiskConfig::default()
+                },
+                ..AppConfig::default()
+            };
+            assert_field(&config, "risk.max_daily_loss_pct");
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_range_drawdown() {
+        for value in [-1.0, 101.0, f64::NAN] {
+            let config = AppConfig {
+                risk: RiskConfig {
+                    max_drawdown_pct: value,
+                    ..RiskConfig::default()
+                },
+                ..AppConfig::default()
+            };
+            assert_field(&config, "risk.max_drawdown_pct");
+        }
+    }
+
+    #[test]
+    fn rejects_leverage_outside_one_to_ten() {
+        for value in [0.5, 0.0, 10.1, f64::NAN, f64::INFINITY] {
+            let config = AppConfig {
+                risk: RiskConfig {
+                    max_gross_leverage: value,
+                    ..RiskConfig::default()
+                },
+                ..AppConfig::default()
+            };
+            assert_field(&config, "risk.max_gross_leverage");
+        }
+    }
+
+    #[test]
+    fn accepts_leverage_bounds() {
+        for value in [1.0, 10.0] {
+            let config = AppConfig {
+                risk: RiskConfig {
+                    max_gross_leverage: value,
+                    ..RiskConfig::default()
+                },
+                ..AppConfig::default()
+            };
+            validate(&config).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_non_positive_order_notional() {
+        for value in [0, -1] {
+            let config = AppConfig {
+                risk: RiskConfig {
+                    max_order_notional_usd: value,
+                    ..RiskConfig::default()
+                },
+                ..AppConfig::default()
+            };
+            assert_field(&config, "risk.max_order_notional_usd");
+        }
+    }
+
+    #[test]
+    fn accepts_loopback_mcp_binds() {
+        for bind in ["127.0.0.1:7878", "[::1]:7878"] {
+            let mut config = AppConfig::default();
+            config.mcp.http = McpHttpConfig {
+                enabled: true,
+                bind: bind.to_owned(),
+            };
+            validate(&config).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_unspecified_mcp_binds_even_when_disabled() {
+        for bind in ["0.0.0.0:7878", "[::]:7878"] {
+            let mut config = AppConfig::default();
+            config.mcp.http = McpHttpConfig {
+                enabled: false,
+                bind: bind.to_owned(),
+            };
+            assert_field(&config, "mcp.http.bind");
+        }
+    }
+
+    #[test]
+    fn rejects_public_bind_when_http_enabled() {
+        let mut config = AppConfig::default();
+        config.mcp.http = McpHttpConfig {
+            enabled: true,
+            bind: "192.168.1.10:7878".to_owned(),
+        };
+
+        assert_field(&config, "mcp.http.bind");
+    }
+
+    #[test]
+    fn rejects_non_ip_bind() {
+        let mut config = AppConfig::default();
+        config.mcp.http = McpHttpConfig {
+            enabled: true,
+            bind: "localhost:7878".to_owned(),
+        };
+
+        assert_field(&config, "mcp.http.bind");
+    }
+
+    #[test]
+    fn rejects_inline_provider_value_without_echoing_it() {
+        const INLINE: &str = "plain-value-not-a-reference";
+        let mut config = AppConfig::default();
+        config.ai.providers.insert(
+            "anthropic".to_owned(),
+            AiProviderConfig {
+                key: Some(INLINE.to_owned()),
+                base_url: None,
+            },
+        );
+
+        let error = validate(&config).unwrap_err();
+
+        assert_eq!(error.field(), "ai.providers.anthropic.key");
+        assert!(!error.to_string().contains(INLINE));
+    }
+
+    #[test]
+    fn rejects_empty_reference() {
+        let mut config = AppConfig::default();
+        config.ai.providers.insert(
+            "anthropic".to_owned(),
+            AiProviderConfig {
+                key: Some("keyring:".to_owned()),
+                base_url: None,
+            },
+        );
+
+        assert_field(&config, "ai.providers.anthropic.key");
+    }
+
+    #[test]
+    fn accepts_keyring_and_env_references() {
+        let mut config = AppConfig::default();
+        config.ai.providers.insert(
+            "anthropic".to_owned(),
+            AiProviderConfig {
+                key: Some("keyring:anthropic".to_owned()),
+                base_url: None,
+            },
+        );
+        config.ai.providers.insert(
+            "openrouter".to_owned(),
+            AiProviderConfig {
+                key: Some("env:OPENROUTER_API_KEY".to_owned()),
+                base_url: None,
+            },
+        );
+
+        validate(&config).unwrap();
+    }
+}

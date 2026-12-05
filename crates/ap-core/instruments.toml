@@ -1,0 +1,798 @@
+# Algo Pal instrument registry.
+#
+# Every value below is a verbatim port of lib/market/instruments.ts (the frozen
+# TypeScript reference); do not "improve" a value without a parity decision.
+# `session_calendar` is the one field the reference does not carry: it names the
+# venue session used by the scheduler and bar builder
+# (docs/rust-tui/TARGET_ARCHITECTURE.md, sections 6.1 and 6.3).
+#
+# - `tick_size` and `lot_size` are exact decimal strings: money and quantities
+#   never travel as binary floats.
+# - `contract_multiplier` and `max_leverage` are dimensionless ratios, so they
+#   are TOML floats.
+# - `price_precision` and `qty_precision` are display decimals, at most 18.
+
+count = 33
+
+# ---------------------------------------------------------------------------
+# CRYPTO: Hyperliquid perpetuals (24/7)
+# ---------------------------------------------------------------------------
+
+[[instrument]]
+symbol = "BTC/USD"
+name = "Bitcoin Perpetual"
+provider = "HYPERLIQUID"
+provider_symbol = "BTC"
+instrument_type = "PERPETUAL"
+exchange = "Hyperliquid"
+asset_class = "CRYPTO"
+base_currency = "BTC"
+quote_currency = "USD"
+tick_size = "1"
+lot_size = "0.0001"
+contract_multiplier = 1.0
+trading_hours = "24/7 UTC"
+session_calendar = "CRYPTO_24_7"
+max_leverage = 1.0
+price_precision = 1
+qty_precision = 4
+settlement_currency = "USDC"
+tradable_in_paper = true
+has_order_book = true
+
+[[instrument]]
+symbol = "ETH/USD"
+name = "Ethereum Perpetual"
+provider = "HYPERLIQUID"
+provider_symbol = "ETH"
+instrument_type = "PERPETUAL"
+exchange = "Hyperliquid"
+asset_class = "CRYPTO"
+base_currency = "ETH"
+quote_currency = "USD"
+tick_size = "0.1"
+lot_size = "0.001"
+contract_multiplier = 1.0
+trading_hours = "24/7 UTC"
+session_calendar = "CRYPTO_24_7"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 3
+settlement_currency = "USDC"
+tradable_in_paper = true
+has_order_book = true
+
+[[instrument]]
+symbol = "SOL/USD"
+name = "Solana Perpetual"
+provider = "HYPERLIQUID"
+provider_symbol = "SOL"
+instrument_type = "PERPETUAL"
+exchange = "Hyperliquid"
+asset_class = "CRYPTO"
+base_currency = "SOL"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "0.01"
+contract_multiplier = 1.0
+trading_hours = "24/7 UTC"
+session_calendar = "CRYPTO_24_7"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 2
+settlement_currency = "USDC"
+tradable_in_paper = true
+has_order_book = true
+
+[[instrument]]
+symbol = "BNB/USD"
+name = "BNB Perpetual"
+provider = "HYPERLIQUID"
+provider_symbol = "BNB"
+instrument_type = "PERPETUAL"
+exchange = "Hyperliquid"
+asset_class = "CRYPTO"
+base_currency = "BNB"
+quote_currency = "USD"
+tick_size = "0.05"
+lot_size = "0.01"
+contract_multiplier = 1.0
+trading_hours = "24/7 UTC"
+session_calendar = "CRYPTO_24_7"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 2
+settlement_currency = "USDC"
+tradable_in_paper = true
+has_order_book = true
+
+[[instrument]]
+symbol = "XRP/USD"
+name = "XRP Perpetual"
+provider = "HYPERLIQUID"
+provider_symbol = "XRP"
+instrument_type = "PERPETUAL"
+exchange = "Hyperliquid"
+asset_class = "CRYPTO"
+base_currency = "XRP"
+quote_currency = "USD"
+tick_size = "0.0001"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "24/7 UTC"
+session_calendar = "CRYPTO_24_7"
+max_leverage = 1.0
+price_precision = 4
+qty_precision = 0
+settlement_currency = "USDC"
+tradable_in_paper = true
+has_order_book = true
+
+[[instrument]]
+symbol = "DOGE/USD"
+name = "Dogecoin Perpetual"
+provider = "HYPERLIQUID"
+provider_symbol = "DOGE"
+instrument_type = "PERPETUAL"
+exchange = "Hyperliquid"
+asset_class = "CRYPTO"
+base_currency = "DOGE"
+quote_currency = "USD"
+tick_size = "0.00001"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/7 UTC"
+session_calendar = "CRYPTO_24_7"
+max_leverage = 1.0
+price_precision = 5
+qty_precision = 0
+settlement_currency = "USDC"
+tradable_in_paper = true
+has_order_book = true
+
+# ---------------------------------------------------------------------------
+# FOREX: Kraken spot FX and Yahoo reference pairs (24/5)
+# ---------------------------------------------------------------------------
+
+[[instrument]]
+symbol = "EUR/USD"
+name = "Euro / US Dollar"
+provider = "KRAKEN"
+provider_symbol = "EURUSD"
+instrument_type = "FX_PAIR"
+exchange = "Kraken FX"
+asset_class = "FOREX"
+base_currency = "EUR"
+quote_currency = "USD"
+tick_size = "0.00001"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/5 FX (Kraken 24/7)"
+session_calendar = "FX_24_5"
+max_leverage = 1.0
+price_precision = 5
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+has_order_book = true
+
+[[instrument]]
+symbol = "GBP/USD"
+name = "British Pound / US Dollar"
+provider = "KRAKEN"
+provider_symbol = "GBPUSD"
+instrument_type = "FX_PAIR"
+exchange = "Kraken FX"
+asset_class = "FOREX"
+base_currency = "GBP"
+quote_currency = "USD"
+tick_size = "0.00001"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/5 FX (Kraken 24/7)"
+session_calendar = "FX_24_5"
+max_leverage = 1.0
+price_precision = 5
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+has_order_book = true
+
+[[instrument]]
+symbol = "USD/JPY"
+name = "US Dollar / Japanese Yen"
+provider = "YAHOO_FINANCE"
+provider_symbol = "JPY=X"
+instrument_type = "FX_PAIR"
+exchange = "FX Composite"
+asset_class = "FOREX"
+base_currency = "USD"
+quote_currency = "JPY"
+tick_size = "0.001"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/5 Global FX"
+session_calendar = "FX_24_5"
+max_leverage = 1.0
+price_precision = 3
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Delayed reference quote — connect OANDA for live FX execution"
+has_order_book = false
+
+[[instrument]]
+symbol = "AUD/USD"
+name = "Australian Dollar / US Dollar"
+provider = "YAHOO_FINANCE"
+provider_symbol = "AUDUSD=X"
+instrument_type = "FX_PAIR"
+exchange = "FX Composite"
+asset_class = "FOREX"
+base_currency = "AUD"
+quote_currency = "USD"
+tick_size = "0.00005"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/5 Global FX"
+session_calendar = "FX_24_5"
+max_leverage = 1.0
+price_precision = 5
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Delayed reference quote"
+has_order_book = false
+
+# ---------------------------------------------------------------------------
+# COMMODITIES: COMEX / NYMEX futures and tokenized gold
+# ---------------------------------------------------------------------------
+
+[[instrument]]
+symbol = "XAU/USD"
+name = "Gold Futures (COMEX GC=F)"
+provider = "YAHOO_FINANCE"
+provider_symbol = "GC=F"
+instrument_type = "FUTURES"
+exchange = "COMEX"
+asset_class = "COMMODITIES"
+base_currency = "XAU"
+quote_currency = "USD"
+tick_size = "0.1"
+lot_size = "0.1"
+contract_multiplier = 1.0
+trading_hours = "Sun-Fri 18:00-17:00 ET"
+session_calendar = "COMEX_FUTURES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 2
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "COMEX GC=F continuous futures feed (delayed)"
+has_order_book = false
+
+[[instrument]]
+symbol = "PAXG/USD"
+name = "PAX Gold (Tokenized Gold Spot)"
+provider = "KRAKEN"
+provider_symbol = "PAXGUSD"
+instrument_type = "SPOT"
+exchange = "Kraken"
+asset_class = "COMMODITIES"
+base_currency = "PAXG"
+quote_currency = "USD"
+tick_size = "0.1"
+lot_size = "0.01"
+contract_multiplier = 1.0
+trading_hours = "24/7 UTC"
+session_calendar = "CRYPTO_24_7"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 3
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "1:1 physical gold-backed ERC-20 token on Kraken"
+has_order_book = true
+
+[[instrument]]
+symbol = "WTI/USD"
+name = "WTI Crude Oil Futures (CL=F)"
+provider = "YAHOO_FINANCE"
+provider_symbol = "CL=F"
+instrument_type = "FUTURES"
+exchange = "NYMEX"
+asset_class = "COMMODITIES"
+base_currency = "CL"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Sun-Fri 18:00-17:00 ET"
+session_calendar = "NYMEX_FUTURES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 1
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "NYMEX CL=F continuous futures feed (delayed)"
+has_order_book = false
+
+[[instrument]]
+symbol = "XAG/USD"
+name = "Silver Futures (COMEX SI=F)"
+provider = "YAHOO_FINANCE"
+provider_symbol = "SI=F"
+instrument_type = "FUTURES"
+exchange = "COMEX"
+asset_class = "COMMODITIES"
+base_currency = "XAG"
+quote_currency = "USD"
+tick_size = "0.005"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Sun-Fri 18:00-17:00 ET"
+session_calendar = "COMEX_FUTURES"
+max_leverage = 1.0
+price_precision = 3
+qty_precision = 1
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "COMEX SI=F continuous futures feed (delayed)"
+has_order_book = false
+
+# ---------------------------------------------------------------------------
+# STOCKS and tradable index ETFs (US equities)
+# ---------------------------------------------------------------------------
+
+[[instrument]]
+symbol = "SPY"
+name = "SPDR S&P 500 ETF Trust"
+provider = "YAHOO_FINANCE"
+provider_symbol = "SPY"
+instrument_type = "ETF"
+exchange = "NYSE Arca"
+asset_class = "STOCKS"
+base_currency = "SPY"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:30-16:00 ET"
+session_calendar = "US_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Tradable ETF tracking S&P 500 (delayed feed)"
+has_order_book = false
+
+[[instrument]]
+symbol = "QQQ"
+name = "Invesco QQQ Trust (NASDAQ-100 ETF)"
+provider = "YAHOO_FINANCE"
+provider_symbol = "QQQ"
+instrument_type = "ETF"
+exchange = "NASDAQ"
+asset_class = "STOCKS"
+base_currency = "QQQ"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:30-16:00 ET"
+session_calendar = "US_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Tradable ETF tracking NASDAQ-100 (delayed feed)"
+has_order_book = false
+
+[[instrument]]
+symbol = "NVDA"
+name = "NVIDIA Corporation"
+provider = "YAHOO_FINANCE"
+provider_symbol = "NVDA"
+instrument_type = "EQUITY"
+exchange = "NASDAQ"
+asset_class = "STOCKS"
+base_currency = "NVDA"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:30-16:00 ET"
+session_calendar = "US_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "NASDAQ Equity (delayed feed; connect Alpaca for live/paper broker execution)"
+has_order_book = false
+
+[[instrument]]
+symbol = "AAPL"
+name = "Apple Inc."
+provider = "YAHOO_FINANCE"
+provider_symbol = "AAPL"
+instrument_type = "EQUITY"
+exchange = "NASDAQ"
+asset_class = "STOCKS"
+base_currency = "AAPL"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:30-16:00 ET"
+session_calendar = "US_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "NASDAQ Equity (delayed feed)"
+has_order_book = false
+
+# ---------------------------------------------------------------------------
+# INDICES: underlying values, monitor only
+# ---------------------------------------------------------------------------
+
+[[instrument]]
+symbol = "SPX"
+name = "S&P 500 Underlying Index"
+provider = "YAHOO_FINANCE"
+provider_symbol = "^GSPC"
+instrument_type = "INDEX"
+exchange = "S&P Dow Jones"
+asset_class = "INDICES"
+base_currency = "SPX"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:30-16:00 ET"
+session_calendar = "US_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = false
+tradable_note = "Underlying index (monitoring only) — trade SPY ETF for exposure"
+has_order_book = false
+
+[[instrument]]
+symbol = "NDX"
+name = "NASDAQ 100 Underlying Index"
+provider = "YAHOO_FINANCE"
+provider_symbol = "^NDX"
+instrument_type = "INDEX"
+exchange = "NASDAQ GIDS"
+asset_class = "INDICES"
+base_currency = "NDX"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:30-16:00 ET"
+session_calendar = "US_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = false
+tradable_note = "Underlying index (monitoring only) — trade QQQ ETF for exposure"
+has_order_book = false
+
+[[instrument]]
+symbol = "VIX"
+name = "CBOE Volatility Index"
+provider = "YAHOO_FINANCE"
+provider_symbol = "^VIX"
+instrument_type = "INDEX"
+exchange = "CBOE"
+asset_class = "INDICES"
+base_currency = "VIX"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 08:30-15:15 CT"
+session_calendar = "CBOE_INDICES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = false
+tradable_note = "Volatility index (monitoring only — not directly tradable)"
+has_order_book = false
+
+# ---------------------------------------------------------------------------
+# EXPANDED MINOR FX PAIRS
+# ---------------------------------------------------------------------------
+
+[[instrument]]
+symbol = "USD/CAD"
+name = "US Dollar / Canadian Dollar"
+provider = "YAHOO_FINANCE"
+provider_symbol = "CAD=X"
+instrument_type = "FX_PAIR"
+exchange = "FX Composite"
+asset_class = "FOREX"
+base_currency = "USD"
+quote_currency = "CAD"
+tick_size = "0.0001"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/5 Global FX"
+session_calendar = "FX_24_5"
+max_leverage = 1.0
+price_precision = 4
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Delayed reference FX quote"
+has_order_book = false
+
+[[instrument]]
+symbol = "USD/CHF"
+name = "US Dollar / Swiss Franc"
+provider = "YAHOO_FINANCE"
+provider_symbol = "CHF=X"
+instrument_type = "FX_PAIR"
+exchange = "FX Composite"
+asset_class = "FOREX"
+base_currency = "USD"
+quote_currency = "CHF"
+tick_size = "0.0001"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/5 Global FX"
+session_calendar = "FX_24_5"
+max_leverage = 1.0
+price_precision = 4
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Delayed reference FX quote"
+has_order_book = false
+
+[[instrument]]
+symbol = "EUR/GBP"
+name = "Euro / British Pound"
+provider = "YAHOO_FINANCE"
+provider_symbol = "EURGBP=X"
+instrument_type = "FX_PAIR"
+exchange = "FX Composite"
+asset_class = "FOREX"
+base_currency = "EUR"
+quote_currency = "GBP"
+tick_size = "0.0001"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/5 Global FX"
+session_calendar = "FX_24_5"
+max_leverage = 1.0
+price_precision = 4
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Delayed cross-FX quote"
+has_order_book = false
+
+[[instrument]]
+symbol = "GBP/JPY"
+name = "British Pound / Japanese Yen"
+provider = "YAHOO_FINANCE"
+provider_symbol = "GBPJPY=X"
+instrument_type = "FX_PAIR"
+exchange = "FX Composite"
+asset_class = "FOREX"
+base_currency = "GBP"
+quote_currency = "JPY"
+tick_size = "0.005"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "24/5 Global FX"
+session_calendar = "FX_24_5"
+max_leverage = 1.0
+price_precision = 3
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Delayed cross-FX quote"
+has_order_book = false
+
+# ---------------------------------------------------------------------------
+# EXPANDED COMMODITIES: Brent, natural gas, copper, platinum
+# ---------------------------------------------------------------------------
+
+[[instrument]]
+symbol = "BRENT/USD"
+name = "Brent Crude Oil Futures (BZ=F)"
+provider = "YAHOO_FINANCE"
+provider_symbol = "BZ=F"
+instrument_type = "FUTURES"
+exchange = "ICE / NYMEX"
+asset_class = "COMMODITIES"
+base_currency = "BZ"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Sun-Fri 18:00-17:00 ET"
+session_calendar = "ICE_FUTURES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 1
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Continuous Brent futures feed (delayed)"
+has_order_book = false
+
+[[instrument]]
+symbol = "NATGAS/USD"
+name = "Natural Gas Futures (NG=F)"
+provider = "YAHOO_FINANCE"
+provider_symbol = "NG=F"
+instrument_type = "FUTURES"
+exchange = "NYMEX"
+asset_class = "COMMODITIES"
+base_currency = "NG"
+quote_currency = "USD"
+tick_size = "0.001"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "Sun-Fri 18:00-17:00 ET"
+session_calendar = "NYMEX_FUTURES"
+max_leverage = 1.0
+price_precision = 3
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "Henry Hub Natural Gas continuous futures (delayed)"
+has_order_book = false
+
+[[instrument]]
+symbol = "COPPER/USD"
+name = "Copper Futures (COMEX HG=F)"
+provider = "YAHOO_FINANCE"
+provider_symbol = "HG=F"
+instrument_type = "FUTURES"
+exchange = "COMEX"
+asset_class = "COMMODITIES"
+base_currency = "HG"
+quote_currency = "USD"
+tick_size = "0.0005"
+lot_size = "10"
+contract_multiplier = 1.0
+trading_hours = "Sun-Fri 18:00-17:00 ET"
+session_calendar = "COMEX_FUTURES"
+max_leverage = 1.0
+price_precision = 4
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "COMEX HG=F continuous copper futures (delayed)"
+has_order_book = false
+
+[[instrument]]
+symbol = "XPT/USD"
+name = "Platinum Futures (NYMEX PL=F)"
+provider = "YAHOO_FINANCE"
+provider_symbol = "PL=F"
+instrument_type = "FUTURES"
+exchange = "NYMEX"
+asset_class = "COMMODITIES"
+base_currency = "XPT"
+quote_currency = "USD"
+tick_size = "0.1"
+lot_size = "0.1"
+contract_multiplier = 1.0
+trading_hours = "Sun-Fri 18:00-17:00 ET"
+session_calendar = "NYMEX_FUTURES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 2
+settlement_currency = "USD"
+tradable_in_paper = true
+tradable_note = "NYMEX PL=F platinum futures (delayed)"
+has_order_book = false
+
+# ---------------------------------------------------------------------------
+# EXPANDED GLOBAL INDICES: monitor only
+# ---------------------------------------------------------------------------
+
+[[instrument]]
+symbol = "DJI"
+name = "Dow Jones Industrial Average"
+provider = "YAHOO_FINANCE"
+provider_symbol = "^DJI"
+instrument_type = "INDEX"
+exchange = "S&P Dow Jones"
+asset_class = "INDICES"
+base_currency = "DJI"
+quote_currency = "USD"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:30-16:00 ET"
+session_calendar = "US_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "USD"
+tradable_in_paper = false
+tradable_note = "Underlying index (monitoring only)"
+has_order_book = false
+
+[[instrument]]
+symbol = "FTSE"
+name = "FTSE 100 Underlying Index"
+provider = "YAHOO_FINANCE"
+provider_symbol = "^FTSE"
+instrument_type = "INDEX"
+exchange = "LSE"
+asset_class = "INDICES"
+base_currency = "FTSE"
+quote_currency = "GBP"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 08:00-16:30 GMT"
+session_calendar = "LSE_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "GBP"
+tradable_in_paper = false
+tradable_note = "Underlying UK index (monitoring only)"
+has_order_book = false
+
+[[instrument]]
+symbol = "DAX"
+name = "DAX Performance Index"
+provider = "YAHOO_FINANCE"
+provider_symbol = "^GDAXI"
+instrument_type = "INDEX"
+exchange = "XETRA"
+asset_class = "INDICES"
+base_currency = "DAX"
+quote_currency = "EUR"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:00-17:30 CET"
+session_calendar = "XETRA_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "EUR"
+tradable_in_paper = false
+tradable_note = "Underlying German index (monitoring only)"
+has_order_book = false
+
+[[instrument]]
+symbol = "N225"
+name = "Nikkei 225 Underlying Index"
+provider = "YAHOO_FINANCE"
+provider_symbol = "^N225"
+instrument_type = "INDEX"
+exchange = "TSE"
+asset_class = "INDICES"
+base_currency = "N225"
+quote_currency = "JPY"
+tick_size = "0.01"
+lot_size = "1"
+contract_multiplier = 1.0
+trading_hours = "Mon-Fri 09:00-15:00 JST"
+session_calendar = "TSE_EQUITIES"
+max_leverage = 1.0
+price_precision = 2
+qty_precision = 0
+settlement_currency = "JPY"
+tradable_in_paper = false
+tradable_note = "Underlying Japanese index (monitoring only)"
+has_order_book = false
