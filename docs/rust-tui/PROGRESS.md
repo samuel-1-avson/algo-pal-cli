@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P0: Prep and reference freeze** |
+| Current phase | **P0 review — awaiting approval to merge and start P1** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-0/reference-freeze` (created by P0-T01) |
 | Reference tag | `web-reference-v0` → `1689d0f` (pre-existed from the planning session; verified and reused by P0-T01) |
-| Last updated | 2026-12-05 by Phase 0 build session |
+| Last updated | 2026-12-05 by Phase 0 exit gate |
 
 ---
 
@@ -17,7 +17,7 @@
 
 | Phase | Name | Status | Report |
 | --- | --- | --- | --- |
-| P0 | Prep and reference freeze | todo | — |
+| P0 | Prep and reference freeze | review | [PHASE-0](reports/PHASE-0.md) |
 | P1 | Workspace, core types, CLI skeleton | todo | — |
 | P2 | Market data and history store | todo | — |
 | P3 | Quant core with golden parity | todo | — |
@@ -31,23 +31,22 @@
 
 ---
 
-## Current phase task board: P0
+## Next phase task board: P1 (draft, not started)
 
-Full instructions for every task are in `agent-kit/skills/algopal-phase0-reference-freeze/SKILL.md`.
+The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-archived-task-board). Full Phase 1 instructions are in the ROADMAP §4.
 
-| ID | Task | Depends on | Owner | Status | Commit | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| P0-T01 | Environment check, reference tag, phase branch, commit planning docs and kit | — | lead | done | 49df44d | Tag pre-existed at 1689d0f; reused. Node 24.20.0, npm 11.19.0, Rust 1.98.1. Kit skills installed to `~/.hermes/skills/algopal/`. |
-| P0-T02 | Untrack runtime DB, fix `.gitignore` | T01 | lead | done | 61fdb1f | `.quant-os-data/` untracked and ignored; dev server smoke test passed (Next 15.5.29, port 3100, stopped). |
-| P0-T03 | TypeScript test runner + scripts; npm canonical; get tests green or quarantined | T02 | lead | done | bacec02 | npm canonical, `bun.lock` removed, `package-lock.json` committed, tsx 4.23.15. `typecheck` green; 75/75 tests pass, 0 skipped. Stale post-1689d0f `generateSampleTickCsv` imports localized in the UI/test; test fixture types aligned with `lib/types.ts`. |
-| P0-T04 | Web CI workflow; remove `ignoreDuringBuilds`; single ESLint config | T03 | subagent | done | d781aa7 | CI workflow added; `.eslintrc.json` deleted; `next.config.ts` cleaned. `eslint.config.mjs` needed no rule downgrades: lint was clean. Verified lint, typecheck, 75/75 tests, build. |
-| P0-T05 | Record frozen candle datasets + manifest | T03 | subagent | done | 7576156 | 3000 BTC 1h, 3000 ETH 15m, 2000 SPY 1h, 3000 EURUSD 1h, 720 PAXG 1d. Closed bars only; gaps reported not filled; MANIFEST hashes verified independently. |
-| P0-T06 | Golden fixture exporter + `fixtures:check` | T05 | lead | done | f438f98 | 485 golden files + 20 DSL inputs, 17 MB. Gzip above 64 KiB (D-002); snapshot scalars (D-003). `fixtures:check` passed twice; 3 signal spot-checks and one backtest total-return matched. |
-| P0-T07 | Interim web fixes H2, H3, S2, S4 | T06 | subagent | done | f9e559b | UTC day roll + `dailyStartAt` + DAY_ROLLED audit; closed-bar bot evaluation + per-bar claim (`claimBotBarEvaluation`) using the series fetch time; VIEWER/TRADER auth on engine GET, backtests, bots metrics/analyze, quant, ai/*; 20/min AI token bucket; webhook origin redaction. Independent reviewer required UI bearer-token propagation and the cached-partial-bar fix; both resolved. 93 tests, fixtures byte-identical, build green. |
-| P0-T08 | Correct `docs/IMPLEMENTATION_STATUS.md` | T01 | subagent | done | 2911658 | Corrected against audit §3/§7; 14 feature rows with reasons + audit links; link check clean. |
-| P0-T09 | ADR stubs 001–012 | T01 | subagent | done | e782772 | 12 ADRs + index; all required sections present; relative link check clean. |
-| P0-T10 | Rust toolchain and cargo tools installed and recorded | T01 | lead | done | | rustc/cargo 1.98.1, clippy 0.1.98, rustfmt 1.9.0-stable, nextest 0.9.152, deny 0.22.3, insta 1.49.0, audit 0.23.0. `CARGO_TARGET_DIR` persisted for bash and PowerShell. cargo tools need a VS developer environment (`vcvars64`) on this host. |
-| P0-T11 | Exit verification, Phase 0 report, stop for approval | all | lead | todo | | |
+| ID | Task | Depends on | Owner | Status |
+| --- | --- | --- | --- | --- |
+| P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 empty `ap-*` crates | — | lead | todo |
+| P1-T02 | `ap-core`: port `lib/types.ts` domain types with wire-compatible serde | T01 | subagent | todo |
+| P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | todo |
+| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids | T02 | subagent | todo |
+| P1-T05 | `ap-config`: paths, layered figment config, validation, `config path|validate` | T01 | subagent | todo |
+| P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | todo |
+| P1-T07 | `tracing` logging, secret redaction, rolling file logs | T01 | subagent | todo |
+| P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | todo |
+| P1-T09 | `ap-testkit`: deserialize every golden fixture into `ap-core` types | T02, T03 | test-engineer | todo |
+| P1-T10 | Phase 1 exit gate and report | all | lead | todo |
 
 ---
 
@@ -62,6 +61,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-002 | 2026-12-05 | P0 | Golden fixtures above 64 KiB are written as level-9 `.json.gz`; `fixtures:check` compares decompressed bytes for `.gz` | Keeps the parity set at 17 MB instead of >100 MB and avoids false mismatches from a different zlib build |
 | D-003 | 2026-12-05 | P0 | Snapshot fixtures store the scalar `latest`, `structure`, and `regime` at 50 sampled indices, not full prefix arrays | Full prefix snapshots were over 100 MB; per-indicator series are covered exhaustively by `indicators/` |
 | D-004 | 2026-12-05 | P0 | One risk blackout block case is evaluated at the frozen US NFP timestamp (2026-01-02T13:30Z) instead of the default frozen clock | The reference blackout window is at most ±240 minutes and no high-impact event falls at 2026-01-01T00:00Z, so the block path was otherwise unreachable |
+| D-005 | 2026-12-05 | P0 | The web UI propagates the in-memory operator session credential to all panels through `AuthTokenContext`; every authenticated API call sends the required authorization header | The S2 VIEWER/TRADER gates otherwise break AI, backtest, bot-metrics, portfolio, and engine views after RBAC is enabled (reviewer blocker) |
 
 ---
 
@@ -99,4 +99,5 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P0-T02 done (DB untracked, dev smoke test). P0-T03 done (npm canonical, 75/75 tests, typecheck green).
 - 2026-12-05: P0-T04/T05/T06/T09 done (CI, datasets, golden fixtures, ADRs). Wave 4 (T07 fixes, T08 status doc) launched; T10 toolchain installing.
 - 2026-12-05: P0-T08 done (status matrix corrected). P0-T10 done (all cargo tools installed). B-01 fixed (tsbuildinfo untracked, LF attributes added). T07 under independent review.
-- 2026-12-05: P0-T07 done after reviewer fixes (UI auth propagation, per-bar claim, cached partial bars). All Phase 0 tasks done; running the exit gate.
+- 2026-12-05: P0-T07 done after reviewer fixes (UI session propagation, per-bar claim, cached partial bars). All Phase 0 tasks done; running the exit gate.
+- 2026-12-05: Phase 0 exit gate passed: fresh clone green (typecheck, lint, 93 tests, fixtures 505/505, build); PHASE-0 report written; P1 draft board added; stopped for approval.
