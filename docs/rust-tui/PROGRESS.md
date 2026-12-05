@@ -39,12 +39,12 @@ The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-arc
 | --- | --- | --- | --- | --- |
 | P1-T00 | Finalize the Phase 1 board and create `phase-1/workspace-core` | — | lead | done |
 | P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 TARGET crates + dev-only `ap-testkit` | T00 | lead | done |
-| P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01, T03 | subagent | in-progress |
+| P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01, T03 | subagent | done |
 | P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | done |
-| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | todo |
+| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | in-progress |
 | P1-T05 | `ap-config`: paths, layered `figment` config, validation, `config path|validate` | T01 | subagent | done |
 | P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | todo |
-| P1-T07 | `tracing` logging, secret-redaction layer, rolling file logs | T01 | subagent | in-progress |
+| P1-T07 | `tracing` logging, secret-redaction layer, rolling file logs | T01 | subagent | done |
 | P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | done |
 | P1-T09 | `ap-testkit`: load every golden fixture into `ap-core` types; parity feature | T02, T03 | test-engineer | todo |
 | P1-T10 | Update root `AGENTS.md` for the Rust workspace commands and layout | T06 | lead | todo |
@@ -99,6 +99,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-005 | 2026-12-05 | P0 | The web UI propagates the in-memory operator session credential to all panels through `AuthTokenContext`; every authenticated API call sends the required authorization header | The S2 VIEWER/TRADER gates otherwise break AI, backtest, bot-metrics, portfolio, and engine views after RBAC is enabled (reviewer blocker) |
 | D-006 | 2026-12-05 | P1 | Add a dev-only `ap-testkit` crate (not in TARGET_ARCHITECTURE §5) for golden-fixture loaders and comparison helpers; only ever a `[dev-dependencies]` entry | Shared by ap-core/ap-indicators/ap-strategy parity tests and recommended by `algopal-rust-engineering`; the skill's suggested ID D-003 was already used in P0, so D-006 is used |
 | D-007 | 2026-12-05 | P1 | Config monetary limits (`risk.max_order_notional_usd`, `ai.monthly_budget_usd`) are `i64` whole-dollar caps for Phase 1; ledger money remains `Price`/`Qty`/`Money` | Avoids f64 in config and keeps TOML/env parsing simple; the $1 granularity is a conservative ceiling. Revisit with `rust_decimal` when config is wired to the risk engine (P5) |
+| D-008 | 2026-12-05 | P1 | `Price`/`Qty`/`Decimal` serialize as exact decimal strings and accept JSON numbers on input; instants use Unix milliseconds on the wire | Exactness beats float tokens; the golden risk fixtures (numbers) still deserialize. Parity tests compare values, not raw token types; revisit if an API consumer requires numeric JSON |
 
 ---
 
@@ -147,3 +148,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P1-T01 done: 17-crate workspace scaffolded; build, `fmt --check`, clippy, nextest (1/1), and `cargo deny check` green.
 - 2026-12-05: P1-T08 done: Rust CI matrix added (Ubuntu/macOS/Windows; fmt, clippy, nextest, deny, audit); local audit clean. T03/T05 in progress.
 - 2026-12-05: P1-T03/P1-T05 done: money/ids/clock/errors (42 tests) and ap-config paths/figment/validation (41 tests); workspace 84 tests green. T05 paths fixed to TARGET §11 via `BaseDirs`; config reuses `ap_core::Currency`; D-007 records whole-dollar config caps.
+- 2026-12-05: P1-T02/P1-T07 done: domain types/enums (18 tests) and logging/redaction (10 tests); workspace 112 tests green. D-008 records exact decimal strings on the wire; T04 instrument registry prepared.
