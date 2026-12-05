@@ -70,6 +70,9 @@ pub struct Instrument {
     pub contract_multiplier: f64,
     /// Human-readable trading hours, for example `24/7 UTC`.
     pub trading_hours: String,
+    /// Identifier of the venue session calendar used by the scheduler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_calendar: Option<String>,
     /// Maximum leverage the paper engine may model.
     pub max_leverage: f64,
     /// Decimal places used when displaying prices.
