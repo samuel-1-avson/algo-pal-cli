@@ -41,12 +41,12 @@ The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-arc
 | P1-T01 | Workspace scaffolding: `Cargo.toml`, workspace deps/lints, `rust-toolchain.toml`, `deny.toml`, `rustfmt.toml`, 16 TARGET crates + dev-only `ap-testkit` | T00 | lead | done |
 | P1-T02 | `ap-core`: port `lib/types.ts` domain types and enums with wire-compatible serde | T01, T03 | subagent | done |
 | P1-T03 | `ap-core`: `Price`/`Qty`/`Money` over `rust_decimal`, ULID ids, `Clock` (`WallClock`/`SimClock`) | T01 | subagent | done |
-| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | in-progress |
+| P1-T04 | `instruments.toml` with 33 instruments + session-calendar ids, loader and validation | T02 | subagent | done |
 | P1-T05 | `ap-config`: paths, layered `figment` config, validation, `config path|validate` | T01 | subagent | done |
-| P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | todo |
+| P1-T06 | `ap-cli`: clap tree for every noun, `--json`, completions, friendly unimplemented messages | T02, T05 | subagent | in-progress |
 | P1-T07 | `tracing` logging, secret-redaction layer, rolling file logs | T01 | subagent | done |
 | P1-T08 | Rust CI matrix (Windows/macOS/Linux): fmt, clippy `-D warnings`, nextest, deny, audit | T01 | lead | done |
-| P1-T09 | `ap-testkit`: load every golden fixture into `ap-core` types; parity feature | T02, T03 | test-engineer | todo |
+| P1-T09 | `ap-testkit`: load every golden fixture into `ap-core` types; parity feature | T02, T03 | test-engineer | in-progress |
 | P1-T10 | Update root `AGENTS.md` for the Rust workspace commands and layout | T06 | lead | todo |
 | P1-T11 | Phase 1 exit gate, fresh-clone verification, report | all | lead | todo |
 
@@ -63,7 +63,7 @@ The archived P0 board is in [reports/PHASE-0.md](reports/PHASE-0.md#appendix-arc
 | P1-T06 | `crates/ap-cli/src/**` except `commands/config.rs`; `crates/ap-cli/Cargo.toml` | `cargo run -p ap-cli -- --help`; `--json`; `completions bash` |
 | P1-T07 | `crates/ap-config/src/logging.rs` | `cargo nextest run -p ap-config logging`; redaction smoke |
 | P1-T08 | `.github/workflows/rust-ci.yml` | YAML parse; local full check suite green |
-| P1-T09 | `crates/ap-testkit/**`, `crates/ap-core/tests/wire_compat.rs` | `cargo nextest run -p ap-core --features parity` |
+| P1-T09 | `crates/ap-testkit/**` | `cargo nextest run -p ap-testkit --features parity` |
 | P1-T10 | `AGENTS.md` | Rust commands and layout present; no web-only claims |
 | P1-T11 | `docs/rust-tui/reports/PHASE-1.md`, `docs/rust-tui/PROGRESS.md` | All exit criteria; fresh-clone suite |
 
@@ -149,3 +149,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P1-T08 done: Rust CI matrix added (Ubuntu/macOS/Windows; fmt, clippy, nextest, deny, audit); local audit clean. T03/T05 in progress.
 - 2026-12-05: P1-T03/P1-T05 done: money/ids/clock/errors (42 tests) and ap-config paths/figment/validation (41 tests); workspace 84 tests green. T05 paths fixed to TARGET §11 via `BaseDirs`; config reuses `ap_core::Currency`; D-007 records whole-dollar config caps.
 - 2026-12-05: P1-T02/P1-T07 done: domain types/enums (18 tests) and logging/redaction (10 tests); workspace 112 tests green. D-008 records exact decimal strings on the wire; T04 instrument registry prepared.
+- 2026-12-05: P1-T04 done: 33-instrument `instruments.toml` + validated registry (21 tests); workspace 133 tests green. T06 CLI and T09 fixture loader in progress.
