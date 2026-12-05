@@ -290,7 +290,7 @@ function getStrategyCategoryForBot(bot: TradingBot): StrategyDefinition['categor
     return 'MOMENTUM';
   }
   if (nameLower.includes('confluence') || nameLower.includes('ensemble') || nameLower.includes('multi')) {
-    return 'MULTI_FACTOR';
+    return 'ENSEMBLE';
   }
   return 'TREND';
 }
@@ -368,11 +368,11 @@ function computeTradeSubsetStats(trades: BacktestTrade[]): {
   let peak = 0;
   let maxDd = 0;
   for (const t of trades) {
-    if (t.netPnlUsd > 0) {
+    if (t.netPnl > 0) {
       wins++;
-      grossWin += t.netPnlUsd;
+      grossWin += t.netPnl;
     } else {
-      grossLoss += Math.abs(t.netPnlUsd);
+      grossLoss += Math.abs(t.netPnl);
     }
     cum += t.returnPct;
     if (cum > peak) peak = cum;
@@ -585,7 +585,7 @@ export function classifyCandleRegime(
       volPercentile: 50,
       emaSlopePct: 0,
       lastPrice: candles[candles.length - 1]?.close ?? 0,
-      favoredCategories: ['MEAN_REVERSION', 'MULTI_FACTOR'],
+      favoredCategories: ['MEAN_REVERSION', 'ENSEMBLE'],
       rationale: 'Insufficient bar history; defaulting to defensive low-volatility regime.',
     };
   }
@@ -624,7 +624,7 @@ export function classifyCandleRegime(
 
   let regime: DetailedMarketRegime = 'MEAN_REVERTING';
   let confidencePct = 64;
-  let favoredCategories: StrategyDefinition['category'][] = ['MEAN_REVERSION', 'MULTI_FACTOR'];
+  let favoredCategories: StrategyDefinition['category'][] = ['MEAN_REVERSION', 'ENSEMBLE'];
   let rationale = '';
 
   if (volPercentile >= 78 && efficiency >= 0.34) {
@@ -635,12 +635,12 @@ export function classifyCandleRegime(
   } else if (efficiency >= 0.36 && emaSlopePct >= 0.25) {
     regime = 'TRENDING_BULL';
     confidencePct = Math.round(clamp(62 + efficiency * 45, 60, 94));
-    favoredCategories = ['TREND', 'MOMENTUM', 'BREAKOUT', 'MULTI_FACTOR'];
+    favoredCategories = ['TREND', 'MOMENTUM', 'BREAKOUT', 'ENSEMBLE'];
     rationale = `Sustained bullish trend (EMA20 +${emaSlopePct.toFixed(2)}% over EMA50, ER ${(efficiency * 100).toFixed(0)}%).`;
   } else if (efficiency >= 0.36 && emaSlopePct <= -0.25) {
     regime = 'TRENDING_BEAR';
     confidencePct = Math.round(clamp(62 + efficiency * 45, 60, 94));
-    favoredCategories = ['BREAKOUT', 'MULTI_FACTOR'];
+    favoredCategories = ['BREAKOUT', 'ENSEMBLE'];
     rationale = `Sustained bearish trend (EMA20 ${emaSlopePct.toFixed(2)}% below EMA50, ER ${(efficiency * 100).toFixed(0)}%). Long trend bots should idle.`;
   } else if (volPercentile <= 35 && efficiency < 0.26) {
     regime = 'LOW_VOL_CHOP';
@@ -650,7 +650,7 @@ export function classifyCandleRegime(
   } else {
     regime = 'MEAN_REVERTING';
     confidencePct = Math.round(clamp(58 + (1 - efficiency) * 28, 56, 88));
-    favoredCategories = ['MEAN_REVERSION', 'MULTI_FACTOR'];
+    favoredCategories = ['MEAN_REVERSION', 'ENSEMBLE'];
     rationale = `Balanced oscillation around equilibrium (ER ${(efficiency * 100).toFixed(0)}%, ATR ${recentAtrPct.toFixed(2)}%). Favors RSI/Bollinger reversion.`;
   }
 
@@ -1052,7 +1052,7 @@ export function computePostTradeAnalytics(
       const mae = Math.min(exc.maePct, Math.min(0, t.returnPct));
       const capture = mfe > 0.05 ? round2(clamp((t.returnPct / mfe) * 100, -100, 100)) : 0;
       const notional = Math.max(1, t.entryPrice * t.qty);
-      const estSlipBps = round2((t.feeUsd / notional) * 4000 + 3.2);
+      const estSlipBps = round2((t.slippageCost / notional) * 10_000);
 
       rows.push({
         id: `causal-${bot.id}-${i}-${t.exitTime}`,
@@ -1067,8 +1067,8 @@ export function computePostTradeAnalytics(
         entryPrice: round2(t.entryPrice),
         exitPrice: round2(t.exitPrice),
         returnPct: round2(t.returnPct),
-        pnlUsd: round2(t.netPnlUsd),
-        feeUsd: round2(t.feeUsd),
+        pnlUsd: round2(t.netPnl),
+        feeUsd: round2(t.fees),
         slippageBps: estSlipBps,
         maePct: round2(mae),
         mfePct: round2(mfe),
@@ -1084,9 +1084,17 @@ export function computePostTradeAnalytics(
 
   const winners = rows.filter((r) => r.pnlUsd > 0);
   const medianWinningMaePct = round2(median(winners.map((w) => w.maePct)));
-  const avgCapture = round2(
-    mean(rows.filter((r) => r.mfePct > 0.1).map((r) => r.captureEfficiencyPct))
-  );
+  const winningWithMfe = winners.filter((w) => w.mfePct > 0.05);
+  const avgCapture =
+    winningWithMfe.length > 0
+      ? round2(
+          clamp(
+            mean(winningWithMfe.map((w) => clamp(w.captureEfficiencyPct, 0, 100))),
+            0,
+            100
+          )
+        )
+      : 0;
 
   let stopOptimizationHint =
     'Collect additional closed trades to calibrate stop-loss and take-profit excursions.';

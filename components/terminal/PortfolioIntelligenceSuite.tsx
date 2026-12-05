@@ -629,7 +629,13 @@ export default function PortfolioIntelligenceSuite({
               {activeTab === 'REGIME' && (
                 <>
                   {/* Asset Regime Strip */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                  <div
+                    className={`grid grid-cols-1 md:grid-cols-2 gap-3 ${
+                      report.regimeRouter.regimes.length >= 4
+                        ? 'xl:grid-cols-4'
+                        : 'xl:grid-cols-3'
+                    }`}
+                  >
                     {report.regimeRouter.regimes.map((reg) => {
                       const meta = REGIME_META[reg.regime];
                       const RegIcon = meta.Icon;
@@ -835,7 +841,7 @@ export default function PortfolioIntelligenceSuite({
 
                   <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
                     {/* Correlation Heatmap Matrix */}
-                    <div className="xl:col-span-5 flex flex-col justify-between rounded-lg border border-[var(--term-border)] bg-[var(--term-bg)] p-3.5 space-y-3">
+                    <div className="xl:col-span-5 flex flex-col rounded-lg border border-[var(--term-border)] bg-[var(--term-bg)] p-3.5 gap-4">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="font-mono text-xs font-semibold text-[var(--term-fg-bright)]">
                           Cross-Asset Return Correlation Matrix
@@ -884,7 +890,7 @@ export default function PortfolioIntelligenceSuite({
                                         })
                                       }
                                       onMouseLeave={() => setHoveredPair(null)}
-                                      className={`border border-[var(--term-border)]/40 p-1.5 text-center transition-colors ${correlationCellStyle(
+                                      className={`border border-[var(--term-border)]/40 px-2 py-2.5 text-center transition-colors ${correlationCellStyle(
                                         val,
                                         i === j
                                       )}`}
@@ -900,7 +906,7 @@ export default function PortfolioIntelligenceSuite({
                       )}
 
                       {/* High-Correlation Concentration Alerts */}
-                      <div className="border-t border-[var(--term-border)]/60 pt-2.5 space-y-1">
+                      <div className="mt-auto border-t border-[var(--term-border)]/60 pt-3 space-y-1.5">
                         <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--term-fg-muted)]">
                           Concentration Warnings (|r| ≥ 0.65)
                         </div>
