@@ -6,6 +6,8 @@
 //! The root defaults to `%LOCALAPPDATA%\algopal\history` on Windows and can be
 //! overridden with `ALGOPAL_HISTORY_DIR`.
 
+#![allow(clippy::print_stdout)]
+
 use std::path::PathBuf;
 
 use ap_core::enums::{ProviderId, Timeframe};
@@ -14,15 +16,8 @@ use jiff::Timestamp;
 use serde_json::json;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::var_os("ALGOPAL_HISTORY_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join("algopal")
-                .join("history")
-        });
+    let root =
+        std::env::var_os("ALGOPAL_HISTORY_DIR").map_or_else(default_history_root, PathBuf::from);
     let store = HistoryStore::new(&root);
 
     let rows = [
@@ -89,4 +84,11 @@ fn verify(
     let end: Timestamp = end.parse()?;
     let query = HistoryQuery::new(symbol, timeframe, start, end).with_venue(ProviderId::Coinbase);
     Ok(store.count(&query)?)
+}
+
+fn default_history_root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("algopal")
+        .join("history")
 }
