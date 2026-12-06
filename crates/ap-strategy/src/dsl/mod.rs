@@ -51,6 +51,7 @@ pub mod eval;
 pub mod parse;
 pub mod predicate;
 pub mod serialize;
+pub mod v2;
 
 mod value;
 

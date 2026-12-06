@@ -37,6 +37,10 @@ mod volume;
 
 pub use definition::{RulesSummary, StrategyCategory, StrategyDefinition};
 pub use dispatcher::evaluate_strategy_at_bar;
+pub use dsl::v2::{
+    DslV2Context, DslV2Error, DslV2ErrorCode, DslV2Strategy, HtfCandles, evaluate_dsl_v2_at_bar,
+    parse_dsl_v2, parse_dsl_v2_with_options,
+};
 pub use dsl::{
     ParsedYamlStrategy, YamlStrategyParse, evaluate_yaml_strategy_at_bar,
     parse_and_validate_yaml_strategy, serialize_yaml_strategy,
