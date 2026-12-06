@@ -89,7 +89,7 @@ P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate 
 | P3-T07 | DSL v2 lexer/parser/typechecker/bytecode evaluator with frozen YAML parity | T06 | subagent | in-progress |
 | P3-T08 | Backtest simulator: next-bar-open fills, fees/slippage, long/short, risk hooks, parity | T04 | subagent | done |
 | P3-T09 | Research metrics: equity curve, CAGR, Sharpe/Sortino, max drawdown, exposure, trade stats + parity | T08 | subagent | done (merged into T08) |
-| P3-T10 | Deterministic optimizer/walk-forward (`RESEARCH_ONLY`, no order path) | T09 | subagent | in-progress |
+| P3-T10 | Deterministic optimizer/walk-forward (`RESEARCH_ONLY`, no order path) | T09 | subagent | done |
 | P3-T11 | CLI `backtest`, `strategy list|show|validate|create`, `scan` with JSON envelopes and fixture tests | T05–T09 | subagent | done |
 | P3-T12 | Expand parity CI to all quant fixtures; criterion benchmarks; no-lookahead/f64-money checks | T01–T11 | lead | done |
 | P3-T13 | Phase 3 exit gate, full parity run, `reports/PHASE-3.md`, stop for approval | all | lead | in-progress |
