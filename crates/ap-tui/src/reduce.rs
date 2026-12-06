@@ -124,15 +124,29 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::ScrollFocused(delta) => {
-            state.scroll_focused(delta);
+            // The help overlay is modal for scrolling: while it is open, the
+            // pane scroll keys move its text instead of the pane underneath.
+            if state.help_visible() {
+                state.scroll_help(delta);
+            } else {
+                state.scroll_focused(delta);
+            }
             Vec::new()
         }
         Action::SelectRow(delta) => {
-            state.select_row(delta);
+            if state.help_visible() {
+                state.scroll_help(delta);
+            } else {
+                state.select_row(delta);
+            }
             Vec::new()
         }
         Action::ScrollAt { column, row, delta } => {
-            state.scroll_at(column, row, delta);
+            if state.help_visible() {
+                state.scroll_help(delta);
+            } else {
+                state.scroll_at(column, row, delta);
+            }
             Vec::new()
         }
         Action::MouseDown { column, row } => {
@@ -157,7 +171,28 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::Dismiss => {
-            state.set_help_visible(false);
+            // Help is the topmost surface; a toast is the next one down.
+            if state.help_visible() {
+                state.set_help_visible(false);
+            } else {
+                state.dismiss_toast();
+            }
+            Vec::new()
+        }
+        Action::Notify { severity, message } => {
+            state.notify(severity, &message);
+            Vec::new()
+        }
+        Action::Tick => {
+            state.tick_toasts();
+            Vec::new()
+        }
+        Action::SetClock(clock) => {
+            state.set_clock(clock);
+            Vec::new()
+        }
+        Action::SetFeedHealth { provider, health } => {
+            state.set_feed_health(provider, health);
             Vec::new()
         }
         Action::Resize => {

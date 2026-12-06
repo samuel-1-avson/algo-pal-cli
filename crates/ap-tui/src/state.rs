@@ -25,6 +25,9 @@ use crate::layout::{
     Axis, Direction, FrameRegions, Geometry, Hit, LayoutTree, MAX_RATIO, SplitId, Viewport,
     frame_regions,
 };
+use crate::widgets::help;
+use crate::widgets::status::{FeedHealth, FeedProvider, FeedStatus, UtcClock};
+use crate::widgets::toast::{ToastSeverity, Toasts};
 
 /// One of the five top-level workspaces (`TARGET_ARCHITECTURE` §9.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -225,8 +228,10 @@ impl WorkspaceState {
 
 /// Trading mode shown in the always-visible badge.
 ///
-/// There is deliberately no live variant: real-money execution is a
-/// compile-time feature that stays off (AGENTS.md golden rule 1).
+/// Real-money execution is a compile-time feature that stays off (AGENTS.md
+/// golden rule 1): [`Mode::Live`] exists only when `ap-tui` is built with the
+/// gated `live` feature, which the manifest does not declare yet. Nothing in
+/// this crate can construct it today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Mode {
@@ -234,6 +239,9 @@ pub enum Mode {
     Paper,
     /// Testnet execution against a venue sandbox.
     Testnet,
+    /// Real-money execution; compiled in only by the gated `live` feature.
+    #[cfg(feature = "live")]
+    Live,
 }
 
 impl Mode {
@@ -243,6 +251,24 @@ impl Mode {
         match self {
             Self::Paper => "PAPER",
             Self::Testnet => "TESTNET",
+            #[cfg(feature = "live")]
+            Self::Live => "LIVE",
+        }
+    }
+
+    /// Whether this build includes the gated live-trading feature.
+    ///
+    /// Always `false` in every build, test, and CI job today; the check exists
+    /// so the safety tests can assert the gate rather than trust it.
+    #[must_use]
+    pub const fn live_available() -> bool {
+        #[cfg(feature = "live")]
+        {
+            true
+        }
+        #[cfg(not(feature = "live"))]
+        {
+            false
         }
     }
 }
@@ -279,6 +305,10 @@ pub struct StatusState {
     pub api_version: Option<String>,
     /// Last human-readable status. Never contains secrets.
     pub message: String,
+    /// Health of every market-data provider, in display order.
+    pub feeds: Vec<FeedStatus>,
+    /// The UTC clock the shell last injected. Rendering never reads one.
+    pub clock: Option<UtcClock>,
 }
 
 impl Default for StatusState {
@@ -288,6 +318,8 @@ impl Default for StatusState {
             connection: ConnectionState::Offline,
             api_version: None,
             message: "starting".to_owned(),
+            feeds: FeedStatus::unknown_all(),
+            clock: None,
         }
     }
 }
@@ -355,7 +387,9 @@ pub struct AppState {
     workspaces: [WorkspaceState; 5],
     status: StatusState,
     data: DataState,
+    toasts: Toasts,
     help_visible: bool,
+    help_scroll: u16,
     running: bool,
     dirty: bool,
     viewport: Viewport,
@@ -372,7 +406,9 @@ impl AppState {
             workspaces: Workspace::ALL.map(WorkspaceState::new),
             status: StatusState::default(),
             data: DataState::default(),
+            toasts: Toasts::default(),
             help_visible: false,
+            help_scroll: 0,
             running: true,
             dirty: true,
             viewport: Viewport::default(),
@@ -489,6 +525,18 @@ impl AppState {
         &self.data
     }
 
+    /// The queued toasts.
+    #[must_use]
+    pub const fn toasts(&self) -> &Toasts {
+        &self.toasts
+    }
+
+    /// The help overlay's scroll offset, in lines.
+    #[must_use]
+    pub const fn help_scroll(&self) -> u16 {
+        self.help_scroll
+    }
+
     /// Whether the help overlay is visible.
     #[must_use]
     pub const fn help_visible(&self) -> bool {
@@ -550,6 +598,74 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// Queues a toast. Blank and control-only messages are ignored.
+    pub(crate) fn notify(&mut self, severity: ToastSeverity, message: &str) {
+        if self.toasts.push(severity, message) {
+            self.dirty = true;
+        }
+    }
+
+    /// Advances the toast clock by one tick.
+    ///
+    /// Marks the state dirty only when a toast expired, so a tick stream does
+    /// not force a redraw every second by itself.
+    pub(crate) fn tick_toasts(&mut self) {
+        if self.toasts.tick() > 0 {
+            self.dirty = true;
+        }
+    }
+
+    /// Drops the oldest toast, redrawing only when one was visible.
+    pub(crate) fn dismiss_toast(&mut self) {
+        if self.toasts.dismiss_oldest() {
+            self.dirty = true;
+        }
+    }
+
+    /// Records the UTC clock rendered in the status bar.
+    ///
+    /// The shell injects this; nothing in the render path reads a clock.
+    pub(crate) fn set_clock(&mut self, clock: UtcClock) {
+        if self.status.clock == Some(clock) {
+            return;
+        }
+        self.status.clock = Some(clock);
+        self.dirty = true;
+    }
+
+    /// Records one provider's feed health.
+    pub(crate) fn set_feed_health(&mut self, provider: FeedProvider, health: FeedHealth) {
+        if let Some(feed) = self
+            .status
+            .feeds
+            .iter_mut()
+            .find(|feed| feed.provider == provider)
+        {
+            if feed.health == health {
+                return;
+            }
+            feed.health = health;
+        } else {
+            self.status.feeds.push(FeedStatus { provider, health });
+        }
+        self.dirty = true;
+    }
+
+    /// Scrolls the help overlay, clamped to its last content line.
+    pub(crate) fn scroll_help(&mut self, delta: i16) {
+        let max = help::max_scroll();
+        let next = if delta >= 0 {
+            self.help_scroll.saturating_add(delta.unsigned_abs())
+        } else {
+            self.help_scroll.saturating_sub(delta.unsigned_abs())
+        }
+        .min(max);
+        if next != self.help_scroll {
+            self.help_scroll = next;
+            self.dirty = true;
+        }
+    }
+
     /// Records that a request was dispatched.
     pub(crate) fn begin_request(&mut self, _request: RequestKind) {
         self.data.pending_requests = self.data.pending_requests.saturating_add(1);
@@ -589,7 +705,7 @@ impl AppState {
         self.dirty = true;
     }
 
-    /// Records a failed request in the status line.
+    /// Records a failed request in the status line and as an error toast.
     pub(crate) fn fail_request(&mut self, request: RequestKind, reason: &str) {
         self.data.last_error = Some(reason.to_owned());
         self.data.pending_requests = self.data.pending_requests.saturating_sub(1);
@@ -598,6 +714,7 @@ impl AppState {
         } else {
             self.status.message = format!("{} failed: {reason}", request.label());
         }
+        self.notify(ToastSeverity::Error, reason);
         self.dirty = true;
     }
 
@@ -880,11 +997,17 @@ impl AppState {
     }
 
     /// Shows or hides the help overlay.
+    ///
+    /// Opening always starts at the top, so `F1` is a predictable "show me the
+    /// keys" gesture no matter where a previous visit scrolled to.
     pub(crate) fn set_help_visible(&mut self, visible: bool) {
         if self.help_visible == visible {
             return;
         }
         self.help_visible = visible;
+        if visible {
+            self.help_scroll = 0;
+        }
         self.dirty = true;
     }
 

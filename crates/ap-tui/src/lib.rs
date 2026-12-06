@@ -18,6 +18,12 @@
 //! the panic hook. Nothing awaits inside a render pass.
 
 #![warn(missing_docs)]
+// The gated `live` trading feature is declared by the Phase 10 build gate, not
+// by this phase's manifest. The cfg stays in the source so live-only state
+// literally does not exist in a build without the feature; until the manifest
+// declares it, `check-cfg` needs this allowance at crate level (item-level
+// allowances do not apply to `#[cfg]` on enum variants).
+#![allow(unexpected_cfgs)]
 
 pub mod action;
 pub mod app;
@@ -28,6 +34,7 @@ pub mod layout;
 pub mod reduce;
 pub mod render;
 pub mod state;
+pub mod widgets;
 
 pub use action::{Action, RequestKind};
 pub use app::{TerminalSession, draw_frame, run};
@@ -45,6 +52,9 @@ pub use reduce::{Effect, reduce};
 pub use state::{
     AppState, ConnectionState, DataState, Mode, PaneId, PaneState, StatusState, Workspace,
 };
+pub use widgets::help::HelpView;
+pub use widgets::status::{FeedHealth, FeedProvider, FeedStatus, StatusBar, UtcClock};
+pub use widgets::toast::{MAX_VISIBLE_TOASTS, Toast, ToastSeverity, Toasts};
 
 use std::io;
 

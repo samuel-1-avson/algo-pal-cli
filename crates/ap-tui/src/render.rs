@@ -1,37 +1,42 @@
 //! Pure rendering: `AppState` → one ratatui frame.
 //!
 //! The function only writes widgets into the frame's buffer. It performs no
-//! I/O, takes no locks, and never waits, so it behaves identically under
-//! `CrosstermBackend` and `TestBackend`.
+//! I/O, takes no locks, reads no clock, and never waits, so it behaves
+//! identically under `CrosstermBackend` and `TestBackend`.
 //!
 //! Every rectangle comes from `AppState::frame_regions` and
 //! `AppState::geometry`, the same two functions the mouse hit-test uses
 //! (`TARGET_ARCHITECTURE` §9.1). Layout for the foundation, top to bottom:
 //!
 //! ```text
-//! status bar (1 row)
+//! status bar (1 row)          widgets::status
 //! optional tab bar (1 row, only when the workspace has more than one tab)
 //! nav rail (5 cols) │ split tree body
 //! footer hints (1 row)
+//! toasts (up to 3 rows, bottom right, above the footer)
+//! help overlay (modal, painted last)
 //! ```
 
 // The module and its central function intentionally share a name.
 #![allow(clippy::module_name_repetitions)]
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, Paragraph};
 
 use crate::layout::PaneRect;
-use crate::state::{AppState, ConnectionState, Mode, PaneState, StatusState, Workspace};
+use crate::state::{AppState, PaneState, Workspace};
+use crate::widgets::help::HelpView;
+use crate::widgets::status::StatusBar;
+use crate::widgets::toast;
 
 /// Draws the whole interface for `state` into `frame`.
 pub fn render(frame: &mut Frame<'_>, state: &AppState) {
     let regions = state.frame_regions();
 
-    render_status_bar(frame, regions.status, state);
+    StatusBar::new(state).render(frame, regions.status);
     if let Some(tabs) = regions.tabs {
         render_tab_bar(frame, tabs, state);
     }
@@ -39,8 +44,11 @@ pub fn render(frame: &mut Frame<'_>, state: &AppState) {
     render_body(frame, state);
     render_footer(frame, regions.footer, state);
 
+    // Toasts sit above pane content but below the modal help overlay, so a
+    // toast can never punch a hole through the help text.
+    toast::render(frame, frame.area(), regions.footer, state.toasts());
     if state.help_visible() {
-        render_help(frame, frame.area());
+        HelpView::new(state.help_scroll()).render(frame, frame.area());
     }
 }
 
@@ -129,49 +137,6 @@ fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// The single-line status bar: app name, workspace, mode badge, connection,
-/// API version, zoom state, and the last status message.
-fn render_status_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let status = state.status();
-    let mut spans = vec![
-        Span::styled(
-            " ALGO PAL ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-        Span::styled(
-            state.workspace().label(),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("  "),
-        Span::styled(status.mode.badge(), mode_style(status.mode)),
-        Span::raw("  "),
-        Span::styled(
-            status.connection.label(),
-            connection_style(status.connection),
-        ),
-        Span::raw("  "),
-        Span::raw(version_label(status)),
-        Span::raw("  "),
-        Span::raw(status.message.as_str()),
-    ];
-    if state.zoomed() {
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled(
-            "ZOOM",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    spans.push(Span::raw("   F1 help · q quit"));
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
 /// The bottom hint line.
 fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let hint = if state.tab_count() > 1 {
@@ -186,78 +151,4 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Paragraph::new(Line::from(hint)).style(Style::default().fg(Color::DarkGray)),
         area,
     );
-}
-
-/// A centred help overlay; Phase 4 task T03 grows this into the full help pane.
-fn render_help(frame: &mut Frame<'_>, area: Rect) {
-    let [_, middle, _] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(18),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
-    let [_, popup, _] = Layout::horizontal([
-        Constraint::Fill(1),
-        Constraint::Length(56),
-        Constraint::Fill(1),
-    ])
-    .areas(middle);
-
-    frame.render_widget(Clear, popup);
-    let lines = vec![
-        Line::from("Workspaces"),
-        Line::from("  r research   m markets   e execution"),
-        Line::from("  i intelligence   g governance"),
-        Line::from(""),
-        Line::from("Navigation"),
-        Line::from("  h/j/k/l           focus pane in a direction"),
-        Line::from("  Tab / Shift+Tab   focus next / previous pane"),
-        Line::from("  ] / [             next / previous workspace"),
-        Line::from(""),
-        Line::from("Tiling"),
-        Line::from("  z                 zoom focused pane"),
-        Line::from("  s                 swap with next pane"),
-        Line::from("  Alt+h/j/k/l       move pane"),
-        Line::from("  Ctrl+←→↑↓         resize split"),
-        Line::from("  Ctrl+T / PgUp PgDn tabs"),
-        Line::from(""),
-        Line::from("  F1 or ?           toggle this help"),
-        Line::from("  Esc               dismiss"),
-        Line::from("  q or Ctrl+C       quit"),
-    ];
-    let block = Block::bordered()
-        .title(Line::from(" Help "))
-        .style(Style::default().bg(Color::Black));
-    frame.render_widget(Paragraph::new(lines).block(block), popup);
-}
-
-/// The mode badge style; colour is never the only signal because the badge
-/// spells the mode out.
-fn mode_style(mode: Mode) -> Style {
-    match mode {
-        Mode::Paper => Style::default()
-            .fg(Color::Black)
-            .bg(Color::Green)
-            .add_modifier(Modifier::BOLD),
-        Mode::Testnet => Style::default()
-            .fg(Color::Black)
-            .bg(Color::Yellow)
-            .add_modifier(Modifier::BOLD),
-    }
-}
-
-/// The connection indicator style.
-fn connection_style(connection: ConnectionState) -> Style {
-    match connection {
-        ConnectionState::Online => Style::default().fg(Color::Green),
-        ConnectionState::Offline => Style::default().fg(Color::Red),
-    }
-}
-
-/// `api <version>`, or `api ?` before the first health response.
-fn version_label(status: &StatusState) -> String {
-    status
-        .api_version
-        .as_deref()
-        .map_or_else(|| "api ?".to_owned(), |version| format!("api {version}"))
 }

@@ -22,6 +22,8 @@ use ap_strategy::StrategyId;
 
 use crate::layout::Direction;
 use crate::state::{PaneId, Workspace};
+use crate::widgets::status::{FeedHealth, FeedProvider, UtcClock};
+use crate::widgets::toast::ToastSeverity;
 
 /// The data request a [`Action::RequestFailed`] belongs to.
 ///
@@ -88,6 +90,29 @@ pub enum Action {
     ToggleHelp,
     /// Close the topmost modal surface, if any.
     Dismiss,
+    /// Queue a toast notification.
+    Notify {
+        /// How serious the message is.
+        severity: ToastSeverity,
+        /// The single-line message. Blank messages are ignored.
+        message: String,
+    },
+    /// Advance the transient UI clock by one tick.
+    ///
+    /// The shell sends one per second; the reducer expires toasts whose TTL
+    /// has elapsed and asks for a redraw only when something changed.
+    Tick,
+    /// Set the UTC clock shown at the right edge of the status bar.
+    ///
+    /// Time is injected rather than read, so every frame is reproducible.
+    SetClock(UtcClock),
+    /// Record one market-data provider's health.
+    SetFeedHealth {
+        /// The provider the report belongs to.
+        provider: FeedProvider,
+        /// Its last known health.
+        health: FeedHealth,
+    },
     /// The terminal changed size; the next frame must redraw.
     Resize,
     /// The mouse wheel scrolled up.
