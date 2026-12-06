@@ -1,3 +1,43 @@
-//! Event-driven simulator, cost models, research, and statistics.
+//! Research-only historical backtester: the exact port of
+//! `lib/quant/backtest.ts`.
 //!
-//! Placeholder crate created in Phase 1; implementation lands in later phases.
+//! [`run_historical_backtest`] replays the frozen candle series through one of
+//! the 14 built-in strategies and returns the reference's `BacktestResult`
+//! document: assumptions, the per-bar equity curve, the realized trade list,
+//! and the full metric block.
+//!
+//! # Invariants
+//!
+//! - **No look-ahead.** A signal is evaluated only on the closed bar `i` and
+//!   is queued for execution at bar `i + 1`'s open. The final bar is never
+//!   evaluated; a still-open position is closed at the last close with
+//!   [`ExitReason::EndOfData`].
+//! - **Stop precedence.** The conservative intra-bar stop is checked *after*
+//!   the pending fill, so a bar that gaps through the stop can enter and exit
+//!   in the same bar. Its fill is `min(open, stop)` with slippage applied.
+//! - **Long only, 1x.** Size is `min(risk budget / stop distance, 95% of cash /
+//!   (fill * (1 + fee)))`, so the simulated account can never borrow.
+//! - **Deterministic.** No wall clock, no randomness, no I/O. The caller
+//!   supplies the generation instant, which is also the source of the
+//!   `BT-<base36>` identifier and the `generatedAt` field.
+//!
+//! # Numeric domain
+//!
+//! This crate is a *research* simulator: it produces a report and has no order,
+//! ledger, or OMS path. Its arithmetic therefore uses `f64`, exactly like the
+//! TypeScript reference, so the golden fixtures compare the same values. Money
+//! that reaches an execution path uses `ap_core::{Price, Qty, Money}` instead;
+//! nothing here can place, size, or route an order.
+
+#![allow(clippy::suboptimal_flops)] // `mul_add` rounds once; the reference does not
+
+pub mod error;
+pub mod model;
+pub mod sim;
+
+pub use error::{BacktestError, MINIMUM_CANDLES};
+pub use model::{
+    BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade,
+    EquityPoint, ExitReason, TradeSide,
+};
+pub use sim::run_historical_backtest;

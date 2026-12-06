@@ -6,5 +6,23 @@ rust-version.workspace = true
 license.workspace = true
 description = "Event-driven simulator, cost models, research, and statistics."
 
+[features]
+# Reserved for the fixture-parity gate the other quant crates use. The
+# backtest golden tests run in the default feature set because the phase
+# acceptance command is plain `cargo nextest run -p ap-backtest`.
+parity = []
+
+[dependencies]
+ap-core = { path = "../ap-core" }
+ap-indicators = { path = "../ap-indicators" }
+ap-strategy = { path = "../ap-strategy" }
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ap-testkit = { path = "../ap-testkit" }
+serde_json.workspace = true
+
 [lints]
 workspace = true
