@@ -50,7 +50,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | done |
 | P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | done |
 | P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | done |
-| P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | todo |
+| P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | in-progress |
 | P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | todo |
 
 ### P2 task details (owned files and acceptance)
@@ -197,3 +197,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P2-T11 done: `HistoryStore` writes atomic hive parts with percent-encoded symbols and exact string decimals; DuckDB reads `[start,end)` with DISTINCT/order/limit and typed malformed-row errors; `backfill_paged` splits ranges with spacing and a 1,024-page cap. 12 history tests, 241 ap-data green. D-014 records the format; B-10 records the Windows parallel DuckDB link quirk. Serialized workspace run: 402/402 passed.
 - 2026-12-06: P2-T12 in progress: BEA official ICS ingestion, local BLS ICS import (H-04: no 403 bypass), `calendar_overrides.toml`, impact mapping, blackout windows.
 - 2026-12-06: P2-T12 done: real 169-event BEA ICS, BLS local-file parser with a clearly synthetic shape fixture, override replace/add validation, exact impact mapping, and merged High-impact blackout windows; 27 tests, 268 ap-data green. D-015 records the override schema; H-04 remains open for automated BLS access and FOMC/ECB/BoE require overrides.
+- 2026-12-06: P2-T13 in progress: real `quote`/`candles`/`book`/`data backfill`/new `calendar` CLI, provider routing, history writes, wiremock tests; ap-cli now depends on ap-data/tokio.
