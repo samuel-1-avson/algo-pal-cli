@@ -83,11 +83,11 @@ P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate 
 | P3-T01 | Batch indicators A: SMA/EMA/WMA/HMA, Bollinger, Keltner, Donchian, Supertrend, Ichimoku, ATR, ADX + golden parity | T00 | subagent | done |
 | P3-T02 | Batch indicators B: RSI/MACD/Stochastic/CCI/Williams %R/ROC, VWAP/OBV/MFI/CMF, Pearson/log returns + golden parity | T00 | subagent | done |
 | P3-T03 | Streaming indicators for all 23 + batch≡streaming property tests over 3,000-bar datasets | T01, T02 | subagent | done |
-| P3-T04 | Strategy trait, parameter schema/validation, registry, indicator snapshot, and all 14 built-in strategies + 70-fixture parity | T03 | subagent | in-progress |
-| P3-T05 | Remaining built-in strategy families + parity (merged into T04 after the shared snapshot boundary was defined) | T04 | subagent | todo |
-| P3-T06 | DSL v1 parser/evaluator compatible with the frozen `strategySpec` shape | T04 | subagent | todo |
+| P3-T04 | Strategy trait, parameter schema/validation, registry, indicator snapshot, and all 14 built-in strategies + 70-fixture parity | T03 | subagent | done |
+| P3-T05 | Remaining built-in strategy families + parity (merged into T04 after the shared snapshot boundary was defined) | T04 | subagent | done (merged) |
+| P3-T06 | DSL v1 parser/evaluator compatible with the frozen `strategySpec` shape | T04 | subagent | in-progress |
 | P3-T07 | DSL v2 lexer/parser/typechecker/bytecode evaluator with frozen YAML parity | T06 | subagent | todo |
-| P3-T08 | Backtest simulator: next-bar-open fills, fees/slippage, long/short, risk hooks, parity | T04 | subagent | todo |
+| P3-T08 | Backtest simulator: next-bar-open fills, fees/slippage, long/short, risk hooks, parity | T04 | subagent | in-progress |
 | P3-T09 | Research metrics: equity curve, CAGR, Sharpe/Sortino, max drawdown, exposure, trade stats + parity | T08 | subagent | todo |
 | P3-T10 | Deterministic optimizer/walk-forward (`RESEARCH_ONLY`, no order path) | T09 | subagent | todo |
 | P3-T11 | CLI `backtest`, `strategy list|show|validate|create`, `scan` with JSON envelopes and fixture tests | T05–T09 | subagent | todo |
@@ -156,6 +156,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-016 | 2026-12-06 | P2 | Coinbase Exchange public candles are approved as a **history seeder only** (2 y BTC/ETH 1h, 6 mo 1m), not a trading venue, quote source, or order path. `ProviderId::Coinbase` carries provenance; CLI `--provider coinbase` is restricted to `data backfill`. | Human approval resolved H-05 after Hyperliquid/Kraken retention limits; Coinbase is public, unauthenticated, and used only to seed local Parquet history. Quote/book paths reject it |
 | D-017 | 2026-12-06 | P3 | Golden numeric parity uses correctly-rounded JSON float parsing: workspace `serde_json` enables `float_roundtrip`; `Price`/`Qty` JSON numbers are stored from the f64's shortest round-trip decimal; `CandleView` parses the decimal text back to f64. | The default serde_json parser was one ULP off on 17-digit dataset values; at `eurusd_1h` bar 669 that turned an exact ADX tie into a -DM and shifted ADX by up to 4.5 for hundreds of bars. This reproduces `JSON.parse` exactly without using f64 for money or order values |
 | D-018 | 2026-12-06 | P3 | `AdxStream` emits the causal ADX from index `2*period-1`; the batch `adx` retains the reference's length-dependent guard that returns all `None` for series shorter than `2*period+1`. All five frozen datasets are long enough, so strategy/backtest parity is unaffected. | A stream cannot know the final series length in advance; making the stream wait for a length the caller may never reach would be non-causal. Changing the batch guard would alter the frozen reference behavior, so the deviation is documented rather than hidden |
+| D-019 | 2026-12-06 | P3 | T04's strategy evaluator reproduces `evaluateStrategyAtBar` on reference defaults; `ParamSet` validates metadata but does not alter evaluation. Unknown strategy ids return a typed parse error instead of the reference's silent fallback to the first registry entry. T05 is merged into T04 because the indicator snapshot is the shared boundary. | The reference evaluator ignores caller parameter overrides (DV-06); parameter application is corrected-mode backtest work. Silent fallback can execute the wrong strategy; fail closed is the safer port. One snapshot boundary avoided duplicate models |
 
 ---
 
@@ -251,3 +252,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P3-T01/T02 done: all 23 batch indicators ported with all 295 frozen indicator fixtures passing; `ap-indicators` 52 tests, `ap-core` 82. D-017 records the serde_json float_roundtrip fix that removed the eurusd ADX one-ULP divergence.
 - 2026-12-06: Full workspace regression after the batch ports: 538/538 passed, 6 ignored live smokes. Streaming wave (P3-T03) still in progress at that checkpoint.
 - 2026-12-06: P3-T03 done: all 23 streaming indicators with bounded state and batch-equivalence tests over all five datasets; `ap-indicators` 79 tests. D-018 records the ADX short-series batch/stream difference.
+- 2026-12-06: P3-T04/T05 done: IndicatorSnapshot, 14 StrategyIds/definitions/defaults, typed param validation, Strategy trait, and all 14 dispatcher ports; 70/70 golden strategy fixtures and 108 ap-strategy tests green. D-019 records defaults-only evaluation and fail-closed unknown ids.
