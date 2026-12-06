@@ -85,11 +85,11 @@ P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate 
 | P3-T03 | Streaming indicators for all 23 + batch≡streaming property tests over 3,000-bar datasets | T01, T02 | subagent | done |
 | P3-T04 | Strategy trait, parameter schema/validation, registry, indicator snapshot, and all 14 built-in strategies + 70-fixture parity | T03 | subagent | done |
 | P3-T05 | Remaining built-in strategy families + parity (merged into T04 after the shared snapshot boundary was defined) | T04 | subagent | done (merged) |
-| P3-T06 | DSL v1 parser/evaluator compatible with the frozen `strategySpec` shape | T04 | subagent | in-progress |
-| P3-T07 | DSL v2 lexer/parser/typechecker/bytecode evaluator with frozen YAML parity | T06 | subagent | todo |
-| P3-T08 | Backtest simulator: next-bar-open fills, fees/slippage, long/short, risk hooks, parity | T04 | subagent | in-progress |
-| P3-T09 | Research metrics: equity curve, CAGR, Sharpe/Sortino, max drawdown, exposure, trade stats + parity | T08 | subagent | todo |
-| P3-T10 | Deterministic optimizer/walk-forward (`RESEARCH_ONLY`, no order path) | T09 | subagent | todo |
+| P3-T06 | DSL v1 parser/evaluator compatible with the frozen `strategySpec` shape | T04 | subagent | done |
+| P3-T07 | DSL v2 lexer/parser/typechecker/bytecode evaluator with frozen YAML parity | T06 | subagent | in-progress |
+| P3-T08 | Backtest simulator: next-bar-open fills, fees/slippage, long/short, risk hooks, parity | T04 | subagent | done |
+| P3-T09 | Research metrics: equity curve, CAGR, Sharpe/Sortino, max drawdown, exposure, trade stats + parity | T08 | subagent | done (merged into T08) |
+| P3-T10 | Deterministic optimizer/walk-forward (`RESEARCH_ONLY`, no order path) | T09 | subagent | in-progress |
 | P3-T11 | CLI `backtest`, `strategy list|show|validate|create`, `scan` with JSON envelopes and fixture tests | T05–T09 | subagent | todo |
 | P3-T12 | Expand parity CI to all quant fixtures; criterion benchmarks; no-lookahead/f64-money checks | T01–T11 | lead | todo |
 | P3-T13 | Phase 3 exit gate, full parity run, `reports/PHASE-3.md`, stop for approval | all | lead | todo |
@@ -157,6 +157,8 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-017 | 2026-12-06 | P3 | Golden numeric parity uses correctly-rounded JSON float parsing: workspace `serde_json` enables `float_roundtrip`; `Price`/`Qty` JSON numbers are stored from the f64's shortest round-trip decimal; `CandleView` parses the decimal text back to f64. | The default serde_json parser was one ULP off on 17-digit dataset values; at `eurusd_1h` bar 669 that turned an exact ADX tie into a -DM and shifted ADX by up to 4.5 for hundreds of bars. This reproduces `JSON.parse` exactly without using f64 for money or order values |
 | D-018 | 2026-12-06 | P3 | `AdxStream` emits the causal ADX from index `2*period-1`; the batch `adx` retains the reference's length-dependent guard that returns all `None` for series shorter than `2*period+1`. All five frozen datasets are long enough, so strategy/backtest parity is unaffected. | A stream cannot know the final series length in advance; making the stream wait for a length the caller may never reach would be non-causal. Changing the batch guard would alter the frozen reference behavior, so the deviation is documented rather than hidden |
 | D-019 | 2026-12-06 | P3 | T04's strategy evaluator reproduces `evaluateStrategyAtBar` on reference defaults; `ParamSet` validates metadata but does not alter evaluation. Unknown strategy ids return a typed parse error instead of the reference's silent fallback to the first registry entry. T05 is merged into T04 because the indicator snapshot is the shared boundary. | The reference evaluator ignores caller parameter overrides (DV-06); parameter application is corrected-mode backtest work. Silent fallback can execute the wrong strategy; fail closed is the safer port. One snapshot boundary avoided duplicate models |
+| D-020 | 2026-12-06 | P3 | The backtest simulator and research analytics use `f64` for simulation math to match the reference fixtures bit-for-bit. They are `RESEARCH_ONLY` and have no order, OMS, ledger, or live path; paper/live prices, quantities, and account money remain exact `Price`/`Qty`/`Money`. | Golden backtest outputs are IEEE floats; decimal simulation would not reproduce them. The exception is confined to deterministic research code and cannot place or mutate an order |
+| D-021 | 2026-12-06 | P3 | DSL v1 uses `yaml-rust2` (hoisted to workspace dependencies). The npm `yaml` parser's exact syntax-error sentence is not reproducible, so the one syntax-error case compares the stable `YAML syntax error: ` prefix, error count, `valid`, and `strategy`; every other parse field and all signal streams compare exactly. | A Rust parser cannot promise another implementation's diagnostic text; the stable contract is the error class and the returned shape. All 20 fixtures' semantic outputs and 13 signal streams are exact |
 
 ---
 
@@ -253,3 +255,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: Full workspace regression after the batch ports: 538/538 passed, 6 ignored live smokes. Streaming wave (P3-T03) still in progress at that checkpoint.
 - 2026-12-06: P3-T03 done: all 23 streaming indicators with bounded state and batch-equivalence tests over all five datasets; `ap-indicators` 79 tests. D-018 records the ADX short-series batch/stream difference.
 - 2026-12-06: P3-T04/T05 done: IndicatorSnapshot, 14 StrategyIds/definitions/defaults, typed param validation, Strategy trait, and all 14 dispatcher ports; 70/70 golden strategy fixtures and 108 ap-strategy tests green. D-019 records defaults-only evaluation and fail-closed unknown ids.
+- 2026-12-06: P3-T06/T08/T09 done: DSL v1 parse/validate/serialize/evaluate (20/20 fixtures, 38,675 signal comparisons) and exact historical backtest (70/70 bit-identical, 88 tests); backtest metrics satisfy the T09 research-metrics deliverable. D-020 records the RESEARCH_ONLY f64 boundary; D-021 the YAML diagnostic exception.
