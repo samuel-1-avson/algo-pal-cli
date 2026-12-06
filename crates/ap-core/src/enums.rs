@@ -108,6 +108,10 @@ pub enum ProviderId {
     YahooFinance,
     /// ECB reference rates via Frankfurter.
     EcbFrankfurter,
+    /// open.er-api v6 reference rates.
+    OpenErApi,
+    /// Aggregated FX reference-rate family (Frankfurter/open.er-api).
+    FxReference,
 }
 
 /// Bar aggregation interval.
@@ -541,6 +545,8 @@ mod tests {
         assert_wire(ProviderId::Kraken, "KRAKEN");
         assert_wire(ProviderId::YahooFinance, "YAHOO_FINANCE");
         assert_wire(ProviderId::EcbFrankfurter, "ECB_FRANKFURTER");
+        assert_wire(ProviderId::OpenErApi, "OPEN_ER_API");
+        assert_wire(ProviderId::FxReference, "FX_REFERENCE");
 
         assert_wire(OperationalMode::Research, "RESEARCH");
         assert_wire(OperationalMode::Backtest, "BACKTEST");
