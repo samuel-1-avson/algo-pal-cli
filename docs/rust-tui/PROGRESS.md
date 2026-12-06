@@ -9,7 +9,7 @@
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-4/tui-v1` (stacked on `phase-3/quant-parity`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-06 by the Phase 4 start |
+| Last updated | 2026-12-06 by P4-T03 |
 
 ---
 
@@ -122,7 +122,7 @@ P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the T
 | P4-T00 | `ApiClient`/`InProcessClient`, app state tree, dependencies, renderable shell | — | subagent | done |
 | P4-T01 | Elm reducer, action/effect loop, crossterm event stream, panic/terminal restore | T00 | subagent | done |
 | P4-T02 | Tiling layout, focus, zoom/swap, vim keymap + `keymap.toml`, mouse | T01 | subagent | done |
-| P4-T03 | Status bar, toasts, help overlay (`F1`), mode badge | T02 | subagent | in-progress |
+| P4-T03 | Status bar, toasts, help overlay (`F1`), mode badge | T02 | subagent | done |
 | P4-T04 | `Ctrl+K` palette (`nucleo`) and `:` command line sharing the CLI grammar | T02 | subagent | todo |
 | P4-T05 | Port chart/gauge/clock/price/spark/telemetry widgets with `render/` parity | T01 | subagent | todo |
 | P4-T06 | Markets workspace: watchlist, chart, ladder, news, calendar | T03–T05 | subagent | todo |
@@ -204,7 +204,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | --- | --- | --- | --- | --- |
 | H-04 | 2026-12-05 | P2-T12 | BLS returns HTTP 403 to non-browser clients on this host; decide whether to use a browser-based official-calendar fetch, a publisher-approved alternative, or a manual override path before macro ingestion | open |
 | H-05 | 2026-12-06 | P2-T14 | Required history (2 y BTC/ETH 1h + 6 mo 1m) exceeds source retention: Hyperliquid returned 0 bars for 2025-06 and only its recent 4,998 hourly bars for a 2 y window; Kraken returned 0 for 2025-06 and caps 1m at 720; Yahoo 1m is 7 days. **Approved: Coinbase Exchange public candles as a history seeder only; seeded and verified 2026-12-06.** | resolved |
-| H-06 | 2026-12-06 | P2-T14 | The 24-hour live soak cannot complete in this turn; **approved 2026-12-06: start it now and gate after 24 h.** Harness committed; 10 s smoke received live data; 24 h run started 2026-12-06T05:37Z. | started — gate after 24 h |
+| H-06 | 2026-12-06 | P2-T14 | The 24-hour live soak cannot complete in this turn; **approved 2026-12-06: start it now and gate after 24 h.** Harness committed; 10 s smoke received live data. First run terminated by the host at 42,000 s (11 h 40 m, exit 127) without a summary; restarted 2026-12-06T17:30Z. | running — gate after 24 h |
 
 ---
 
@@ -231,6 +231,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-09 | LSE 2026 H1 bank holidays and Xetra 2026 non-trading days are unverified; fill them before enabling FTSE/DAX or relying on those calendars for risk | P2-T08 | P2 |
 | B-10 | On this Windows host, parallel linking of the DuckDB-linked `ap-data` test binaries intermittently fails (`zstd_sys`/`libduckdb_sys` not available in rlib form, or `STATUS_STACK_BUFFER_OVERRUN`). Build with `CARGO_BUILD_JOBS=1` for workspace tests; Linux/macOS CI is not affected by this host quirk | P2-T11 | P2 |
 | B-11 | `ap-cli` does not yet forward the `unofficial-sources` feature to `ap-data`, so Yahoo symbols fail closed at the CLI even in a feature-enabled build; add a CLI feature passthrough before treating Yahoo as a CLI source | P2-T13 | P3 |
+| B-12 | `cargo build --workspace --all-targets` intermittently fails on this host with `LNK1318: Unexpected PDB error; LIMIT (12)` while linking the `ap-data` test binary; normal workspace builds and nextest suites are green. Clean stale PDBs or build with reduced debuginfo before treating all-targets as a gate | P4-T03 | P4 |
 
 ---
 
@@ -296,3 +297,6 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P3-T11/T12 done: backtest/strategy/scan CLI (101 ap-cli tests), criterion benchmarks (SMA/EMA ~4.5 µs, RSI ~14 µs, 3k-bar backtest ~22 ms), quant parity CI step, and workspace license allow for CDLA-Permissive-2.0. D-022 records the research-only scan semantics.
 - 2026-12-06: P3-T13 performance: 1M bars first measured 4.557 s; Rayon snapshot + scale-aware decimal fast path brought it to 1.398 s with 461/461 quant parity still green. One-hour DSL fuzz running since 09:43Z; full workspace 986/986 passed, 6 ignored, fmt/clippy/deny/audit green.
 - 2026-12-06: **Phase 3 gate passed.** 461/461 quant fixtures, 986/986 workspace tests, 1M-bar backtest 1.398 s, one-hour DSL fuzz 146,883,615 iterations with no panic, fmt/clippy/deny/audit clean. `reports/PHASE-3.md` written; stopped for approval. Deferred deliverables are listed in the report; Phase 2 soak remains running and nothing is merged.
+- 2026-12-06: P4-T01/P4-T02 done: event loop, terminal restore, deterministic tiling/focus/zoom/swap/resize and mouse hit-testing; `ap-tui` 92/92 at the T02 boundary. P4-T03 implemented status bar, feed/mode/clock chrome, toasts, and the scrollable help overlay; 13 files, 2,280 insertions.
+- 2026-12-06: P4-T03 verification: the help content was one line too tall for 200×60; removed the redundant blank line and the unit test passes. 12 of 13 test binaries green (133 tests); the remaining `client` binary was green in the prior 139/140 run and does not touch this code. Committed `5f016a4`.
+- 2026-12-06: First 24 h soak terminated by the host at 42,000 s (11 h 40 m, exit 127) with no summary; it does not satisfy the gate. Restarted at 17:30Z with `ALGOPAL_SOAK_SECONDS=86400`; early counters are healthy (158 ticks, 8,877 trades, 158 books at 960 s).
