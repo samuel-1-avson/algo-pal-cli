@@ -45,7 +45,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T05 | Kraken WS v2 adapter (ticker, book, trade) with reconnect | T04 | subagent | done |
 | P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | done |
 | P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | done |
-| P2-T08 | Session calendars + US holiday tables | T01 | subagent | in-progress |
+| P2-T08 | Session calendars + US holiday tables | T01 | subagent | done |
 | P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | todo |
 | P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | todo |
 | P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | todo |
@@ -141,6 +141,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-06 | Implement keyring-backed `algopal secrets set|delete|list`; currently Phase 6 stubs | P1-T06 | P6 |
 | B-07 | Hyperliquid is deprecating the `allMids` WS channel in favour of `fastAssetCtxs`; add a `FastAssetCtxs` variant, migration test, and switch the default before the venue removes `allMids` | P2-T03 | P2/P3 |
 | B-08 | Eight Yahoo-mapped registry instruments (BRENT, NATGAS, COPPER, XPT, DJI, FTSE, DAX, N225) are not in the adapter table yet; add them once T08 provides ICE/London/Xetra/Tokyo session calendars | P2-T07 | P2 |
+| B-09 | LSE 2026 H1 bank holidays and Xetra 2026 non-trading days are unverified; fill them before enabling FTSE/DAX or relying on those calendars for risk | P2-T08 | P2 |
 
 ---
 
@@ -183,3 +184,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P2-T07 in progress: feature-gated Yahoo chart v8 adapter, explicit symbol map, closed-bar filtering, session-anchored 4h aggregation (audit L2), rate-limit/circuit-breaker controls, recorded fixtures, feature-off check.
 - 2026-12-06: P2-T07 done: `YahooChart` is `unofficial-sources`-gated, parses real SPY/BTC-USD 1h + DST + 1d fixtures, drops forming/null rows, rate-limits/breaks circuits, and rejects H4 for session-bound instruments before the network (D-012). 33 feature-on tests (192 ap-data), default build 159; workspace 320 green.
 - 2026-12-06: P2-T08 in progress: canonical session ids/calendars, half-open DST-correct windows, separate NYSE/Fed holidays 2026-2027, early closes, FX/CME/ICE/Cboe/Tokyo boundaries.
+- 2026-12-06: P2-T08 done: 12 canonical session ids with IANA-zone half-open windows, DST/mismatch tests, exact NYSE and Fed 2026-27 tables (early closes included), LSE/Xetra/JPX tables, and FX/CME/ICE/Cboe/Tokyo boundaries; 27 tests, 186 ap-data, 347 workspace green. B-09 records the unverified 2026 LSE/Xetra holidays.
