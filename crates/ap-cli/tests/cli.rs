@@ -260,7 +260,7 @@ fn doctor_reports_the_build_and_phase() {
     assert_eq!(value["command"], "doctor");
     assert_eq!(value["status"], "ok");
     assert_eq!(value["data"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(value["data"]["phase"], 2);
+    assert_eq!(value["data"]["phase"], 3);
     assert_eq!(value["data"]["diagnostics"]["status"], "stub");
 }
 

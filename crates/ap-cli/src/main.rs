@@ -1,9 +1,10 @@
 //! Algo Pal's `algopal` binary.
 //!
 //! Phase 1 shipped the complete command tree from `TARGET_ARCHITECTURE` section
-//! 10.2. Phase 2 wires `quote`, `candles`, `book`, `data backfill`, and
-//! `calendar` to `ap-data` over a current-thread Tokio runtime; every other noun
-//! is still a stub that reports the phase it lands in and performs no I/O beyond
+//! 10.2. Phase 2 wired `quote`, `candles`, `book`, `data backfill`, and
+//! `calendar` to `ap-data`. Phase 3 wires `backtest`, `strategy`, and `scan`
+//! to `ap-strategy`/`ap-backtest` over the local history store. Every remaining
+//! noun is a stub that reports the phase it lands in and performs no I/O beyond
 //! printing. No stub touches the network, starts a daemon, places an order, or
 //! reads a secret.
 
@@ -20,7 +21,7 @@ use crate::cli::Cli;
 use crate::output::Output;
 
 /// Phase of the roadmap that this build implements (`PROGRESS.md`).
-pub const PHASE: u8 = 2;
+pub const PHASE: u8 = 3;
 
 fn main() -> ExitCode {
     match run() {
