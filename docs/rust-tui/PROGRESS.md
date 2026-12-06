@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P3 in progress; P2 gate open on the 24-hour soak** |
+| Current phase | **P3 gate passed — awaiting human approval; P2 soak gate still open** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-3/quant-parity` (stacked on `phase-2/market-data`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-06 by the Phase 3 start |
+| Last updated | 2026-12-06 by the Phase 3 gate |
 
 ---
 
@@ -20,7 +20,7 @@
 | P0 | Prep and reference freeze | done | [PHASE-0](reports/PHASE-0.md) |
 | P1 | Workspace, core types, CLI skeleton | done | [PHASE-1](reports/PHASE-1.md) |
 | P2 | Market data and history store | in-progress (gate pending: 24 h soak) | [PHASE-2](reports/PHASE-2.md) |
-| P3 | Quant core with golden parity | in-progress | — |
+| P3 | Quant core with golden parity | done | [PHASE-3](reports/PHASE-3.md) |
 | P4 | TUI v1 | todo | — |
 | P5 | Engine, OMS, risk, bots, daemon | todo | — |
 | P6 | AI and agents | todo | — |
@@ -92,7 +92,7 @@ P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate 
 | P3-T10 | Deterministic optimizer/walk-forward (`RESEARCH_ONLY`, no order path) | T09 | subagent | done |
 | P3-T11 | CLI `backtest`, `strategy list|show|validate|create`, `scan` with JSON envelopes and fixture tests | T05–T09 | subagent | done |
 | P3-T12 | Expand parity CI to all quant fixtures; criterion benchmarks; no-lookahead/f64-money checks | T01–T11 | lead | done |
-| P3-T13 | Phase 3 exit gate, full parity run, `reports/PHASE-3.md`, stop for approval | all | lead | in-progress |
+| P3-T13 | Phase 3 exit gate, full parity run, `reports/PHASE-3.md`, stop for approval | all | lead | done |
 
 ### P3 task details (owned files and acceptance)
 
@@ -260,4 +260,5 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P3-T06/T08/T09 done: DSL v1 parse/validate/serialize/evaluate (20/20 fixtures, 38,675 signal comparisons) and exact historical backtest (70/70 bit-identical, 88 tests); backtest metrics satisfy the T09 research-metrics deliverable. D-020 records the RESEARCH_ONLY f64 boundary; D-021 the YAML diagnostic exception.
 - 2026-12-06: P3-T07/T10 done: DSL v2 AST/lexer/parser/typechecker/bytecode evaluator with v1 predicate compatibility (276 ap-strategy tests); deterministic grid, block-bootstrap Monte Carlo, and walk-forward with 6/6 research fixtures (110 ap-backtest tests).
 - 2026-12-06: P3-T11/T12 done: backtest/strategy/scan CLI (101 ap-cli tests), criterion benchmarks (SMA/EMA ~4.5 µs, RSI ~14 µs, 3k-bar backtest ~22 ms), quant parity CI step, and workspace license allow for CDLA-Permissive-2.0. D-022 records the research-only scan semantics.
-- 2026-12-06: P3-T13 performance: 1M bars first measured 4.557 s; Rayon snapshot + scale-aware decimal fast path brought it to 1.398 s with 461/461 quant parity still green. One-hour DSL fuzz running since 09:43Z; full workspace rebuild in progress.
+- 2026-12-06: P3-T13 performance: 1M bars first measured 4.557 s; Rayon snapshot + scale-aware decimal fast path brought it to 1.398 s with 461/461 quant parity still green. One-hour DSL fuzz running since 09:43Z; full workspace 986/986 passed, 6 ignored, fmt/clippy/deny/audit green.
+- 2026-12-06: **Phase 3 gate passed.** 461/461 quant fixtures, 986/986 workspace tests, 1M-bar backtest 1.398 s, one-hour DSL fuzz 146,883,615 iterations with no panic, fmt/clippy/deny/audit clean. `reports/PHASE-3.md` written; stopped for approval. Deferred deliverables are listed in the report; Phase 2 soak remains running and nothing is merged.
