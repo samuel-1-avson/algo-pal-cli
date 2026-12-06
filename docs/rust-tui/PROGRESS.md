@@ -9,7 +9,7 @@
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-4/tui-v1` (stacked on `phase-3/quant-parity`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-06 by P4-T03 |
+| Last updated | 2026-12-06 by P4-T04 |
 
 ---
 
@@ -123,7 +123,7 @@ P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the T
 | P4-T01 | Elm reducer, action/effect loop, crossterm event stream, panic/terminal restore | T00 | subagent | done |
 | P4-T02 | Tiling layout, focus, zoom/swap, vim keymap + `keymap.toml`, mouse | T01 | subagent | done |
 | P4-T03 | Status bar, toasts, help overlay (`F1`), mode badge | T02 | subagent | done |
-| P4-T04 | `Ctrl+K` palette (`nucleo`) and `:` command line sharing the CLI grammar | T02 | subagent | todo |
+| P4-T04 | `Ctrl+K` palette (`nucleo`) and `:` command line sharing the CLI grammar | T02 | subagent | done |
 | P4-T05 | Port chart/gauge/clock/price/spark/telemetry widgets with `render/` parity | T01 | subagent | todo |
 | P4-T06 | Markets workspace: watchlist, chart, ladder, news, calendar | T03–T05 | subagent | todo |
 | P4-T07 | Research workspace: backtest runner/report, DSL editor, optimization/WF views | T03–T05 | subagent | todo |
@@ -195,6 +195,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-021 | 2026-12-06 | P3 | DSL v1 uses `yaml-rust2` (hoisted to workspace dependencies). The npm `yaml` parser's exact syntax-error sentence is not reproducible, so the one syntax-error case compares the stable `YAML syntax error: ` prefix, error count, `valid`, and `strategy`; every other parse field and all signal streams compare exactly. | A Rust parser cannot promise another implementation's diagnostic text; the stable contract is the error class and the returned shape. All 20 fixtures' semantic outputs and 13 signal streams are exact |
 | D-022 | 2026-12-06 | P3 | The CLI `scan` is a deterministic research-only consensus over the 14 built-in strategies at the latest local bar, not the live quote-alert scanner in `lib/quant/scanner.ts`; the payload names the method and reference explicitly. | The Phase 3 CLI must not fetch live quotes or place orders. A local-history scan preserves the research workflow while keeping the market-data and execution boundaries separate; product wording can revisit this in a later phase |
 | D-023 | 2026-12-06 | P3 | Indicator snapshots compute independent series with Rayon. `CandleView` uses the native decimal→f64 conversion for values with ≤12 fractional digits and the shortest-round-trip string for higher precision. `perf_1m` now runs 1,000,000 bars in 1.398 s (baseline 4.557 s). | The first 1M run missed the 3 s gate because every candle-based indicator re-converted exact decimals through strings. The fast path is exact for the crypto fixtures and keeps the 16-digit FX path; all 461 quant fixtures remain green. No gate tolerance was changed |
+| D-024 | 2026-12-06 | P4 | The TUI `:` line implements the executable subset of the CLI grammar locally (`workspace`, `focus`, `pane`, `tab`, `zoom`, `swap`, `strategy`, `backtest`) with the same `backtest` flags and all 14 strategy ids; it does not link `ap-cli`. | `ap-cli` will depend on `ap-tui` for bare invocation in P4-T10, so the reverse dependency would be a cycle. The parser is pure, clock-injected, and tested against the CLI's flag spellings; `--wf`/`--cpcv` remain CLI-only until their research views exist |
 
 ---
 
@@ -300,3 +301,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P4-T01/P4-T02 done: event loop, terminal restore, deterministic tiling/focus/zoom/swap/resize and mouse hit-testing; `ap-tui` 92/92 at the T02 boundary. P4-T03 implemented status bar, feed/mode/clock chrome, toasts, and the scrollable help overlay; 13 files, 2,280 insertions.
 - 2026-12-06: P4-T03 verification: the help content was one line too tall for 200×60; removed the redundant blank line and the unit test passes. 12 of 13 test binaries green (133 tests); the remaining `client` binary was green in the prior 139/140 run and does not touch this code. Committed `5f016a4`.
 - 2026-12-06: First 24 h soak terminated by the host at 42,000 s (11 h 40 m, exit 127) with no summary; it does not satisfy the gate. Restarted at 17:30Z with `ALGOPAL_SOAK_SECONDS=86400`; early counters are healthy (158 ticks, 8,877 trades, 158 books at 960 s).
+- 2026-12-06: P4-T04 done: `Ctrl+K` fuzzy palette (`nucleo-matcher`) lists all five workspaces, panes, actions, and all 14 built-in strategies; `:` command line accepts the CLI `backtest` flags and navigation verbs with a clock-injected reducer. `ap-tui` **155/155** tests, fmt and clippy clean. Committed `d628154`.
