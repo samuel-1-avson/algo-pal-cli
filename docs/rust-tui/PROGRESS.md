@@ -48,7 +48,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T08 | Session calendars + US holiday tables | T01 | subagent | done |
 | P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | done |
 | P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | done |
-| P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | in-progress |
+| P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | done |
 | P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | todo |
 | P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | todo |
 | P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | todo |
@@ -111,6 +111,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-011 | 2026-12-05 | P2 | Kraken WS v2 book checksum follows the venue documentation: asks low→high then bids high→low, decimal point removed, leading zeros stripped, trailing zeros preserved; validated against the recorded snapshot (1483530285) and 3,999 live book frames | The brief's "bids then asks / no trailing zeros" variant fails the venue's own checksum and would drop every healthy book. A number-preserving reader keeps the venue digits without routing money through `f64`; a mismatch discards the book and resubscribes |
 | D-012 | 2026-12-06 | P2 | Yahoo `H4` is offered only for 24/7 crypto and the FX week; `YahooChart::backfill`/`fetch_range` reject H4 for US equities and CME futures before any network call. The pure `aggregate_session_4h` remains available for explicit research and can produce a documented short session-tail bucket. | A 2.5 h US-equity tail or a 3 h CME tail is not a 4 h bar; labeling it `H4` would violate timeframe semantics and create lookahead-adjacent confusion. Matches P2-venues §3.5's pinned "do not offer 4h for session-bound instruments" decision |
 | D-013 | 2026-12-06 | P2 | Quality score starts at 100 and subtracts capped penalties: staleness up to 50 (full score when disconnected), sequence gaps 5 each capped at 30, MAD outliers 10 each capped at 30, cross-venue divergence 20, and latency up to 10 at twice the budget. Expected calendar closures are `Unavailable` with no penalty. | A single documented formula keeps `FeedHealth.quality_score` computed, comparable, and testable; the caps prevent one noisy dimension from erasing a healthy feed. Weights are P2 starting values, tunable in `QualityConfig` |
+| D-014 | 2026-12-06 | P2 | History is append-only partitioned Parquet (`venue=/symbol=/timeframe=/year=/month=`), exact decimals stored as UTF-8 strings, timestamps as Unix-ms `Int64`, trade counts nullable `UInt32`. DuckDB reads with `hive_partitioning=false`, `DISTINCT`, ordered by `open_time_ms`; each append writes a new atomic part and never overwrites one. | Keeps money exact without Decimal128 scale plumbing, makes partitions human-auditable, and keeps the stored columns authoritative instead of trusting directory names. `DISTINCT` makes duplicate appends harmless to readers |
 
 ---
 
@@ -143,6 +144,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-07 | Hyperliquid is deprecating the `allMids` WS channel in favour of `fastAssetCtxs`; add a `FastAssetCtxs` variant, migration test, and switch the default before the venue removes `allMids` | P2-T03 | P2/P3 |
 | B-08 | Eight Yahoo-mapped registry instruments (BRENT, NATGAS, COPPER, XPT, DJI, FTSE, DAX, N225) are not in the adapter table yet; add them once T08 provides ICE/London/Xetra/Tokyo session calendars | P2-T07 | P2 |
 | B-09 | LSE 2026 H1 bank holidays and Xetra 2026 non-trading days are unverified; fill them before enabling FTSE/DAX or relying on those calendars for risk | P2-T08 | P2 |
+| B-10 | On this Windows host, parallel linking of the DuckDB-linked `ap-data` test binaries intermittently fails (`zstd_sys`/`libduckdb_sys` not available in rlib form, or `STATUS_STACK_BUFFER_OVERRUN`). Build with `CARGO_BUILD_JOBS=1` for workspace tests; Linux/macOS CI is not affected by this host quirk | P2-T11 | P2 |
 
 ---
 
@@ -191,3 +193,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P2-T10 in progress: quality monitor for exact staleness/expected-closure states, sequence gaps, MAD outliers, cross-venue divergence, latency, and a documented computed score.
 - 2026-12-06: P2-T10 done: `QualityMonitor` computes Live/Stale/Disconnected/Unavailable from exact boundaries, counts forward sequence gaps with explicit venue resets, detects MAD outliers (1.4826 scale, zero-MAD epsilon), flags live cross-venue divergence, and applies the documented capped score; 21 tests, 229 ap-data, 390 workspace green. D-013 records the weights.
 - 2026-12-06: P2-T11 in progress: partitioned Parquet history (exact decimal strings), DuckDB query/count, dedupe, and a paged `MarketDataSource` backfill helper with rate spacing; Arrow/Parquet/DuckDB deps compiled.
+- 2026-12-06: P2-T11 done: `HistoryStore` writes atomic hive parts with percent-encoded symbols and exact string decimals; DuckDB reads `[start,end)` with DISTINCT/order/limit and typed malformed-row errors; `backfill_paged` splits ranges with spacing and a 1,024-page cap. 12 history tests, 241 ap-data green. D-014 records the format; B-10 records the Windows parallel DuckDB link quirk.
