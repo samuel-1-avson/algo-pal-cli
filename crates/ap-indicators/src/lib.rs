@@ -16,6 +16,7 @@
 
 pub mod momentum;
 pub mod stats;
+pub mod streaming;
 pub mod trend;
 pub mod volatility;
 pub mod volume;
