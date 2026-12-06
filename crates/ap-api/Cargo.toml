@@ -6,5 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 description = "JSON-RPC IPC over local sockets or named pipes; optional HTTP."
 
+[dependencies]
+ap-backtest = { path = "../ap-backtest" }
+ap-core = { path = "../ap-core" }
+ap-strategy = { path = "../ap-strategy" }
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

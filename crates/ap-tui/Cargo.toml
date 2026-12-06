@@ -6,5 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 description = "Ratatui terminal user interface."
 
+[dependencies]
+ap-api = { path = "../ap-api" }
+ap-backtest = { path = "../ap-backtest" }
+ap-core = { path = "../ap-core" }
+ap-data = { path = "../ap-data" }
+ap-strategy = { path = "../ap-strategy" }
+crossterm.workspace = true
+jiff.workspace = true
+ratatui.workspace = true
+thiserror.workspace = true
+
 [lints]
 workspace = true

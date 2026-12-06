@@ -1,0 +1,418 @@
+//! The wire documents of the Phase 4 API.
+//!
+//! Every struct serializes with `camelCase` field names. Instants travel as
+//! Unix milliseconds through `jiff`'s serde adapter, the same convention as
+//! `ap_core::types` and `ap_backtest::model`.
+//!
+//! These types are intentionally transport-neutral: the same documents are
+//! returned by the in-process client today and by the JSON-RPC client in
+//! Phase 5.
+
+use ap_backtest::{BacktestRequest, BacktestResult};
+use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
+use ap_core::types::Candle;
+use ap_strategy::{ParamKind, StrategyId};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// Version of the request/response schema.
+///
+/// A client compares this with [`HealthResponse::api_version`] on connect. It
+/// is independent of the crate version so the protocol can evolve on its own
+/// schedule (`TARGET_ARCHITECTURE` §10.1).
+pub const API_VERSION: &str = "0.1.0";
+
+/// Overall health reported by an API endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
+pub enum HealthStatus {
+    /// Every declared capability is available.
+    Ok,
+    /// The endpoint answers but at least one capability is unavailable.
+    Degraded,
+    /// The endpoint cannot serve data at all.
+    Unavailable,
+}
+
+/// Capabilities an endpoint advertises.
+///
+/// A `false` flag means the corresponding method returns [`crate::ApiError`]
+/// rather than a synthetic or empty substitute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiCapabilities {
+    /// Whether historical candles can be read.
+    pub history: bool,
+    /// Whether the strategy registry can be listed.
+    pub strategies: bool,
+    /// Whether historical backtests can be run.
+    pub backtests: bool,
+}
+
+impl ApiCapabilities {
+    /// All three Phase 4 capabilities enabled.
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            history: true,
+            strategies: true,
+            backtests: true,
+        }
+    }
+}
+
+/// Health, version, and mode of an API endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    /// Schema version the endpoint speaks, see [`API_VERSION`].
+    pub api_version: String,
+    /// Service name, always `algopal` for this project.
+    pub service: String,
+    /// Overall status.
+    pub status: HealthStatus,
+    /// Operating mode. Live trading has no variant and is never reported.
+    pub mode: OperationalMode,
+    /// What the endpoint can do.
+    pub capabilities: ApiCapabilities,
+    /// Optional human-readable context. Never contains secrets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl HealthResponse {
+    /// A healthy endpoint speaking [`API_VERSION`] with every capability on.
+    #[must_use]
+    pub fn ready(service: impl Into<String>, mode: OperationalMode) -> Self {
+        Self {
+            api_version: API_VERSION.to_owned(),
+            service: service.into(),
+            status: HealthStatus::Ok,
+            mode,
+            capabilities: ApiCapabilities::all(),
+            detail: None,
+        }
+    }
+}
+
+/// One request for closed candles.
+///
+/// The range is half-open, `[start, end)`, and `limit` keeps the earliest
+/// matching bars, matching `ap_data::HistoryQuery`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandlesQuery {
+    /// Internal Algo Pal symbol, for example `BTC/USD`.
+    pub symbol: String,
+    /// Bar interval to read.
+    pub timeframe: Timeframe,
+    /// Restrict to one venue, or `None` for every venue in the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<ProviderId>,
+    /// Inclusive start of the range.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start: Timestamp,
+    /// Exclusive end of the range.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end: Timestamp,
+    /// Maximum number of bars to return, or `None` for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+impl CandlesQuery {
+    /// A query over `[start, end)` with no venue filter and no limit.
+    #[must_use]
+    pub fn new(
+        symbol: impl Into<String>,
+        timeframe: Timeframe,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Self {
+        Self {
+            symbol: symbol.into(),
+            timeframe,
+            venue: None,
+            start,
+            end,
+            limit: None,
+        }
+    }
+
+    /// Restricts the query to one venue.
+    #[must_use]
+    pub fn with_venue(mut self, venue: ProviderId) -> Self {
+        self.venue = Some(venue);
+        self
+    }
+
+    /// Caps the number of returned bars.
+    #[must_use]
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+}
+
+/// Closed candles for one symbol and timeframe, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandlesResponse {
+    /// Symbol the candles belong to.
+    pub symbol: String,
+    /// Bar interval of the series.
+    pub timeframe: Timeframe,
+    /// Venue the candles came from, or `None` when the request did not name
+    /// one and the stored bars span more than one venue.
+    pub venue: Option<ProviderId>,
+    /// Closed bars, ordered by open time.
+    pub candles: Vec<Candle>,
+}
+
+impl CandlesResponse {
+    /// Number of returned bars.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.candles.len()
+    }
+
+    /// Returns `true` when no bars were returned.
+    ///
+    /// A successful [`crate::ApiClient::candles`] call is never empty: an
+    /// empty range is reported as [`crate::ApiError::NoData`].
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.candles.is_empty()
+    }
+}
+
+/// Listing row of one built-in strategy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrategySummary {
+    /// Stable identifier.
+    pub id: StrategyId,
+    /// Display name from the reference registry.
+    pub name: String,
+    /// Reference category spelling: `TREND`, `MOMENTUM`, `MEAN_REVERSION`,
+    /// `BREAKOUT`, `REGIME`, `FLOW`, or `ENSEMBLE`.
+    pub category: String,
+    /// One-paragraph description.
+    pub description: String,
+}
+
+/// How a strategy parameter is validated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
+pub enum ParameterKind {
+    /// A whole-number count; fractions are rejected.
+    Whole,
+    /// A continuous threshold, ratio, or multiplier.
+    Continuous,
+}
+
+impl From<ParamKind> for ParameterKind {
+    fn from(kind: ParamKind) -> Self {
+        match kind {
+            ParamKind::Whole => Self::Whole,
+            ParamKind::Continuous => Self::Continuous,
+        }
+    }
+}
+
+/// One declared parameter of a built-in strategy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrategyParameter {
+    /// Reference name in the TypeScript's `camelCase` spelling.
+    pub name: String,
+    /// Default value from the reference registry.
+    pub default: f64,
+    /// Smallest accepted value, inclusive.
+    pub min: f64,
+    /// Largest accepted value, inclusive.
+    pub max: f64,
+    /// Validation kind.
+    pub kind: ParameterKind,
+    /// One-line explanation shown by the strategy browser.
+    pub summary: String,
+}
+
+/// Full metadata of one built-in strategy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrategyDetail {
+    /// Listing row.
+    pub summary: StrategySummary,
+    /// Entry conditions, one sentence per rule.
+    pub entry_rules: Vec<String>,
+    /// Exit conditions, one sentence per rule.
+    pub exit_rules: Vec<String>,
+    /// Modeling assumptions recorded by the reference.
+    pub assumptions: Vec<String>,
+    /// Declared parameters with their defaults and bounds.
+    pub parameters: Vec<StrategyParameter>,
+}
+
+/// One request to replay a strategy over stored candles.
+///
+/// [`BacktestRequest`] carries the symbol, timeframe, strategy, and cost model;
+/// this envelope adds the history window and the generation instant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BacktestRunRequest {
+    /// Simulator inputs, identical to the CLI's backtest request.
+    pub request: BacktestRequest,
+    /// Restrict the history read to one venue, or `None` to infer it from the
+    /// stored bars. Bars from more than one venue are rejected when the venue
+    /// is not named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<ProviderId>,
+    /// Inclusive start of the candle window.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start: Timestamp,
+    /// Exclusive end of the candle window.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end: Timestamp,
+    /// Generation instant recorded on the result.
+    ///
+    /// The simulator is pure and never reads a wall clock, so the caller
+    /// supplies this value; it also seeds the deterministic `BT-<base36>` id.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub generated_at: Timestamp,
+}
+
+impl BacktestRunRequest {
+    /// A request over `[start, end)` with venue inferred from the stored bars.
+    #[must_use]
+    pub fn new(
+        request: BacktestRequest,
+        start: Timestamp,
+        end: Timestamp,
+        generated_at: Timestamp,
+    ) -> Self {
+        Self {
+            request,
+            venue: None,
+            start,
+            end,
+            generated_at,
+        }
+    }
+
+    /// Restricts the history read to one venue.
+    #[must_use]
+    pub fn with_venue(mut self, venue: ProviderId) -> Self {
+        self.venue = Some(venue);
+        self
+    }
+}
+
+/// The result document of [`crate::ApiClient::run_backtest`].
+///
+/// This alias documents that the canonical [`BacktestResult`] is the wire
+/// document; it is not a re-encoding, so field names and values stay identical
+/// to the golden fixtures.
+pub type BacktestRunResponse = BacktestResult;
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use ap_backtest::BacktestRequest;
+    use ap_core::enums::{OperationalMode, Timeframe};
+    use ap_strategy::StrategyId;
+    use jiff::Timestamp;
+    use serde_json::json;
+
+    use super::*;
+
+    const OPEN_MS: i64 = 1_767_225_600_000;
+
+    fn instant(millis: i64) -> Timestamp {
+        Timestamp::from_millisecond(millis).expect("valid instant")
+    }
+
+    #[test]
+    fn api_version_is_pinned() {
+        assert_eq!(API_VERSION, "0.1.0");
+    }
+
+    #[test]
+    fn health_response_round_trips_with_camel_case_fields() {
+        let health = HealthResponse::ready("algopal", OperationalMode::Paper);
+        let value = serde_json::to_value(&health).expect("serializes");
+
+        assert_eq!(value["apiVersion"], json!("0.1.0"));
+        assert_eq!(value["service"], json!("algopal"));
+        assert_eq!(value["status"], json!("OK"));
+        assert_eq!(value["mode"], json!("PAPER"));
+        assert_eq!(value["capabilities"]["history"], json!(true));
+        assert!(value.get("detail").is_none(), "no absent optional field");
+
+        let decoded: HealthResponse = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, health);
+    }
+
+    #[test]
+    fn candles_query_encodes_timestamps_as_unix_millis() {
+        let query = CandlesQuery::new(
+            "BTC/USD",
+            Timeframe::H1,
+            instant(OPEN_MS),
+            instant(OPEN_MS + 3_600_000),
+        )
+        .with_venue(ProviderId::Hyperliquid)
+        .with_limit(500);
+        let value = serde_json::to_value(&query).expect("serializes");
+
+        assert_eq!(value["start"], json!(OPEN_MS));
+        assert_eq!(value["end"], json!(OPEN_MS + 3_600_000));
+        assert_eq!(value["limit"], json!(500));
+        assert_eq!(value["timeframe"], json!("1h"));
+        assert_eq!(value["venue"], json!("HYPERLIQUID"));
+
+        let decoded: CandlesQuery = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, query);
+    }
+
+    #[test]
+    fn backtest_run_request_round_trips() {
+        let request = BacktestRequest {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: Timeframe::H1,
+            strategy_id: StrategyId::EmaCrossover,
+            initial_capital: 100_000.0,
+            fee_bps: 4.0,
+            slippage_bps: 3.0,
+            risk_per_trade_pct: 1.0,
+            stop_loss_atr_mult: 2.0,
+        };
+        let envelope = BacktestRunRequest::new(
+            request,
+            instant(OPEN_MS),
+            instant(OPEN_MS + 86_400_000),
+            instant(OPEN_MS + 86_400_000),
+        )
+        .with_venue(ProviderId::Kraken);
+        let value = serde_json::to_value(&envelope).expect("serializes");
+
+        assert_eq!(value["request"]["strategyId"], json!("ema_crossover"));
+        assert_eq!(value["venue"], json!("KRAKEN"));
+        assert_eq!(value["generatedAt"], json!(OPEN_MS + 86_400_000));
+
+        let decoded: BacktestRunRequest = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, envelope);
+    }
+
+    #[test]
+    fn parameter_kind_maps_from_the_strategy_crate() {
+        assert_eq!(ParameterKind::from(ParamKind::Whole), ParameterKind::Whole);
+        assert_eq!(
+            ParameterKind::from(ParamKind::Continuous),
+            ParameterKind::Continuous
+        );
+    }
+}
