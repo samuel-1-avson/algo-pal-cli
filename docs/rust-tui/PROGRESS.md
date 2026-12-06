@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P1 review — awaiting approval to merge and start P2** |
+| Current phase | **P2 blocked — awaiting history-source and soak decisions** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
-| Active branch | `phase-1/workspace-core` (created from `main` after the Phase 0 merge) |
+| Active branch | `phase-2/market-data` (created from `main` after the Phase 1 merge) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-05 by the Phase 1 exit gate |
+| Last updated | 2026-12-06 by the Phase 2 gate |
 
 ---
 
@@ -18,8 +18,8 @@
 | Phase | Name | Status | Report |
 | --- | --- | --- | --- |
 | P0 | Prep and reference freeze | done | [PHASE-0](reports/PHASE-0.md) |
-| P1 | Workspace, core types, CLI skeleton | review | [PHASE-1](reports/PHASE-1.md) |
-| P2 | Market data and history store | todo | — |
+| P1 | Workspace, core types, CLI skeleton | done | [PHASE-1](reports/PHASE-1.md) |
+| P2 | Market data and history store | blocked | [PHASE-2](reports/PHASE-2.md) |
 | P3 | Quant core with golden parity | todo | — |
 | P4 | TUI v1 | todo | — |
 | P5 | Engine, OMS, risk, bots, daemon | todo | — |
@@ -51,7 +51,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | done |
 | P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | done |
 | P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | done |
-| P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | todo |
+| P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | blocked |
 
 ### P2 task details (owned files and acceptance)
 
@@ -121,6 +121,8 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | ID | Raised | Task | What is needed | Status |
 | --- | --- | --- | --- | --- |
 | H-04 | 2026-12-05 | P2-T12 | BLS returns HTTP 403 to non-browser clients on this host; decide whether to use a browser-based official-calendar fetch, a publisher-approved alternative, or a manual override path before macro ingestion | open |
+| H-05 | 2026-12-06 | P2-T14 | Required history (2 y BTC/ETH 1h + 6 mo 1m) exceeds source retention: Hyperliquid returned 0 bars for 2025-06 and only its recent 4,998 hourly bars for a 2 y window; Kraken returned 0 for 2025-06 and caps 1m at 720; Yahoo 1m is 7 days. Decide: approve a Coinbase public-candle or Binance Vision CSV history seeder, accept a reduced scope, or supply files | open |
+| H-06 | 2026-12-06 | P2-T14 | The 24-hour live soak cannot complete in this turn; decide whether to start it now and gate after 24 h, accept a shorter documented soak, or skip it | open |
 
 ---
 
@@ -200,3 +202,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P2-T12 done: real 169-event BEA ICS, BLS local-file parser with a clearly synthetic shape fixture, override replace/add validation, exact impact mapping, and merged High-impact blackout windows; 27 tests, 268 ap-data green. D-015 records the override schema; H-04 remains open for automated BLS access and FOMC/ECB/BoE require overrides.
 - 2026-12-06: P2-T13 in progress: real `quote`/`candles`/`book`/`data backfill`/new `calendar` CLI, provider routing, history writes, wiremock tests; ap-cli now depends on ap-data/tokio.
 - 2026-12-06: P2-T13 done: real CLI commands, explicit provider routing, 1 s Kraken pacing, calendar ICS/overrides, and paged history append; 62 ap-cli tests green. Live `quote BTC ETH EURUSD --json` returned Kraken bid/ask/last with provenance at 2026-12-06T04:58Z. B-11 records the missing Yahoo feature passthrough.
+- 2026-12-06: P2-T14 blocked at the gate: 2 y/6 mo history is beyond Hyperliquid/Kraken retention (0 bars for 2025-06; 4,998 recent hourly; 1 m caps) and the 24 h soak needs a human decision. H-05/H-06 raised; no source added and no soak shortened without approval.
