@@ -1,0 +1,487 @@
+//! The `:` command line.
+//!
+//! The line accepts the CLI's leading grammar for the actions the TUI can run
+//! without a daemon: workspace and focus navigation, tab and layout commands,
+//! strategy lookup, and a local-only `backtest` with the same flags as
+//! `algopal backtest`. It deliberately does not invent a second grammar for
+//! those verbs.
+//!
+//! Parsing is pure. The shell supplies the current instant when it submits the
+//! line, so the reducer never reads a clock.
+
+// The module is named after its central type.
+#![allow(clippy::module_name_repetitions)]
+
+use std::collections::HashMap;
+use std::fmt;
+
+use ap_backtest::BacktestRequest;
+use ap_core::enums::Timeframe;
+use ap_strategy::StrategyId;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+
+use crate::action::Action;
+use crate::state::Workspace;
+
+/// Reference backtest defaults, matching `algopal backtest`.
+const REFERENCE_INITIAL_CAPITAL: f64 = 100_000.0;
+const REFERENCE_FEE_BPS: f64 = 4.0;
+const REFERENCE_SLIPPAGE_BPS: f64 = 3.0;
+const REFERENCE_RISK_PER_TRADE_PCT: f64 = 1.0;
+const REFERENCE_STOP_LOSS_ATR_MULT: f64 = 2.0;
+
+/// One parsed command.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Command {
+    /// Show the keyboard reference.
+    Help,
+    /// Leave the TUI.
+    Quit,
+    /// Probe the endpoint again.
+    Refresh,
+    /// Refresh the built-in strategy registry.
+    LoadStrategies,
+    /// Switch workspace.
+    Workspace(Workspace),
+    /// Focus the next pane.
+    FocusNext,
+    /// Focus the previous pane.
+    FocusPrev,
+    /// Focus in a direction.
+    Focus(crate::layout::Direction),
+    /// Focus a pane by title.
+    FocusPane(String),
+    /// Create a tab.
+    NewTab,
+    /// Activate the next tab.
+    NextTab,
+    /// Activate the previous tab.
+    PreviousTab,
+    /// Toggle zoom.
+    Zoom,
+    /// Swap the focused pane with the next one.
+    Swap,
+    /// Load one strategy's metadata.
+    Strategy(StrategyId),
+    /// Run one local backtest.
+    Backtest {
+        /// Built-in strategy id.
+        strategy: StrategyId,
+        /// Internal symbol.
+        symbol: String,
+        /// Bar interval.
+        timeframe: Timeframe,
+        /// Inclusive start instant, parsed from `--from`.
+        start: Timestamp,
+    },
+}
+
+impl Command {
+    /// Converts the command to reducer actions.
+    ///
+    /// `now` is the shell-supplied instant; it becomes the exclusive end and
+    /// generation time of a backtest.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error when a backtest's start is not before `now`.
+    pub fn into_actions(self, now: Timestamp) -> Result<Vec<Action>, CommandError> {
+        let actions = match self {
+            Self::Help => vec![Action::ToggleHelp],
+            Self::Quit => vec![Action::Quit],
+            Self::Refresh => vec![Action::RefreshHealth],
+            Self::LoadStrategies => vec![Action::LoadStrategies],
+            Self::Workspace(workspace) => vec![Action::SelectWorkspace(workspace)],
+            Self::FocusNext => vec![Action::FocusNextPane],
+            Self::FocusPrev => vec![Action::FocusPrevPane],
+            Self::Focus(direction) => match direction {
+                crate::layout::Direction::Left => vec![Action::FocusLeft],
+                crate::layout::Direction::Right => vec![Action::FocusRight],
+                crate::layout::Direction::Up => vec![Action::FocusUp],
+                crate::layout::Direction::Down => vec![Action::FocusDown],
+            },
+            Self::FocusPane(title) => vec![Action::FocusPaneNamed(title)],
+            Self::NewTab => vec![Action::NewTab],
+            Self::NextTab => vec![Action::NextTab],
+            Self::PreviousTab => vec![Action::PrevTab],
+            Self::Zoom => vec![Action::ToggleZoom],
+            Self::Swap => vec![Action::SwapPaneNext],
+            Self::Strategy(id) => vec![Action::LoadStrategy(id)],
+            Self::Backtest {
+                strategy,
+                symbol,
+                timeframe,
+                start,
+            } => {
+                if start >= now {
+                    return Err(CommandError::new(
+                        "backtest --from must be before the current time",
+                    ));
+                }
+                let request = BacktestRequest {
+                    symbol,
+                    timeframe,
+                    strategy_id: strategy,
+                    initial_capital: REFERENCE_INITIAL_CAPITAL,
+                    fee_bps: REFERENCE_FEE_BPS,
+                    slippage_bps: REFERENCE_SLIPPAGE_BPS,
+                    risk_per_trade_pct: REFERENCE_RISK_PER_TRADE_PCT,
+                    stop_loss_atr_mult: REFERENCE_STOP_LOSS_ATR_MULT,
+                };
+                vec![Action::RunBacktest(Box::new(
+                    ap_api::BacktestRunRequest::new(request, start, now, now),
+                ))]
+            }
+        };
+        Ok(actions)
+    }
+}
+
+/// The command-line edit state.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CommandLineState {
+    open: bool,
+    input: String,
+    error: Option<String>,
+}
+
+impl CommandLineState {
+    /// Whether the line is on screen.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The text after the leading colon.
+    #[must_use]
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// The last parse error, if any.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(crate) fn open(&mut self) {
+        self.open = true;
+        self.input.clear();
+        self.error = None;
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.input.clear();
+        self.error = None;
+    }
+
+    pub(crate) fn push_char(&mut self, character: char) {
+        if character.is_control() {
+            return;
+        }
+        self.input.push(character);
+        self.error = None;
+    }
+
+    pub(crate) fn backspace(&mut self) {
+        self.input.pop();
+        self.error = None;
+    }
+
+    pub(crate) fn set_error(&mut self, error: impl Into<String>) {
+        self.error = Some(error.into());
+    }
+}
+
+/// A typed command-line failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandError {
+    message: String,
+}
+
+impl CommandError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    /// The human-readable reason.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+/// Parses one command line, with or without the leading `:`.
+///
+/// # Errors
+///
+/// Returns a [`CommandError`] naming the bad verb, value, flag, or date.
+pub fn parse(input: &str) -> Result<Command, CommandError> {
+    let text = input.trim().strip_prefix(':').unwrap_or(input.trim());
+    if text.is_empty() {
+        return Err(CommandError::new(
+            "empty command; type `:help` for examples",
+        ));
+    }
+
+    let mut words = text.split_whitespace();
+    let verb = words.next().unwrap_or_default().to_ascii_lowercase();
+    let args: Vec<&str> = words.collect();
+
+    match verb.as_str() {
+        "help" | "?" => Ok(Command::Help),
+        "quit" | "q" => Ok(Command::Quit),
+        "refresh" | "health" => Ok(Command::Refresh),
+        "strategies" | "strategy-list" => Ok(Command::LoadStrategies),
+        "workspace" | "ws" => parse_workspace(&args),
+        "focus" => parse_focus(&args),
+        "pane" => {
+            let title = args.join(" ").trim().to_owned();
+            if title.is_empty() {
+                return Err(CommandError::new("usage: :pane <title>"));
+            }
+            Ok(Command::FocusPane(title))
+        }
+        "tab" => match args.as_slice() {
+            ["new"] => Ok(Command::NewTab),
+            ["next"] => Ok(Command::NextTab),
+            ["prev" | "previous"] => Ok(Command::PreviousTab),
+            _ => Err(CommandError::new("usage: :tab new|next|prev")),
+        },
+        "zoom" => Ok(Command::Zoom),
+        "swap" => Ok(Command::Swap),
+        "strategy" => parse_strategy(&args),
+        "backtest" => parse_backtest(&args),
+        other => Err(CommandError::new(format!(
+            "unknown command `{other}`; try :help, :workspace, :focus, :strategy or :backtest"
+        ))),
+    }
+}
+
+fn parse_workspace(args: &[&str]) -> Result<Command, CommandError> {
+    let [name] = args else {
+        return Err(CommandError::new(
+            "usage: :workspace research|markets|execution|intelligence|governance",
+        ));
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "research" | "r" => Ok(Command::Workspace(Workspace::Research)),
+        "markets" | "market" | "m" => Ok(Command::Workspace(Workspace::Markets)),
+        "execution" | "exec" | "e" => Ok(Command::Workspace(Workspace::Execution)),
+        "intelligence" | "intel" | "i" => Ok(Command::Workspace(Workspace::Intelligence)),
+        "governance" | "gov" | "g" => Ok(Command::Workspace(Workspace::Governance)),
+        other => Err(CommandError::new(format!(
+            "unknown workspace `{other}`; expected research, markets, execution, intelligence or governance"
+        ))),
+    }
+}
+
+fn parse_focus(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["next"] => Ok(Command::FocusNext),
+        ["prev" | "previous"] => Ok(Command::FocusPrev),
+        ["left"] => Ok(Command::Focus(crate::layout::Direction::Left)),
+        ["right"] => Ok(Command::Focus(crate::layout::Direction::Right)),
+        ["up"] => Ok(Command::Focus(crate::layout::Direction::Up)),
+        ["down"] => Ok(Command::Focus(crate::layout::Direction::Down)),
+        ["pane", rest @ ..] => {
+            let title = rest.join(" ").trim().to_owned();
+            if title.is_empty() {
+                return Err(CommandError::new("usage: :focus pane <title>"));
+            }
+            Ok(Command::FocusPane(title))
+        }
+        _ => Err(CommandError::new(
+            "usage: :focus next|prev|left|right|up|down|pane <title>",
+        )),
+    }
+}
+
+fn parse_strategy(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        ["list"] => Ok(Command::LoadStrategies),
+        [id] => id
+            .parse::<StrategyId>()
+            .map(Command::Strategy)
+            .map_err(|error| CommandError::new(error.to_string())),
+        _ => Err(CommandError::new("usage: :strategy <id>|list")),
+    }
+}
+
+fn parse_backtest(args: &[&str]) -> Result<Command, CommandError> {
+    if args.is_empty() || (args.len() == 1 && matches!(args[0], "-h" | "--help")) {
+        return Err(CommandError::new(
+            "usage: :backtest --strategy <id> --symbol <symbol> --tf <tf> --from <YYYY-MM-DD>",
+        ));
+    }
+
+    let mut values = HashMap::<&str, &str>::new();
+    let mut index = 0;
+    while index < args.len() {
+        let token = args[index];
+        if !token.starts_with("--") {
+            return Err(CommandError::new(format!(
+                "unexpected backtest argument `{token}`; flags are --strategy, --symbol, --tf, --from"
+            )));
+        }
+        let (flag, inline) = token
+            .split_once('=')
+            .map_or((token, None), |(flag, value)| (flag, Some(value)));
+        let value = if let Some(value) = inline {
+            value
+        } else {
+            index += 1;
+            *args.get(index).ok_or_else(|| {
+                CommandError::new(format!("missing value for backtest flag `{flag}`"))
+            })?
+        };
+        if !matches!(flag, "--strategy" | "--symbol" | "--tf" | "--from") {
+            return Err(CommandError::new(format!(
+                "unknown backtest flag `{flag}`; flags are --strategy, --symbol, --tf, --from"
+            )));
+        }
+        values.insert(&flag[2..], value);
+        index += 1;
+    }
+
+    let strategy = values
+        .get("strategy")
+        .ok_or_else(|| CommandError::new("backtest requires --strategy"))?
+        .parse::<StrategyId>()
+        .map_err(|error| CommandError::new(error.to_string()))?;
+    let symbol = *values
+        .get("symbol")
+        .ok_or_else(|| CommandError::new("backtest requires --symbol"))?;
+    if symbol.trim().is_empty() {
+        return Err(CommandError::new("backtest --symbol must not be empty"));
+    }
+    let timeframe = parse_timeframe(values.get("tf").copied().unwrap_or("1h"))?;
+    let start = parse_date(
+        values
+            .get("from")
+            .ok_or_else(|| CommandError::new("backtest requires --from YYYY-MM-DD"))?,
+    )?;
+
+    Ok(Command::Backtest {
+        strategy,
+        symbol: symbol.to_owned(),
+        timeframe,
+        start,
+    })
+}
+
+fn parse_timeframe(text: &str) -> Result<Timeframe, CommandError> {
+    match text {
+        "1m" => Ok(Timeframe::M1),
+        "5m" => Ok(Timeframe::M5),
+        "15m" => Ok(Timeframe::M15),
+        "1h" => Ok(Timeframe::H1),
+        "4h" => Ok(Timeframe::H4),
+        "1d" => Ok(Timeframe::D1),
+        other => Err(CommandError::new(format!(
+            "unsupported timeframe `{other}`; expected 1m, 5m, 15m, 1h, 4h or 1d"
+        ))),
+    }
+}
+
+fn parse_date(text: &str) -> Result<Timestamp, CommandError> {
+    let date = text.parse::<Date>().map_err(|error| {
+        CommandError::new(format!("expected YYYY-MM-DD, got `{text}`: {error}"))
+    })?;
+    date.to_zoned(TimeZone::UTC)
+        .map(|zoned| zoned.timestamp())
+        .map_err(|error| CommandError::new(format!("invalid date `{text}`: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{Command, parse};
+    use crate::state::Workspace;
+
+    #[test]
+    fn navigation_verbs_parse() {
+        assert_eq!(
+            parse(":workspace markets").unwrap(),
+            Command::Workspace(Workspace::Markets)
+        );
+        assert_eq!(
+            parse("ws r").unwrap(),
+            Command::Workspace(Workspace::Research)
+        );
+        assert_eq!(
+            parse("focus left").unwrap(),
+            Command::Focus(crate::layout::Direction::Left)
+        );
+        assert_eq!(parse("tab next").unwrap(), Command::NextTab);
+        assert_eq!(
+            parse("pane Order Book").unwrap(),
+            Command::FocusPane("Order Book".into())
+        );
+    }
+
+    #[test]
+    fn all_fourteen_strategies_parse() {
+        for id in ap_strategy::StrategyId::ALL {
+            assert_eq!(
+                parse(&format!(":strategy {}", id.as_str())).unwrap(),
+                Command::Strategy(id)
+            );
+        }
+    }
+
+    #[test]
+    fn backtest_uses_the_cli_flags() {
+        let command =
+            parse(":backtest --strategy ema_crossover --symbol BTC/USD --tf 1h --from 2024-01-01")
+                .unwrap();
+        let Command::Backtest {
+            strategy,
+            symbol,
+            timeframe,
+            start,
+        } = command
+        else {
+            panic!("expected backtest");
+        };
+        assert_eq!(strategy.as_str(), "ema_crossover");
+        assert_eq!(symbol, "BTC/USD");
+        assert_eq!(timeframe, ap_core::enums::Timeframe::H1);
+        assert_eq!(start.to_string(), "2024-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn invalid_commands_are_typed_errors() {
+        assert!(parse("").is_err());
+        assert!(parse(":workspace nowhere").is_err());
+        assert!(parse(":backtest --strategy nope --symbol BTC/USD --from 2024-01-01").is_err());
+        assert!(parse(":backtest --strategy ema_crossover --symbol BTC/USD").is_err());
+    }
+
+    #[test]
+    fn backtest_becomes_a_run_action_with_the_injected_clock() {
+        let command =
+            parse(":backtest --strategy ema_crossover --symbol BTC/USD --from 2024-01-01").unwrap();
+        let now = "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let actions = command.into_actions(now).unwrap();
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::Action::RunBacktest(_)]
+        ));
+    }
+}

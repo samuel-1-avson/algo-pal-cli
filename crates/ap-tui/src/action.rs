@@ -19,6 +19,7 @@ use ap_api::{
 };
 use ap_backtest::BacktestResult;
 use ap_strategy::StrategyId;
+use jiff::Timestamp;
 
 use crate::layout::Direction;
 use crate::state::{PaneId, Workspace};
@@ -88,6 +89,40 @@ pub enum Action {
     FocusDown,
     /// Show or hide the help overlay.
     ToggleHelp,
+    /// Open the fuzzy command palette.
+    OpenPalette,
+    /// Close the command palette without running anything.
+    ClosePalette,
+    /// Append one character to the palette query.
+    PaletteInput(char),
+    /// Remove the last character of the palette query.
+    PaletteBackspace,
+    /// Move the palette selection down, wrapping at the end.
+    PaletteNext,
+    /// Move the palette selection up, wrapping at the start.
+    PalettePrev,
+    /// Run the selected palette entry.
+    PaletteAccept,
+    /// Open the `:` command line.
+    OpenCommandLine,
+    /// Close the command line without running anything.
+    CloseCommandLine,
+    /// Append one character to the command line.
+    CommandLineInput(char),
+    /// Remove the last character of the command line.
+    CommandLineBackspace,
+    /// Parse and run the command line. `now` is injected by the shell so the
+    /// reducer stays clock-free.
+    CommandLineSubmit {
+        /// The text after the leading colon.
+        input: String,
+        /// Wall-clock instant used for a backtest's end and generation time.
+        now: Timestamp,
+    },
+    /// Open one built-in strategy and load its metadata.
+    OpenStrategy(StrategyId),
+    /// Focus a pane by its visible title.
+    FocusPaneNamed(String),
     /// Close the topmost modal surface, if any.
     Dismiss,
     /// Queue a toast notification.
@@ -218,6 +253,8 @@ impl Action {
             "focus_up" => Some(Self::FocusUp),
             "focus_down" => Some(Self::FocusDown),
             "toggle_help" => Some(Self::ToggleHelp),
+            "open_palette" => Some(Self::OpenPalette),
+            "open_command_line" => Some(Self::OpenCommandLine),
             "dismiss" => Some(Self::Dismiss),
             "toggle_zoom" => Some(Self::ToggleZoom),
             "swap_pane_next" => Some(Self::SwapPaneNext),

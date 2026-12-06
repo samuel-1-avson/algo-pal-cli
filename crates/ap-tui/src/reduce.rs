@@ -15,8 +15,11 @@ use ap_api::{BacktestRunRequest, CandlesQuery};
 use ap_strategy::StrategyId;
 
 use crate::action::{Action, RequestKind};
+use crate::cmdline;
 use crate::layout::Direction;
+use crate::palette;
 use crate::state::AppState;
+use crate::widgets::toast::ToastSeverity;
 
 /// A side effect the shell must perform after a reduction.
 ///
@@ -166,14 +169,127 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::ToggleHelp => {
+            if state.palette_visible() {
+                state.close_palette();
+            }
+            if state.command_line_visible() {
+                state.close_command_line();
+            }
             let visible = !state.help_visible();
             state.set_help_visible(visible);
             Vec::new()
         }
+        Action::OpenPalette => {
+            state.open_palette();
+            Vec::new()
+        }
+        Action::ClosePalette => {
+            state.close_palette();
+            Vec::new()
+        }
+        Action::PaletteInput(character) => {
+            state.palette_mut().input(character);
+            palette::clamp_selection(state);
+            Vec::new()
+        }
+        Action::PaletteBackspace => {
+            state.palette_mut().backspace();
+            palette::clamp_selection(state);
+            Vec::new()
+        }
+        Action::PaletteNext => {
+            let count = palette::filtered(state).len();
+            if count > 0 {
+                let selected = (state.palette().selected() + 1) % count;
+                state.palette_mut().set_selected(selected);
+                state.mark_dirty();
+            }
+            Vec::new()
+        }
+        Action::PalettePrev => {
+            let count = palette::filtered(state).len();
+            if count > 0 {
+                let selected = (state.palette().selected() + count - 1) % count;
+                state.palette_mut().set_selected(selected);
+                state.mark_dirty();
+            }
+            Vec::new()
+        }
+        Action::PaletteAccept => {
+            let action = palette::selected_action(state);
+            state.close_palette();
+            action.map_or_else(Vec::new, |action| reduce(state, action))
+        }
+        Action::OpenCommandLine => {
+            state.open_command_line();
+            Vec::new()
+        }
+        Action::CloseCommandLine => {
+            state.close_command_line();
+            Vec::new()
+        }
+        Action::CommandLineInput(character) => {
+            state.command_line_mut().push_char(character);
+            state.mark_dirty();
+            Vec::new()
+        }
+        Action::CommandLineBackspace => {
+            state.command_line_mut().backspace();
+            state.mark_dirty();
+            Vec::new()
+        }
+        Action::CommandLineSubmit { input, now } => match cmdline::parse(&input) {
+            Ok(command) => match command.into_actions(now) {
+                Ok(actions) => {
+                    state.close_command_line();
+                    let mut effects = Vec::new();
+                    for action in actions {
+                        effects.extend(reduce(state, action));
+                    }
+                    effects
+                }
+                Err(error) => {
+                    state.command_line_mut().set_error(error.to_string());
+                    state.mark_dirty();
+                    Vec::new()
+                }
+            },
+            Err(error) => {
+                state.command_line_mut().set_error(error.to_string());
+                state.mark_dirty();
+                Vec::new()
+            }
+        },
+        Action::OpenStrategy(id) => {
+            let mut effects = reduce(
+                state,
+                Action::SelectWorkspace(crate::state::Workspace::Research),
+            );
+            effects.extend(reduce(state, Action::LoadStrategy(id)));
+            effects
+        }
+        Action::FocusPaneNamed(title) => {
+            if state.focus_pane_by_title(&title) {
+                Vec::new()
+            } else {
+                reduce(
+                    state,
+                    Action::Notify {
+                        severity: ToastSeverity::Warning,
+                        message: format!("no pane named `{title}` in this workspace"),
+                    },
+                )
+            }
+        }
         Action::Dismiss => {
-            // Help is the topmost surface; a toast is the next one down.
+            // Help and the palette are the topmost surfaces; the command line
+            // and a toast are next.
             if state.help_visible() {
                 state.set_help_visible(false);
+            } else if state.palette_visible() {
+                state.close_palette();
+            } else if state.command_line_visible() {
+                state.close_command_line();
             } else {
                 state.dismiss_toast();
             }

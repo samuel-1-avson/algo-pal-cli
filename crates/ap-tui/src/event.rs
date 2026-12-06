@@ -21,8 +21,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ap_api::ApiClient;
-use crossterm::event::{Event, EventStream, MouseButton, MouseEventKind};
+use crossterm::event::{
+    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use futures::StreamExt;
+use jiff::Timestamp;
 use tokio::sync::mpsc;
 
 use crate::TuiError;
@@ -213,6 +216,64 @@ fn request_failed(request: RequestKind, error: &ap_api::ApiError) -> Action {
     }
 }
 
+/// Turns a key into an action while the command palette is modal.
+///
+/// Printable keys edit the query instead of reaching the global keymap, so a
+/// workspace letter cannot fire behind the palette.
+#[must_use]
+pub fn palette_action(key: KeyEvent) -> Option<Action> {
+    if key.kind != KeyEventKind::Press {
+        return None;
+    }
+    match key.code {
+        KeyCode::Esc => Some(Action::ClosePalette),
+        KeyCode::Enter => Some(Action::PaletteAccept),
+        KeyCode::Up => Some(Action::PalettePrev),
+        KeyCode::Down => Some(Action::PaletteNext),
+        KeyCode::Backspace => Some(Action::PaletteBackspace),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Action::Quit),
+        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            Some(Action::ClosePalette)
+        }
+        KeyCode::Char(character)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            Some(Action::PaletteInput(character))
+        }
+        _ => None,
+    }
+}
+
+/// Turns a key into an action while the `:` command line is modal.
+///
+/// The shell injects the submit instant; the reducer itself never reads a
+/// clock.
+#[must_use]
+pub fn command_line_action(state: &AppState, key: KeyEvent) -> Option<Action> {
+    if key.kind != KeyEventKind::Press {
+        return None;
+    }
+    match key.code {
+        KeyCode::Esc => Some(Action::CloseCommandLine),
+        KeyCode::Enter => Some(Action::CommandLineSubmit {
+            input: state.command_line().input().to_owned(),
+            now: Timestamp::now(),
+        }),
+        KeyCode::Backspace => Some(Action::CommandLineBackspace),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Action::Quit),
+        KeyCode::Char(character)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            Some(Action::CommandLineInput(character))
+        }
+        _ => None,
+    }
+}
+
 /// Runs the TUI on a fresh current-thread runtime with the given keymap and
 /// loop options.
 ///
@@ -278,7 +339,13 @@ async fn run_async(
             _ = &mut ctrl_c => Some(Action::Quit),
             () = &mut terminate => Some(Action::Quit),
             event = events.next() => match event {
-                Some(Ok(event)) => action_for_input_event(&event, &keymap),
+                Some(Ok(event)) => match &event {
+                    Event::Key(key) if state.palette_visible() => palette_action(*key),
+                    Event::Key(key) if state.command_line_visible() => {
+                        command_line_action(&state, *key)
+                    }
+                    _ => action_for_input_event(&event, &keymap),
+                },
                 Some(Err(error)) => return Err(TuiError::Io(error)),
                 None => Some(Action::Quit),
             },

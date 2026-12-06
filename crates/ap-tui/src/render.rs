@@ -30,7 +30,7 @@ use crate::layout::PaneRect;
 use crate::state::{AppState, PaneState, Workspace};
 use crate::widgets::help::HelpView;
 use crate::widgets::status::StatusBar;
-use crate::widgets::toast;
+use crate::widgets::{cmdline, palette, toast};
 
 /// Draws the whole interface for `state` into `frame`.
 pub fn render(frame: &mut Frame<'_>, state: &AppState) {
@@ -42,14 +42,19 @@ pub fn render(frame: &mut Frame<'_>, state: &AppState) {
     }
     render_rail(frame, regions.rail, state.workspace());
     render_body(frame, state);
-    render_footer(frame, regions.footer, state);
+    if state.command_line_visible() {
+        cmdline::render(frame, regions.footer, state);
+    } else {
+        render_footer(frame, regions.footer, state);
+    }
 
-    // Toasts sit above pane content but below the modal help overlay, so a
-    // toast can never punch a hole through the help text.
+    // Toasts sit above pane content but below the modal surfaces, so a toast
+    // can never punch a hole through help or the palette.
     toast::render(frame, frame.area(), regions.footer, state.toasts());
     if state.help_visible() {
         HelpView::new(state.help_scroll()).render(frame, frame.area());
     }
+    palette::render(frame, state);
 }
 
 /// The split tree: one bordered pane per solved pane rectangle.
@@ -141,11 +146,11 @@ fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let hint = if state.tab_count() > 1 {
         format!(
-            " tab {} · z zoom · s swap · Alt+hjkl move · Ctrl+←→↑↓ resize · F1 help",
+            " tab {} · z zoom · s swap · Alt+hjkl move · Ctrl+←→↑↓ resize · Ctrl+K palette · F1 help",
             state.tab_name()
         )
     } else {
-        " : command   z zoom   s swap   Alt+hjkl move   Ctrl+←→↑↓ resize   F1 help".to_owned()
+        " : command   Ctrl+K palette   z zoom   s swap   Alt+hjkl move   F1 help".to_owned()
     };
     frame.render_widget(
         Paragraph::new(Line::from(hint)).style(Style::default().fg(Color::DarkGray)),

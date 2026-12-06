@@ -205,7 +205,7 @@ fn build() -> Vec<Line<'static>> {
             .add_modifier(Modifier::BOLD),
     ));
     lines.push(Line::styled(
-        " Esc closes · PgUp/PgDn, Up/Down or wheel scrolls · q quit",
+        " Esc closes · q quit · Ctrl+K palette · : command line",
         Style::default().fg(Color::DarkGray),
     ));
 

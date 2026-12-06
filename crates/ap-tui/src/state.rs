@@ -21,10 +21,12 @@ use ap_core::enums::OperationalMode;
 use ratatui::layout::{Position, Rect};
 
 use crate::action::RequestKind;
+use crate::cmdline::CommandLineState;
 use crate::layout::{
     Axis, Direction, FrameRegions, Geometry, Hit, LayoutTree, MAX_RATIO, SplitId, Viewport,
     frame_regions,
 };
+use crate::palette::PaletteState;
 use crate::widgets::help;
 use crate::widgets::status::{FeedHealth, FeedProvider, FeedStatus, UtcClock};
 use crate::widgets::toast::{ToastSeverity, Toasts};
@@ -390,6 +392,8 @@ pub struct AppState {
     toasts: Toasts,
     help_visible: bool,
     help_scroll: u16,
+    palette: PaletteState,
+    command_line: CommandLineState,
     running: bool,
     dirty: bool,
     viewport: Viewport,
@@ -409,6 +413,8 @@ impl AppState {
             toasts: Toasts::default(),
             help_visible: false,
             help_scroll: 0,
+            palette: PaletteState::default(),
+            command_line: CommandLineState::default(),
             running: true,
             dirty: true,
             viewport: Viewport::default(),
@@ -450,6 +456,40 @@ impl AppState {
     #[must_use]
     pub fn zoomed(&self) -> bool {
         self.current_tab().zoomed
+    }
+
+    /// The command palette state.
+    #[must_use]
+    pub const fn palette(&self) -> &PaletteState {
+        &self.palette
+    }
+
+    /// The command palette state, for reducer-owned mutations.
+    pub(crate) fn palette_mut(&mut self) -> &mut PaletteState {
+        &mut self.palette
+    }
+
+    /// Whether the command palette is on screen.
+    #[must_use]
+    pub const fn palette_visible(&self) -> bool {
+        self.palette.is_open()
+    }
+
+    /// The `:` command-line state.
+    #[must_use]
+    pub const fn command_line(&self) -> &CommandLineState {
+        &self.command_line
+    }
+
+    /// The `:` command-line state, for reducer-owned mutations.
+    pub(crate) fn command_line_mut(&mut self) -> &mut CommandLineState {
+        &mut self.command_line
+    }
+
+    /// Whether the command line is on screen.
+    #[must_use]
+    pub const fn command_line_visible(&self) -> bool {
+        self.command_line.is_open()
     }
 
     /// Number of tabs in the active workspace.
@@ -772,6 +812,57 @@ impl AppState {
             return;
         }
         self.current_tab_mut().focus = pane;
+        self.dirty = true;
+    }
+
+    /// Focuses the pane whose title matches `title`, case-insensitively.
+    ///
+    /// Returns `false` when no pane in the active tab has that title.
+    pub(crate) fn focus_pane_by_title(&mut self, title: &str) -> bool {
+        let Some(pane) = self
+            .current_tab()
+            .panes
+            .iter()
+            .find(|pane| pane.title.eq_ignore_ascii_case(title.trim()))
+            .map(|pane| pane.id)
+        else {
+            return false;
+        };
+        self.focus_pane(pane);
+        true
+    }
+
+    /// Opens the command palette, closing the other modal surfaces.
+    pub(crate) fn open_palette(&mut self) {
+        self.help_visible = false;
+        self.command_line.close();
+        self.palette.open();
+        self.dirty = true;
+    }
+
+    /// Closes the command palette.
+    pub(crate) fn close_palette(&mut self) {
+        if !self.palette.is_open() {
+            return;
+        }
+        self.palette.close();
+        self.dirty = true;
+    }
+
+    /// Opens the `:` command line, closing the other modal surfaces.
+    pub(crate) fn open_command_line(&mut self) {
+        self.help_visible = false;
+        self.palette.close();
+        self.command_line.open();
+        self.dirty = true;
+    }
+
+    /// Closes the `:` command line.
+    pub(crate) fn close_command_line(&mut self) {
+        if !self.command_line.is_open() {
+            return;
+        }
+        self.command_line.close();
         self.dirty = true;
     }
 

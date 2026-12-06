@@ -7,7 +7,9 @@
 //! (`Span::width`) and cut between characters, so a multibyte message can
 //! never panic a render pass.
 
+pub mod cmdline;
 pub mod help;
+pub mod palette;
 pub mod status;
 pub mod toast;
 

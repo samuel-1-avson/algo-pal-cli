@@ -48,7 +48,7 @@ fn control_c_quits_and_other_control_keys_are_unbound() {
     let quit = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert_eq!(action_for_key(quit), Some(Action::Quit));
 
-    let unbound = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
+    let unbound = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
     assert_eq!(action_for_key(unbound), None);
 }
 

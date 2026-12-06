@@ -28,9 +28,11 @@
 pub mod action;
 pub mod app;
 pub mod client;
+pub mod cmdline;
 pub mod event;
 pub mod keymap;
 pub mod layout;
+pub mod palette;
 pub mod reduce;
 pub mod render;
 pub mod state;
@@ -39,15 +41,17 @@ pub mod widgets;
 pub use action::{Action, RequestKind};
 pub use app::{TerminalSession, draw_frame, run};
 pub use client::InProcessClient;
+pub use cmdline::{Command, CommandError, CommandLineState};
 pub use event::{
     FrameLimiter, LoopOptions, SharedClient, WHEEL_ROWS, action_for_event, action_for_input_event,
-    execute_effect, run_with,
+    command_line_action, execute_effect, palette_action, run_with,
 };
 pub use keymap::{Keymap, KeymapError};
 pub use layout::{
     Axis, Direction, Divider, FrameRegions, Geometry, Hit, LayoutNode, LayoutTree, PaneRect, Split,
     SplitId, Viewport, frame_regions,
 };
+pub use palette::{Entry, PaletteState, entries as palette_entries, filtered as palette_filtered};
 pub use reduce::{Effect, reduce};
 pub use state::{
     AppState, ConnectionState, DataState, Mode, PaneId, PaneState, StatusState, Workspace,
