@@ -1,10 +1,11 @@
 //! Algo Pal's `algopal` binary.
 //!
-//! Phase 1 ships the complete command tree from `TARGET_ARCHITECTURE` section
-//! 10.2. `config path`, `config validate`, `completions`, and `doctor` work;
-//! every other noun is a stub that reports the phase it lands in and performs
-//! no I/O beyond printing. No stub touches the network, starts a daemon,
-//! places an order, or reads a secret.
+//! Phase 1 shipped the complete command tree from `TARGET_ARCHITECTURE` section
+//! 10.2. Phase 2 wires `quote`, `candles`, `book`, `data backfill`, and
+//! `calendar` to `ap-data` over a current-thread Tokio runtime; every other noun
+//! is still a stub that reports the phase it lands in and performs no I/O beyond
+//! printing. No stub touches the network, starts a daemon, places an order, or
+//! reads a secret.
 
 mod cli;
 mod commands;
@@ -19,7 +20,7 @@ use crate::cli::Cli;
 use crate::output::Output;
 
 /// Phase of the roadmap that this build implements (`PROGRESS.md`).
-pub const PHASE: u8 = 1;
+pub const PHASE: u8 = 2;
 
 fn main() -> ExitCode {
     match run() {
@@ -51,7 +52,14 @@ fn run() -> anyhow::Result<ExitCode> {
     let stdout = std::io::stdout();
     let mut out = Output::new(cli.json, Box::new(stdout.lock()));
 
-    match commands::dispatch(cli.command.as_ref(), &mut out) {
+    // Help and version already returned above, so a runtime exists only for a
+    // command that will actually run. A current-thread runtime is enough for
+    // the request/response market commands and keeps startup cheap.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+
+    match runtime.block_on(commands::dispatch(cli.command.as_ref(), &mut out)) {
         Ok(outcome) => {
             out.finish(&command_name, outcome)?;
             Ok(ExitCode::SUCCESS)

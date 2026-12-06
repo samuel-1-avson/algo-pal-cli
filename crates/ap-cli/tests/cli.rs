@@ -140,14 +140,14 @@ fn completions_are_available_as_json_too() {
 fn unimplemented_command_reports_the_phase_and_exits_zero() {
     let root = temp_root("unimplemented");
 
-    let output = algopal(&root, &["--json", "quote", "BTC"]);
+    let output = algopal(&root, &["--json", "bots", "list"]);
     assert_eq!(output.status.code(), Some(0));
     let value = json_stdout(&output);
 
     assert_eq!(value["schema"], "algopal.cli.v1");
-    assert_eq!(value["command"], "quote");
+    assert_eq!(value["command"], "bots list");
     assert_eq!(value["status"], "unimplemented");
-    assert_eq!(value["availableIn"], "Phase 2");
+    assert_eq!(value["availableIn"], "Phase 5");
     assert!(value.get("data").is_none());
     assert!(value.get("error").is_none());
 }
@@ -271,7 +271,7 @@ fn doctor_reports_the_build_and_phase() {
     assert_eq!(value["command"], "doctor");
     assert_eq!(value["status"], "ok");
     assert_eq!(value["data"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(value["data"]["phase"], 1);
+    assert_eq!(value["data"]["phase"], 2);
     assert_eq!(value["data"]["diagnostics"]["status"], "stub");
 }
 
@@ -289,6 +289,7 @@ fn help_lists_every_noun() {
         "candles",
         "book",
         "data",
+        "calendar",
         "backtest",
         "strategy",
         "order",

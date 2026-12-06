@@ -3,7 +3,7 @@
 //! Every noun of `TARGET_ARCHITECTURE` section 10.2 is present from Phase 1 so
 //! that help text, shell completions, and scripts see the final surface. What
 //! each leaf does is decided in [`crate::commands`]; most are stubs until their
-//! phase lands.
+//! phase lands. Phase 2 wires the market-data nouns and adds `calendar`.
 
 use std::path::PathBuf;
 
@@ -46,6 +46,8 @@ pub enum Command {
     Book(BookArgs),
     /// Download and inspect historical data.
     Data(DataArgs),
+    /// Show scheduled macro releases from official ICS calendars.
+    Calendar(CalendarArgs),
     /// Run a backtest over historical bars.
     Backtest(BacktestArgs),
     /// Create, validate, and promote strategies.
@@ -112,9 +114,23 @@ pub struct DaemonLogsArgs {
 /// `algopal quote <symbol>...`.
 #[derive(Debug, Args)]
 pub struct QuoteArgs {
-    /// Instrument symbols, for example `BTC`, `ETH`, `SPY`.
+    /// Instrument symbols, for example `BTC/USD`, `ETH/USD`, `EUR/USD`.
     #[arg(required = true, value_name = "SYMBOL")]
     pub symbols: Vec<String>,
+    /// Provider to use instead of resolving one from the symbol.
+    #[arg(long, value_enum, value_name = "PROVIDER")]
+    pub provider: Option<ProviderChoice>,
+}
+
+/// Market-data provider selection for a single request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProviderChoice {
+    /// Kraken public Spot REST.
+    Kraken,
+    /// Hyperliquid public `POST /info`.
+    Hyperliquid,
+    /// Yahoo Finance chart v8; requires a build with `unofficial-sources`.
+    Yahoo,
 }
 
 /// `algopal candles <symbol>`.
@@ -131,6 +147,9 @@ pub struct CandlesArgs {
     /// Emit CSV instead of a table.
     #[arg(long)]
     pub csv: bool,
+    /// Provider to use instead of resolving one from the symbol.
+    #[arg(long, value_enum, value_name = "PROVIDER")]
+    pub provider: Option<ProviderChoice>,
 }
 
 /// `algopal book <symbol>`.
@@ -141,6 +160,30 @@ pub struct BookArgs {
     /// Number of price levels per side.
     #[arg(long, value_name = "N", default_value_t = 20)]
     pub depth: u16,
+    /// Provider to use instead of resolving one from the symbol.
+    #[arg(long, value_enum, value_name = "PROVIDER")]
+    pub provider: Option<ProviderChoice>,
+}
+
+/// `algopal calendar`.
+#[derive(Debug, Args)]
+pub struct CalendarArgs {
+    /// First date to include, `YYYY-MM-DD`.
+    #[arg(long, value_name = "DATE")]
+    pub from: String,
+    /// Exclusive last date, `YYYY-MM-DD`.
+    #[arg(long, value_name = "DATE")]
+    pub to: String,
+    /// ICS schedule to import; repeatable. Prefix a locally downloaded BLS file
+    /// with `bls:` (a bare path is read as a BEA schedule).
+    #[arg(long = "ics", value_name = "SOURCE:PATH")]
+    pub ics: Vec<String>,
+    /// Override file; defaults to `<config dir>/calendar_overrides.toml` when present.
+    #[arg(long, value_name = "PATH")]
+    pub overrides: Option<PathBuf>,
+    /// Maximum number of events to print.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
 }
 
 /// `algopal data <action>`.
@@ -169,6 +212,12 @@ pub struct BackfillArgs {
     /// First date to fetch, `YYYY-MM-DD`.
     #[arg(long, value_name = "DATE")]
     pub from: String,
+    /// Exclusive last date, `YYYY-MM-DD`; defaults to now.
+    #[arg(long, value_name = "DATE")]
+    pub to: Option<String>,
+    /// Provider to use instead of resolving one from the symbol.
+    #[arg(long, value_enum, value_name = "PROVIDER")]
+    pub provider: Option<ProviderChoice>,
 }
 
 /// `algopal backtest`.
@@ -637,13 +686,15 @@ mod tests {
 
     use super::{Cli, Command};
 
-    /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2.
-    const NOUNS: [&str; 20] = [
+    /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
+    /// Phase 2 `calendar` noun.
+    const NOUNS: [&str; 21] = [
         "daemon",
         "quote",
         "candles",
         "book",
         "data",
+        "calendar",
         "backtest",
         "strategy",
         "order",
@@ -681,6 +732,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn parses_every_leaf_of_the_command_tree() {
         let samples: &[&[&str]] = &[
             &["daemon", "run"],
@@ -688,17 +740,37 @@ mod tests {
             &["daemon", "stop"],
             &["daemon", "status"],
             &["daemon", "logs", "--follow"],
-            &["quote", "BTC", "ETH", "SPY"],
-            &["candles", "BTC", "--tf", "1h", "--limit", "500", "--csv"],
-            &["book", "BTC", "--depth", "20"],
+            &["quote", "BTC/USD", "ETH/USD", "SPY"],
+            &["quote", "BTC/USD", "--provider", "hyperliquid"],
+            &[
+                "candles", "BTC/USD", "--tf", "1h", "--limit", "500", "--csv",
+            ],
+            &["book", "BTC/USD", "--depth", "20"],
             &[
                 "data",
                 "backfill",
-                "BTC",
+                "BTC/USD",
                 "--tf",
                 "1m",
                 "--from",
                 "2022-01-01",
+                "--to",
+                "2022-02-01",
+            ],
+            &[
+                "calendar",
+                "--from",
+                "2027-01-01",
+                "--to",
+                "2027-02-01",
+                "--ics",
+                "bea.ics",
+                "--ics",
+                "bls:bls.ics",
+                "--overrides",
+                "calendar_overrides.toml",
+                "--limit",
+                "10",
             ],
             &[
                 "backtest",

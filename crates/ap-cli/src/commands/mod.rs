@@ -1,17 +1,73 @@
-//! Command dispatch.
+//! Command dispatch and the market-data provider factory.
 //!
 //! Phase 1 implements `config path`, `config validate`, `completions`, and
-//! `doctor`. Every other leaf returns [`Outcome::Stub`] with the phase from
+//! `doctor`. Phase 2 adds `quote`, `candles`, `book`, `data backfill`, and
+//! `calendar`. Every other leaf returns [`Outcome::Stub`] with the phase from
 //! `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4. A stub performs no I/O: it does
 //! not open a socket, start a daemon, place an order, or read a secret.
+//!
+//! # Providers
+//!
+//! Market commands resolve a symbol through an explicit table, never a fuzzy
+//! match (audit finding L3):
+//!
+//! 1. [`ap_data::kraken_pair_for_symbol`] (Kraken spot/FX, public REST);
+//! 2. [`ap_data::HyperliquidRest::coin_for_symbol`] (Hyperliquid perps);
+//! 3. Yahoo Finance only when the build enables `unofficial-sources`.
+//!
+//! Base URLs are injectable through [`ENV_KRAKEN_BASE_URL`] and
+//! [`ENV_HYPERLIQUID_BASE_URL`] (and through [`ProviderSet::with_base_urls`] in
+//! tests) so wiremock can serve the CLI without any live network call.
+//!
+//! Yahoo has no adapter compiled into this build: `ap-data` gates it behind its
+//! `unofficial-sources` feature and `ap-cli` does not enable that feature. A
+//! Yahoo request therefore fails closed with a typed error instead of silently
+//! falling back to another venue.
 
+mod book;
+mod calendar;
+mod candles;
 mod completions;
 mod config;
+mod data;
 mod doctor;
+mod quote;
 
-use crate::cli::Command;
-use crate::error::CliError;
+use std::time::Duration;
+
+use ap_core::enums::{ProviderId, Timeframe};
+use ap_data::{
+    BackfillRequest, Bar, BookSnapshot, DataError, HYPERLIQUID_MAINNET, HyperliquidRest,
+    KRAKEN_PAIRS, KRAKEN_PUBLIC, KrakenRest, MarketDataSource, Tick, kraken_pair_for_symbol,
+};
+use jiff::SignedDuration;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+
+use crate::cli::{Command, ProviderChoice};
+use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
+
+/// Environment variable overriding the Kraken public REST base URL.
+///
+/// Used by UAT endpoints and by tests; production uses [`KRAKEN_PUBLIC`].
+pub const ENV_KRAKEN_BASE_URL: &str = "ALGOPAL_KRAKEN_BASE_URL";
+
+/// Environment variable overriding the Hyperliquid `POST /info` base URL.
+///
+/// Used by testnet, UAT, and wiremock; production uses
+/// [`HYPERLIQUID_MAINNET`].
+pub const ENV_HYPERLIQUID_BASE_URL: &str = "ALGOPAL_HYPERLIQUID_BASE_URL";
+
+/// Minimum spacing between two Kraken public REST calls.
+///
+/// Kraken documents that public endpoints stay within the rate limit at one
+/// call per second or less (`P2-venues.md` section 2.5).
+pub const KRAKEN_CALL_SPACING: Duration = Duration::from_secs(1);
+
+/// Minimum spacing [`ap_data::backfill_paged`] applies between page requests.
+pub const BACKFILL_PAGE_SPACING: Duration = Duration::from_secs(1);
 
 /// Phases from `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4, used by the stubs.
 mod phase {
@@ -35,9 +91,14 @@ mod phase {
 ///
 /// Returns a [`CliError`] when the command fails. Unimplemented commands are
 /// not errors: they return [`Outcome::Stub`] and exit zero.
-pub fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Outcome, CliError> {
+pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Outcome, CliError> {
     match command {
         None => Ok(Outcome::Stub { phase: phase::TUI }),
+        Some(Command::Quote(args)) => quote::run(args, out).await,
+        Some(Command::Candles(args)) => candles::run(args, out).await,
+        Some(Command::Book(args)) => book::run(args, out).await,
+        Some(Command::Data(args)) => data::run(args, out).await,
+        Some(Command::Calendar(args)) => calendar::run(args, out),
         Some(Command::Config(args)) => config::run(args, out),
         Some(Command::Completions(args)) => completions::run(args, out),
         Some(Command::Doctor) => doctor::run(out),
@@ -49,14 +110,17 @@ pub fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Outcome, 
 
 /// Phase in which a stubbed noun becomes functional.
 ///
-/// `Config`, `Completions`, and `Doctor` never reach this table through
-/// [`dispatch`]; their arms keep the match exhaustive and document the phase of
-/// the pieces that are still missing (`config edit`, the full doctor report).
+/// Implemented commands never reach this table through [`dispatch`]; their arms
+/// keep the match exhaustive and document the phase of the pieces that are
+/// still missing (`config edit`, `data status`).
 const fn phase_of(command: &Command) -> u8 {
     match command {
-        Command::Quote(_) | Command::Candles(_) | Command::Book(_) | Command::Data(_) => {
-            phase::MARKET_DATA
-        }
+        Command::Quote(_)
+        | Command::Candles(_)
+        | Command::Book(_)
+        | Command::Data(_)
+        | Command::Calendar(_)
+        | Command::Config(_) => phase::MARKET_DATA,
         Command::Backtest(_) | Command::Strategy(_) => phase::QUANT,
         Command::Daemon(_)
         | Command::Order(_)
@@ -66,17 +130,409 @@ const fn phase_of(command: &Command) -> u8 {
         | Command::Audit(_) => phase::ENGINE,
         Command::Ask(_) | Command::Agent(_) | Command::Secrets(_) => phase::AI,
         Command::Mcp(_) | Command::Plugin(_) => phase::MCP,
-        Command::Config(_) => phase::MARKET_DATA,
         Command::Doctor | Command::Completions(_) => crate::PHASE,
     }
+}
+
+/// A venue selected for one market-data request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    /// Kraken public Spot REST.
+    Kraken,
+    /// Hyperliquid public `POST /info`.
+    Hyperliquid,
+    /// Yahoo Finance chart v8 (compiled only with `unofficial-sources`).
+    Yahoo,
+}
+
+impl Provider {
+    /// Stable wire name used in the CLI JSON payload.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Kraken => "KRAKEN",
+            Self::Hyperliquid => "HYPERLIQUID",
+            Self::Yahoo => "YAHOO_FINANCE",
+        }
+    }
+
+    /// Endpoint family that produced a record, for the provenance block.
+    #[must_use]
+    pub const fn endpoint(self) -> &'static str {
+        match self {
+            Self::Kraken => "/0/public",
+            Self::Hyperliquid => "/info",
+            Self::Yahoo => "/v8/finance/chart",
+        }
+    }
+
+    /// Whether the source is unofficial and feature-gated.
+    #[must_use]
+    pub const fn unofficial(self) -> bool {
+        matches!(self, Self::Yahoo)
+    }
+}
+
+/// Constructed venue adapters shared by the market commands.
+///
+/// Construction reads only the two base-URL environment overrides; it performs
+/// no I/O, holds no credentials, and starts no background task.
+#[derive(Debug)]
+pub struct ProviderSet {
+    kraken: KrakenRest,
+    hyperliquid: HyperliquidRest,
+}
+
+impl ProviderSet {
+    /// Builds the production adapters, honoring the base-URL overrides.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let kraken = base_url(ENV_KRAKEN_BASE_URL).unwrap_or_else(|| KRAKEN_PUBLIC.to_owned());
+        let hyperliquid =
+            base_url(ENV_HYPERLIQUID_BASE_URL).unwrap_or_else(|| HYPERLIQUID_MAINNET.to_owned());
+        Self::with_base_urls(kraken, hyperliquid)
+    }
+
+    /// Builds adapters for explicit base URLs; the seam wiremock uses.
+    #[must_use]
+    pub fn with_base_urls(kraken: impl Into<String>, hyperliquid: impl Into<String>) -> Self {
+        Self {
+            kraken: KrakenRest::with_base_url(kraken),
+            hyperliquid: HyperliquidRest::with_base_url(hyperliquid),
+        }
+    }
+
+    /// Resolves the provider for `symbol`.
+    ///
+    /// An explicit `choice` must support the symbol; without one, Kraken wins
+    /// for every symbol in its table, then Hyperliquid, then Yahoo. Unknown
+    /// symbols fail closed instead of being guessed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed validation error naming `symbol` (or `provider`) when
+    /// no compiled provider supports the request, and a provider error when
+    /// Yahoo is selected in a build without `unofficial-sources`.
+    pub fn resolve(symbol: &str, choice: Option<ProviderChoice>) -> Result<Provider, CliError> {
+        match choice {
+            Some(ProviderChoice::Kraken) => {
+                kraken_pair_for_symbol(symbol).map_err(data_error)?;
+                Ok(Provider::Kraken)
+            }
+            Some(ProviderChoice::Hyperliquid) => {
+                HyperliquidRest::coin_for_symbol(symbol).map_err(data_error)?;
+                Ok(Provider::Hyperliquid)
+            }
+            Some(ProviderChoice::Yahoo) => Ok(Provider::Yahoo),
+            None => {
+                if kraken_pair_for_symbol(symbol).is_ok() {
+                    Ok(Provider::Kraken)
+                } else if HyperliquidRest::coin_for_symbol(symbol).is_ok() {
+                    Ok(Provider::Hyperliquid)
+                } else {
+                    Err(unsupported_symbol(symbol))
+                }
+            }
+        }
+    }
+
+    /// Fetches a top-of-book quote for `symbol`.
+    ///
+    /// Hyperliquid publishes no ticker endpoint; its quote is one `l2Book`
+    /// snapshot, so `last` stays `None` rather than inventing a trade price.
+    ///
+    /// # Errors
+    ///
+    /// Returns the mapped [`DataError`] for the selected venue, or a typed error
+    /// when Yahoo is selected in a build without `unofficial-sources`.
+    pub async fn ticker(&self, provider: Provider, symbol: &str) -> Result<Tick, CliError> {
+        match provider {
+            Provider::Kraken => self.kraken.ticker(symbol).await.map_err(data_error),
+            Provider::Hyperliquid => {
+                let book = self
+                    .hyperliquid
+                    .snapshot_book(symbol, 1)
+                    .await
+                    .map_err(data_error)?;
+                Ok(Tick {
+                    symbol: symbol.to_owned(),
+                    venue: ProviderId::Hyperliquid,
+                    last: None,
+                    bid: book.best_bid(),
+                    ask: book.best_ask(),
+                    bid_qty: book.bids.first().map(|level| level.qty),
+                    ask_qty: book.asks.first().map(|level| level.qty),
+                    venue_time: book.venue_time,
+                    received_at: book.received_at,
+                    sequence: book.sequence,
+                })
+            }
+            Provider::Yahoo => Err(yahoo_unavailable(symbol)),
+        }
+    }
+
+    /// Fetches closed bars for `request` from one provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns the mapped [`DataError`] for the selected venue, or a typed error
+    /// for an unsupported provider.
+    pub async fn bars(
+        &self,
+        provider: Provider,
+        request: &BackfillRequest,
+    ) -> Result<Vec<Bar>, CliError> {
+        match provider {
+            Provider::Kraken => self.kraken.backfill(request).await.map_err(data_error),
+            Provider::Hyperliquid => self.hyperliquid.backfill(request).await.map_err(data_error),
+            Provider::Yahoo => Err(yahoo_unavailable(&request.symbol)),
+        }
+    }
+
+    /// Fetches the current book for `symbol` at `depth` levels per side.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed validation error for a depth the venue cannot serve, the
+    /// mapped [`DataError`] for the selected venue, or a typed error for an
+    /// unsupported provider.
+    pub async fn book(
+        &self,
+        provider: Provider,
+        symbol: &str,
+        depth: usize,
+    ) -> Result<BookSnapshot, CliError> {
+        match provider {
+            Provider::Kraken => {
+                if depth > ap_data::kraken::MAX_DEPTH {
+                    return Err(CliError::validation(
+                        "depth",
+                        format!(
+                            "Kraken Depth returns at most {} levels per side",
+                            ap_data::kraken::MAX_DEPTH
+                        ),
+                    ));
+                }
+                self.kraken
+                    .snapshot_book(symbol, depth)
+                    .await
+                    .map_err(data_error)
+            }
+            Provider::Hyperliquid => {
+                if depth > HYPERLIQUID_BOOK_DEPTH {
+                    return Err(CliError::validation(
+                        "depth",
+                        format!(
+                            "Hyperliquid l2Book returns at most {HYPERLIQUID_BOOK_DEPTH} levels per side"
+                        ),
+                    ));
+                }
+                self.hyperliquid
+                    .snapshot_book(symbol, depth)
+                    .await
+                    .map_err(data_error)
+            }
+            Provider::Yahoo => Err(yahoo_unavailable(symbol)),
+        }
+    }
+
+    /// Fetches `request` one page at a time and merges the results.
+    ///
+    /// # Errors
+    ///
+    /// Returns the mapped [`DataError`] from [`ap_data::backfill_paged`], or a
+    /// typed error for an unsupported provider.
+    pub async fn backfill_paged(
+        &self,
+        provider: Provider,
+        request: BackfillRequest,
+        page: SignedDuration,
+    ) -> Result<Vec<Bar>, CliError> {
+        match provider {
+            Provider::Kraken => {
+                ap_data::backfill_paged(&self.kraken, request, page, BACKFILL_PAGE_SPACING)
+                    .await
+                    .map_err(data_error)
+            }
+            Provider::Hyperliquid => {
+                ap_data::backfill_paged(&self.hyperliquid, request, page, BACKFILL_PAGE_SPACING)
+                    .await
+                    .map_err(data_error)
+            }
+            Provider::Yahoo => Err(yahoo_unavailable(&request.symbol)),
+        }
+    }
+}
+
+impl Default for ProviderSet {
+    /// Same as [`ProviderSet::from_env`].
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+/// Hyperliquid `l2Book` returns at most 20 levels per side.
+const HYPERLIQUID_BOOK_DEPTH: usize = 20;
+
+/// Reads a non-empty base-URL override.
+fn base_url(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Maps an [`ap_data`] failure onto the CLI error contract.
+///
+/// User-input failures become `validation` errors with the offending field;
+/// venue, transport, and protocol failures become `config` errors because the
+/// Phase 1 error kinds predate market data. Messages carry no URL or credential.
+#[must_use]
+pub fn data_error(error: DataError) -> CliError {
+    match error {
+        DataError::InvalidRequest { field, reason } => CliError::validation(field, reason),
+        DataError::UnsupportedCapability { capability } => CliError::validation(
+            "provider",
+            format!("the selected provider does not support {capability}"),
+        ),
+        DataError::Venue { venue, message } => {
+            CliError::new(ErrorKind::Config, format!("{venue:?} venue: {message}"))
+        }
+        DataError::Protocol { message } => CliError::new(
+            ErrorKind::Config,
+            format!("market-data protocol: {message}"),
+        ),
+        DataError::Shutdown => {
+            CliError::new(ErrorKind::Config, "market-data source is shutting down")
+        }
+        other => CliError::new(ErrorKind::Config, other.to_string()),
+    }
+}
+
+/// Typed failure for a symbol no compiled provider lists.
+fn unsupported_symbol(symbol: &str) -> CliError {
+    CliError::validation(
+        "symbol",
+        format!(
+            "{symbol:?} is not mapped to a compiled provider; Yahoo Finance requires a build with the `unofficial-sources` feature"
+        ),
+    )
+}
+
+/// Typed failure for an explicitly requested Yahoo quote in this build.
+fn yahoo_unavailable(symbol: &str) -> CliError {
+    CliError::validation(
+        "provider",
+        format!(
+            "Yahoo Finance is not compiled into this build (`unofficial-sources` is off); {symbol:?} has no available provider"
+        ),
+    )
+}
+
+/// Resolves the CLI's short ticker form to an exact registry symbol.
+///
+/// The command surface in `TARGET_ARCHITECTURE` section 10.2 uses `BTC` and
+/// `EURUSD`, while the registry and every venue adapter use `BTC/USD` and
+/// `EUR/USD`. This alias is derived from the explicit Kraken table itself — the
+/// slash-stripped form (`EURUSD`) and the base ticker (`BTC`) of each registry
+/// symbol — so it can only ever point at an instrument that already exists. It
+/// never guesses a quote currency, never folds case, and leaves an unknown
+/// spelling untouched for `resolve` to reject.
+#[must_use]
+pub fn canonical_symbol(input: &str) -> String {
+    if kraken_pair_for_symbol(input).is_ok() || HyperliquidRest::coin_for_symbol(input).is_ok() {
+        return input.to_owned();
+    }
+    KRAKEN_PAIRS
+        .iter()
+        .find(|pair| {
+            pair.symbol
+                .split_once('/')
+                .is_some_and(|(base, quote)| format!("{base}{quote}") == input || base == input)
+        })
+        .map_or_else(|| input.to_owned(), |pair| pair.symbol.to_owned())
+}
+
+/// Parses an `YYYY-MM-DD` date as midnight UTC.
+///
+/// # Errors
+///
+/// Returns a typed validation error naming `field` when the text is not an ISO
+/// date or the midnight instant is not representable.
+pub fn parse_date(text: &str, field: &'static str) -> Result<Timestamp, CliError> {
+    let trimmed = text.trim();
+    let date = trimmed.parse::<Date>().map_err(|error| {
+        CliError::validation(field, format!("expected YYYY-MM-DD, got {text:?}: {error}"))
+    })?;
+    date.to_zoned(TimeZone::UTC)
+        .map(|zoned| zoned.timestamp())
+        .map_err(|error| CliError::validation(field, format!("{text:?}: {error}")))
+}
+
+/// Parses the CLI timeframe spelling into a [`Timeframe`].
+///
+/// # Errors
+///
+/// Returns a typed validation error naming `tf` for an unsupported spelling.
+pub fn parse_timeframe(text: &str) -> Result<Timeframe, CliError> {
+    match text.trim() {
+        "1m" => Ok(Timeframe::M1),
+        "5m" => Ok(Timeframe::M5),
+        "15m" => Ok(Timeframe::M15),
+        "1h" => Ok(Timeframe::H1),
+        "4h" => Ok(Timeframe::H4),
+        "1d" => Ok(Timeframe::D1),
+        other => Err(CliError::validation(
+            "tf",
+            format!("unsupported timeframe {other:?}; expected 1m, 5m, 15m, 1h, 4h or 1d"),
+        )),
+    }
+}
+
+/// Wire spelling of a [`Timeframe`], for the JSON payload.
+#[must_use]
+pub const fn timeframe_name(timeframe: Timeframe) -> &'static str {
+    match timeframe {
+        Timeframe::M1 => "1m",
+        Timeframe::M5 => "5m",
+        Timeframe::M15 => "15m",
+        Timeframe::H1 => "1h",
+        Timeframe::H4 => "4h",
+        Timeframe::D1 => "1d",
+        _ => "unknown",
+    }
+}
+
+/// Sensible `backfill_paged` window for a timeframe.
+///
+/// Kraken only serves the most recent ~720 OHLC entries and Hyperliquid weights
+/// a candle request by the bars returned, so a long backfill must be split into
+/// bounded pages: one day for `1m`, one week for `5m`/`15m`, one month for
+/// `1h`, and one quarter for `4h`/`1d`.
+#[must_use]
+pub const fn backfill_page(timeframe: Timeframe) -> SignedDuration {
+    let hours = match timeframe {
+        Timeframe::M1 => 24,
+        Timeframe::M5 | Timeframe::M15 => 24 * 7,
+        Timeframe::H4 | Timeframe::D1 => 24 * 90,
+        // `1h` and any variant added later: one month.
+        _ => 24 * 30,
+    };
+    SignedDuration::from_hours(hours)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{phase, phase_of};
-    use crate::cli::Cli;
+    use ap_core::enums::Timeframe;
     use clap::Parser;
+    use jiff::SignedDuration;
+
+    use super::{
+        Provider, ProviderSet, backfill_page, canonical_symbol, parse_date, parse_timeframe, phase,
+        phase_of,
+    };
+    use crate::cli::{Cli, ProviderChoice};
 
     fn command(args: &[&str]) -> crate::cli::Command {
         let mut raw = vec!["algopal"];
@@ -87,14 +543,14 @@ mod tests {
 
     #[test]
     fn every_stub_phase_matches_the_roadmap() {
-        assert_eq!(phase_of(&command(&["quote", "BTC"])), phase::MARKET_DATA);
+        assert_eq!(phase_of(&command(&["book", "BTC/USD"])), phase::MARKET_DATA);
         assert_eq!(
             phase_of(&command(&[
                 "backtest",
                 "--strategy",
                 "s",
                 "--symbol",
-                "BTC",
+                "BTC/USD",
                 "--from",
                 "x"
             ])),
@@ -112,12 +568,86 @@ mod tests {
     fn no_stub_reports_a_phase_that_already_shipped() {
         for command in [
             command(&["daemon", "run"]),
-            command(&["quote", "BTC"]),
             command(&["bots", "list"]),
             command(&["secrets", "list"]),
             command(&["mcp", "serve"]),
         ] {
             assert!(phase_of(&command) > crate::PHASE);
         }
+    }
+
+    #[test]
+    fn resolves_kraken_before_hyperliquid_and_rejects_unknown_symbols() {
+        for symbol in ["BTC/USD", "ETH/USD", "EUR/USD", "GBP/USD", "PAXG/USD"] {
+            assert_eq!(
+                ProviderSet::resolve(symbol, None).unwrap(),
+                Provider::Kraken,
+                "{symbol} is a Kraken symbol"
+            );
+        }
+        let error = ProviderSet::resolve("SPY", None).unwrap_err();
+        assert_eq!(error.field(), Some("symbol"));
+        assert!(error.to_string().contains("unofficial-sources"));
+    }
+
+    #[test]
+    fn explicit_provider_must_support_the_symbol() {
+        assert_eq!(
+            ProviderSet::resolve("BTC/USD", Some(ProviderChoice::Hyperliquid)).unwrap(),
+            Provider::Hyperliquid
+        );
+        assert!(ProviderSet::resolve("EUR/USD", Some(ProviderChoice::Hyperliquid)).is_err());
+        assert!(ProviderSet::resolve("SPY", Some(ProviderChoice::Kraken)).is_err());
+        assert_eq!(
+            ProviderSet::resolve("SPY", Some(ProviderChoice::Yahoo)).unwrap(),
+            Provider::Yahoo
+        );
+    }
+
+    #[test]
+    fn provider_names_are_stable() {
+        assert_eq!(Provider::Kraken.as_str(), "KRAKEN");
+        assert_eq!(Provider::Hyperliquid.as_str(), "HYPERLIQUID");
+        assert_eq!(Provider::Yahoo.as_str(), "YAHOO_FINANCE");
+        assert!(!Provider::Kraken.unofficial());
+        assert!(Provider::Yahoo.unofficial());
+    }
+
+    #[test]
+    fn short_tickers_resolve_to_registry_symbols() {
+        assert_eq!(canonical_symbol("BTC"), "BTC/USD");
+        assert_eq!(canonical_symbol("ETH"), "ETH/USD");
+        assert_eq!(canonical_symbol("EURUSD"), "EUR/USD");
+        assert_eq!(canonical_symbol("EUR"), "EUR/USD");
+        assert_eq!(canonical_symbol("BTCUSD"), "BTC/USD");
+        assert_eq!(canonical_symbol("BTC/USD"), "BTC/USD");
+        assert_eq!(canonical_symbol("NOPE"), "NOPE");
+        assert_eq!(canonical_symbol("btc"), "btc");
+    }
+
+    #[test]
+    fn parses_dates_and_timeframes() {
+        let instant = parse_date("2027-01-13", "from").unwrap();
+        assert_eq!(instant.to_string(), "2027-01-13T00:00:00Z");
+        assert!(parse_date("13/01/2027", "from").is_err());
+        assert_eq!(parse_timeframe("4h").unwrap(), Timeframe::H4);
+        assert!(parse_timeframe("2h").is_err());
+    }
+
+    #[test]
+    fn page_spans_follow_the_timeframe() {
+        assert_eq!(backfill_page(Timeframe::M1), SignedDuration::from_hours(24));
+        assert_eq!(
+            backfill_page(Timeframe::M15),
+            SignedDuration::from_hours(24 * 7)
+        );
+        assert_eq!(
+            backfill_page(Timeframe::H1),
+            SignedDuration::from_hours(720)
+        );
+        assert_eq!(
+            backfill_page(Timeframe::D1),
+            SignedDuration::from_hours(2160)
+        );
     }
 }
