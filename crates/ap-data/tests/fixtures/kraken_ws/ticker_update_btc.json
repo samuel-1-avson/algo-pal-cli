@@ -1,0 +1,1 @@
+{"channel":"ticker","type":"update","data":[{"symbol":"BTC/USD","bid":42801.8,"bid_qty":0.00287225,"ask":42801.9,"ask_qty":0.72886409,"last":42801.9,"volume":23057.98248610,"vwap":43520.2,"low":40702.6,"high":46172.3,"change":-2985.2,"change_pct":-6.52,"trades":385561,"timestamp":"2026-12-05T23:44:31.832630Z"}]}
