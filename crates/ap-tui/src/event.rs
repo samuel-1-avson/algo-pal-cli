@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ap_api::ApiClient;
-use crossterm::event::{Event, EventStream, MouseEventKind};
+use crossterm::event::{Event, EventStream, MouseButton, MouseEventKind};
 use futures::StreamExt;
 use tokio::sync::mpsc;
 
@@ -29,6 +29,7 @@ use crate::TuiError;
 use crate::action::{Action, RequestKind};
 use crate::app::TerminalSession;
 use crate::keymap::Keymap;
+use crate::layout::Viewport;
 use crate::reduce::{Effect, reduce};
 use crate::state::AppState;
 
@@ -110,8 +111,11 @@ impl FrameLimiter {
 /// Translates one crossterm event into an action, or `None` when the event
 /// carries no intent the reducer models yet.
 ///
-/// Mouse clicks and drags need layout hit-testing, which arrives with the
-/// tiling layout; wheel scrolling already moves focus and is translated here.
+/// This is the foundation translation kept for callers that predate the
+/// tiling layout: wheel events move focus through the legacy `ScrollUp`/
+/// `ScrollDown` actions and clicks are dropped. The shell uses
+/// [`action_for_input_event`], which surfaces clicks, drags, wheel positions,
+/// and resize dimensions.
 #[must_use]
 pub fn action_for_event(event: &Event, keymap: &Keymap) -> Option<Action> {
     match event {
@@ -122,6 +126,49 @@ pub fn action_for_event(event: &Event, keymap: &Keymap) -> Option<Action> {
             _ => None,
         },
         Event::Resize(_, _) => Some(Action::Resize),
+        _ => None,
+    }
+}
+
+/// Rows moved by one wheel notch.
+pub const WHEEL_ROWS: i16 = 3;
+
+/// Full-fidelity event translation used by the event loop.
+///
+/// Unlike [`action_for_event`], clicks and drags carry their cell so the
+/// reducer can hit-test against the solved layout, the wheel scrolls the pane
+/// under the cursor, and a resize carries its new dimensions so geometry can
+/// be re-solved before the next frame.
+#[must_use]
+pub fn action_for_input_event(event: &Event, keymap: &Keymap) -> Option<Action> {
+    match event {
+        Event::Key(key) => keymap.action_for(*key),
+        Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::ScrollUp => Some(Action::ScrollAt {
+                column: mouse.column,
+                row: mouse.row,
+                delta: -WHEEL_ROWS,
+            }),
+            MouseEventKind::ScrollDown => Some(Action::ScrollAt {
+                column: mouse.column,
+                row: mouse.row,
+                delta: WHEEL_ROWS,
+            }),
+            MouseEventKind::Down(MouseButton::Left) => Some(Action::MouseDown {
+                column: mouse.column,
+                row: mouse.row,
+            }),
+            MouseEventKind::Drag(MouseButton::Left) => Some(Action::MouseDrag {
+                column: mouse.column,
+                row: mouse.row,
+            }),
+            MouseEventKind::Up(MouseButton::Left) => Some(Action::MouseUp),
+            _ => None,
+        },
+        Event::Resize(width, height) => Some(Action::ResizeTo {
+            width: *width,
+            height: *height,
+        }),
         _ => None,
     }
 }
@@ -197,6 +244,9 @@ async fn run_async(
 ) -> Result<(), TuiError> {
     let mut state = AppState::new();
     let mut session = TerminalSession::enter()?;
+    if let Ok(size) = session.size() {
+        state.set_viewport(Viewport::new(size.width, size.height));
+    }
     let (results, mut actions) = mpsc::channel::<Action>(RESULT_CHANNEL_CAPACITY);
 
     // The initial health probe is just another effect, so startup never blocks
@@ -228,7 +278,7 @@ async fn run_async(
             _ = &mut ctrl_c => Some(Action::Quit),
             () = &mut terminate => Some(Action::Quit),
             event = events.next() => match event {
-                Some(Ok(event)) => action_for_event(&event, &keymap),
+                Some(Ok(event)) => action_for_input_event(&event, &keymap),
                 Some(Err(error)) => return Err(TuiError::Io(error)),
                 None => Some(Action::Quit),
             },

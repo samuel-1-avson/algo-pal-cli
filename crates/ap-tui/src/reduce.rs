@@ -15,6 +15,7 @@ use ap_api::{BacktestRunRequest, CandlesQuery};
 use ap_strategy::StrategyId;
 
 use crate::action::{Action, RequestKind};
+use crate::layout::Direction;
 use crate::state::AppState;
 
 /// A side effect the shell must perform after a reduction.
@@ -66,12 +67,88 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.set_workspace(workspace);
             Vec::new()
         }
-        Action::FocusNextPane | Action::FocusRight | Action::FocusDown | Action::ScrollDown => {
+        Action::FocusNextPane | Action::ScrollDown => {
             state.focus_next();
             Vec::new()
         }
-        Action::FocusPrevPane | Action::FocusLeft | Action::FocusUp | Action::ScrollUp => {
+        Action::FocusPrevPane | Action::ScrollUp => {
             state.focus_previous();
+            Vec::new()
+        }
+        Action::FocusLeft => {
+            state.focus_direction(Direction::Left);
+            Vec::new()
+        }
+        Action::FocusRight => {
+            state.focus_direction(Direction::Right);
+            Vec::new()
+        }
+        Action::FocusUp => {
+            state.focus_direction(Direction::Up);
+            Vec::new()
+        }
+        Action::FocusDown => {
+            state.focus_direction(Direction::Down);
+            Vec::new()
+        }
+        Action::FocusPane(pane) => {
+            state.focus_pane(pane);
+            Vec::new()
+        }
+        Action::ToggleZoom => {
+            state.toggle_zoom();
+            Vec::new()
+        }
+        Action::SwapPaneNext => {
+            state.swap_next();
+            Vec::new()
+        }
+        Action::MovePane(direction) => {
+            state.move_focused(direction);
+            Vec::new()
+        }
+        Action::ResizePane(direction) => {
+            state.resize_focused(direction);
+            Vec::new()
+        }
+        Action::NextTab => {
+            state.next_tab();
+            Vec::new()
+        }
+        Action::PrevTab => {
+            state.previous_tab();
+            Vec::new()
+        }
+        Action::NewTab => {
+            state.new_tab();
+            Vec::new()
+        }
+        Action::ScrollFocused(delta) => {
+            state.scroll_focused(delta);
+            Vec::new()
+        }
+        Action::SelectRow(delta) => {
+            state.select_row(delta);
+            Vec::new()
+        }
+        Action::ScrollAt { column, row, delta } => {
+            state.scroll_at(column, row, delta);
+            Vec::new()
+        }
+        Action::MouseDown { column, row } => {
+            state.mouse_down(column, row);
+            Vec::new()
+        }
+        Action::MouseDrag { column, row } => {
+            state.mouse_drag(column, row);
+            Vec::new()
+        }
+        Action::MouseUp => {
+            state.mouse_up();
+            Vec::new()
+        }
+        Action::ResizeTo { width, height } => {
+            state.resize_to(width, height);
             Vec::new()
         }
         Action::ToggleHelp => {

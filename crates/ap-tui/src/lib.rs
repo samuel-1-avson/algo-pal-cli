@@ -24,6 +24,7 @@ pub mod app;
 pub mod client;
 pub mod event;
 pub mod keymap;
+pub mod layout;
 pub mod reduce;
 pub mod render;
 pub mod state;
@@ -32,9 +33,14 @@ pub use action::{Action, RequestKind};
 pub use app::{TerminalSession, draw_frame, run};
 pub use client::InProcessClient;
 pub use event::{
-    FrameLimiter, LoopOptions, SharedClient, action_for_event, execute_effect, run_with,
+    FrameLimiter, LoopOptions, SharedClient, WHEEL_ROWS, action_for_event, action_for_input_event,
+    execute_effect, run_with,
 };
 pub use keymap::{Keymap, KeymapError};
+pub use layout::{
+    Axis, Direction, Divider, FrameRegions, Geometry, Hit, LayoutNode, LayoutTree, PaneRect, Split,
+    SplitId, Viewport, frame_regions,
+};
 pub use reduce::{Effect, reduce};
 pub use state::{
     AppState, ConnectionState, DataState, Mode, PaneId, PaneState, StatusState, Workspace,

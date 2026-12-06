@@ -20,7 +20,7 @@
 //! same chord twice in one file is a conflict and is reported instead of one
 //! binding silently winning.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -30,6 +30,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde::Deserialize;
 
 use crate::action::Action;
+use crate::layout::Direction;
 
 /// One key chord: a key code plus the modifiers that must be held with it.
 ///
@@ -161,11 +162,13 @@ impl Keymap {
     ///
     /// Returns [`KeymapError::Conflict`] when a chord appears twice.
     pub fn from_bindings(bindings: Vec<Binding>) -> Result<Self, KeymapError> {
-        let mut seen = HashSet::with_capacity(bindings.len());
+        let mut seen: HashMap<Chord, &'static str> = HashMap::with_capacity(bindings.len());
         for binding in &bindings {
-            if !seen.insert(binding.chord) {
+            if let Some(first) = seen.insert(binding.chord, action_label(&binding.action)) {
                 return Err(KeymapError::Conflict {
                     chord: binding.chord.to_string(),
+                    first,
+                    second: action_label(&binding.action),
                 });
             }
         }
@@ -218,16 +221,18 @@ impl Keymap {
             toml::from_str(text).map_err(|error| KeymapError::Parse(error.to_string()))?;
 
         let mut overrides = Vec::with_capacity(file.binding.len());
-        let mut seen = HashSet::with_capacity(file.binding.len());
+        let mut seen: HashMap<Chord, &'static str> = HashMap::with_capacity(file.binding.len());
         for raw in file.binding {
             let chord = Chord::parse(&raw.key)?;
-            if !seen.insert(chord) {
-                return Err(KeymapError::Conflict {
-                    chord: chord.to_string(),
-                });
-            }
             let action = Action::from_name(&raw.action)
                 .ok_or_else(|| KeymapError::UnknownAction(raw.action.clone()))?;
+            if let Some(first) = seen.insert(chord, action_label(&action)) {
+                return Err(KeymapError::Conflict {
+                    chord: chord.to_string(),
+                    first,
+                    second: action_label(&action),
+                });
+            }
             overrides.push(Binding { chord, action });
         }
 
@@ -302,7 +307,117 @@ fn default_bindings() -> Vec<Binding> {
         Binding::new(KeyCode::F(1), none, Action::ToggleHelp),
         Binding::new(KeyCode::Esc, none, Action::Dismiss),
         Binding::new(KeyCode::F(5), none, Action::RefreshHealth),
+        Binding::new(KeyCode::Char('z'), none, Action::ToggleZoom),
+        Binding::new(KeyCode::Char('s'), none, Action::SwapPaneNext),
+        Binding::new(
+            KeyCode::Char('h'),
+            KeyModifiers::ALT,
+            Action::MovePane(Direction::Left),
+        ),
+        Binding::new(
+            KeyCode::Char('j'),
+            KeyModifiers::ALT,
+            Action::MovePane(Direction::Down),
+        ),
+        Binding::new(
+            KeyCode::Char('k'),
+            KeyModifiers::ALT,
+            Action::MovePane(Direction::Up),
+        ),
+        Binding::new(
+            KeyCode::Char('l'),
+            KeyModifiers::ALT,
+            Action::MovePane(Direction::Right),
+        ),
+        Binding::new(
+            KeyCode::Left,
+            KeyModifiers::CONTROL,
+            Action::ResizePane(Direction::Left),
+        ),
+        Binding::new(
+            KeyCode::Right,
+            KeyModifiers::CONTROL,
+            Action::ResizePane(Direction::Right),
+        ),
+        Binding::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+            Action::ResizePane(Direction::Up),
+        ),
+        Binding::new(
+            KeyCode::Down,
+            KeyModifiers::CONTROL,
+            Action::ResizePane(Direction::Down),
+        ),
+        Binding::new(KeyCode::PageUp, none, Action::ScrollFocused(-3)),
+        Binding::new(KeyCode::PageDown, none, Action::ScrollFocused(3)),
+        Binding::new(KeyCode::Up, none, Action::SelectRow(-1)),
+        Binding::new(KeyCode::Down, none, Action::SelectRow(1)),
+        Binding::new(KeyCode::Left, none, Action::FocusLeft),
+        Binding::new(KeyCode::Right, none, Action::FocusRight),
+        Binding::new(KeyCode::Char('t'), KeyModifiers::CONTROL, Action::NewTab),
+        Binding::new(KeyCode::PageDown, KeyModifiers::CONTROL, Action::NextTab),
+        Binding::new(KeyCode::PageUp, KeyModifiers::CONTROL, Action::PrevTab),
     ]
+}
+
+/// The `keymap.toml` action name for a bound action, used in conflict errors.
+fn action_label(action: &Action) -> &'static str {
+    match action {
+        Action::Quit => "quit",
+        Action::NextWorkspace => "next_workspace",
+        Action::PrevWorkspace => "prev_workspace",
+        Action::SelectWorkspace(workspace) => match workspace {
+            crate::state::Workspace::Research => "workspace_research",
+            crate::state::Workspace::Markets => "workspace_markets",
+            crate::state::Workspace::Execution => "workspace_execution",
+            crate::state::Workspace::Intelligence => "workspace_intelligence",
+            crate::state::Workspace::Governance => "workspace_governance",
+        },
+        Action::FocusNextPane => "focus_next_pane",
+        Action::FocusPrevPane => "focus_prev_pane",
+        Action::FocusLeft => "focus_left",
+        Action::FocusRight => "focus_right",
+        Action::FocusUp => "focus_up",
+        Action::FocusDown => "focus_down",
+        Action::ToggleHelp => "toggle_help",
+        Action::Dismiss => "dismiss",
+        Action::Resize | Action::ResizeTo { .. } => "resize",
+        Action::ScrollUp => "scroll_up",
+        Action::ScrollDown => "scroll_down",
+        Action::FocusPane(_) => "focus_pane",
+        Action::ToggleZoom => "toggle_zoom",
+        Action::SwapPaneNext => "swap_pane_next",
+        Action::MovePane(direction) => match direction {
+            Direction::Left => "move_pane_left",
+            Direction::Right => "move_pane_right",
+            Direction::Up => "move_pane_up",
+            Direction::Down => "move_pane_down",
+        },
+        Action::ResizePane(direction) => match direction {
+            Direction::Left => "resize_pane_left",
+            Direction::Right => "resize_pane_right",
+            Direction::Up => "resize_pane_up",
+            Direction::Down => "resize_pane_down",
+        },
+        Action::NextTab => "next_tab",
+        Action::PrevTab => "prev_tab",
+        Action::NewTab => "new_tab",
+        Action::ScrollFocused(_) | Action::ScrollAt { .. } => "scroll_focused",
+        Action::SelectRow(_) => "select_row",
+        Action::MouseDown { .. } | Action::MouseDrag { .. } | Action::MouseUp => "mouse",
+        Action::RefreshHealth => "refresh_health",
+        Action::LoadStrategies => "load_strategies",
+        Action::LoadStrategy(_) => "load_strategy",
+        Action::LoadCandles(_) => "load_candles",
+        Action::RunBacktest(_) => "run_backtest",
+        Action::HealthLoaded(_) => "health_loaded",
+        Action::StrategiesLoaded(_) => "strategies_loaded",
+        Action::StrategyLoaded(_) => "strategy_loaded",
+        Action::CandlesLoaded(_) => "candles_loaded",
+        Action::BacktestFinished(_) => "backtest_finished",
+        Action::RequestFailed { .. } => "request_failed",
+    }
 }
 
 /// Maps one key press to an action using the default keymap.
@@ -346,10 +461,14 @@ pub enum KeymapError {
     #[error("unknown action {0:?}")]
     UnknownAction(String),
     /// One chord is bound more than once.
-    #[error("key {chord:?} is bound more than once")]
+    #[error("key {chord:?} is bound to both {first} and {second}")]
     Conflict {
         /// The duplicated chord, formatted as it appears in the file.
         chord: String,
+        /// The action that claimed the chord first.
+        first: &'static str,
+        /// The action that tried to claim it again.
+        second: &'static str,
     },
 }
 

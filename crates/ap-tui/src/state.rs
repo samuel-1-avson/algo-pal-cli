@@ -1,18 +1,30 @@
 //! The application state tree.
 //!
-//! Phase 4 foundation: one workspace at a time, three placeholder panes per
-//! workspace, focus, a status line, help visibility, and a dirty flag. Later
-//! tasks replace the placeholders with real panes, but the shape stays: a
-//! plain struct tree that only [`crate::reduce::reduce`] mutates.
+//! Phase 4 foundation plus the tiling layer:
 //!
-//! Nothing here reads a clock, a file, or the network, so a whole session can
-//! be replayed deterministically in a unit test.
+//! - five workspaces, each with one or more tabs,
+//! - every tab owns a [`LayoutTree`], a focused pane, and a zoom flag,
+//! - one pane list per tab with per-pane scroll offset and selected row,
+//! - the viewport size and any in-flight split drag.
+//!
+//! Everything is a plain struct tree that only [`crate::reduce::reduce`]
+//! mutates. Nothing here reads a clock, a file, or the network, so a whole
+//! session can be replayed deterministically in a unit test.
+//!
+//! [`AppState::geometry`] and [`AppState::hit_test`] run the same layout solver
+//! the renderer uses, which is why a click can never land on a different pane
+//! than the one under the cursor.
 
 use ap_api::{CandlesResponse, HealthResponse, HealthStatus, StrategyDetail, StrategySummary};
 use ap_backtest::BacktestResult;
 use ap_core::enums::OperationalMode;
+use ratatui::layout::{Position, Rect};
 
 use crate::action::RequestKind;
+use crate::layout::{
+    Axis, Direction, FrameRegions, Geometry, Hit, LayoutTree, MAX_RATIO, SplitId, Viewport,
+    frame_regions,
+};
 
 /// One of the five top-level workspaces (`TARGET_ARCHITECTURE` §9.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -39,6 +51,18 @@ impl Workspace {
         Self::Intelligence,
         Self::Governance,
     ];
+
+    /// Position in [`Self::ALL`], used to index per-workspace state.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Research => 0,
+            Self::Markets => 1,
+            Self::Execution => 2,
+            Self::Intelligence => 3,
+            Self::Governance => 4,
+        }
+    }
 
     /// The single-letter badge shown in the navigation rail.
     #[must_use]
@@ -121,16 +145,82 @@ impl PaneId {
     }
 }
 
-/// One pane in the current layout.
+/// One pane in a tab.
 ///
-/// The foundation only carries a title; the body is a placeholder drawn by
-/// [`crate::render`].
+/// The foundation only carries a title and a little view state; the body is a
+/// placeholder drawn by [`crate::render`]. Every field is `Copy`, so a pane can
+/// be snapshotted for tests without cloning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PaneState {
     /// Focus identity.
     pub id: PaneId,
     /// Title shown in the pane border.
     pub title: &'static str,
+    /// Vertical scroll offset, in rows, clamped to zero.
+    pub scroll: u16,
+    /// Row selected by a mouse click, relative to the pane top.
+    pub selected_row: Option<u16>,
+}
+
+impl PaneState {
+    /// The pane's title.
+    #[must_use]
+    pub const fn title(&self) -> &'static str {
+        self.title
+    }
+}
+
+/// One tab of a workspace: panes plus the tree that arranges them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabState {
+    name: String,
+    panes: Vec<PaneState>,
+    tree: LayoutTree,
+    focus: PaneId,
+    zoomed: bool,
+}
+
+impl TabState {
+    fn new(name: &str, workspace: Workspace) -> Self {
+        let panes = panes_for(workspace);
+        let focus = panes.first().map_or(PaneId::new(0), |pane| pane.id);
+        Self {
+            name: name.to_owned(),
+            panes,
+            tree: LayoutTree::three_pane_default(),
+            focus,
+            zoomed: false,
+        }
+    }
+
+    fn pane(&self, pane: PaneId) -> Option<&PaneState> {
+        self.panes.get(pane.index())
+    }
+}
+
+/// The tabs of one workspace and the active tab index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceState {
+    tabs: Vec<TabState>,
+    active: usize,
+}
+
+impl WorkspaceState {
+    fn new(workspace: Workspace) -> Self {
+        Self {
+            tabs: vec![TabState::new("main", workspace)],
+            active: 0,
+        }
+    }
+
+    fn active_tab(&self) -> &TabState {
+        // Invariant: `tabs` is built with one element and is never emptied.
+        &self.tabs[self.active]
+    }
+
+    fn active_tab_mut(&mut self) -> &mut TabState {
+        &mut self.tabs[self.active]
+    }
 }
 
 /// Trading mode shown in the always-visible badge.
@@ -250,17 +340,26 @@ pub struct DataState {
     pub pending_requests: u32,
 }
 
+/// A split drag started by pressing on a divider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SplitDrag {
+    split: SplitId,
+    axis: Axis,
+    outer: Rect,
+}
+
 /// The complete state of one TUI session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     workspace: Workspace,
-    focus: PaneId,
-    panes: Vec<PaneState>,
+    workspaces: [WorkspaceState; 5],
     status: StatusState,
     data: DataState,
     help_visible: bool,
     running: bool,
     dirty: bool,
+    viewport: Viewport,
+    drag: Option<SplitDrag>,
 }
 
 impl AppState {
@@ -268,20 +367,16 @@ impl AppState {
     /// frame always draws.
     #[must_use]
     pub fn new() -> Self {
-        Self::for_workspace(Workspace::Research)
-    }
-
-    /// Builds the state for one workspace.
-    fn for_workspace(workspace: Workspace) -> Self {
         Self {
-            workspace,
-            focus: PaneId::new(0),
-            panes: panes_for(workspace),
+            workspace: Workspace::Research,
+            workspaces: Workspace::ALL.map(WorkspaceState::new),
             status: StatusState::default(),
             data: DataState::default(),
             help_visible: false,
             running: true,
             dirty: true,
+            viewport: Viewport::default(),
+            drag: None,
         }
     }
 
@@ -291,16 +386,95 @@ impl AppState {
         self.workspace
     }
 
-    /// The focused pane.
+    /// The focused pane of the active tab.
     #[must_use]
-    pub const fn focus(&self) -> PaneId {
-        self.focus
+    pub fn focus(&self) -> PaneId {
+        self.current_tab().focus
     }
 
-    /// The panes of the active workspace, in focus order.
+    /// The panes of the active tab, in stable title order.
     #[must_use]
     pub fn panes(&self) -> &[PaneState] {
-        &self.panes
+        &self.current_tab().panes
+    }
+
+    /// One pane of the active tab.
+    #[must_use]
+    pub fn pane(&self, pane: PaneId) -> Option<&PaneState> {
+        self.current_tab().pane(pane)
+    }
+
+    /// The split tree of the active tab.
+    #[must_use]
+    pub fn layout(&self) -> &LayoutTree {
+        &self.current_tab().tree
+    }
+
+    /// Whether the focused pane is zoomed to the whole body.
+    #[must_use]
+    pub fn zoomed(&self) -> bool {
+        self.current_tab().zoomed
+    }
+
+    /// Number of tabs in the active workspace.
+    #[must_use]
+    pub fn tab_count(&self) -> usize {
+        self.workspaces[self.workspace.index()].tabs.len()
+    }
+
+    /// Index of the active tab.
+    #[must_use]
+    pub fn active_tab(&self) -> usize {
+        self.workspaces[self.workspace.index()].active
+    }
+
+    /// Name of the active tab.
+    #[must_use]
+    pub fn tab_name(&self) -> &str {
+        &self.current_tab().name
+    }
+
+    /// Name of one tab of the active workspace.
+    #[must_use]
+    pub fn tab_name_at(&self, index: usize) -> Option<&str> {
+        self.workspaces[self.workspace.index()]
+            .tabs
+            .get(index)
+            .map(|tab| tab.name.as_str())
+    }
+
+    /// The terminal size all geometry is solved against.
+    #[must_use]
+    pub const fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// The split being dragged, when a mouse drag is in flight.
+    #[must_use]
+    pub fn drag(&self) -> Option<SplitId> {
+        self.drag.map(|drag| drag.split)
+    }
+
+    /// The fixed chrome regions at the current viewport.
+    #[must_use]
+    pub fn frame_regions(&self) -> FrameRegions {
+        frame_regions(self.viewport, self.tab_count() > 1)
+    }
+
+    /// The pane rectangles of the active tab.
+    ///
+    /// While zoomed, the focused pane is the only visible pane.
+    #[must_use]
+    pub fn geometry(&self) -> Geometry {
+        let tab = self.current_tab();
+        let zoom = tab.zoomed.then_some(tab.focus);
+        tab.tree.geometry(self.frame_regions().body, zoom)
+    }
+
+    /// Resolves a cell to a pane or divider, or `None` for chrome.
+    #[must_use]
+    pub fn hit_test(&self, column: u16, row: u16) -> Option<Hit> {
+        self.geometry().hit_test(Position::new(column, row))
     }
 
     /// The status-bar fields.
@@ -341,6 +515,16 @@ impl AppState {
     /// Marks the state as needing a redraw, for events the reducer does not
     /// model (a terminal resize, for example).
     pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Records the terminal size. Geometry is re-solved on demand.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        if self.viewport == viewport {
+            return;
+        }
+        self.viewport = viewport;
+        self.drag = None;
         self.dirty = true;
     }
 
@@ -417,40 +601,282 @@ impl AppState {
         self.dirty = true;
     }
 
-    /// Switches workspace, resetting the pane list and focus.
+    /// The active tab of the active workspace.
+    fn current_tab(&self) -> &TabState {
+        self.workspaces[self.workspace.index()].active_tab()
+    }
+
+    /// Mutable active tab of the active workspace.
+    fn current_tab_mut(&mut self) -> &mut TabState {
+        self.workspaces[self.workspace.index()].active_tab_mut()
+    }
+
+    /// Switches workspace. Each workspace keeps its own tabs, layouts, and
+    /// focus, so returning to one restores it.
     pub(crate) fn set_workspace(&mut self, workspace: Workspace) {
         if self.workspace == workspace {
             return;
         }
         self.workspace = workspace;
-        self.panes = panes_for(workspace);
-        self.focus = PaneId::new(0);
+        self.drag = None;
         self.dirty = true;
     }
 
     /// Moves focus to the next pane, wrapping at the end.
     pub(crate) fn focus_next(&mut self) {
-        let count = self.panes.len();
+        let tab = self.current_tab_mut();
+        let count = tab.panes.len();
         if count == 0 {
             return;
         }
-        self.focus = PaneId::new((self.focus.index() + 1) % count);
+        tab.focus = PaneId::new((tab.focus.index() + 1) % count);
         self.dirty = true;
     }
 
     /// Moves focus to the previous pane, wrapping at the start.
     pub(crate) fn focus_previous(&mut self) {
-        let count = self.panes.len();
+        let tab = self.current_tab_mut();
+        let count = tab.panes.len();
         if count == 0 {
             return;
         }
-        let index = if self.focus.index() == 0 {
+        let index = if tab.focus.index() == 0 {
             count - 1
         } else {
-            self.focus.index() - 1
+            tab.focus.index() - 1
         };
-        self.focus = PaneId::new(index);
+        tab.focus = PaneId::new(index);
         self.dirty = true;
+    }
+
+    /// Focuses one pane when it exists in the active tab.
+    pub(crate) fn focus_pane(&mut self, pane: PaneId) {
+        if !self.current_tab().tree.contains(pane) || self.current_tab().focus == pane {
+            return;
+        }
+        self.current_tab_mut().focus = pane;
+        self.dirty = true;
+    }
+
+    /// Moves focus to the nearest pane in `direction`, if one exists.
+    ///
+    /// Uses the unzoomed tree so navigation still works while zoomed; the new
+    /// focused pane is then shown full-area.
+    pub(crate) fn focus_direction(&mut self, direction: Direction) {
+        let tab = self.current_tab();
+        let geometry = tab.tree.geometry(self.frame_regions().body, None);
+        if let Some(neighbor) = geometry.neighbor(tab.focus, direction) {
+            self.focus_pane(neighbor);
+        }
+    }
+
+    /// Toggles zoom of the focused pane.
+    pub(crate) fn toggle_zoom(&mut self) {
+        let tab = self.current_tab_mut();
+        tab.zoomed = !tab.zoomed;
+        self.drag = None;
+        self.dirty = true;
+    }
+
+    /// Swaps the focused pane with the next pane in identity order.
+    pub(crate) fn swap_next(&mut self) {
+        let tab = self.current_tab_mut();
+        let count = tab.panes.len();
+        if count < 2 {
+            return;
+        }
+        let next = PaneId::new((tab.focus.index() + 1) % count);
+        if tab.tree.swap(tab.focus, next) {
+            self.drag = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Moves the focused pane one position toward `direction`.
+    pub(crate) fn move_focused(&mut self, direction: Direction) {
+        let tab = self.current_tab();
+        let geometry = tab.tree.geometry(self.frame_regions().body, None);
+        let Some(neighbor) = geometry.neighbor(tab.focus, direction) else {
+            return;
+        };
+        let tab = self.current_tab_mut();
+        if tab.tree.swap(tab.focus, neighbor) {
+            self.drag = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Resizes the nearest split of the focused pane on the direction's axis.
+    ///
+    /// A no-op while zoomed, because no boundary is visible.
+    pub(crate) fn resize_focused(&mut self, direction: Direction) {
+        let tab = self.current_tab_mut();
+        if tab.zoomed {
+            return;
+        }
+        if tab.tree.resize_focused(tab.focus, direction) {
+            self.drag = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Activates the next tab, wrapping at the end.
+    pub(crate) fn next_tab(&mut self) {
+        let state = &mut self.workspaces[self.workspace.index()];
+        if state.tabs.len() < 2 {
+            return;
+        }
+        state.active = (state.active + 1) % state.tabs.len();
+        self.drag = None;
+        self.dirty = true;
+    }
+
+    /// Activates the previous tab, wrapping at the start.
+    pub(crate) fn previous_tab(&mut self) {
+        let state = &mut self.workspaces[self.workspace.index()];
+        if state.tabs.len() < 2 {
+            return;
+        }
+        state.active = if state.active == 0 {
+            state.tabs.len() - 1
+        } else {
+            state.active - 1
+        };
+        self.drag = None;
+        self.dirty = true;
+    }
+
+    /// Opens a new tab cloned from the active one, with pane zero focused.
+    pub(crate) fn new_tab(&mut self) {
+        let state = &mut self.workspaces[self.workspace.index()];
+        let mut tab = state.active_tab().clone();
+        tab.name = (state.tabs.len() + 1).to_string();
+        tab.focus = PaneId::new(0);
+        tab.zoomed = false;
+        state.tabs.push(tab);
+        state.active = state.tabs.len() - 1;
+        self.drag = None;
+        self.dirty = true;
+    }
+
+    /// Scrolls one pane by `delta` rows, clamped at zero.
+    pub(crate) fn scroll_pane(&mut self, pane: PaneId, delta: i16) {
+        let changed = {
+            let tab = self.current_tab_mut();
+            let Some(state) = tab.panes.get_mut(pane.index()) else {
+                return;
+            };
+            let next = if delta >= 0 {
+                state.scroll.saturating_add(delta.unsigned_abs())
+            } else {
+                state.scroll.saturating_sub(delta.unsigned_abs())
+            };
+            let changed = next != state.scroll;
+            state.scroll = next;
+            changed
+        };
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// Scrolls the focused pane by `delta` rows.
+    pub(crate) fn scroll_focused(&mut self, delta: i16) {
+        let focus = self.current_tab().focus;
+        self.scroll_pane(focus, delta);
+    }
+
+    /// Moves the selected row of the focused pane by `delta` rows.
+    pub(crate) fn select_row(&mut self, delta: i16) {
+        let changed = {
+            let tab = self.current_tab_mut();
+            let Some(pane) = tab.panes.get_mut(tab.focus.index()) else {
+                return;
+            };
+            let current = pane.selected_row.unwrap_or(0);
+            let next = if delta >= 0 {
+                current.saturating_add(delta.unsigned_abs())
+            } else {
+                current.saturating_sub(delta.unsigned_abs())
+            };
+            let changed = pane.selected_row != Some(next);
+            pane.selected_row = Some(next);
+            changed
+        };
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// Scrolls the pane under a cell, without changing focus.
+    pub(crate) fn scroll_at(&mut self, column: u16, row: u16, delta: i16) {
+        if let Some(Hit::Pane { pane, .. }) = self.hit_test(column, row) {
+            self.scroll_pane(pane, delta);
+        }
+    }
+
+    /// Handles a left-button press: focus the pane and select its row, or
+    /// begin dragging a divider.
+    pub(crate) fn mouse_down(&mut self, column: u16, row: u16) {
+        match self.hit_test(column, row) {
+            Some(Hit::Divider { split, axis }) => {
+                let geometry = self.geometry();
+                if let Some(divider) = geometry
+                    .dividers
+                    .iter()
+                    .find(|divider| divider.split == split)
+                {
+                    self.drag = Some(SplitDrag {
+                        split,
+                        axis,
+                        outer: divider.outer,
+                    });
+                    self.dirty = true;
+                }
+            }
+            Some(Hit::Pane {
+                pane,
+                row: pane_row,
+            }) => {
+                self.drag = None;
+                self.focus_pane(pane);
+                if let Some(state) = self.current_tab_mut().panes.get_mut(pane.index()) {
+                    state.selected_row = Some(pane_row);
+                }
+                self.dirty = true;
+            }
+            None => {}
+        }
+    }
+
+    /// Handles a drag: when a divider is held, its ratio follows the cursor.
+    pub(crate) fn mouse_drag(&mut self, column: u16, row: u16) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let (offset, length) = match drag.axis {
+            Axis::Horizontal => (column.saturating_sub(drag.outer.x), drag.outer.width),
+            Axis::Vertical => (row.saturating_sub(drag.outer.y), drag.outer.height),
+        };
+        if length == 0 {
+            return;
+        }
+        let ratio = u32::from(offset) * 1000 / u32::from(length);
+        let ratio = u16::try_from(ratio).unwrap_or(MAX_RATIO);
+        self.current_tab_mut().tree.set_ratio(drag.split, ratio);
+        self.dirty = true;
+    }
+
+    /// Handles a left-button release, ending any split drag.
+    pub(crate) fn mouse_up(&mut self) {
+        if self.drag.take().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    /// Records an explicit terminal resize.
+    pub(crate) fn resize_to(&mut self, width: u16, height: u16) {
+        self.set_viewport(Viewport::new(width, height));
     }
 
     /// Shows or hides the help overlay.
@@ -484,6 +910,8 @@ fn panes_for(workspace: Workspace) -> Vec<PaneState> {
         .map(|(index, title)| PaneState {
             id: PaneId::new(index),
             title,
+            scroll: 0,
+            selected_row: None,
         })
         .collect()
 }
@@ -507,6 +935,7 @@ mod tests {
         for workspace in Workspace::ALL {
             assert_eq!(workspace.next().previous(), workspace);
             assert_eq!(workspace.previous().next(), workspace);
+            assert_eq!(Workspace::ALL[workspace.index()], workspace);
         }
     }
 
@@ -518,11 +947,25 @@ mod tests {
         assert_eq!(state.workspace(), Workspace::Research);
         assert_eq!(state.focus(), PaneId::new(0));
         assert_eq!(state.panes().len(), 3);
+        assert_eq!(state.tab_count(), 1);
+        assert_eq!(state.active_tab(), 0);
+        assert_eq!(state.tab_name(), "main");
+        assert_eq!(state.viewport(), Viewport::default());
         assert_eq!(state.status().connection, ConnectionState::Offline);
 
         state.mark_clean();
         assert!(!state.is_dirty());
         state.mark_dirty();
         assert!(state.is_dirty());
+    }
+
+    #[test]
+    fn the_default_geometry_follows_the_stored_viewport() {
+        let mut state = AppState::new();
+        assert_eq!(state.frame_regions().body, Rect::new(5, 1, 75, 22));
+        assert_eq!(state.geometry().panes.len(), 3);
+
+        state.set_viewport(Viewport::new(200, 60));
+        assert_eq!(state.frame_regions().body, Rect::new(5, 1, 195, 58));
     }
 }

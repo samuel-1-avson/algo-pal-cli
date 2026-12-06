@@ -83,5 +83,5 @@ fn release_events_and_unknown_keys_are_ignored() {
         ..press(KeyCode::Char('q'))
     };
     assert_eq!(action_for_key(release), None);
-    assert_eq!(action_for_key(press(KeyCode::Char('z'))), None);
+    assert_eq!(action_for_key(press(KeyCode::Char('y'))), None);
 }

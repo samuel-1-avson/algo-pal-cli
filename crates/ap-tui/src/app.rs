@@ -110,6 +110,15 @@ impl TerminalSession {
         draw_frame(&mut self.terminal, state)
     }
 
+    /// The current terminal size.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's I/O error.
+    pub fn size(&self) -> io::Result<ratatui::layout::Size> {
+        self.terminal.size()
+    }
+
     /// Restores the terminal immediately.
     ///
     /// Dropping the session afterwards is a no-op because restoration is

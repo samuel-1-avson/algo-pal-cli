@@ -20,7 +20,8 @@ use ap_api::{
 use ap_backtest::BacktestResult;
 use ap_strategy::StrategyId;
 
-use crate::state::Workspace;
+use crate::layout::Direction;
+use crate::state::{PaneId, Workspace};
 
 /// The data request a [`Action::RequestFailed`] belongs to.
 ///
@@ -93,6 +94,58 @@ pub enum Action {
     ScrollUp,
     /// The mouse wheel scrolled down.
     ScrollDown,
+    /// Focus one specific pane (a mouse click or a future palette jump).
+    FocusPane(PaneId),
+    /// Toggle full-body zoom of the focused pane (`z`).
+    ToggleZoom,
+    /// Swap the focused pane with the next pane in identity order (`s`).
+    SwapPaneNext,
+    /// Move the focused pane one position in a direction.
+    MovePane(Direction),
+    /// Move the boundary of the focused pane's nearest split.
+    ResizePane(Direction),
+    /// Activate the next tab of the current workspace.
+    NextTab,
+    /// Activate the previous tab of the current workspace.
+    PrevTab,
+    /// Open a new tab cloned from the active one.
+    NewTab,
+    /// Scroll the focused pane by a signed number of rows.
+    ScrollFocused(i16),
+    /// Move the selected row of the focused pane by a signed number of rows.
+    SelectRow(i16),
+    /// Scroll the pane under a mouse cell by a signed number of rows.
+    ScrollAt {
+        /// Column of the wheel event.
+        column: u16,
+        /// Row of the wheel event.
+        row: u16,
+        /// Signed row delta; positive scrolls down.
+        delta: i16,
+    },
+    /// Left mouse button pressed at a cell.
+    MouseDown {
+        /// Column of the press.
+        column: u16,
+        /// Row of the press.
+        row: u16,
+    },
+    /// Mouse dragged to a cell while a button is held.
+    MouseDrag {
+        /// Column of the drag.
+        column: u16,
+        /// Row of the drag.
+        row: u16,
+    },
+    /// Left mouse button released.
+    MouseUp,
+    /// The terminal was resized to explicit dimensions.
+    ResizeTo {
+        /// New width in columns.
+        width: u16,
+        /// New height in rows.
+        height: u16,
+    },
     /// Probe the endpoint's health and capabilities.
     RefreshHealth,
     /// List the built-in strategies.
@@ -141,6 +194,23 @@ impl Action {
             "focus_down" => Some(Self::FocusDown),
             "toggle_help" => Some(Self::ToggleHelp),
             "dismiss" => Some(Self::Dismiss),
+            "toggle_zoom" => Some(Self::ToggleZoom),
+            "swap_pane_next" => Some(Self::SwapPaneNext),
+            "move_pane_left" => Some(Self::MovePane(Direction::Left)),
+            "move_pane_right" => Some(Self::MovePane(Direction::Right)),
+            "move_pane_up" => Some(Self::MovePane(Direction::Up)),
+            "move_pane_down" => Some(Self::MovePane(Direction::Down)),
+            "resize_pane_left" => Some(Self::ResizePane(Direction::Left)),
+            "resize_pane_right" => Some(Self::ResizePane(Direction::Right)),
+            "resize_pane_up" => Some(Self::ResizePane(Direction::Up)),
+            "resize_pane_down" => Some(Self::ResizePane(Direction::Down)),
+            "next_tab" => Some(Self::NextTab),
+            "prev_tab" => Some(Self::PrevTab),
+            "new_tab" => Some(Self::NewTab),
+            "scroll_focused_up" => Some(Self::ScrollFocused(-3)),
+            "scroll_focused_down" => Some(Self::ScrollFocused(3)),
+            "select_row_up" => Some(Self::SelectRow(-1)),
+            "select_row_down" => Some(Self::SelectRow(1)),
             "refresh_health" => Some(Self::RefreshHealth),
             "load_strategies" => Some(Self::LoadStrategies),
             "workspace_research" => Some(Self::SelectWorkspace(Workspace::Research)),
