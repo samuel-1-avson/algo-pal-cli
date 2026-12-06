@@ -20,6 +20,7 @@
 
 pub mod definition;
 pub mod dispatcher;
+pub mod dsl;
 pub mod id;
 pub mod params;
 pub mod registry;
@@ -36,6 +37,10 @@ mod volume;
 
 pub use definition::{RulesSummary, StrategyCategory, StrategyDefinition};
 pub use dispatcher::evaluate_strategy_at_bar;
+pub use dsl::{
+    ParsedYamlStrategy, YamlStrategyParse, evaluate_yaml_strategy_at_bar,
+    parse_and_validate_yaml_strategy, serialize_yaml_strategy,
+};
 pub use id::{ParseStrategyIdError, StrategyId};
 pub use params::{ParamError, ParamKind, ParamSet, ParamSpec, validate};
 pub use registry::{BuiltInStrategy, StrategyRegistry};

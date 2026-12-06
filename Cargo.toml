@@ -37,6 +37,7 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wiremock = "0.6"
 ulid = { version = "1", features = ["serde"] }
+yaml-rust2 = { version = "0.8.1", default-features = false }
 zeroize = "1"
 
 [workspace.lints.rust]

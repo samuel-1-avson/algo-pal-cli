@@ -11,6 +11,7 @@ ap-core = { path = "../ap-core" }
 ap-indicators = { path = "../ap-indicators" }
 serde.workspace = true
 thiserror.workspace = true
+yaml-rust2.workspace = true
 
 [dev-dependencies]
 ap-testkit = { path = "../ap-testkit" }
