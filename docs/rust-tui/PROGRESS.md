@@ -119,8 +119,8 @@ P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the T
 
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| P4-T00 | `ApiClient`/`InProcessClient`, app state tree, dependencies, renderable shell | — | subagent | in-progress |
-| P4-T01 | Elm reducer, action/effect loop, crossterm event stream, panic/terminal restore | T00 | subagent | todo |
+| P4-T00 | `ApiClient`/`InProcessClient`, app state tree, dependencies, renderable shell | — | subagent | done |
+| P4-T01 | Elm reducer, action/effect loop, crossterm event stream, panic/terminal restore | T00 | subagent | in-progress |
 | P4-T02 | Tiling layout, focus, zoom/swap, vim keymap + `keymap.toml`, mouse | T01 | subagent | todo |
 | P4-T03 | Status bar, toasts, help overlay (`F1`), mode badge | T02 | subagent | todo |
 | P4-T04 | `Ctrl+K` palette (`nucleo`) and `:` command line sharing the CLI grammar | T02 | subagent | todo |
