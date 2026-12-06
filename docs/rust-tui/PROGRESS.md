@@ -43,7 +43,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T03 | Hyperliquid WS adapter (`allMids`/`fastAssetCtxs`, `trades`, `l2Book`, `candle`) with reconnect/backoff/jitter and REST resync | T02 | subagent | done |
 | P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | done |
 | P2-T05 | Kraken WS v2 adapter (ticker, book, trade) with reconnect | T04 | subagent | done |
-| P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | todo |
+| P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | in-progress |
 | P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | todo |
 | P2-T08 | Session calendars + US holiday tables | T01 | subagent | todo |
 | P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | todo |
@@ -176,3 +176,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P2-T04 done: `KrakenRest` parses recorded Ticker/Depth/OHLC responses, dedupes the forming OHLC row, converts seconds to ms exactly, and rejects unknown symbols before any request; the 9-entry pair table fixes audit L3 (XBT/XDG/XXBTZUSD aliases included). 17 Kraken tests, 97 ap-data, 258 workspace green.
 - 2026-12-05: P2-T05 in progress: Kraken WS v2 ticker/book/trade, CRC32 book checksum with resubscribe on mismatch, 5 s heartbeat deadline, reconnect/backoff, recorded public frames, local-server tests; crc32fast added.
 - 2026-12-05: P2-T05 done: `KrakenWs` validates the venue CRC32 over 12 recorded public frames (snapshot + four-update rebuild), drops/skips before-snapshot deltas, resubscribes on checksum mismatch, and reconnects on a 5 s heartbeat gap; 42 tests, 139 ap-data, 300 workspace green. D-011 records the checksum order/format the venue actually requires.
+- 2026-12-05: P2-T06 in progress: Frankfurter v2 primary and open.er-api fallback for reporting currencies (incl. GHS), one-provider snapshots, stale last-known-good, exact Money conversion, recorded fixtures.
