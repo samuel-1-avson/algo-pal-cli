@@ -51,7 +51,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | done |
 | P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | done |
 | P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | done |
-| P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | blocked |
+| P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | in-progress |
 
 ### P2 task details (owned files and acceptance)
 
@@ -113,6 +113,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-013 | 2026-12-06 | P2 | Quality score starts at 100 and subtracts capped penalties: staleness up to 50 (full score when disconnected), sequence gaps 5 each capped at 30, MAD outliers 10 each capped at 30, cross-venue divergence 20, and latency up to 10 at twice the budget. Expected calendar closures are `Unavailable` with no penalty. | A single documented formula keeps `FeedHealth.quality_score` computed, comparable, and testable; the caps prevent one noisy dimension from erasing a healthy feed. Weights are P2 starting values, tunable in `QualityConfig` |
 | D-014 | 2026-12-06 | P2 | History is append-only partitioned Parquet (`venue=/symbol=/timeframe=/year=/month=`), exact decimals stored as UTF-8 strings, timestamps as Unix-ms `Int64`, trade counts nullable `UInt32`. DuckDB reads with `hive_partitioning=false`, `DISTINCT`, ordered by `open_time_ms`; each append writes a new atomic part and never overwrites one. | Keeps money exact without Decimal128 scale plumbing, makes partitions human-auditable, and keeps the stored columns authoritative instead of trusting directory names. `DISTINCT` makes duplicate appends harmless to readers |
 | D-015 | 2026-12-06 | P2 | `calendar_overrides.toml` uses `[[event]]` rows with stable ids; a matching id replaces the official row, a new id adds one. BEA ICS is auto-ingested; BLS is local-file-only; FOMC/ECB/BoE enter via overrides. | The simpler row schema is auditable and covers corrections/additions/suppression by id without a second action enum. It deliberately differs from P2-calendars' richer `[[override]]` proposal; H-04 remains open for automated BLS access |
+| D-016 | 2026-12-06 | P2 | Coinbase Exchange public candles are approved as a **history seeder only** (2 y BTC/ETH 1h, 6 mo 1m), not a trading venue, quote source, or order path. `ProviderId::Coinbase` carries provenance; CLI `--provider coinbase` is restricted to `data backfill`. | Human approval resolved H-05 after Hyperliquid/Kraken retention limits; Coinbase is public, unauthenticated, and used only to seed local Parquet history. Quote/book paths reject it |
 
 ---
 
@@ -121,8 +122,8 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | ID | Raised | Task | What is needed | Status |
 | --- | --- | --- | --- | --- |
 | H-04 | 2026-12-05 | P2-T12 | BLS returns HTTP 403 to non-browser clients on this host; decide whether to use a browser-based official-calendar fetch, a publisher-approved alternative, or a manual override path before macro ingestion | open |
-| H-05 | 2026-12-06 | P2-T14 | Required history (2 y BTC/ETH 1h + 6 mo 1m) exceeds source retention: Hyperliquid returned 0 bars for 2025-06 and only its recent 4,998 hourly bars for a 2 y window; Kraken returned 0 for 2025-06 and caps 1m at 720; Yahoo 1m is 7 days. Decide: approve a Coinbase public-candle or Binance Vision CSV history seeder, accept a reduced scope, or supply files | open |
-| H-06 | 2026-12-06 | P2-T14 | The 24-hour live soak cannot complete in this turn; decide whether to start it now and gate after 24 h, accept a shorter documented soak, or skip it | open |
+| H-05 | 2026-12-06 | P2-T14 | Required history (2 y BTC/ETH 1h + 6 mo 1m) exceeds source retention: Hyperliquid returned 0 bars for 2025-06 and only its recent 4,998 hourly bars for a 2 y window; Kraken returned 0 for 2025-06 and caps 1m at 720; Yahoo 1m is 7 days. **Approved 2026-12-06: Coinbase Exchange public candles as a history seeder only.** | approved — implementation in progress |
+| H-06 | 2026-12-06 | P2-T14 | The 24-hour live soak cannot complete in this turn; **approved 2026-12-06: start it now and gate after 24 h.** Harness committed; 10 s smoke received live data; 24 h run started 2026-12-06T05:37Z. | started — gate after 24 h |
 
 ---
 
@@ -203,3 +204,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P2-T13 in progress: real `quote`/`candles`/`book`/`data backfill`/new `calendar` CLI, provider routing, history writes, wiremock tests; ap-cli now depends on ap-data/tokio.
 - 2026-12-06: P2-T13 done: real CLI commands, explicit provider routing, 1 s Kraken pacing, calendar ICS/overrides, and paged history append; 62 ap-cli tests green. Live `quote BTC ETH EURUSD --json` returned Kraken bid/ask/last with provenance at 2026-12-06T04:58Z. B-11 records the missing Yahoo feature passthrough.
 - 2026-12-06: P2-T14 blocked at the gate: 2 y/6 mo history is beyond Hyperliquid/Kraken retention (0 bars for 2025-06; 4,998 recent hourly; 1 m caps) and the 24 h soak needs a human decision. H-05/H-06 raised; no source added and no soak shortened without approval. Final serialized workspace: 462/462 passed, 5 ignored.
+- 2026-12-06: Human approved H-05 (Coinbase public candles, history seeder only) and H-06 (start the 24 h soak). 10 s smoke soak received live ticks/trades/books; 24 h run started 05:37Z. Coinbase seeder implementation in progress; T14 back to in-progress.
