@@ -6,5 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 description = "Streaming and batch technical indicators."
 
+[dependencies]
+ap-core = { path = "../ap-core" }
+num-traits = "0.2"
+
+[dev-dependencies]
+ap-testkit = { path = "../ap-testkit" }
+serde_json.workspace = true
+
 [lints]
 workspace = true

@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P2 blocked — awaiting history-source and soak decisions** |
+| Current phase | **P3 in progress; P2 gate open on the 24-hour soak** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
-| Active branch | `phase-2/market-data` (created from `main` after the Phase 1 merge) |
+| Active branch | `phase-3/quant-parity` (stacked on `phase-2/market-data`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-06 by the Phase 2 gate |
+| Last updated | 2026-12-06 by the Phase 3 start |
 
 ---
 
@@ -19,8 +19,8 @@
 | --- | --- | --- | --- |
 | P0 | Prep and reference freeze | done | [PHASE-0](reports/PHASE-0.md) |
 | P1 | Workspace, core types, CLI skeleton | done | [PHASE-1](reports/PHASE-1.md) |
-| P2 | Market data and history store | blocked | [PHASE-2](reports/PHASE-2.md) |
-| P3 | Quant core with golden parity | todo | — |
+| P2 | Market data and history store | in-progress (gate pending: 24 h soak) | [PHASE-2](reports/PHASE-2.md) |
+| P3 | Quant core with golden parity | in-progress | — |
 | P4 | TUI v1 | todo | — |
 | P5 | Engine, OMS, risk, bots, daemon | todo | — |
 | P6 | AI and agents | todo | — |
@@ -31,7 +31,7 @@
 
 ---
 
-## Phase 2 task board (draft, not started)
+## Phase 2 task board (gate pending)
 
 The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendix-archived-task-board). Phase 2 starts only after approval; tasks below are a draft and will be finalized then.
 
@@ -72,6 +72,46 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T12 | `crates/ap-data/src/macro_calendar.rs`, `crates/ap-data/calendar_overrides.toml` | Official-source fixtures; override tests |
 | P2-T13 | `crates/ap-cli/src/commands/{quote,candles,book,calendar}.rs` | CLI integration tests against a mock source; `--json` schema |
 | P2-T14 | `docs/rust-tui/reports/PHASE-2.md`, `docs/rust-tui/PROGRESS.md` | 24h soak, history counts, all exit criteria |
+
+### Phase 3 task board (active)
+
+P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate closes. Indicator work is split by family so two subagents never touch the same file.
+
+| ID | Task | Depends on | Owner | Status |
+| --- | --- | --- | --- | --- |
+| P3-T00 | Finalize board, open stacked branch, define `ap-indicators` family modules + `CandleView` boundary | — | lead | in-progress |
+| P3-T01 | Batch indicators A: SMA/EMA/WMA/HMA, Bollinger, Keltner, Donchian, Supertrend, Ichimoku + golden parity | T00 | subagent | todo |
+| P3-T02 | Batch indicators B: RSI/MACD/ATR/ADX/Stochastic/CCI/Williams %R/ROC, VWAP/OBV/MFI/CMF, Pearson/log returns + golden parity | T00 | subagent | todo |
+| P3-T03 | Streaming indicators for all 23 + batch≡streaming property tests over 3,000-bar datasets | T01, T02 | subagent | todo |
+| P3-T04 | Strategy trait, parameter schema/validation, registry, and the trend/momentum built-ins + parity | T03 | subagent | todo |
+| P3-T05 | Remaining 14 built-in strategies (mean reversion, breakout, volume, ensemble) + parity | T04 | subagent | todo |
+| P3-T06 | DSL v1 parser/evaluator compatible with the frozen `strategySpec` shape | T04 | subagent | todo |
+| P3-T07 | DSL v2 lexer/parser/typechecker/bytecode evaluator with frozen YAML parity | T06 | subagent | todo |
+| P3-T08 | Backtest simulator: next-bar-open fills, fees/slippage, long/short, risk hooks, parity | T04 | subagent | todo |
+| P3-T09 | Research metrics: equity curve, CAGR, Sharpe/Sortino, max drawdown, exposure, trade stats + parity | T08 | subagent | todo |
+| P3-T10 | Deterministic optimizer/walk-forward (`RESEARCH_ONLY`, no order path) | T09 | subagent | todo |
+| P3-T11 | CLI `backtest`, `strategy list|show|validate|create`, `scan` with JSON envelopes and fixture tests | T05–T09 | subagent | todo |
+| P3-T12 | Expand parity CI to all quant fixtures; criterion benchmarks; no-lookahead/f64-money checks | T01–T11 | lead | todo |
+| P3-T13 | Phase 3 exit gate, full parity run, `reports/PHASE-3.md`, stop for approval | all | lead | todo |
+
+### P3 task details (owned files and acceptance)
+
+| ID | Owned files | Acceptance commands / checks |
+| --- | --- | --- |
+| P3-T00 | `docs/rust-tui/PROGRESS.md`, `crates/ap-indicators/{Cargo.toml,src/lib.rs,src/view.rs}`, empty family modules | `cargo nextest run -p ap-indicators`; module boundary compiles |
+| P3-T01 | `crates/ap-indicators/src/{trend,volatility}.rs`, `tests/{trend,volatility}.rs` | Golden fixture parity for every function/parameter variant |
+| P3-T02 | `crates/ap-indicators/src/{momentum,volume,stats}.rs`, `tests/{momentum,volume,stats}.rs` | Golden fixture parity for every function/parameter variant |
+| P3-T03 | `crates/ap-indicators/src/streaming.rs`, `tests/streaming.rs` | Streaming equals batch at every index on 3,000 bars |
+| P3-T04 | `crates/ap-strategy/src/{lib,traits,params,registry,trend,momentum}.rs` | Golden strategy fixtures; parameter validation |
+| P3-T05 | `crates/ap-strategy/src/{mean_reversion,breakout,volume,ensemble}.rs` | All 14 built-ins signed off against golden outputs |
+| P3-T06 | `crates/ap-strategy/src/dsl/{v1,mod}.rs` | Frozen v1 specs parse/evaluate identically |
+| P3-T07 | `crates/ap-strategy/src/dsl/{lexer,parser,types,eval,v2}.rs` | 20 frozen YAML specs; type errors are typed |
+| P3-T08 | `crates/ap-backtest/src/{lib,sim,fills,costs}.rs` | No-lookahead test; golden backtest parity |
+| P3-T09 | `crates/ap-backtest/src/metrics.rs` | Golden metric parity; exact money boundaries |
+| P3-T10 | `crates/ap-backtest/src/{optimize,walk_forward}.rs` | Deterministic; `RESEARCH_ONLY`; no order intent |
+| P3-T11 | `crates/ap-cli/src/commands/{backtest,strategy,scan}.rs` | CLI fixture tests; JSON schema `algopal.cli.v1` |
+| P3-T12 | `.github/workflows/**`, `crates/ap-testkit/**`, benches | `cargo nextest -p ap-testkit --features parity`; criterion smoke |
+| P3-T13 | `docs/rust-tui/reports/PHASE-3.md`, `PROGRESS.md` | Full parity + workspace checks; gate report |
 
 ### Local Rust build environment (Windows host)
 
