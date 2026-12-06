@@ -29,6 +29,7 @@
 use std::{fmt, str::FromStr};
 
 use rust_decimal::Decimal;
+use serde::de::Visitor;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::CoreError;
@@ -109,6 +110,62 @@ fn parse_decimal(raw: &str) -> Option<Decimal> {
     Decimal::from_str_exact(raw)
         .or_else(|_| Decimal::from_scientific(raw))
         .ok()
+}
+
+/// Deserializes a decimal from an exact string/integer or from a JSON float.
+///
+/// JSON numbers reach `serde` as an `f64`; Rust's shortest round-trip `Display`
+/// spelling is parsed exactly, so a value written as `63031.95` becomes
+/// `63031.95` rather than the binary-float expansion. This keeps the decimal
+/// representation aligned with the reference's `JSON.parse` values and the
+/// parity fixtures, while strings and integers remain exact.
+fn deserialize_decimal<'de, D>(deserializer: D) -> Result<Decimal, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct DecimalVisitor;
+
+    impl Visitor<'_> for DecimalVisitor {
+        type Value = Decimal;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an exact decimal string, integer, or finite JSON number")
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Decimal::from(value))
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Decimal::from(value))
+        }
+
+        fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            if !value.is_finite() {
+                return Err(E::custom("non-finite JSON number"));
+            }
+            parse_decimal(&value.to_string())
+                .ok_or_else(|| E::custom("JSON number is not representable as a decimal"))
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            parse_decimal(value).ok_or_else(|| E::custom("invalid decimal string"))
+        }
+    }
+
+    deserializer.deserialize_any(DecimalVisitor)
 }
 
 /// An exact instrument price.
@@ -295,7 +352,7 @@ impl<'de> Deserialize<'de> for Price {
     where
         D: Deserializer<'de>,
     {
-        let raw = <Decimal as Deserialize>::deserialize(deserializer)?;
+        let raw = deserialize_decimal(deserializer)?;
         Self::try_from(raw).map_err(serde::de::Error::custom)
     }
 }
@@ -476,7 +533,7 @@ impl<'de> Deserialize<'de> for Qty {
     where
         D: Deserializer<'de>,
     {
-        let raw = <Decimal as Deserialize>::deserialize(deserializer)?;
+        let raw = deserialize_decimal(deserializer)?;
         Self::try_from(raw).map_err(serde::de::Error::custom)
     }
 }
@@ -919,6 +976,14 @@ mod tests {
 
         assert_eq!(from_number, from_string);
         assert_eq!(from_integer.amount(), dec("42"));
+    }
+
+    #[test]
+    fn price_json_number_uses_the_shortest_round_trip_spelling() {
+        let parity_edge: Price =
+            serde_json::from_str("1.1401208639144897").expect("17-digit JSON number");
+
+        assert_eq!(parity_edge.to_string(), "1.1401208639144897");
     }
 
     #[test]

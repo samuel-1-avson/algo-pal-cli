@@ -5,7 +5,6 @@
 //! order, ledger, and account path.
 
 use ap_core::types::Candle;
-use num_traits::ToPrimitive;
 
 /// OHLCV values converted to `f64` for indicator math.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,9 +42,9 @@ impl CandleView {
 }
 
 fn price_as_f64(value: ap_core::Price) -> f64 {
-    value.amount().to_f64().unwrap_or(f64::NAN)
+    value.to_string().parse().unwrap_or(f64::NAN)
 }
 
 fn quantity_as_f64(value: ap_core::Qty) -> f64 {
-    value.amount().to_f64().unwrap_or(f64::NAN)
+    value.to_string().parse().unwrap_or(f64::NAN)
 }
