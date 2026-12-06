@@ -48,7 +48,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T08 | Session calendars + US holiday tables | T01 | subagent | done |
 | P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | done |
 | P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | done |
-| P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | todo |
+| P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | in-progress |
 | P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | todo |
 | P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | todo |
 | P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | todo |
@@ -190,3 +190,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P2-T09 done: `BarBuilder` builds exact OHLCV bars on session-anchored, half-open grids (Tokyo lunch/CME break/FX weekend respected), emits only via `flush`, ignores late/out-of-session events, and `build_bars` matches streaming over 12k deterministic trades; 22 tests, 208 ap-data, 369 workspace green. No synthetic empty bars.
 - 2026-12-06: P2-T10 in progress: quality monitor for exact staleness/expected-closure states, sequence gaps, MAD outliers, cross-venue divergence, latency, and a documented computed score.
 - 2026-12-06: P2-T10 done: `QualityMonitor` computes Live/Stale/Disconnected/Unavailable from exact boundaries, counts forward sequence gaps with explicit venue resets, detects MAD outliers (1.4826 scale, zero-MAD epsilon), flags live cross-venue divergence, and applies the documented capped score; 21 tests, 229 ap-data, 390 workspace green. D-013 records the weights.
+- 2026-12-06: P2-T11 in progress: partitioned Parquet history (exact decimal strings), DuckDB query/count, dedupe, and a paged `MarketDataSource` backfill helper with rate spacing; Arrow/Parquet/DuckDB deps compiled.
