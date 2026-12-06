@@ -42,7 +42,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T02 | Hyperliquid REST adapter (`metaAndAssetCtxs`, `l2Book`, `candleSnapshot`, funding) with recorded fixtures | T01 | subagent | done |
 | P2-T03 | Hyperliquid WS adapter (`allMids`/`fastAssetCtxs`, `trades`, `l2Book`, `candle`) with reconnect/backoff/jitter and REST resync | T02 | subagent | done |
 | P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | done |
-| P2-T05 | Kraken WS v2 adapter (ticker, book, trade) with reconnect | T04 | subagent | in-progress |
+| P2-T05 | Kraken WS v2 adapter (ticker, book, trade) with reconnect | T04 | subagent | done |
 | P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | todo |
 | P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | todo |
 | P2-T08 | Session calendars + US holiday tables | T01 | subagent | todo |
@@ -108,6 +108,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-008 | 2026-12-05 | P1 | `Price`/`Qty`/`Decimal` serialize as exact decimal strings and accept JSON numbers on input; instants use Unix milliseconds on the wire | Exactness beats float tokens; the golden risk fixtures (numbers) still deserialize. Parity tests compare values, not raw token types; revisit if an API consumer requires numeric JSON |
 | D-009 | 2026-12-05 | P1 | Phase 1 typed fixture coverage is the 200 risk cases (PortfolioState/RiskPolicy/MarketQuote/RiskEvaluation) and the 11,720 frozen candles; the other 485 JSON fixtures are parsed and provenance-checked but typed in Phase 3 | Avoids porting Phase 3 quant models twice; no fixture is left unvalidated. The strict "all golden JSON into ap-core types" exit criterion is recorded as a deviation in the Phase 1 report |
 | D-010 | 2026-12-05 | P2 | `ap-data` is the only normalization boundary: venue payloads become `Tick`/`Trade`/`BookSnapshot`/`BookDelta`/`Bar` with `Price`/`Qty`, venue + internal symbol + `received_at` provenance, and Unix-ms instants. `MarketEvent` is an internally tagged enum (`{"kind":"TRADE",...}`); bars are published only when `open_time + timeframe <= venue now`; an unknown future `Timeframe` fails closed (`i64::MAX`) | Keeps every downstream crate free of venue schemas and prevents a forming bar from reaching strategies. The tagged enum is stable for the daemon/CLI JSON envelope and is covered by 26 round-trip/closure tests |
+| D-011 | 2026-12-05 | P2 | Kraken WS v2 book checksum follows the venue documentation: asks low→high then bids high→low, decimal point removed, leading zeros stripped, trailing zeros preserved; validated against the recorded snapshot (1483530285) and 3,999 live book frames | The brief's "bids then asks / no trailing zeros" variant fails the venue's own checksum and would drop every healthy book. A number-preserving reader keeps the venue digits without routing money through `f64`; a mismatch discards the book and resubscribes |
 
 ---
 
@@ -174,3 +175,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P2-T04 in progress: Kraken REST Ticker/Depth/OHLC, explicit internal-to-Kraken pair map (audit L3), recorded public fixtures, wiremock tests.
 - 2026-12-05: P2-T04 done: `KrakenRest` parses recorded Ticker/Depth/OHLC responses, dedupes the forming OHLC row, converts seconds to ms exactly, and rejects unknown symbols before any request; the 9-entry pair table fixes audit L3 (XBT/XDG/XXBTZUSD aliases included). 17 Kraken tests, 97 ap-data, 258 workspace green.
 - 2026-12-05: P2-T05 in progress: Kraken WS v2 ticker/book/trade, CRC32 book checksum with resubscribe on mismatch, 5 s heartbeat deadline, reconnect/backoff, recorded public frames, local-server tests; crc32fast added.
+- 2026-12-05: P2-T05 done: `KrakenWs` validates the venue CRC32 over 12 recorded public frames (snapshot + four-update rebuild), drops/skips before-snapshot deltas, resubscribes on checksum mismatch, and reconnects on a 5 s heartbeat gap; 42 tests, 139 ap-data, 300 workspace green. D-011 records the checksum order/format the venue actually requires.
