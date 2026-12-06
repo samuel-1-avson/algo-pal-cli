@@ -19,6 +19,7 @@ pub mod bar_builder;
 pub mod fx;
 pub mod hyperliquid;
 pub mod kraken;
+pub mod quality;
 pub mod session;
 pub mod source;
 pub mod symbols;
@@ -31,6 +32,7 @@ pub use bar_builder::{BarBuilder, BarBuilderConfig, build_bars};
 pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, convert};
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use kraken::{KRAKEN_PUBLIC, KrakenRest};
+pub use quality::{QualityConfig, QualityConfigError, QualityMonitor};
 pub use session::{
     ClosureKind, DataExpectation, EarlyClose, SessionCalendar, SessionCalendarError, SessionId,
     SessionPhase, SessionWindow, SessionWindowSpec, WeekdayMask,
