@@ -299,9 +299,13 @@ dependencies = [
  "ap-data",
  "ap-strategy",
  "crossterm",
+ "futures",
  "jiff",
  "ratatui",
+ "serde",
  "thiserror 2.0.21",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -1118,6 +1122,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "futures-core",
  "mio",
  "parking_lot",
  "rustix",
@@ -4053,6 +4058,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

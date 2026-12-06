@@ -137,7 +137,7 @@ fn every_visible_transition_marks_the_state_dirty() {
         Action::ToggleHelp,
     ] {
         state.mark_clean();
-        apply(&mut state, action);
+        apply(&mut state, action.clone());
         assert!(state.is_dirty(), "{action:?} should request a redraw");
     }
 }

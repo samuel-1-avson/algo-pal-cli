@@ -1,26 +1,28 @@
-//! Terminal lifecycle and the blocking event loop.
+//! Terminal lifecycle and the shell entry point.
 //!
-//! The shell is deliberately small: enter the terminal, draw when the state is
-//! dirty, read one crossterm event, reduce it, repeat. Phase 4 task T01
-//! replaces `event::read` with the async event stream and a tick; the terminal
-//! guard, the reducer, and the rendering path stay the same.
+//! The async loop lives in [`crate::event`]; this module owns the terminal
+//! modes and the panic hook. That split keeps the dangerous part small: only
+//! [`TerminalSession::enter`] changes terminal state, and exactly one guarded
+//! path restores it.
 //!
 //! # Terminal safety
 //!
-//! [`TerminalSession::enter`] enables raw mode and the alternate screen. A
-//! `RestoreGuard` restores both on drop, and a process-wide panic hook restores
-//! them before the previous hook prints the panic message. A session that never
-//! entered the terminal cannot corrupt a later normal-mode exit, because the
-//! hook only acts while the `SESSION_ACTIVE` flag is set.
+//! [`TerminalSession::enter`] enables raw mode, enters the alternate screen,
+//! and hides the cursor. Restoration runs on normal quit, from `Drop`, and from
+//! a process-wide panic hook installed before the first mode change.
+//!
+//! Restoration is idempotent: the first caller claims the session and emits
+//! the leave/show sequence; every later caller is a no-op. That matters
+//! because a panic unwinds through `Drop` and the panic hook, and both may run
+//! for the same session.
 
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
 use std::panic::{PanicHookInfo, set_hook, take_hook};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ap_api::ApiClient;
-use crossterm::cursor::Show;
-use crossterm::event::{self, Event};
+use crossterm::cursor::{Hide, Show};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -29,8 +31,8 @@ use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 
 use crate::TuiError;
-use crate::keymap::action_for_key;
-use crate::reduce::{Effect, reduce};
+use crate::event::{LoopOptions, SharedClient, run_with};
+use crate::keymap::Keymap;
 use crate::render::render;
 use crate::state::AppState;
 
@@ -45,42 +47,15 @@ static PREVIOUS_HOOK: OnceLock<PanicHook> = OnceLock::new();
 
 /// Runs the TUI until the user quits.
 ///
-/// The health probe runs before the terminal is entered. A failed probe opens
-/// the interface in the offline state instead of aborting, so the operator can
-/// still see the frame and the reason.
+/// Uses the default keymap and a 30 fps frame cap. The health probe is the
+/// first effect, so a slow or unavailable data source never blocks startup.
 ///
 /// # Errors
 ///
-/// Returns [`TuiError::Io`] when the terminal cannot be entered, drawn, or
-/// read.
-pub fn run(client: &dyn ApiClient) -> Result<(), TuiError> {
-    let mut state = AppState::new();
-    match client.health() {
-        Ok(health) => state.apply_health(&health),
-        Err(error) => state.report_offline(&error.to_string()),
-    }
-
-    let mut session = TerminalSession::enter()?;
-    loop {
-        if state.is_dirty() {
-            session.draw(&state)?;
-            state.mark_clean();
-        }
-
-        match event::read()? {
-            Event::Key(key) => {
-                if let Some(action) = action_for_key(key) {
-                    let effects = reduce(&mut state, action);
-                    if should_quit(&effects) {
-                        break;
-                    }
-                }
-            }
-            Event::Resize(_, _) => state.mark_dirty(),
-            _ => {}
-        }
-    }
-    Ok(())
+/// Returns [`TuiError::Io`] when the runtime cannot be built or the terminal
+/// cannot be entered, drawn, or read.
+pub fn run(client: SharedClient) -> Result<(), TuiError> {
+    run_with(client, Keymap::default(), LoopOptions::default())
 }
 
 /// An entered terminal session that restores the terminal when dropped.
@@ -102,19 +77,20 @@ impl TerminalSession {
     pub fn enter() -> io::Result<Self> {
         install_panic_hook();
         enable_raw_mode()?;
+        // Claim the session *before* the escape sequences: a panic in
+        // `execute!` must still find an active session to restore.
+        SESSION_ACTIVE.store(true, Ordering::SeqCst);
 
         let mut stdout = io::stdout();
-        if let Err(error) = execute!(stdout, EnterAlternateScreen) {
-            let _ = disable_raw_mode();
+        if let Err(error) = execute!(stdout, EnterAlternateScreen, Hide, EnableMouseCapture) {
+            let _ = restore_session();
             return Err(error);
         }
 
-        SESSION_ACTIVE.store(true, Ordering::SeqCst);
         let terminal = match Terminal::new(CrosstermBackend::new(stdout)) {
             Ok(terminal) => terminal,
             Err(error) => {
-                SESSION_ACTIVE.store(false, Ordering::SeqCst);
-                let _ = restore_terminal();
+                let _ = restore_session();
                 return Err(error);
             }
         };
@@ -134,7 +110,20 @@ impl TerminalSession {
         draw_frame(&mut self.terminal, state)
     }
 
-    /// The underlying terminal, for tests and the future async event loop.
+    /// Restores the terminal immediately.
+    ///
+    /// Dropping the session afterwards is a no-op because restoration is
+    /// idempotent.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error from leaving the alternate screen or disabling
+    /// raw mode.
+    pub fn restore(&mut self) -> io::Result<()> {
+        restore_session()
+    }
+
+    /// The underlying terminal, for tests and future layout code.
     pub fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {
         &mut self.terminal
     }
@@ -163,8 +152,7 @@ struct RestoreGuard;
 
 impl Drop for RestoreGuard {
     fn drop(&mut self) {
-        SESSION_ACTIVE.store(false, Ordering::SeqCst);
-        let _ = restore_terminal();
+        let _ = restore_session();
     }
 }
 
@@ -172,10 +160,53 @@ impl Drop for RestoreGuard {
 ///
 /// Best-effort by design: it runs from `Drop` and from the panic hook, where
 /// no error can be reported.
-fn restore_terminal() -> io::Result<()> {
+fn restore_session() -> io::Result<()> {
     let mut stdout = io::stdout();
-    execute!(stdout, LeaveAlternateScreen, Show)?;
-    disable_raw_mode()
+    match restore_once(&SESSION_ACTIVE, &mut stdout) {
+        Ok(true) => {
+            let mouse = disable_mouse_capture();
+            let raw = disable_raw_mode();
+            mouse.and(raw)
+        }
+        Ok(false) => Ok(()),
+        Err(error) => {
+            // Raw mode must not survive a failed escape-sequence write.
+            let _ = disable_mouse_capture();
+            let _ = disable_raw_mode();
+            Err(error)
+        }
+    }
+}
+
+/// Claims the session and emits the restore sequence at most once.
+///
+/// Returns `true` when this call performed the restoration and `false` when
+/// another caller already did. Generic over the writer so the sequence can be
+/// asserted against an in-memory buffer without a terminal.
+fn restore_once<W: Write>(active: &AtomicBool, writer: &mut W) -> io::Result<bool> {
+    if !active.swap(false, Ordering::SeqCst) {
+        return Ok(false);
+    }
+    write_restore_commands(writer)?;
+    Ok(true)
+}
+
+/// Writes the escape sequences that leave the alternate screen and show the
+/// cursor.
+///
+/// Deliberately limited to ANSI sequences: the mouse-mode change is a separate
+/// console call on Windows, and keeping it out lets this function be tested
+/// against an in-memory writer.
+fn write_restore_commands<W: Write>(writer: &mut W) -> io::Result<()> {
+    execute!(writer, LeaveAlternateScreen, Show)
+}
+
+/// Turns terminal mouse reporting back off.
+///
+/// Best-effort: it is a console call on Windows and cannot be exercised with a
+/// plain writer, so it runs only where a real terminal exists.
+fn disable_mouse_capture() -> io::Result<()> {
+    execute!(io::stdout(), DisableMouseCapture)
 }
 
 /// Installs a panic hook that restores the terminal before delegating to the
@@ -184,26 +215,33 @@ fn install_panic_hook() {
     let previous: &'static PanicHook = PREVIOUS_HOOK.get_or_init(take_hook);
     set_hook(Box::new(move |info| {
         if SESSION_ACTIVE.load(Ordering::SeqCst) {
-            let _ = restore_terminal();
+            let _ = restore_session();
         }
         previous(info);
     }));
 }
 
-/// A single action applied outside the loop, used by the shell to decide
-/// whether to stop. Kept private: the loop is the only caller.
-fn should_quit(effects: &[Effect]) -> bool {
-    effects.iter().any(|effect| matches!(effect, Effect::Quit))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::should_quit;
-    use crate::reduce::Effect;
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::restore_once;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
-    fn quit_is_the_only_effect_that_stops_the_loop() {
-        assert!(should_quit(&[Effect::Quit]));
-        assert!(!should_quit(&[]));
+    fn restore_commands_are_emitted_exactly_once_per_session() {
+        let active = AtomicBool::new(true);
+        let mut output = Vec::new();
+
+        assert!(restore_once(&active, &mut output).expect("first restore writes"));
+        let written = output.len();
+        assert!(written > 0, "the restore sequence must reach the writer");
+
+        assert!(
+            !restore_once(&active, &mut output).expect("second restore is a no-op"),
+            "a second restore must not claim the session"
+        );
+        assert_eq!(output.len(), written, "no duplicate escape sequences");
+        assert!(!active.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

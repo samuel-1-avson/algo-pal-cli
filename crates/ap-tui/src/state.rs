@@ -8,8 +8,11 @@
 //! Nothing here reads a clock, a file, or the network, so a whole session can
 //! be replayed deterministically in a unit test.
 
-use ap_api::{HealthResponse, HealthStatus};
+use ap_api::{CandlesResponse, HealthResponse, HealthStatus, StrategyDetail, StrategySummary};
+use ap_backtest::BacktestResult;
 use ap_core::enums::OperationalMode;
+
+use crate::action::RequestKind;
 
 /// One of the five top-level workspaces (`TARGET_ARCHITECTURE` §9.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -224,13 +227,37 @@ impl StatusState {
     }
 }
 
+/// Everything the TUI has loaded from its data endpoint.
+///
+/// The fields are plain owned values: the reducer stores a response here and
+/// the render pass only borrows it. Nothing in this struct is a handle, a lock,
+/// or a future.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DataState {
+    /// Built-in strategy listings, in registry order.
+    pub strategies: Vec<StrategySummary>,
+    /// Whether [`Self::strategies`] has been fetched at least once.
+    pub strategies_loaded: bool,
+    /// Metadata of the most recently opened strategy.
+    pub strategy_detail: Option<StrategyDetail>,
+    /// Most recently loaded candle window.
+    pub candles: Option<CandlesResponse>,
+    /// Most recently completed backtest report.
+    pub backtest: Option<BacktestResult>,
+    /// Last API failure, cleared by the next successful call.
+    pub last_error: Option<String>,
+    /// Requests dispatched but not yet answered.
+    pub pending_requests: u32,
+}
+
 /// The complete state of one TUI session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     workspace: Workspace,
     focus: PaneId,
     panes: Vec<PaneState>,
     status: StatusState,
+    data: DataState,
     help_visible: bool,
     running: bool,
     dirty: bool,
@@ -251,6 +278,7 @@ impl AppState {
             focus: PaneId::new(0),
             panes: panes_for(workspace),
             status: StatusState::default(),
+            data: DataState::default(),
             help_visible: false,
             running: true,
             dirty: true,
@@ -279,6 +307,12 @@ impl AppState {
     #[must_use]
     pub const fn status(&self) -> &StatusState {
         &self.status
+    }
+
+    /// Everything loaded from the data endpoint.
+    #[must_use]
+    pub const fn data(&self) -> &DataState {
+        &self.data
     }
 
     /// Whether the help overlay is visible.
@@ -322,12 +356,64 @@ impl AppState {
             self.status
                 .set_degraded(&health.api_version, health.detail.as_deref());
         }
+        self.data.last_error = None;
         self.dirty = true;
     }
 
     /// Records an unreachable endpoint in the status fields.
     pub fn report_offline(&mut self, reason: &str) {
         self.status.set_offline(reason);
+        self.dirty = true;
+    }
+
+    /// Records that a request was dispatched.
+    pub(crate) fn begin_request(&mut self, _request: RequestKind) {
+        self.data.pending_requests = self.data.pending_requests.saturating_add(1);
+    }
+
+    /// Records that a request was answered, successfully or not.
+    pub(crate) fn finish_request(&mut self, _request: RequestKind) {
+        self.data.pending_requests = self.data.pending_requests.saturating_sub(1);
+    }
+
+    /// Stores a strategy listing.
+    pub(crate) fn store_strategies(&mut self, strategies: Vec<StrategySummary>) {
+        self.data.strategies = strategies;
+        self.data.strategies_loaded = true;
+        self.data.last_error = None;
+        self.dirty = true;
+    }
+
+    /// Stores one strategy's metadata.
+    pub(crate) fn store_strategy(&mut self, detail: StrategyDetail) {
+        self.data.strategy_detail = Some(detail);
+        self.data.last_error = None;
+        self.dirty = true;
+    }
+
+    /// Stores a candle window.
+    pub(crate) fn store_candles(&mut self, candles: CandlesResponse) {
+        self.data.candles = Some(candles);
+        self.data.last_error = None;
+        self.dirty = true;
+    }
+
+    /// Stores a completed backtest report.
+    pub(crate) fn store_backtest(&mut self, result: BacktestResult) {
+        self.data.backtest = Some(result);
+        self.data.last_error = None;
+        self.dirty = true;
+    }
+
+    /// Records a failed request in the status line.
+    pub(crate) fn fail_request(&mut self, request: RequestKind, reason: &str) {
+        self.data.last_error = Some(reason.to_owned());
+        self.data.pending_requests = self.data.pending_requests.saturating_sub(1);
+        if matches!(request, RequestKind::Health) {
+            self.status.set_offline(reason);
+        } else {
+            self.status.message = format!("{} failed: {reason}", request.label());
+        }
         self.dirty = true;
     }
 

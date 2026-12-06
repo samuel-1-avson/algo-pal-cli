@@ -12,10 +12,14 @@ ap-backtest = { path = "../ap-backtest" }
 ap-core = { path = "../ap-core" }
 ap-data = { path = "../ap-data" }
 ap-strategy = { path = "../ap-strategy" }
-crossterm.workspace = true
+crossterm = { workspace = true, features = ["event-stream"] }
+futures.workspace = true
 jiff.workspace = true
 ratatui.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+toml.workspace = true
 
 [lints]
 workspace = true

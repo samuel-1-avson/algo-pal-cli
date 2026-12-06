@@ -12,25 +12,33 @@
 //!                    ↘ AppState → render(frame, state)
 //! ```
 //!
-//! `reduce` and `render` are pure. The shell in [`app`] owns the terminal,
-//! restores it on drop and on panic, and blocks only on `crossterm` events,
-//! never on I/O inside a render pass.
+//! `reduce` and `render` are pure. The async shell in [`event`] owns the
+//! crossterm event stream, the frame tick, and the blocking effect workers;
+//! [`app`] owns the terminal modes and restores them on quit, on drop, and from
+//! the panic hook. Nothing awaits inside a render pass.
 
 #![warn(missing_docs)]
 
 pub mod action;
 pub mod app;
 pub mod client;
+pub mod event;
 pub mod keymap;
 pub mod reduce;
 pub mod render;
 pub mod state;
 
-pub use action::Action;
+pub use action::{Action, RequestKind};
 pub use app::{TerminalSession, draw_frame, run};
 pub use client::InProcessClient;
+pub use event::{
+    FrameLimiter, LoopOptions, SharedClient, action_for_event, execute_effect, run_with,
+};
+pub use keymap::{Keymap, KeymapError};
 pub use reduce::{Effect, reduce};
-pub use state::{AppState, ConnectionState, Mode, PaneId, PaneState, StatusState, Workspace};
+pub use state::{
+    AppState, ConnectionState, DataState, Mode, PaneId, PaneState, StatusState, Workspace,
+};
 
 use std::io;
 

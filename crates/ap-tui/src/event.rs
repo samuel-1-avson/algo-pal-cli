@@ -1,0 +1,297 @@
+//! The async event loop: crossterm events in, API effects out.
+//!
+//! One tokio current-thread runtime drives three inputs with `select!`:
+//!
+//! - the crossterm [`EventStream`] (keys, mouse, resize),
+//! - a frame tick, and
+//! - a bounded channel of [`Action`] results produced by API effects.
+//!
+//! The reducer stays synchronous and pure. Effects are executed on
+//! `spawn_blocking` workers, so a slow history read never stalls input or the
+//! render path. Rendering happens only after an event, never inside one, and a
+//! [`FrameLimiter`] caps redraws at the configured frame rate.
+//!
+//! # Terminal safety
+//!
+//! The loop draws through [`crate::app::TerminalSession`], which restores the
+//! terminal on normal quit, on drop, and from the panic hook. `SIGINT` and
+//! `Ctrl+C` both become [`Action::Quit`].
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ap_api::ApiClient;
+use crossterm::event::{Event, EventStream, MouseEventKind};
+use futures::StreamExt;
+use tokio::sync::mpsc;
+
+use crate::TuiError;
+use crate::action::{Action, RequestKind};
+use crate::app::TerminalSession;
+use crate::keymap::Keymap;
+use crate::reduce::{Effect, reduce};
+use crate::state::AppState;
+
+/// The shared, thread-safe client handle the shell dispatches effects through.
+///
+/// `Send + Sync` is what lets an effect run on a blocking worker while the
+/// event loop keeps drawing.
+pub type SharedClient = Arc<dyn ApiClient + Send + Sync>;
+
+/// Capacity of the effect-result channel.
+///
+/// Bounded so a burst of effects applies backpressure instead of growing
+/// without limit; the shell drains one result per loop iteration.
+const RESULT_CHANNEL_CAPACITY: usize = 64;
+
+/// Event-loop tuning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopOptions {
+    /// Maximum redraws per second. Values below one are treated as one.
+    pub max_fps: u32,
+    /// How often the loop wakes to check for pending state changes.
+    ///
+    /// Keep this at or below the frame interval so a dirty frame is not held
+    /// back longer than the frame cap allows.
+    pub tick: Duration,
+}
+
+impl Default for LoopOptions {
+    fn default() -> Self {
+        Self {
+            max_fps: 30,
+            tick: Duration::from_millis(16),
+        }
+    }
+}
+
+/// The dirty-frame gate: draws at most `max_fps` frames per second.
+///
+/// The limiter is deliberately clock-free; the caller passes an [`Instant`], so
+/// the frame-cap rules are unit-tested without sleeping.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameLimiter {
+    min_interval: Duration,
+    last_draw: Option<Instant>,
+}
+
+impl FrameLimiter {
+    /// Creates a limiter capped at `max_fps` frames per second.
+    ///
+    /// A zero rate is clamped to one frame per second instead of dividing by
+    /// zero.
+    #[must_use]
+    pub fn new(max_fps: u32) -> Self {
+        let frames_per_second = u64::from(max_fps.max(1));
+        Self {
+            min_interval: Duration::from_nanos(1_000_000_000 / frames_per_second),
+            last_draw: None,
+        }
+    }
+
+    /// Whether a frame should be drawn now.
+    ///
+    /// A clean state never draws. A dirty state draws when no frame has been
+    /// drawn yet or the frame interval has elapsed.
+    #[must_use]
+    pub fn should_draw(&self, dirty: bool, now: Instant) -> bool {
+        dirty
+            && self
+                .last_draw
+                .is_none_or(|last| now.saturating_duration_since(last) >= self.min_interval)
+    }
+
+    /// Records that a frame was drawn at `now`.
+    pub fn mark_drawn(&mut self, now: Instant) {
+        self.last_draw = Some(now);
+    }
+}
+
+/// Translates one crossterm event into an action, or `None` when the event
+/// carries no intent the reducer models yet.
+///
+/// Mouse clicks and drags need layout hit-testing, which arrives with the
+/// tiling layout; wheel scrolling already moves focus and is translated here.
+#[must_use]
+pub fn action_for_event(event: &Event, keymap: &Keymap) -> Option<Action> {
+    match event {
+        Event::Key(key) => keymap.action_for(*key),
+        Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::ScrollUp => Some(Action::ScrollUp),
+            MouseEventKind::ScrollDown => Some(Action::ScrollDown),
+            _ => None,
+        },
+        Event::Resize(_, _) => Some(Action::Resize),
+        _ => None,
+    }
+}
+
+/// Performs one API effect and returns the action that reports its outcome.
+///
+/// This is the whole effect-to-`ApiClient` mapping in one pure-of-runtime
+/// place: it takes a client, makes exactly one call, and returns exactly one
+/// action. [`Effect::Quit`] has no API call and returns `None`.
+#[must_use]
+pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action> {
+    match effect {
+        Effect::Quit => None,
+        Effect::Health => Some(match client.health() {
+            Ok(health) => Action::HealthLoaded(Box::new(health)),
+            Err(error) => request_failed(RequestKind::Health, &error),
+        }),
+        Effect::Strategies => Some(match client.strategies() {
+            Ok(strategies) => Action::StrategiesLoaded(Box::new(strategies)),
+            Err(error) => request_failed(RequestKind::Strategies, &error),
+        }),
+        Effect::Strategy(id) => Some(match client.strategy(*id) {
+            Ok(detail) => Action::StrategyLoaded(Box::new(detail)),
+            Err(error) => request_failed(RequestKind::Strategy, &error),
+        }),
+        Effect::Candles(query) => Some(match client.candles(query) {
+            Ok(candles) => Action::CandlesLoaded(Box::new(candles)),
+            Err(error) => request_failed(RequestKind::Candles, &error),
+        }),
+        Effect::Backtest(request) => Some(match client.run_backtest(request) {
+            Ok(result) => Action::BacktestFinished(Box::new(result)),
+            Err(error) => request_failed(RequestKind::Backtest, &error),
+        }),
+    }
+}
+
+/// Builds the failure action for one request.
+fn request_failed(request: RequestKind, error: &ap_api::ApiError) -> Action {
+    Action::RequestFailed {
+        request,
+        reason: error.to_string().into_boxed_str(),
+    }
+}
+
+/// Runs the TUI on a fresh current-thread runtime with the given keymap and
+/// loop options.
+///
+/// # Errors
+///
+/// Returns [`TuiError::Io`] when the runtime cannot be built or the terminal
+/// cannot be entered, drawn, or read.
+pub fn run_with(
+    client: SharedClient,
+    keymap: Keymap,
+    options: LoopOptions,
+) -> Result<(), TuiError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()?;
+    let outcome = runtime.block_on(run_async(client, keymap, options));
+    // A quit must not wait for a long backtest that is still on a blocking
+    // worker; anything unfinished is abandoned with the process.
+    runtime.shutdown_timeout(Duration::from_millis(100));
+    outcome
+}
+
+/// The async body of [`run_with`].
+async fn run_async(
+    client: SharedClient,
+    keymap: Keymap,
+    options: LoopOptions,
+) -> Result<(), TuiError> {
+    let mut state = AppState::new();
+    let mut session = TerminalSession::enter()?;
+    let (results, mut actions) = mpsc::channel::<Action>(RESULT_CHANNEL_CAPACITY);
+
+    // The initial health probe is just another effect, so startup never blocks
+    // on the data source.
+    for effect in reduce(&mut state, Action::RefreshHealth) {
+        dispatch_effect(&client, effect, &results);
+    }
+
+    let mut events = EventStream::new();
+    let mut ticker = tokio::time::interval(options.tick.max(Duration::from_millis(1)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut frames = FrameLimiter::new(options.max_fps);
+
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    let terminate = termination_requested();
+    tokio::pin!(terminate);
+
+    let now = Instant::now();
+    if frames.should_draw(state.is_dirty(), now) {
+        session.draw(&state)?;
+        state.mark_clean();
+        frames.mark_drawn(now);
+    }
+
+    loop {
+        let action = tokio::select! {
+            biased;
+            _ = &mut ctrl_c => Some(Action::Quit),
+            () = &mut terminate => Some(Action::Quit),
+            event = events.next() => match event {
+                Some(Ok(event)) => action_for_event(&event, &keymap),
+                Some(Err(error)) => return Err(TuiError::Io(error)),
+                None => Some(Action::Quit),
+            },
+            Some(action) = actions.recv() => Some(action),
+            _ = ticker.tick() => None,
+        };
+
+        if let Some(action) = action {
+            let effects = reduce(&mut state, action);
+            if effects.iter().any(|effect| matches!(effect, Effect::Quit)) {
+                session.restore()?;
+                return Ok(());
+            }
+            for effect in effects {
+                dispatch_effect(&client, effect, &results);
+            }
+        }
+
+        let now = Instant::now();
+        if frames.should_draw(state.is_dirty(), now) {
+            session.draw(&state)?;
+            state.mark_clean();
+            frames.mark_drawn(now);
+        }
+    }
+}
+
+/// Resolves when the process receives `SIGTERM` on Unix.
+///
+/// Windows has no `SIGTERM`; the future stays pending there. Handling the
+/// signal at all matters because a default `SIGTERM` exit skips `Drop` and the
+/// panic hook, which would leave the terminal in raw mode.
+#[cfg(unix)]
+async fn termination_requested() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    match signal(SignalKind::terminate()) {
+        Ok(mut stream) => {
+            stream.recv().await;
+        }
+        Err(_) => std::future::pending::<()>().await,
+    }
+}
+
+/// Never resolves on platforms without `SIGTERM`.
+#[cfg(not(unix))]
+async fn termination_requested() {
+    std::future::pending::<()>().await;
+}
+
+/// Runs one effect on a blocking worker and feeds its action back to the loop.
+///
+/// `spawn_blocking` keeps the synchronous [`ApiClient`] trait off the event
+/// task. The bounded send applies backpressure when the loop is behind.
+fn dispatch_effect(client: &SharedClient, effect: Effect, results: &mpsc::Sender<Action>) {
+    if matches!(effect, Effect::Quit) {
+        return;
+    }
+    let client = Arc::clone(client);
+    let results = results.clone();
+    drop(tokio::task::spawn_blocking(move || {
+        if let Some(action) = execute_effect(client.as_ref(), &effect) {
+            let _ = results.blocking_send(action);
+        }
+    }));
+}
