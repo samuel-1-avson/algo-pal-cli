@@ -5,15 +5,15 @@
 | Branch | `phase-2/market-data` |
 | Commits | `510450c..9694635` (52 commits) |
 | Dates | 2026-12-05 → 2026-12-06 |
-| Result | **BLOCKED — implementation complete, two gate criteria blocked on human decisions** |
+| Result | **BLOCKED — history passed; 24-hour soak running** |
 
 ## 1. Exit criteria
 
 | Criterion (ROADMAP §4) | Evidence (command + result) | Pass |
 | --- | --- | --- |
 | `algopal quote BTC ETH EURUSD --json` live with provenance | Real run at 2026-12-06T04:58Z returned Kraken bid/ask/last for `BTC/USD`, `ETH/USD`, `EUR/USD`, each with `provider: KRAKEN`, endpoint `/0/public`, `unofficial: false`, and `receivedAt`; JSON envelope `algopal.cli.v1` | ✅ |
-| 24-hour soak on a live feed | Not run. H-06 asks whether to start a 24 h run and gate after it, accept a shorter documented soak, or skip it. No shorter soak was silently substituted | ❌ (H-06) |
-| ≥2 years BTC/ETH 1h and 6 months BTC/ETH 1m stored | Blocked by source retention. A 2-year BTC 1h request returned 4,998 bars (Hyperliquid's recent window); direct Hyperliquid API for 2025-06 returned 0 bars; Kraken returned 0 for 2025-06 and 420 one-minute bars for one recent day. No data was fabricated or padded | ❌ (H-05) |
+| 24-hour soak on a live feed | **Started 2026-12-06T05:37Z** with the committed harness; 10 s smoke received live ticks/trades/books; the 24 h process is still running and healthy. Gate closes after the full duration | ⏳ (H-06) |
+| ≥2 years BTC/ETH 1h and 6 months BTC/ETH 1m stored | **Passed via the approved Coinbase seeder:** `HistoryStore::count` (provider `COINBASE`) = 17,520 BTC 1h, 17,520 ETH 1h, 263,520 BTC 1m, 263,520 ETH 1m; root `%LOCALAPPDATA%\algopal\history`, 37 MB / 82 Parquet parts. No data was fabricated or padded | ✅ |
 | Market-data adapters + normalized types + quality | `ap-data`: Hyperliquid REST/WS, Kraken REST/WS, FX, Yahoo (feature-gated), session calendars, bar builder, quality monitor, Parquet/DuckDB history, macro calendar. 268 tests passed | ✅ |
 | CLI market commands | `quote`, `candles`, `book`, `data backfill`, and the new `calendar` command; 62 `ap-cli` tests passed; help lists all nouns | ✅ |
 | Workspace checks | `cargo fmt --all --check` clean; `cargo clippy -p ap-data -p ap-cli --all-targets -- -D warnings` clean; full workspace `CARGO_BUILD_JOBS=1 cargo nextest run --workspace` → **462/462 passed, 5 ignored live smokes** (19m42s serialized DuckDB build, B-10) | ✅ |
@@ -48,6 +48,7 @@
 - Clippy: `-D warnings` clean for `ap-data` and `ap-cli`.
 - Live quote: actual Kraken response at 2026-12-06T04:58Z; no mocked output.
 - History probe: 1,440 one-minute Hyperliquid bars for 2026-12-05; a 2-year 1h request returned only 4,998 recent bars. These are evidence of the retention limit, not substitutes for the gate.
+- Seeded history: Coinbase `HistoryStore::count` = 17,520 BTC 1h, 17,520 ETH 1h, 263,520 BTC 1m, 263,520 ETH 1m (37 MB, 82 Parquet parts).
 - Parity fixtures: not applicable to Phase 2 adapters; golden quant parity remains Phase 3.
 
 ## 4. Decisions made (D-NNN)
@@ -74,8 +75,8 @@
 
 | Issue | Impact | Proposed handling |
 | --- | --- | --- |
-| H-05 source retention | Phase 2 history criterion unsatisfied | Approve Coinbase public candles / Binance Vision CSV seeder, reduce scope, or provide files |
-| H-06 soak | Phase 2 stability criterion unsatisfied | Start 24 h run and gate after it, or accept a shorter documented soak |
+| H-05 source retention | **Resolved** with the approved Coinbase seeder; counts verified | Keep the seeder history-only; never quote/book from it |
+| H-06 soak | 24-hour run in progress since 05:37Z | Gate after it completes |
 | H-04 BLS 403 | Automated BLS ingestion absent; FOMC/ECB/BoE need overrides | Decide browser/manual/alternative path |
 | Yahoo only 1m/7d, 1h/730d; unofficial | Limited history; ToS restrictions | Keep feature off; use only where approved |
 | B-08 8 Yahoo instruments unmapped | FTSE/DAX/etc. fail closed | Add after T08 calendars/holiday completion |
@@ -85,14 +86,14 @@
 
 ## 7. Needs from the human
 
-1. **H-05:** approve a historical source/seeder (recommended: Coinbase Exchange public candles for seeding only), accept a reduced history scope, or provide files.
-2. **H-06:** decide whether to start the 24-hour soak and gate after it, accept a shorter documented soak, or skip it.
+1. **H-05:** resolved — Coinbase history seeder approved and verified.
+2. **H-06:** wait for the running 24-hour soak to finish, then approve or reject the Phase 2 gate.
 3. **H-04:** decide the BLS access path; the current implementation is local-file-only.
-4. Do **not** merge `phase-2/market-data` into `main` and do not start Phase 3 until the gate decisions are made.
+4. Do **not** merge `phase-2/market-data` into `main` until the soak gate is closed.
 
 ## 8. Next phase
 
-Phase 3 (quant core with golden parity) remains `todo`. Its draft board should be finalized only after the Phase 2 gate is closed; the data layer is otherwise ready for indicator and strategy work.
+Phase 3 (quant core with golden parity) is approved to proceed **in parallel** while the soak runs. It will branch from `phase-2/market-data` (stacked) so Phase 2 can merge separately once the soak gate closes.
 
 ## Appendix: archived task board
 

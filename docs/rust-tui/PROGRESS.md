@@ -122,7 +122,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | ID | Raised | Task | What is needed | Status |
 | --- | --- | --- | --- | --- |
 | H-04 | 2026-12-05 | P2-T12 | BLS returns HTTP 403 to non-browser clients on this host; decide whether to use a browser-based official-calendar fetch, a publisher-approved alternative, or a manual override path before macro ingestion | open |
-| H-05 | 2026-12-06 | P2-T14 | Required history (2 y BTC/ETH 1h + 6 mo 1m) exceeds source retention: Hyperliquid returned 0 bars for 2025-06 and only its recent 4,998 hourly bars for a 2 y window; Kraken returned 0 for 2025-06 and caps 1m at 720; Yahoo 1m is 7 days. **Approved 2026-12-06: Coinbase Exchange public candles as a history seeder only.** | approved — implementation in progress |
+| H-05 | 2026-12-06 | P2-T14 | Required history (2 y BTC/ETH 1h + 6 mo 1m) exceeds source retention: Hyperliquid returned 0 bars for 2025-06 and only its recent 4,998 hourly bars for a 2 y window; Kraken returned 0 for 2025-06 and caps 1m at 720; Yahoo 1m is 7 days. **Approved: Coinbase Exchange public candles as a history seeder only; seeded and verified 2026-12-06.** | resolved |
 | H-06 | 2026-12-06 | P2-T14 | The 24-hour live soak cannot complete in this turn; **approved 2026-12-06: start it now and gate after 24 h.** Harness committed; 10 s smoke received live data; 24 h run started 2026-12-06T05:37Z. | started — gate after 24 h |
 
 ---
@@ -205,3 +205,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P2-T13 done: real CLI commands, explicit provider routing, 1 s Kraken pacing, calendar ICS/overrides, and paged history append; 62 ap-cli tests green. Live `quote BTC ETH EURUSD --json` returned Kraken bid/ask/last with provenance at 2026-12-06T04:58Z. B-11 records the missing Yahoo feature passthrough.
 - 2026-12-06: P2-T14 blocked at the gate: 2 y/6 mo history is beyond Hyperliquid/Kraken retention (0 bars for 2025-06; 4,998 recent hourly; 1 m caps) and the 24 h soak needs a human decision. H-05/H-06 raised; no source added and no soak shortened without approval. Final serialized workspace: 462/462 passed, 5 ignored.
 - 2026-12-06: Human approved H-05 (Coinbase public candles, history seeder only) and H-06 (start the 24 h soak). 10 s smoke soak received live ticks/trades/books; 24 h run started 05:37Z. Coinbase seeder implementation in progress; T14 back to in-progress.
+- 2026-12-06: Coinbase seeder committed; history verified from `HistoryStore::count` as 17,520 BTC 1h, 17,520 ETH 1h, 263,520 BTC 1m, 263,520 ETH 1m (37 MB / 82 parts). H-05 resolved. Full workspace 462/462. Phase 3 approved in parallel while soak runs.
