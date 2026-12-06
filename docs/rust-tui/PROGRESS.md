@@ -44,7 +44,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T04 | Kraken REST adapter + explicit symbol map (fixes L3) | T01 | subagent | done |
 | P2-T05 | Kraken WS v2 adapter (ticker, book, trade) with reconnect | T04 | subagent | done |
 | P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | done |
-| P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | in-progress |
+| P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | done |
 | P2-T08 | Session calendars + US holiday tables | T01 | subagent | todo |
 | P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | todo |
 | P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | todo |
@@ -109,6 +109,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-009 | 2026-12-05 | P1 | Phase 1 typed fixture coverage is the 200 risk cases (PortfolioState/RiskPolicy/MarketQuote/RiskEvaluation) and the 11,720 frozen candles; the other 485 JSON fixtures are parsed and provenance-checked but typed in Phase 3 | Avoids porting Phase 3 quant models twice; no fixture is left unvalidated. The strict "all golden JSON into ap-core types" exit criterion is recorded as a deviation in the Phase 1 report |
 | D-010 | 2026-12-05 | P2 | `ap-data` is the only normalization boundary: venue payloads become `Tick`/`Trade`/`BookSnapshot`/`BookDelta`/`Bar` with `Price`/`Qty`, venue + internal symbol + `received_at` provenance, and Unix-ms instants. `MarketEvent` is an internally tagged enum (`{"kind":"TRADE",...}`); bars are published only when `open_time + timeframe <= venue now`; an unknown future `Timeframe` fails closed (`i64::MAX`) | Keeps every downstream crate free of venue schemas and prevents a forming bar from reaching strategies. The tagged enum is stable for the daemon/CLI JSON envelope and is covered by 26 round-trip/closure tests |
 | D-011 | 2026-12-05 | P2 | Kraken WS v2 book checksum follows the venue documentation: asks low→high then bids high→low, decimal point removed, leading zeros stripped, trailing zeros preserved; validated against the recorded snapshot (1483530285) and 3,999 live book frames | The brief's "bids then asks / no trailing zeros" variant fails the venue's own checksum and would drop every healthy book. A number-preserving reader keeps the venue digits without routing money through `f64`; a mismatch discards the book and resubscribes |
+| D-012 | 2026-12-06 | P2 | Yahoo `H4` is offered only for 24/7 crypto and the FX week; `YahooChart::backfill`/`fetch_range` reject H4 for US equities and CME futures before any network call. The pure `aggregate_session_4h` remains available for explicit research and can produce a documented short session-tail bucket. | A 2.5 h US-equity tail or a 3 h CME tail is not a 4 h bar; labeling it `H4` would violate timeframe semantics and create lookahead-adjacent confusion. Matches P2-venues §3.5's pinned "do not offer 4h for session-bound instruments" decision |
 
 ---
 
@@ -139,6 +140,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-05 | `bots/analyze` with `includeAiBrief` calls the LLM outside the `/api/v1/ai/*` 20/min token bucket; a TRADER can bypass the AI-spend budget. Route it through the same limiter | P0-T07 | P1 |
 | B-06 | Implement keyring-backed `algopal secrets set|delete|list`; currently Phase 6 stubs | P1-T06 | P6 |
 | B-07 | Hyperliquid is deprecating the `allMids` WS channel in favour of `fastAssetCtxs`; add a `FastAssetCtxs` variant, migration test, and switch the default before the venue removes `allMids` | P2-T03 | P2/P3 |
+| B-08 | Eight Yahoo-mapped registry instruments (BRENT, NATGAS, COPPER, XPT, DJI, FTSE, DAX, N225) are not in the adapter table yet; add them once T08 provides ICE/London/Xetra/Tokyo session calendars | P2-T07 | P2 |
 
 ---
 
@@ -179,3 +181,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-05: P2-T06 in progress: Frankfurter v2 primary and open.er-api fallback for reporting currencies (incl. GHS), one-provider snapshots, stale last-known-good, exact Money conversion, recorded fixtures.
 - 2026-12-05: P2-T06 done: `FxClient` uses Frankfurter v2 (`base`/`quotes`, per-pair dates) with all-or-nothing quote checks, falls back to one-provider open.er-api, serves an in-memory stale snapshot with age, and converts `Money` exactly. Added `ProviderId::OpenErApi`/`FxReference` so fallback errors carry exact provenance. 20 FX tests, 159 ap-data, 320 workspace green.
 - 2026-12-05: P2-T07 in progress: feature-gated Yahoo chart v8 adapter, explicit symbol map, closed-bar filtering, session-anchored 4h aggregation (audit L2), rate-limit/circuit-breaker controls, recorded fixtures, feature-off check.
+- 2026-12-06: P2-T07 done: `YahooChart` is `unofficial-sources`-gated, parses real SPY/BTC-USD 1h + DST + 1d fixtures, drops forming/null rows, rate-limits/breaks circuits, and rejects H4 for session-bound instruments before the network (D-012). 33 feature-on tests (192 ap-data), default build 159; workspace 320 green.
