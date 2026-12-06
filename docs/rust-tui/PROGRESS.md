@@ -86,7 +86,7 @@ P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate 
 | P3-T04 | Strategy trait, parameter schema/validation, registry, indicator snapshot, and all 14 built-in strategies + 70-fixture parity | T03 | subagent | done |
 | P3-T05 | Remaining built-in strategy families + parity (merged into T04 after the shared snapshot boundary was defined) | T04 | subagent | done (merged) |
 | P3-T06 | DSL v1 parser/evaluator compatible with the frozen `strategySpec` shape | T04 | subagent | done |
-| P3-T07 | DSL v2 lexer/parser/typechecker/bytecode evaluator with frozen YAML parity | T06 | subagent | in-progress |
+| P3-T07 | DSL v2 lexer/parser/typechecker/bytecode evaluator with frozen YAML parity | T06 | subagent | done |
 | P3-T08 | Backtest simulator: next-bar-open fills, fees/slippage, long/short, risk hooks, parity | T04 | subagent | done |
 | P3-T09 | Research metrics: equity curve, CAGR, Sharpe/Sortino, max drawdown, exposure, trade stats + parity | T08 | subagent | done (merged into T08) |
 | P3-T10 | Deterministic optimizer/walk-forward (`RESEARCH_ONLY`, no order path) | T09 | subagent | done |
