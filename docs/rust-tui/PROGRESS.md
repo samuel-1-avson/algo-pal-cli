@@ -79,9 +79,9 @@ P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate 
 
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| P3-T00 | Finalize board, open stacked branch, define `ap-indicators` family modules + `CandleView` boundary | — | lead | in-progress |
-| P3-T01 | Batch indicators A: SMA/EMA/WMA/HMA, Bollinger, Keltner, Donchian, Supertrend, Ichimoku + golden parity | T00 | subagent | todo |
-| P3-T02 | Batch indicators B: RSI/MACD/ATR/ADX/Stochastic/CCI/Williams %R/ROC, VWAP/OBV/MFI/CMF, Pearson/log returns + golden parity | T00 | subagent | todo |
+| P3-T00 | Finalize board, open stacked branch, define `ap-indicators` family modules + `CandleView` boundary | — | lead | done |
+| P3-T01 | Batch indicators A: SMA/EMA/WMA/HMA, Bollinger, Keltner, Donchian, Supertrend, Ichimoku, ATR, ADX + golden parity | T00 | subagent | in-progress |
+| P3-T02 | Batch indicators B: RSI/MACD/Stochastic/CCI/Williams %R/ROC, VWAP/OBV/MFI/CMF, Pearson/log returns + golden parity | T00 | subagent | in-progress |
 | P3-T03 | Streaming indicators for all 23 + batch≡streaming property tests over 3,000-bar datasets | T01, T02 | subagent | todo |
 | P3-T04 | Strategy trait, parameter schema/validation, registry, and the trend/momentum built-ins + parity | T03 | subagent | todo |
 | P3-T05 | Remaining 14 built-in strategies (mean reversion, breakout, volume, ensemble) + parity | T04 | subagent | todo |
