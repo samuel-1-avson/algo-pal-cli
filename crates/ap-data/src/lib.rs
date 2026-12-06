@@ -20,6 +20,7 @@ pub mod fx;
 pub mod history;
 pub mod hyperliquid;
 pub mod kraken;
+pub mod macro_calendar;
 pub mod quality;
 pub mod session;
 pub mod source;
@@ -34,6 +35,11 @@ pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, conver
 pub use history::{HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, backfill_paged};
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use kraken::{KRAKEN_PUBLIC, KrakenRest};
+pub use macro_calendar::{
+    BlackoutWindow, Country, MacroCalendar, MacroCalendarError, MacroEvent, MacroImpact,
+    MacroSource, OVERRIDES_SCHEMA_VERSION, blackout_windows, import_ics_file, import_ics_str,
+    load_overrides_file, load_overrides_str,
+};
 pub use quality::{QualityConfig, QualityConfigError, QualityMonitor};
 pub use session::{
     ClosureKind, DataExpectation, EarlyClose, SessionCalendar, SessionCalendarError, SessionId,

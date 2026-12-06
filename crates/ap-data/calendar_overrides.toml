@@ -1,0 +1,43 @@
+# Algo Pal macro-calendar overrides (P2-T12).
+#
+# This file is intentionally empty. It is the only manual correction path for
+# the macro calendar: a release the publisher moved, a release added or
+# cancelled after the official feed was captured, or a source that publishes no
+# ICS at all (FOMC, ECB, BoE). Git history is the audit log.
+#
+# Precedence: imported official rows -> apply this file -> publish. An entry
+# whose `id` matches an imported row replaces that row; an entry with a new `id`
+# adds a row. There is no separate action field.
+#
+# Ids are stable. An ICS row is `<SOURCE>-<UID>`, for example
+# `BEA-0fa03438-49ca-472e-a96c-02e3c21ad4b7` for a BEA release. Never change an
+# id when a release date moves inside the same month; the id is how the
+# correction finds the row.
+#
+# Rules enforced by `load_overrides_str`:
+#   - `schema_version` must be 1.
+#   - `scheduled_at` is RFC 3339 UTC and must end with an uppercase `Z`.
+#     Offsets such as `+01:00` and local times without `Z` are rejected.
+#   - `impact` is HIGH, MEDIUM or LOW; `source` is BLS, BEA, FOMC, ECB, BOE or
+#     MANUAL; `country` is US, EU or GB.
+#   - `id` values are unique in this file.
+#   - `id`, `title`, `country`, `impact`, `scheduled_at` and `source` are
+#     required; `notes` is optional.
+#   - Unknown keys, unknown enum values and missing fields are rejected.
+#
+# Do not invent an event or a time. Copy the publisher's wording into `title`
+# and verify `scheduled_at` against the official source before committing.
+
+schema_version = 1
+
+# One [[event]] per correction. Placeholders only; uncomment and fill in from a
+# verified source:
+#
+# [[event]]
+# id = "<stable id: SOURCE-UID for an imported row, or an operator id>"
+# title = "<publisher wording>"
+# country = "US"          # US | EU | GB
+# impact = "HIGH"         # HIGH | MEDIUM | LOW
+# scheduled_at = "<YYYY-MM-DDTHH:MM:SSZ>"
+# source = "MANUAL"       # BLS | BEA | FOMC | ECB | BOE | MANUAL
+# notes = "<optional: reference period or the exact source quote>"
