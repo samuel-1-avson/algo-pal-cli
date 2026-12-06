@@ -129,6 +129,8 @@ pub enum ProviderChoice {
     Kraken,
     /// Hyperliquid public `POST /info`.
     Hyperliquid,
+    /// Coinbase Exchange public candles; history seeding (`data backfill`) only.
+    Coinbase,
     /// Yahoo Finance chart v8; requires a build with `unofficial-sources`.
     Yahoo,
 }
@@ -756,6 +758,17 @@ mod tests {
                 "2022-01-01",
                 "--to",
                 "2022-02-01",
+            ],
+            &[
+                "data",
+                "backfill",
+                "BTC/USD",
+                "--tf",
+                "1h",
+                "--from",
+                "2024-01-01",
+                "--provider",
+                "coinbase",
             ],
             &[
                 "calendar",

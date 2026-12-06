@@ -13,11 +13,15 @@
 //!
 //! 1. [`ap_data::kraken_pair_for_symbol`] (Kraken spot/FX, public REST);
 //! 2. [`ap_data::HyperliquidRest::coin_for_symbol`] (Hyperliquid perps);
-//! 3. Yahoo Finance only when the build enables `unofficial-sources`.
+//! 3. Coinbase Exchange, only when requested explicitly and only through
+//!    `data backfill` (D-016): it is a history seeder, never a quote source or
+//!    trading venue, so [`ProviderSet::resolve`] never picks it by default;
+//! 4. Yahoo Finance only when the build enables `unofficial-sources`.
 //!
-//! Base URLs are injectable through [`ENV_KRAKEN_BASE_URL`] and
-//! [`ENV_HYPERLIQUID_BASE_URL`] (and through [`ProviderSet::with_base_urls`] in
-//! tests) so wiremock can serve the CLI without any live network call.
+//! Base URLs are injectable through [`ENV_KRAKEN_BASE_URL`],
+//! [`ENV_HYPERLIQUID_BASE_URL`], and [`ENV_COINBASE_BASE_URL`] (and through
+//! [`ProviderSet::with_base_urls`] in tests) so wiremock can serve the CLI
+//! without any live network call.
 //!
 //! Yahoo has no adapter compiled into this build: `ap-data` gates it behind its
 //! `unofficial-sources` feature and `ap-cli` does not enable that feature. A
@@ -37,8 +41,9 @@ use std::time::Duration;
 
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_data::{
-    BackfillRequest, Bar, BookSnapshot, DataError, HYPERLIQUID_MAINNET, HyperliquidRest,
-    KRAKEN_PAIRS, KRAKEN_PUBLIC, KrakenRest, MarketDataSource, Tick, kraken_pair_for_symbol,
+    BackfillRequest, Bar, BookSnapshot, COINBASE_EXCHANGE, CoinbaseRest, DataError,
+    HYPERLIQUID_MAINNET, HyperliquidRest, KRAKEN_PAIRS, KRAKEN_PUBLIC, KrakenRest,
+    MarketDataSource, Tick, kraken_pair_for_symbol,
 };
 use jiff::SignedDuration;
 use jiff::Timestamp;
@@ -59,6 +64,12 @@ pub const ENV_KRAKEN_BASE_URL: &str = "ALGOPAL_KRAKEN_BASE_URL";
 /// Used by testnet, UAT, and wiremock; production uses
 /// [`HYPERLIQUID_MAINNET`].
 pub const ENV_HYPERLIQUID_BASE_URL: &str = "ALGOPAL_HYPERLIQUID_BASE_URL";
+
+/// Environment variable overriding the Coinbase Exchange public base URL.
+///
+/// Used by wiremock; production uses [`COINBASE_EXCHANGE`]. Coinbase is a
+/// history seeder only (D-016), so this override affects `data backfill`.
+pub const ENV_COINBASE_BASE_URL: &str = "ALGOPAL_COINBASE_BASE_URL";
 
 /// Minimum spacing between two Kraken public REST calls.
 ///
@@ -141,6 +152,8 @@ pub enum Provider {
     Kraken,
     /// Hyperliquid public `POST /info`.
     Hyperliquid,
+    /// Coinbase Exchange public candles; `data backfill` only (D-016).
+    Coinbase,
     /// Yahoo Finance chart v8 (compiled only with `unofficial-sources`).
     Yahoo,
 }
@@ -152,6 +165,7 @@ impl Provider {
         match self {
             Self::Kraken => "KRAKEN",
             Self::Hyperliquid => "HYPERLIQUID",
+            Self::Coinbase => "COINBASE",
             Self::Yahoo => "YAHOO_FINANCE",
         }
     }
@@ -162,6 +176,7 @@ impl Provider {
         match self {
             Self::Kraken => "/0/public",
             Self::Hyperliquid => "/info",
+            Self::Coinbase => "/products",
             Self::Yahoo => "/v8/finance/chart",
         }
     }
@@ -175,12 +190,13 @@ impl Provider {
 
 /// Constructed venue adapters shared by the market commands.
 ///
-/// Construction reads only the two base-URL environment overrides; it performs
-/// no I/O, holds no credentials, and starts no background task.
+/// Construction reads only the three base-URL environment overrides; it
+/// performs no I/O, holds no credentials, and starts no background task.
 #[derive(Debug)]
 pub struct ProviderSet {
     kraken: KrakenRest,
     hyperliquid: HyperliquidRest,
+    coinbase: CoinbaseRest,
 }
 
 impl ProviderSet {
@@ -190,23 +206,35 @@ impl ProviderSet {
         let kraken = base_url(ENV_KRAKEN_BASE_URL).unwrap_or_else(|| KRAKEN_PUBLIC.to_owned());
         let hyperliquid =
             base_url(ENV_HYPERLIQUID_BASE_URL).unwrap_or_else(|| HYPERLIQUID_MAINNET.to_owned());
-        Self::with_base_urls(kraken, hyperliquid)
+        let coinbase =
+            base_url(ENV_COINBASE_BASE_URL).unwrap_or_else(|| COINBASE_EXCHANGE.to_owned());
+        Self::with_base_urls(kraken, hyperliquid).with_coinbase_base_url(coinbase)
     }
 
-    /// Builds adapters for explicit base URLs; the seam wiremock uses.
+    /// Builds Kraken and Hyperliquid adapters for explicit base URLs; the seam
+    /// wiremock uses. Coinbase keeps its production base URL.
     #[must_use]
     pub fn with_base_urls(kraken: impl Into<String>, hyperliquid: impl Into<String>) -> Self {
         Self {
             kraken: KrakenRest::with_base_url(kraken),
             hyperliquid: HyperliquidRest::with_base_url(hyperliquid),
+            coinbase: CoinbaseRest::new(),
         }
+    }
+
+    /// Replaces the Coinbase base URL, the seam the Coinbase CLI tests use.
+    #[must_use]
+    pub fn with_coinbase_base_url(mut self, coinbase: impl Into<String>) -> Self {
+        self.coinbase = CoinbaseRest::with_base_url(coinbase);
+        self
     }
 
     /// Resolves the provider for `symbol`.
     ///
     /// An explicit `choice` must support the symbol; without one, Kraken wins
-    /// for every symbol in its table, then Hyperliquid, then Yahoo. Unknown
-    /// symbols fail closed instead of being guessed.
+    /// for every symbol in its table, then Hyperliquid. Coinbase is never
+    /// selected implicitly (it is a history seeder, D-016); unknown symbols
+    /// fail closed instead of being guessed.
     ///
     /// # Errors
     ///
@@ -222,6 +250,10 @@ impl ProviderSet {
             Some(ProviderChoice::Hyperliquid) => {
                 HyperliquidRest::coin_for_symbol(symbol).map_err(data_error)?;
                 Ok(Provider::Hyperliquid)
+            }
+            Some(ProviderChoice::Coinbase) => {
+                CoinbaseRest::product_for_symbol(symbol).map_err(data_error)?;
+                Ok(Provider::Coinbase)
             }
             Some(ProviderChoice::Yahoo) => Ok(Provider::Yahoo),
             None => {
@@ -268,10 +300,14 @@ impl ProviderSet {
                 })
             }
             Provider::Yahoo => Err(yahoo_unavailable(symbol)),
+            Provider::Coinbase => Err(history_seeder_only(symbol)),
         }
     }
 
     /// Fetches closed bars for `request` from one provider.
+    ///
+    /// Coinbase is rejected here on purpose: D-016 scopes it to `data
+    /// backfill`, not to the `candles`/quote surface.
     ///
     /// # Errors
     ///
@@ -286,6 +322,7 @@ impl ProviderSet {
             Provider::Kraken => self.kraken.backfill(request).await.map_err(data_error),
             Provider::Hyperliquid => self.hyperliquid.backfill(request).await.map_err(data_error),
             Provider::Yahoo => Err(yahoo_unavailable(&request.symbol)),
+            Provider::Coinbase => Err(history_seeder_only(&request.symbol)),
         }
     }
 
@@ -333,10 +370,14 @@ impl ProviderSet {
                     .map_err(data_error)
             }
             Provider::Yahoo => Err(yahoo_unavailable(symbol)),
+            Provider::Coinbase => Err(history_seeder_only(symbol)),
         }
     }
 
     /// Fetches `request` one page at a time and merges the results.
+    ///
+    /// This is the one market path Coinbase serves: `data backfill` seeds
+    /// local Parquet history through it (D-016).
     ///
     /// # Errors
     ///
@@ -356,6 +397,11 @@ impl ProviderSet {
             }
             Provider::Hyperliquid => {
                 ap_data::backfill_paged(&self.hyperliquid, request, page, BACKFILL_PAGE_SPACING)
+                    .await
+                    .map_err(data_error)
+            }
+            Provider::Coinbase => {
+                ap_data::backfill_paged(&self.coinbase, request, page, BACKFILL_PAGE_SPACING)
                     .await
                     .map_err(data_error)
             }
@@ -425,6 +471,20 @@ fn yahoo_unavailable(symbol: &str) -> CliError {
         "provider",
         format!(
             "Yahoo Finance is not compiled into this build (`unofficial-sources` is off); {symbol:?} has no available provider"
+        ),
+    )
+}
+
+/// Typed failure for a Coinbase request outside the history seeder.
+///
+/// D-016 approves Coinbase public candles for seeding local history only, so
+/// the quote, book, and `candles` paths must point the caller at `data
+/// backfill` instead of quietly trading a research source for a quote source.
+fn history_seeder_only(symbol: &str) -> CliError {
+    CliError::validation(
+        "provider",
+        format!(
+            "Coinbase is a history seeder only (D-016), never a quote or book source; {symbol:?} can be seeded with `algopal data backfill --provider coinbase`"
         ),
     )
 }
@@ -602,14 +662,35 @@ mod tests {
             ProviderSet::resolve("SPY", Some(ProviderChoice::Yahoo)).unwrap(),
             Provider::Yahoo
         );
+        assert_eq!(
+            ProviderSet::resolve("BTC/USD", Some(ProviderChoice::Coinbase)).unwrap(),
+            Provider::Coinbase
+        );
+        assert!(
+            ProviderSet::resolve("EUR/USD", Some(ProviderChoice::Coinbase)).is_err(),
+            "Coinbase does not list a EUR/USD product"
+        );
+    }
+
+    #[test]
+    fn coinbase_is_never_resolved_implicitly() {
+        for symbol in ["BTC/USD", "ETH/USD", "SOL/USD", "PAXG/USD"] {
+            assert_eq!(
+                ProviderSet::resolve(symbol, None).unwrap(),
+                Provider::Kraken,
+                "{symbol} must stay on the default Kraken path"
+            );
+        }
     }
 
     #[test]
     fn provider_names_are_stable() {
         assert_eq!(Provider::Kraken.as_str(), "KRAKEN");
         assert_eq!(Provider::Hyperliquid.as_str(), "HYPERLIQUID");
+        assert_eq!(Provider::Coinbase.as_str(), "COINBASE");
         assert_eq!(Provider::Yahoo.as_str(), "YAHOO_FINANCE");
         assert!(!Provider::Kraken.unofficial());
+        assert!(!Provider::Coinbase.unofficial());
         assert!(Provider::Yahoo.unofficial());
     }
 

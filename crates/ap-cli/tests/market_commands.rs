@@ -25,6 +25,9 @@ const KRAKEN_URL: &str = "ALGOPAL_KRAKEN_BASE_URL";
 /// Base URL override for Hyperliquid.
 const HYPERLIQUID_URL: &str = "ALGOPAL_HYPERLIQUID_BASE_URL";
 
+/// Base URL override for Coinbase Exchange public candles.
+const COINBASE_URL: &str = "ALGOPAL_COINBASE_BASE_URL";
+
 /// A fresh, unique scratch root under the system temp directory.
 fn temp_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -170,6 +173,18 @@ fn depth_body() -> Value {
         }
     })
 }
+
+/// Coinbase candles rows fixed inside 2023-11-14/15, newest first.
+///
+/// Each row is `[time, low, high, open, close, volume]` with epoch seconds and
+/// JSON numbers, matching the public venue's wire shape. The body is raw text so
+/// no test value ever passes through `f64`.
+const COINBASE_CANDLES_BODY: &str = r"[
+    [1700010800, 59300.0, 59500.0, 59400.0, 59350.0, 7.5],
+    [1700007200, 59200.0, 59400.0, 59300.0, 59250.0, 6.5],
+    [1700003600, 59100.0, 59300.0, 59200.0, 59150.0, 5.5],
+    [1700000000, 59000.0, 59200.0, 59100.0, 59050.0, 4.5]
+]";
 
 /// Return `true` when `directory` contains a Parquet file at any depth.
 fn has_parquet(directory: &Path) -> bool {
@@ -559,6 +574,87 @@ async fn data_backfill_rejects_a_reversed_range() {
 
     assert_eq!(error["kind"], "validation");
     assert_eq!(error["field"], "range");
+}
+
+#[tokio::test]
+async fn data_backfill_coinbase_seeds_parquet_through_the_public_candles_endpoint() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/products/BTC-USD/candles"))
+        .and(query_param("granularity", "3600"))
+        .and(query_param("start", "2023-11-14T00:00:00Z"))
+        .and(query_param("end", "2023-11-16T00:00:00Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(COINBASE_CANDLES_BODY))
+        .mount(&server)
+        .await;
+
+    let root = temp_root("backfill-coinbase");
+    let output = run(
+        root.clone(),
+        vec![(COINBASE_URL, server.uri())],
+        vec![
+            "--json",
+            "data",
+            "backfill",
+            "BTC/USD",
+            "--tf",
+            "1h",
+            "--from",
+            "2023-11-14",
+            "--to",
+            "2023-11-16",
+            "--provider",
+            "coinbase",
+        ],
+    )
+    .await;
+    let data = ok_data(&output, "data backfill");
+
+    assert_eq!(data["count"], 4);
+    let history = root.join("data").join("history");
+    assert!(
+        has_parquet(&history),
+        "no parquet part under {}",
+        history.display()
+    );
+}
+
+#[tokio::test]
+async fn coinbase_is_rejected_outside_data_backfill() {
+    let cases: &[&[&str]] = &[
+        &["--json", "quote", "BTC/USD", "--provider", "coinbase"],
+        &["--json", "book", "BTC/USD", "--provider", "coinbase"],
+        &["--json", "candles", "BTC/USD", "--provider", "coinbase"],
+    ];
+
+    for args in cases {
+        let root = temp_root("coinbase-seeder-only");
+        let output = run(root, Vec::new(), args.to_vec()).await;
+        let noun = args[1];
+        let error = error_value(&output, noun);
+
+        assert_eq!(error["kind"], "validation", "{noun}: {error}");
+        assert_eq!(error["field"], "provider", "{noun}: {error}");
+        let message = error["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("history seeder only"),
+            "{noun}: unexpected message: {error}"
+        );
+        assert!(
+            message.contains("data backfill"),
+            "{noun}: the error must point at the seeder command: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn help_lists_coinbase_for_data_backfill() {
+    let root = temp_root("help-backfill-coinbase");
+    let output = run(root, Vec::new(), vec!["data", "backfill", "--help"]).await;
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+
+    assert!(help.contains("coinbase"), "{help}");
 }
 
 /// One BEA ICS schedule with a GDP release inside January 2027.

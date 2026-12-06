@@ -12,6 +12,15 @@
 //! Windows, or the system temp directory elsewhere. Override it with
 //! `ALGOPAL_SOAK_OUT`.
 
+// A manual harness: it prints by design, and a few pedantic style lints are
+// noise in an example whose only job is to observe events for 24 hours.
+#![allow(
+    clippy::ignored_unit_patterns,
+    clippy::map_unwrap_or,
+    clippy::print_stdout,
+    clippy::unnested_or_patterns
+)]
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
