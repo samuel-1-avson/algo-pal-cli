@@ -16,7 +16,7 @@
 | ≥2 years BTC/ETH 1h and 6 months BTC/ETH 1m stored | Blocked by source retention. A 2-year BTC 1h request returned 4,998 bars (Hyperliquid's recent window); direct Hyperliquid API for 2025-06 returned 0 bars; Kraken returned 0 for 2025-06 and 420 one-minute bars for one recent day. No data was fabricated or padded | ❌ (H-05) |
 | Market-data adapters + normalized types + quality | `ap-data`: Hyperliquid REST/WS, Kraken REST/WS, FX, Yahoo (feature-gated), session calendars, bar builder, quality monitor, Parquet/DuckDB history, macro calendar. 268 tests passed | ✅ |
 | CLI market commands | `quote`, `candles`, `book`, `data backfill`, and the new `calendar` command; 62 `ap-cli` tests passed; help lists all nouns | ✅ |
-| Workspace checks | `cargo fmt --all --check`, `cargo clippy -p ap-data -p ap-cli --all-targets -- -D warnings` clean; full workspace re-run is pending at report time (serialized DuckDB build, B-10); last completed workspace run before T12/T13 was 402/402 | ⚠️ pending final run |
+| Workspace checks | `cargo fmt --all --check` clean; `cargo clippy -p ap-data -p ap-cli --all-targets -- -D warnings` clean; full workspace `CARGO_BUILD_JOBS=1 cargo nextest run --workspace` → **462/462 passed, 5 ignored live smokes** (19m42s serialized DuckDB build, B-10) | ✅ |
 
 ## 2. What was built
 
@@ -43,7 +43,7 @@
 
 ## 3. Quality metrics
 
-- Tests: `ap-data` 268 passed, 4 ignored live smokes; `ap-cli` 62 passed, 1 ignored live quote smoke. Full workspace re-run was still building at report time; the last completed run before T12/T13 was 402/402.
+- Tests: full workspace **462 passed, 5 ignored live smokes**; `ap-data` 268 passed/4 ignored; `ap-cli` 62 passed/1 ignored.
 - Fmt: `cargo fmt --all --check` clean.
 - Clippy: `-D warnings` clean for `ap-data` and `ap-cli`.
 - Live quote: actual Kraken response at 2026-12-06T04:58Z; no mocked output.
