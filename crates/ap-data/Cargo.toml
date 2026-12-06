@@ -12,11 +12,14 @@ unofficial-sources = []
 
 [dependencies]
 ap-core = { path = "../ap-core" }
+arrow.workspace = true
 async-trait.workspace = true
 backon.workspace = true
 crc32fast.workspace = true
+duckdb.workspace = true
 futures.workspace = true
 jiff.workspace = true
+parquet.workspace = true
 reqwest.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
