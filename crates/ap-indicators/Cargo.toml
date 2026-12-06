@@ -9,6 +9,7 @@ description = "Streaming and batch technical indicators."
 [dependencies]
 ap-core = { path = "../ap-core" }
 num-traits = "0.2"
+rust_decimal.workspace = true
 
 [dev-dependencies]
 ap-testkit = { path = "../ap-testkit" }

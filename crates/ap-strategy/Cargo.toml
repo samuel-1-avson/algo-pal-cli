@@ -9,6 +9,7 @@ description = "Strategy trait, built-in strategies, and the YAML DSL."
 [dependencies]
 ap-core = { path = "../ap-core" }
 ap-indicators = { path = "../ap-indicators" }
+rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 yaml-rust2.workspace = true

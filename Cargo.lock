@@ -231,6 +231,7 @@ dependencies = [
  "ap-testkit",
  "criterion",
  "num-traits",
+ "rust_decimal",
  "serde_json",
 ]
 
@@ -261,6 +262,7 @@ dependencies = [
  "ap-core",
  "ap-indicators",
  "ap-testkit",
+ "rayon",
  "serde",
  "serde_json",
  "thiserror",

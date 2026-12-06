@@ -103,41 +103,70 @@ impl IndicatorSnapshot {
         let closes: Vec<f64> = views.iter().map(|view| view.close).collect();
         let volumes: Vec<f64> = views.iter().map(|view| view.volume).collect();
 
-        let macd_values = macd(&closes, 12, 26, 9);
-        let bands = bollinger(&closes, 20, 2.0);
-        let channels = keltner(candles, 20, 2.0);
-        let channel = donchian(candles, 20);
-        let cloud = ichimoku(candles);
-        let stochastics = stochastic(candles, 14, 3);
-        let trend = supertrend(candles, 10, 3.0);
+        // The 23 series are independent. Rayon short-circuits the snapshot
+        // build on multi-core hosts; the exact functions and operation order
+        // are unchanged, so parity is unaffected.
+        let (((ema20, ema50), (rsi14, macd_values)), ((bands, atr14), (adx14, vwap))) = rayon::join(
+            || {
+                rayon::join(
+                    || rayon::join(|| ema(&closes, 20), || ema(&closes, 50)),
+                    || rayon::join(|| rsi(&closes, 14), || macd(&closes, 12, 26, 9)),
+                )
+            },
+            || {
+                rayon::join(
+                    || rayon::join(|| bollinger(&closes, 20, 2.0), || atr(candles, 14)),
+                    || rayon::join(|| adx(candles, 14), || vwap(candles)),
+                )
+            },
+        );
+        let (((volume_sma20, channel), (channels, hma20)), ((cmf20, mfi14), (obv, trend))) =
+            rayon::join(
+                || {
+                    rayon::join(
+                        || rayon::join(|| sma(&volumes, 20), || donchian(candles, 20)),
+                        || rayon::join(|| keltner(candles, 20, 2.0), || hma(&closes, 20)),
+                    )
+                },
+                || {
+                    rayon::join(
+                        || rayon::join(|| cmf(candles, 20), || mfi(candles, 14)),
+                        || rayon::join(|| obv(candles), || supertrend(candles, 10, 3.0)),
+                    )
+                },
+            );
+        let ((cloud, stochastics), roc12) = rayon::join(
+            || rayon::join(|| ichimoku(candles), || stochastic(candles, 14, 3)),
+            || roc(&closes, 12),
+        );
 
         Self {
-            ema20: ema(&closes, 20),
-            ema50: ema(&closes, 50),
-            rsi14: rsi(&closes, 14),
+            ema20,
+            ema50,
+            rsi14,
             macd_line: macd_values.line,
             macd_signal: macd_values.signal,
             macd_hist: macd_values.hist,
             bb_upper: bands.upper,
             bb_middle: bands.middle,
             bb_lower: bands.lower,
-            atr14: atr(candles, 14),
-            adx14: adx(candles, 14),
-            vwap: vwap(candles),
-            volume_sma20: sma(&volumes, 20),
+            atr14,
+            adx14,
+            vwap,
+            volume_sma20,
             donchian_upper: channel.upper,
             donchian_lower: channel.lower,
             keltner_upper: channels.upper,
             keltner_lower: channels.lower,
-            hma20: hma(&closes, 20),
-            cmf20: cmf(candles, 20),
-            mfi14: mfi(candles, 14),
-            obv: obv(candles),
+            hma20,
+            cmf20,
+            mfi14,
+            obv,
             supertrend_dir: trend.dir,
             ichimoku_tenkan: cloud.tenkan,
             ichimoku_kijun: cloud.kijun,
             stoch_k: stochastics.k,
-            roc12: roc(&closes, 12),
+            roc12,
         }
     }
 
