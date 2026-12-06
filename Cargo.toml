@@ -17,6 +17,7 @@ clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 crc32fast = "1"
 directories = "6"
+criterion = "0.5"
 duckdb = { version = "1.20001", features = ["bundled"] }
 figment = { version = "0.10", features = ["toml", "env"] }
 flate2 = "1"

@@ -22,7 +22,12 @@ thiserror.workspace = true
 
 [dev-dependencies]
 ap-testkit = { path = "../ap-testkit" }
+criterion.workspace = true
 serde_json.workspace = true
+
+[[bench]]
+name = "backtest"
+harness = false
 
 [lints]
 workspace = true

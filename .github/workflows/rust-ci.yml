@@ -38,6 +38,16 @@ jobs:
       - name: Tests
         run: cargo nextest run --workspace
 
+      - name: Quant parity
+        run: |
+          cargo nextest run -p ap-testkit --features parity
+          cargo nextest run -p ap-indicators
+          cargo nextest run -p ap-strategy
+          cargo nextest run -p ap-backtest
+
+      - name: Benchmarks compile
+        run: cargo bench --workspace --no-run
+
       - name: Dependency policy
         run: cargo deny check
 
