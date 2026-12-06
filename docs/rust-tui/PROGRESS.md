@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P3 gate passed — awaiting human approval; P2 soak gate still open** |
+| Current phase | **P4 in progress — TUI v1; P3 approved, P2 soak gate open** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
-| Active branch | `phase-3/quant-parity` (stacked on `phase-2/market-data`) |
+| Active branch | `phase-4/tui-v1` (stacked on `phase-3/quant-parity`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-06 by the Phase 3 gate |
+| Last updated | 2026-12-06 by the Phase 4 start |
 
 ---
 
@@ -21,7 +21,7 @@
 | P1 | Workspace, core types, CLI skeleton | done | [PHASE-1](reports/PHASE-1.md) |
 | P2 | Market data and history store | in-progress (gate pending: 24 h soak) | [PHASE-2](reports/PHASE-2.md) |
 | P3 | Quant core with golden parity | done | [PHASE-3](reports/PHASE-3.md) |
-| P4 | TUI v1 | todo | — |
+| P4 | TUI v1 | in-progress | — |
 | P5 | Engine, OMS, risk, bots, daemon | todo | — |
 | P6 | AI and agents | todo | — |
 | P7 | MCP, plugins, coding agents | todo | — |
@@ -112,6 +112,40 @@ P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate 
 | P3-T11 | `crates/ap-cli/src/commands/{backtest,strategy,scan}.rs` | CLI fixture tests; JSON schema `algopal.cli.v1` |
 | P3-T12 | `.github/workflows/**`, `crates/ap-testkit/**`, benches | `cargo nextest -p ap-testkit --features parity`; criterion smoke |
 | P3-T13 | `docs/rust-tui/reports/PHASE-3.md`, `PROGRESS.md` | Full parity + workspace checks; gate report |
+
+### Phase 4 task board (active)
+
+P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the TUI uses an `ApiClient` trait with `InProcessClient`.
+
+| ID | Task | Depends on | Owner | Status |
+| --- | --- | --- | --- | --- |
+| P4-T00 | `ApiClient`/`InProcessClient`, app state tree, dependencies, renderable shell | — | subagent | in-progress |
+| P4-T01 | Elm reducer, action/effect loop, crossterm event stream, panic/terminal restore | T00 | subagent | todo |
+| P4-T02 | Tiling layout, focus, zoom/swap, vim keymap + `keymap.toml`, mouse | T01 | subagent | todo |
+| P4-T03 | Status bar, toasts, help overlay (`F1`), mode badge | T02 | subagent | todo |
+| P4-T04 | `Ctrl+K` palette (`nucleo`) and `:` command line sharing the CLI grammar | T02 | subagent | todo |
+| P4-T05 | Port chart/gauge/clock/price/spark/telemetry widgets with `render/` parity | T01 | subagent | todo |
+| P4-T06 | Markets workspace: watchlist, chart, ladder, news, calendar | T03–T05 | subagent | todo |
+| P4-T07 | Research workspace: backtest runner/report, DSL editor, optimization/WF views | T03–T05 | subagent | todo |
+| P4-T08 | 8 themes, `NO_COLOR`, `--plain`, optional image protocol fallback | T03 | subagent | todo |
+| P4-T09 | Reducer tests + `TestBackend`/`insta` snapshots at 80×24 and 200×60 | T06–T08 | subagent | todo |
+| P4-T10 | CLI bare invocation, cold-start/render budgets, exit gate/report | all | lead | todo |
+
+### P4 task details (owned files and acceptance)
+
+| ID | Owned files | Acceptance commands / checks |
+| --- | --- | --- |
+| P4-T00 | `crates/ap-api/**`, `crates/ap-tui/{Cargo.toml,src/**}`, workspace deps | `cargo nextest run -p ap-api -p ap-tui`; TestBackend renders a frame |
+| P4-T01 | `crates/ap-tui/src/{state,action,reducer,event,app}.rs` | reducer unit tests; terminal restore on panic |
+| P4-T02 | `crates/ap-tui/src/{layout,keymap,focus}.rs` | split/resize/zoom/focus tests; keymap conflicts |
+| P4-T03 | `crates/ap-tui/src/widgets/{status,toast,help}.rs` | snapshot tests |
+| P4-T04 | `crates/ap-tui/src/{palette,cmdline}.rs` | fuzzy/command tests; CLI grammar reuse |
+| P4-T05 | `crates/ap-tui/src/widgets/**`, `tests/render_parity.rs` | 17 `render/` fixtures |
+| P4-T06 | `crates/ap-tui/src/workspaces/markets.rs` | keyboard-only flow test |
+| P4-T07 | `crates/ap-tui/src/workspaces/research.rs` | backtest→report flow test |
+| P4-T08 | `crates/ap-tui/themes/*.toml`, `src/theme.rs` | theme/NO_COLOR/plain tests |
+| P4-T09 | `crates/ap-tui/tests/**`, `snapshots/**` | 80×24 + 200×60 snapshots |
+| P4-T10 | `crates/ap-cli/src/main.rs`, `docs/rust-tui/reports/PHASE-4.md` | cold start <300 ms; p99 render <4 ms at 200×60 |
 
 ### Local Rust build environment (Windows host)
 
