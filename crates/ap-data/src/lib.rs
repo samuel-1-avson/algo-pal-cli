@@ -18,6 +18,7 @@
 pub mod fx;
 pub mod hyperliquid;
 pub mod kraken;
+pub mod session;
 pub mod source;
 pub mod symbols;
 pub mod types;
@@ -28,6 +29,10 @@ pub mod yahoo;
 pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, convert};
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use kraken::{KRAKEN_PUBLIC, KrakenRest};
+pub use session::{
+    ClosureKind, DataExpectation, EarlyClose, SessionCalendar, SessionCalendarError, SessionId,
+    SessionPhase, SessionWindow, SessionWindowSpec, WeekdayMask,
+};
 pub use source::{DataError, MarketDataSource, validate_depth, validate_symbols};
 pub use symbols::{KRAKEN_PAIRS, KrakenPair, kraken_pair_for_symbol, symbol_for_kraken_pair};
 pub use types::{
