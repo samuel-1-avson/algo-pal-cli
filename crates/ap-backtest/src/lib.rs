@@ -33,11 +33,19 @@
 
 pub mod error;
 pub mod model;
+pub mod research;
 pub mod sim;
 
 pub use error::{BacktestError, MINIMUM_CANDLES};
 pub use model::{
     BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade,
     EquityPoint, ExitReason, TradeSide,
+};
+pub use research::{
+    AnalysisError, DEFAULT_MONTE_CARLO_BLOCK_SIZE, DEFAULT_MONTE_CARLO_ITERATIONS, GridParameters,
+    MonteCarloResult, OBJECTIVE_NOTE, OptimizationResult, OptimizationTrial, StudyRequest,
+    WalkForwardResult, WalkForwardSplit, WalkForwardVerdict, WalkForwardWindow, robust_score,
+    run_block_bootstrap_monte_carlo, run_parameter_grid, run_walk_forward_validation,
+    walk_forward_splits,
 };
 pub use sim::run_historical_backtest;
