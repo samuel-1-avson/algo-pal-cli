@@ -1,0 +1,835 @@
+//! Integration tests for the partitioned Parquet history store.
+//!
+//! Every test owns a unique directory under the system temp directory and
+//! removes it on drop. No test touches the network.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::float_cmp
+)]
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ap_core::enums::{ProviderId, Timeframe};
+use ap_core::{Price, Qty};
+use ap_data::history::{
+    HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, backfill_paged,
+};
+use ap_data::{
+    BackfillRequest, Bar, BookSnapshot, Capabilities, Capability, DataError, MarketDataSource,
+    MarketEvent, timeframe_millis,
+};
+use arrow::array::{ArrayRef, Int64Array, StringArray, UInt32Array};
+use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
+use async_trait::async_trait;
+use jiff::{SignedDuration, Timestamp};
+use parquet::arrow::ArrowWriter;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use tokio::sync::{mpsc, watch};
+
+/// `2026-01-01T00:00:00Z` in Unix milliseconds.
+const OPEN_MS: i64 = 1_767_225_600_000;
+const HOUR_MS: i64 = 3_600_000;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A unique temp directory that removes itself when the test ends.
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "ap-data-history-{}-{unique}-{label}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("temp directory is creatable");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn instant(millis: i64) -> Timestamp {
+    Timestamp::from_millisecond(millis).expect("test instant is representable")
+}
+
+fn price(text: &str) -> Price {
+    Price::try_from(text).expect("test price is valid")
+}
+
+fn qty(text: &str) -> Qty {
+    Qty::try_from(text).expect("test quantity is valid")
+}
+
+fn bar(
+    symbol: &str,
+    venue: ProviderId,
+    timeframe: Timeframe,
+    open_ms: i64,
+    prices: [&str; 4],
+    volume: &str,
+    trades: Option<u32>,
+) -> Bar {
+    Bar {
+        symbol: symbol.to_owned(),
+        venue,
+        timeframe,
+        open_time: instant(open_ms),
+        open: price(prices[0]),
+        high: price(prices[1]),
+        low: price(prices[2]),
+        close: price(prices[3]),
+        volume: qty(volume),
+        trades,
+        received_at: instant(open_ms + timeframe_millis(timeframe).min(HOUR_MS)),
+    }
+}
+
+/// Six hourly `BTC/USD` Hyperliquid bars starting at `OPEN_MS`.
+fn hourly_bars() -> Vec<Bar> {
+    (0..6)
+        .map(|hour| {
+            bar(
+                "BTC/USD",
+                ProviderId::Hyperliquid,
+                Timeframe::H1,
+                OPEN_MS + hour * HOUR_MS,
+                ["60000", "60200", "59800", "60100"],
+                "10",
+                Some(3),
+            )
+        })
+        .collect()
+}
+
+fn query(start_ms: i64, end_ms: i64) -> HistoryQuery {
+    HistoryQuery::new("BTC/USD", Timeframe::H1, instant(start_ms), instant(end_ms))
+}
+
+fn parquet_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(directory)
+        .expect("partition directory exists")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("parquet"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn part_directory(store: &HistoryStore, venue: &str, symbol: &str, timeframe: &str) -> PathBuf {
+    store
+        .root()
+        .join(format!("venue={venue}"))
+        .join(format!("symbol={symbol}"))
+        .join(format!("timeframe={timeframe}"))
+        .join("year=2026")
+        .join("month=01")
+}
+
+#[test]
+fn writes_two_sessions_and_reads_back_exact_values_in_order() {
+    let temp = TempDir::new("sessions");
+    let store = HistoryStore::new(temp.path().join("store"));
+
+    let first_session = vec![
+        bar(
+            "BTC/USD",
+            ProviderId::Hyperliquid,
+            Timeframe::H1,
+            OPEN_MS,
+            ["60000.25", "60200.5", "59800.125", "60100.75"],
+            "842.4408",
+            Some(189),
+        ),
+        bar(
+            "BTC/USD",
+            ProviderId::Hyperliquid,
+            Timeframe::H1,
+            OPEN_MS + HOUR_MS,
+            ["60100.75", "60300", "60050", "60250.5"],
+            "1200.0001",
+            Some(240),
+        ),
+        bar(
+            "BTC/USD",
+            ProviderId::Hyperliquid,
+            Timeframe::H1,
+            OPEN_MS + 2 * HOUR_MS,
+            ["60250.5", "60400.25", "60100", "60300"],
+            "0.00000001",
+            None,
+        ),
+    ];
+    let second_session = vec![
+        bar(
+            "BTC/USD",
+            ProviderId::Hyperliquid,
+            Timeframe::H1,
+            OPEN_MS + 24 * HOUR_MS,
+            ["61000", "61200", "60800", "61100"],
+            "99.95",
+            Some(7),
+        ),
+        bar(
+            "BTC/USD",
+            ProviderId::Hyperliquid,
+            Timeframe::H1,
+            OPEN_MS + 25 * HOUR_MS,
+            ["61100", "61300", "60900", "61200"],
+            "100",
+            Some(8),
+        ),
+        bar(
+            "BTC/USD",
+            ProviderId::Hyperliquid,
+            Timeframe::H1,
+            OPEN_MS + 26 * HOUR_MS,
+            ["61200", "61400", "61000", "61300"],
+            "101.5",
+            Some(9),
+        ),
+    ];
+
+    assert_eq!(store.append(&first_session).expect("first append"), 3);
+    assert_eq!(store.append(&second_session).expect("second append"), 3);
+
+    let read = store
+        .query(&query(OPEN_MS, OPEN_MS + 27 * HOUR_MS))
+        .expect("query succeeds");
+    let mut expected = first_session.clone();
+    expected.extend(second_session.clone());
+    assert_eq!(read, expected, "bars round-trip exactly and stay ordered");
+
+    assert_eq!(read[0].open, price("60000.25"));
+    assert_eq!(read[0].high, price("60200.5"));
+    assert_eq!(read[0].low, price("59800.125"));
+    assert_eq!(read[0].close, price("60100.75"));
+    assert_eq!(read[0].volume, qty("842.4408"));
+    assert_eq!(read[0].trades, Some(189));
+    assert_eq!(read[2].volume, qty("0.00000001"));
+    assert_eq!(read[2].trades, None);
+    assert_eq!(
+        store
+            .count(&query(OPEN_MS, OPEN_MS + 27 * HOUR_MS))
+            .expect("count succeeds"),
+        6
+    );
+}
+
+#[test]
+fn creates_the_partitioned_layout_only_on_append() {
+    let temp = TempDir::new("layout");
+    let root = temp.path().join("store");
+    let store = HistoryStore::new(&root);
+    assert!(!root.exists(), "new() must not create anything");
+
+    store.append(&hourly_bars()).expect("append");
+
+    let directory = part_directory(&store, "HYPERLIQUID", "BTC%2FUSD", "1h");
+    assert!(directory.is_dir(), "hive partition directory exists");
+
+    let parts = parquet_files(&directory);
+    assert_eq!(parts.len(), 1, "one part per partition per append");
+    let name = parts[0]
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("part name is UTF-8");
+    assert!(name.starts_with("part-"), "part is named part-<id>: {name}");
+    assert!(name.ends_with(".parquet"));
+
+    let leftovers: Vec<PathBuf> = fs::read_dir(&directory)
+        .expect("directory readable")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().contains(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "no temp file survives the rename");
+}
+
+#[test]
+fn appending_twice_keeps_rows_on_disk_and_deduplicates_reads() {
+    let temp = TempDir::new("dedupe");
+    let store = HistoryStore::new(temp.path().join("store"));
+    let bars = hourly_bars();
+
+    store.append(&bars).expect("first append");
+    store.append(&bars).expect("second append");
+
+    let directory = part_directory(&store, "HYPERLIQUID", "BTC%2FUSD", "1h");
+    assert_eq!(
+        parquet_files(&directory).len(),
+        2,
+        "each append writes a part"
+    );
+
+    let read = store
+        .query(&query(OPEN_MS, OPEN_MS + 6 * HOUR_MS))
+        .expect("query succeeds");
+    assert_eq!(read.len(), bars.len(), "duplicate rows are read once");
+    assert_eq!(read, bars);
+    assert_eq!(
+        store
+            .count(&query(OPEN_MS, OPEN_MS + 6 * HOUR_MS))
+            .expect("count succeeds"),
+        6,
+        "count deduplicates like query"
+    );
+}
+
+#[test]
+fn filters_by_venue_timeframe_range_and_limit() {
+    let temp = TempDir::new("filters");
+    let store = HistoryStore::new(temp.path().join("store"));
+
+    let mut bars = Vec::new();
+    for hour in 0..4 {
+        bars.push(bar(
+            "BTC/USD",
+            ProviderId::Hyperliquid,
+            Timeframe::H1,
+            OPEN_MS + hour * HOUR_MS,
+            ["60000", "60100", "59900", "60050"],
+            "5",
+            Some(1),
+        ));
+        bars.push(bar(
+            "BTC/USD",
+            ProviderId::Kraken,
+            Timeframe::H1,
+            OPEN_MS + hour * HOUR_MS,
+            ["60001", "60101", "59901", "60051"],
+            "6",
+            Some(2),
+        ));
+    }
+    bars.push(bar(
+        "BTC/USD",
+        ProviderId::Hyperliquid,
+        Timeframe::M15,
+        OPEN_MS,
+        ["60000", "60050", "59950", "60025"],
+        "1.25",
+        None,
+    ));
+    store.append(&bars).expect("append mixed bars");
+
+    let venue = query(OPEN_MS + HOUR_MS, OPEN_MS + 3 * HOUR_MS).with_venue(ProviderId::Hyperliquid);
+    let read = store.query(&venue).expect("venue query");
+    assert_eq!(read.len(), 2);
+    assert!(read.iter().all(|bar| bar.venue == ProviderId::Hyperliquid));
+    assert_eq!(read[0].open_time, instant(OPEN_MS + HOUR_MS));
+    assert_eq!(read[1].open_time, instant(OPEN_MS + 2 * HOUR_MS));
+
+    let both_venues = store
+        .query(&query(OPEN_MS, OPEN_MS + 4 * HOUR_MS))
+        .expect("all venues");
+    assert_eq!(both_venues.len(), 8);
+
+    let limited = store
+        .query(&query(OPEN_MS, OPEN_MS + 4 * HOUR_MS).with_limit(3))
+        .expect("limited query");
+    assert_eq!(limited.len(), 3);
+    assert_eq!(limited[0].open_time, instant(OPEN_MS));
+    assert_eq!(limited[2].open_time, instant(OPEN_MS + HOUR_MS));
+
+    let minute = store
+        .query(&HistoryQuery::new(
+            "BTC/USD",
+            Timeframe::M15,
+            instant(OPEN_MS),
+            instant(OPEN_MS + 4 * HOUR_MS),
+        ))
+        .expect("timeframe query");
+    assert_eq!(minute.len(), 1);
+    assert_eq!(minute[0].timeframe, Timeframe::M15);
+
+    let empty_limit = store
+        .query(&query(OPEN_MS, OPEN_MS + 4 * HOUR_MS).with_limit(0))
+        .expect("zero limit is valid");
+    assert!(empty_limit.is_empty());
+}
+
+#[test]
+fn empty_store_and_missing_root_return_no_bars() {
+    let temp = TempDir::new("empty");
+    let missing = HistoryStore::new(temp.path().join("missing"));
+    let empty_query = query(OPEN_MS, OPEN_MS + HOUR_MS);
+    assert!(
+        missing
+            .query(&empty_query)
+            .expect("missing root is empty")
+            .is_empty()
+    );
+    assert_eq!(missing.count(&empty_query).expect("missing root count"), 0);
+
+    let existing = HistoryStore::new(temp.path());
+    assert!(
+        existing
+            .query(&empty_query)
+            .expect("empty root is empty")
+            .is_empty()
+    );
+    assert_eq!(existing.count(&empty_query).expect("empty count"), 0);
+}
+
+#[test]
+fn rejects_malformed_queries_and_unsafe_symbols() {
+    let temp = TempDir::new("queries");
+    let store = HistoryStore::new(temp.path().join("store"));
+
+    let reversed = store.query(&query(OPEN_MS + HOUR_MS, OPEN_MS));
+    assert!(matches!(
+        reversed,
+        Err(HistoryError::InvalidQuery { field: "range", .. })
+    ));
+
+    let zero_width = store.query(&query(OPEN_MS, OPEN_MS));
+    assert!(matches!(
+        zero_width,
+        Err(HistoryError::InvalidQuery { field: "range", .. })
+    ));
+
+    let blank = store.query(&HistoryQuery::new(
+        "   ",
+        Timeframe::H1,
+        instant(OPEN_MS),
+        instant(OPEN_MS + HOUR_MS),
+    ));
+    assert!(matches!(
+        blank,
+        Err(HistoryError::InvalidQuery {
+            field: "symbol",
+            ..
+        })
+    ));
+
+    let traversal = store.query(&HistoryQuery::new(
+        "../escape",
+        Timeframe::H1,
+        instant(OPEN_MS),
+        instant(OPEN_MS + HOUR_MS),
+    ));
+    assert!(matches!(
+        traversal,
+        Err(HistoryError::InvalidQuery {
+            field: "symbol",
+            ..
+        })
+    ));
+
+    let write_traversal = store.append(&[bar(
+        "../escape",
+        ProviderId::Hyperliquid,
+        Timeframe::H1,
+        OPEN_MS,
+        ["1", "2", "0.5", "1.5"],
+        "1",
+        None,
+    )]);
+    assert!(matches!(
+        write_traversal,
+        Err(HistoryError::InvalidQuery {
+            field: "symbol",
+            ..
+        })
+    ));
+    assert!(!temp.path().join("store").exists(), "nothing was written");
+
+    let empty_root = HistoryStore::new("");
+    assert!(matches!(
+        empty_root.append(&hourly_bars()),
+        Err(HistoryError::InvalidPath { .. })
+    ));
+}
+
+#[test]
+fn special_symbols_map_to_safe_partition_paths_without_collisions() {
+    let temp = TempDir::new("symbols");
+    let store = HistoryStore::new(temp.path().join("store"));
+    let bars = vec![
+        bar(
+            "^GSPC",
+            ProviderId::YahooFinance,
+            Timeframe::H1,
+            OPEN_MS,
+            ["5000", "5050", "4980", "5030"],
+            "1",
+            None,
+        ),
+        bar(
+            "EUR/USD",
+            ProviderId::EcbFrankfurter,
+            Timeframe::H1,
+            OPEN_MS,
+            ["1.10", "1.11", "1.09", "1.105"],
+            "2",
+            None,
+        ),
+        bar(
+            "BTC-USD",
+            ProviderId::Kraken,
+            Timeframe::H1,
+            OPEN_MS,
+            ["60000", "60100", "59900", "60050"],
+            "3",
+            None,
+        ),
+        bar(
+            "A=B:C D",
+            ProviderId::Kraken,
+            Timeframe::H1,
+            OPEN_MS,
+            ["10", "11", "9", "10.5"],
+            "4",
+            None,
+        ),
+    ];
+
+    store.append(&bars).expect("append special symbols");
+
+    assert!(
+        part_directory(&store, "YAHOO_FINANCE", "%5EGSPC", "1h").is_dir(),
+        "^GSPC is percent-encoded"
+    );
+    assert!(
+        part_directory(&store, "ECB_FRANKFURTER", "EUR%2FUSD", "1h").is_dir(),
+        "the slash does not nest a directory"
+    );
+    assert!(
+        part_directory(&store, "KRAKEN", "BTC-USD", "1h").is_dir(),
+        "a dash stays verbatim"
+    );
+    assert!(
+        part_directory(&store, "KRAKEN", "A%3DB%3AC%20D", "1h").is_dir(),
+        "equals, colon, and space are percent-encoded"
+    );
+    assert!(
+        !store
+            .root()
+            .join("venue=ECB_FRANKFURTER")
+            .join("symbol=EUR")
+            .exists(),
+        "EUR/USD must not split into two directories"
+    );
+
+    for expected in &bars {
+        let read = store
+            .query(
+                &HistoryQuery::new(
+                    expected.symbol.clone(),
+                    Timeframe::H1,
+                    instant(OPEN_MS),
+                    instant(OPEN_MS + HOUR_MS),
+                )
+                .with_venue(expected.venue),
+            )
+            .expect("symbol query");
+        assert_eq!(read, vec![expected.clone()]);
+    }
+}
+
+#[test]
+fn a_malformed_stored_row_surfaces_as_a_typed_error() {
+    let temp = TempDir::new("malformed-row");
+    let store = HistoryStore::new(temp.path().join("store"));
+    write_corrupt_part(&part_directory(&store, "KRAKEN", "BTC%2FUSD", "1h"));
+
+    let error = store
+        .query(&query(OPEN_MS, OPEN_MS + HOUR_MS))
+        .expect_err("a bad price must not be skipped");
+    assert!(matches!(
+        error,
+        HistoryError::MalformedRow { field: "close", .. }
+    ));
+}
+
+#[test]
+fn the_parquet_schema_never_stores_money_as_floating_point() {
+    let temp = TempDir::new("schema");
+    let store = HistoryStore::new(temp.path().join("store"));
+    store.append(&hourly_bars()).expect("append");
+
+    let directory = part_directory(&store, "HYPERLIQUID", "BTC%2FUSD", "1h");
+    let parts = parquet_files(&directory);
+    let file = File::open(&parts[0]).expect("part opens");
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).expect("parquet builder");
+    let schema = builder.schema();
+
+    for field in schema.fields() {
+        assert!(
+            !matches!(
+                field.data_type(),
+                DataType::Float16 | DataType::Float32 | DataType::Float64
+            ),
+            "{} must not be a float",
+            field.name()
+        );
+    }
+    for column in ["open", "high", "low", "close", "volume"] {
+        assert_eq!(
+            schema
+                .field_with_name(column)
+                .expect("column exists")
+                .data_type(),
+            &DataType::Utf8,
+            "{column} is an exact decimal string"
+        );
+    }
+    assert_eq!(
+        schema
+            .field_with_name("open_time_ms")
+            .expect("column exists")
+            .data_type(),
+        &DataType::Int64
+    );
+    assert_eq!(
+        schema
+            .field_with_name("trades")
+            .expect("column exists")
+            .data_type(),
+        &DataType::UInt32
+    );
+}
+
+#[tokio::test]
+async fn paged_backfill_requests_three_pages_and_merges_them() {
+    let source = RecordingSource::new(hourly_bars(), true);
+    let bars = backfill_paged(
+        &source,
+        request_for(OPEN_MS, OPEN_MS + 6 * HOUR_MS),
+        SignedDuration::from_secs(2 * 3_600),
+        Duration::ZERO,
+    )
+    .await
+    .expect("paged backfill succeeds");
+
+    let calls = source.calls();
+    assert_eq!(calls.len(), 3, "six hours at two hours per page");
+    assert_eq!(calls[0], (OPEN_MS, OPEN_MS + 2 * HOUR_MS));
+    assert_eq!(calls[1], (OPEN_MS + 2 * HOUR_MS, OPEN_MS + 4 * HOUR_MS));
+    assert_eq!(calls[2], (OPEN_MS + 4 * HOUR_MS, OPEN_MS + 6 * HOUR_MS));
+    assert!(
+        calls.iter().all(|(_, end)| *end <= OPEN_MS + 6 * HOUR_MS),
+        "no page reaches past the requested end"
+    );
+
+    assert_eq!(bars.len(), 6, "overlapping page rows are deduplicated");
+    for pair in bars.windows(2) {
+        assert!(pair[0].open_time < pair[1].open_time, "bars are sorted");
+    }
+    assert_eq!(bars[0].open_time, instant(OPEN_MS));
+    assert_eq!(
+        bars[5].open_time,
+        instant(OPEN_MS + 5 * HOUR_MS),
+        "the bar at `end` is excluded"
+    );
+}
+
+#[tokio::test]
+async fn paged_backfill_sleeps_between_pages_only() {
+    let source = RecordingSource::new(hourly_bars(), false);
+    let spacing = Duration::from_millis(15);
+
+    let started = Instant::now();
+    let bars = backfill_paged(
+        &source,
+        request_for(OPEN_MS, OPEN_MS + 6 * HOUR_MS),
+        SignedDuration::from_secs(2 * 3_600),
+        spacing,
+    )
+    .await
+    .expect("paged backfill succeeds");
+    let elapsed = started.elapsed();
+
+    assert_eq!(source.calls().len(), 3);
+    assert_eq!(bars.len(), 6);
+    assert!(
+        elapsed >= spacing * 2,
+        "two gaps of {spacing:?} must be slept, measured {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn paged_backfill_rejects_bad_pages_before_any_call() {
+    let source = RecordingSource::new(hourly_bars(), false);
+    let request = || request_for(OPEN_MS, OPEN_MS + 6 * HOUR_MS);
+
+    let zero = backfill_paged(&source, request(), SignedDuration::ZERO, Duration::ZERO).await;
+    assert!(matches!(
+        zero,
+        Err(DataError::InvalidRequest { field: "page", .. })
+    ));
+
+    let negative = backfill_paged(
+        &source,
+        request(),
+        SignedDuration::from_secs(-3_600),
+        Duration::ZERO,
+    )
+    .await;
+    assert!(matches!(
+        negative,
+        Err(DataError::InvalidRequest { field: "page", .. })
+    ));
+
+    let capped = backfill_paged(
+        &source,
+        request(),
+        SignedDuration::from_secs(1),
+        Duration::ZERO,
+    )
+    .await;
+    match capped {
+        Err(DataError::InvalidRequest {
+            field: "page",
+            reason,
+        }) => {
+            assert!(reason.contains(&MAX_BACKFILL_PAGES.to_string()));
+        }
+        other => panic!("expected a page-cap error, got {other:?}"),
+    }
+
+    assert!(source.calls().is_empty(), "no venue call was attempted");
+}
+
+fn request_for(start_ms: i64, end_ms: i64) -> BackfillRequest {
+    BackfillRequest::new("BTC/USD", Timeframe::H1, instant(start_ms), instant(end_ms))
+}
+
+/// Minimal request/response source that records every backfill window.
+#[derive(Debug)]
+struct RecordingSource {
+    bars: Vec<Bar>,
+    calls: Mutex<Vec<(i64, i64)>>,
+    overlap: bool,
+}
+
+impl RecordingSource {
+    fn new(bars: Vec<Bar>, overlap: bool) -> Self {
+        Self {
+            bars,
+            calls: Mutex::new(Vec::new()),
+            overlap,
+        }
+    }
+
+    fn calls(&self) -> Vec<(i64, i64)> {
+        self.calls.lock().expect("call log lock").clone()
+    }
+}
+
+#[async_trait]
+impl MarketDataSource for RecordingSource {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            book: false,
+            trades: false,
+            streaming: false,
+            candles: true,
+            funding: false,
+            open_interest: false,
+            unofficial: false,
+        }
+    }
+
+    async fn subscribe(
+        &self,
+        _symbols: &[String],
+        _sink: mpsc::Sender<MarketEvent>,
+        _shutdown: watch::Receiver<bool>,
+    ) -> Result<(), DataError> {
+        Ok(())
+    }
+
+    async fn backfill(&self, request: &BackfillRequest) -> Result<Vec<Bar>, DataError> {
+        request.validate()?;
+        let start = request.start.as_millisecond();
+        let end = request.end.as_millisecond();
+        self.calls.lock().expect("call log lock").push((start, end));
+
+        let mut bars: Vec<Bar> = self
+            .bars
+            .iter()
+            .filter(|bar| {
+                let open = bar.open_time.as_millisecond();
+                open >= start && open < end
+            })
+            .cloned()
+            .collect();
+        if self.overlap
+            && let Some(previous) = self
+                .bars
+                .iter()
+                .find(|bar| bar.open_time.as_millisecond() == start - HOUR_MS)
+        {
+            bars.insert(0, previous.clone());
+        }
+        Ok(bars)
+    }
+
+    async fn snapshot_book(&self, _symbol: &str, _depth: usize) -> Result<BookSnapshot, DataError> {
+        Err(DataError::UnsupportedCapability {
+            capability: Capability::Book,
+        })
+    }
+}
+
+/// Writes a part whose `close` column is not a decimal, to prove reads fail
+/// loudly instead of dropping the row.
+fn write_corrupt_part(directory: &Path) {
+    fs::create_dir_all(directory).expect("partition directory");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("symbol", DataType::Utf8, false),
+        Field::new("venue", DataType::Utf8, false),
+        Field::new("timeframe", DataType::Utf8, false),
+        Field::new("open_time_ms", DataType::Int64, false),
+        Field::new("open", DataType::Utf8, false),
+        Field::new("high", DataType::Utf8, false),
+        Field::new("low", DataType::Utf8, false),
+        Field::new("close", DataType::Utf8, false),
+        Field::new("volume", DataType::Utf8, false),
+        Field::new("trades", DataType::UInt32, true),
+        Field::new("received_at_ms", DataType::Int64, false),
+    ]));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec!["BTC/USD"])),
+        Arc::new(StringArray::from(vec!["KRAKEN"])),
+        Arc::new(StringArray::from(vec!["1h"])),
+        Arc::new(Int64Array::from(vec![OPEN_MS])),
+        Arc::new(StringArray::from(vec!["60000"])),
+        Arc::new(StringArray::from(vec!["60100"])),
+        Arc::new(StringArray::from(vec!["59900"])),
+        Arc::new(StringArray::from(vec!["not-a-decimal"])),
+        Arc::new(StringArray::from(vec!["1.5"])),
+        Arc::new(UInt32Array::from(vec![Some(1)])),
+        Arc::new(Int64Array::from(vec![OPEN_MS + HOUR_MS])),
+    ];
+    let batch = RecordBatch::try_new(Arc::clone(&schema), columns).expect("corrupt batch");
+    let file = File::create(directory.join("part-corrupt.parquet")).expect("corrupt part");
+    let mut writer = ArrowWriter::try_new(file, schema, None).expect("corrupt writer");
+    writer.write(&batch).expect("corrupt write");
+    writer.close().expect("corrupt close");
+}
