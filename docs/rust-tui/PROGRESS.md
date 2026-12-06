@@ -50,7 +50,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | done |
 | P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | done |
 | P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | done |
-| P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | in-progress |
+| P2-T13 | CLI `quote`, `candles`, `book`, `data`, `calendar` wired to `ap-data`; recorded-fixture tests | T02–T12 | subagent | done |
 | P2-T14 | 24-hour soak, 2 years BTC/ETH 1h + 6 months 1m history, exit gate and report | all | lead | todo |
 
 ### P2 task details (owned files and acceptance)
@@ -146,6 +146,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-08 | Eight Yahoo-mapped registry instruments (BRENT, NATGAS, COPPER, XPT, DJI, FTSE, DAX, N225) are not in the adapter table yet; add them once T08 provides ICE/London/Xetra/Tokyo session calendars | P2-T07 | P2 |
 | B-09 | LSE 2026 H1 bank holidays and Xetra 2026 non-trading days are unverified; fill them before enabling FTSE/DAX or relying on those calendars for risk | P2-T08 | P2 |
 | B-10 | On this Windows host, parallel linking of the DuckDB-linked `ap-data` test binaries intermittently fails (`zstd_sys`/`libduckdb_sys` not available in rlib form, or `STATUS_STACK_BUFFER_OVERRUN`). Build with `CARGO_BUILD_JOBS=1` for workspace tests; Linux/macOS CI is not affected by this host quirk | P2-T11 | P2 |
+| B-11 | `ap-cli` does not yet forward the `unofficial-sources` feature to `ap-data`, so Yahoo symbols fail closed at the CLI even in a feature-enabled build; add a CLI feature passthrough before treating Yahoo as a CLI source | P2-T13 | P3 |
 
 ---
 
@@ -198,3 +199,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P2-T12 in progress: BEA official ICS ingestion, local BLS ICS import (H-04: no 403 bypass), `calendar_overrides.toml`, impact mapping, blackout windows.
 - 2026-12-06: P2-T12 done: real 169-event BEA ICS, BLS local-file parser with a clearly synthetic shape fixture, override replace/add validation, exact impact mapping, and merged High-impact blackout windows; 27 tests, 268 ap-data green. D-015 records the override schema; H-04 remains open for automated BLS access and FOMC/ECB/BoE require overrides.
 - 2026-12-06: P2-T13 in progress: real `quote`/`candles`/`book`/`data backfill`/new `calendar` CLI, provider routing, history writes, wiremock tests; ap-cli now depends on ap-data/tokio.
+- 2026-12-06: P2-T13 done: real CLI commands, explicit provider routing, 1 s Kraken pacing, calendar ICS/overrides, and paged history append; 62 ap-cli tests green. Live `quote BTC ETH EURUSD --json` returned Kraken bid/ask/last with provenance at 2026-12-06T04:58Z. B-11 records the missing Yahoo feature passthrough.
