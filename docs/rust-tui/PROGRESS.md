@@ -46,7 +46,7 @@ The archived Phase 1 board is in [reports/PHASE-1.md](reports/PHASE-1.md#appendi
 | P2-T06 | FX adapter (Frankfurter + open.er-api) for reporting currencies including GHS | T01 | subagent | done |
 | P2-T07 | Yahoo adapter behind `unofficial-sources` (off by default) with session-correct 4h aggregation (fixes L2) | T01 | subagent | done |
 | P2-T08 | Session calendars + US holiday tables | T01 | subagent | done |
-| P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | todo |
+| P2-T09 | Bar builder (trades/ticks → bars, `BarClosed`) + streaming-vs-batch property test | T08 | subagent | in-progress |
 | P2-T10 | Data-quality monitor (staleness, sequence gaps, MAD outliers, cross-venue divergence) | T01 | subagent | todo |
 | P2-T11 | History store (partitioned Parquet + DuckDB reader) and `data backfill` with pagination/rate limits | T01 | subagent | todo |
 | P2-T12 | Official macro calendar ingestion + `calendar_overrides.toml` | T00 | subagent | todo |
@@ -185,3 +185,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P2-T07 done: `YahooChart` is `unofficial-sources`-gated, parses real SPY/BTC-USD 1h + DST + 1d fixtures, drops forming/null rows, rate-limits/breaks circuits, and rejects H4 for session-bound instruments before the network (D-012). 33 feature-on tests (192 ap-data), default build 159; workspace 320 green.
 - 2026-12-06: P2-T08 in progress: canonical session ids/calendars, half-open DST-correct windows, separate NYSE/Fed holidays 2026-2027, early closes, FX/CME/ICE/Cboe/Tokyo boundaries.
 - 2026-12-06: P2-T08 done: 12 canonical session ids with IANA-zone half-open windows, DST/mismatch tests, exact NYSE and Fed 2026-27 tables (early closes included), LSE/Xetra/JPX tables, and FX/CME/ICE/Cboe/Tokyo boundaries; 27 tests, 186 ap-data, 347 workspace green. B-09 records the unverified 2026 LSE/Xetra holidays.
+- 2026-12-06: P2-T09 in progress: session-anchored BarBuilder from trades/ticks, closed-bar-only emission, batch helper, streaming≡batch property test.
