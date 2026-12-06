@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "Venue data adapters, normalization, bar building, quality, and history."
 
+[features]
+default = []
+unofficial-sources = []
+
 [dependencies]
 ap-core = { path = "../ap-core" }
 async-trait.workspace = true
