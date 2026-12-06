@@ -1,0 +1,18 @@
+HTTP/1.1 200 OK
+content-type: application/json;charset=utf-8
+y-rid: 6t94pqplh9cu7
+cache-control: public, max-age=10, stale-while-revalidate=20
+vary: Origin,Accept-Encoding
+content-length: 4820
+x-envoy-upstream-service-time: 6
+date: Sun, 06 Dec 2026 01:00:55 GMT
+server: ATS
+x-envoy-decorator-operation: finance-chart-api--mtls-production-ir2.finance-k8s:4080/*
+Age: 0
+Connection: keep-alive
+Strict-Transport-Security: max-age=31536000
+Referrer-Policy: no-referrer-when-downgrade
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 1; mode=block
+X-Frame-Options: SAMEORIGIN
+

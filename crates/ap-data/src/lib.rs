@@ -22,6 +22,9 @@ pub mod source;
 pub mod symbols;
 pub mod types;
 
+#[cfg(feature = "unofficial-sources")]
+pub mod yahoo;
+
 pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, convert};
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use kraken::{KRAKEN_PUBLIC, KrakenRest};
@@ -31,3 +34,6 @@ pub use types::{
     BackfillRequest, Bar, BookDelta, BookLevel, BookSnapshot, Capabilities, Capability, FeedHealth,
     MarketEvent, Tick, Trade, timeframe_millis,
 };
+
+#[cfg(feature = "unofficial-sources")]
+pub use yahoo::{SessionSpec, YahooChart, YahooInstrument, YahooPacing, YahooRange, YahooSession};
