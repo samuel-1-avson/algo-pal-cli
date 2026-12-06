@@ -130,9 +130,13 @@ dependencies = [
  "anyhow",
  "ap-config",
  "ap-core",
+ "ap-data",
  "clap",
  "clap_complete",
+ "jiff",
  "serde_json",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]
