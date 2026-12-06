@@ -112,6 +112,8 @@ pub enum ProviderId {
     OpenErApi,
     /// Aggregated FX reference-rate family (Frankfurter/open.er-api).
     FxReference,
+    /// Coinbase Exchange public candles, used only for history seeding.
+    Coinbase,
 }
 
 /// Bar aggregation interval.
@@ -547,6 +549,7 @@ mod tests {
         assert_wire(ProviderId::EcbFrankfurter, "ECB_FRANKFURTER");
         assert_wire(ProviderId::OpenErApi, "OPEN_ER_API");
         assert_wire(ProviderId::FxReference, "FX_REFERENCE");
+        assert_wire(ProviderId::Coinbase, "COINBASE");
 
         assert_wire(OperationalMode::Research, "RESEARCH");
         assert_wire(OperationalMode::Backtest, "BACKTEST");
