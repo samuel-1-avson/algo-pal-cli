@@ -11,9 +11,11 @@ name = "algopal"
 path = "src/main.rs"
 
 [dependencies]
+ap-backtest = { path = "../ap-backtest" }
 ap-core = { path = "../ap-core" }
 ap-config = { path = "../ap-config" }
 ap-data = { path = "../ap-data" }
+ap-strategy = { path = "../ap-strategy" }
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true

@@ -1,0 +1,842 @@
+//! End-to-end tests of the Phase 3 quant commands.
+//!
+//! Every test runs the real `algopal` binary against a private temporary
+//! history store seeded from the frozen `fixtures/datasets/btc_1h.json`
+//! candles. There is no network: the rest of the suite drops every inherited
+//! `ALGOPAL_*` variable and points the platform directories at the temp root.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::too_many_lines)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use ap_core::enums::{ProviderId, Timeframe};
+use ap_core::types::Candle;
+use ap_data::{Bar, HistoryStore};
+use serde_json::Value;
+
+/// Path of the binary under test, provided by Cargo for integration tests.
+const BIN: &str = env!("CARGO_BIN_EXE_algopal");
+
+/// Dataset id and symbol of the frozen hourly candles.
+const SYMBOL: &str = "BTC/USD";
+const TIMEFRAME: &str = "1h";
+const DATASET: &str = "btc_1h";
+
+/// A fresh, unique scratch root under the system temp directory.
+fn temp_root(name: &str) -> PathBuf {
+    let root =
+        std::env::temp_dir().join(format!("algopal-quant-tests/{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// Run the binary with a hermetic environment rooted at `root`.
+fn run(root: &Path, env: &[(&str, String)], args: &[&str]) -> Output {
+    let inherited: Vec<OsString> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| key.to_string_lossy().starts_with("ALGOPAL_"))
+        .collect();
+
+    let mut command = Command::new(BIN);
+    for key in inherited {
+        command.env_remove(key);
+    }
+    command
+        .env("ALGOPAL_CONFIG_DIR", root.join("config"))
+        .env("ALGOPAL_DATA_DIR", root.join("data"))
+        .env("ALGOPAL_CACHE_DIR", root.join("cache"))
+        .env("ALGOPAL_LOG_DIR", root.join("logs"));
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.args(args);
+    command.output().unwrap()
+}
+
+/// Parse stdout as one JSON object.
+fn json_stdout(output: &Output) -> Value {
+    let text = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str(text.trim())
+        .unwrap_or_else(|error| panic!("stdout is not one JSON object ({error}): {text}"))
+}
+
+/// Assert a successful JSON envelope and return its `data`.
+fn ok_data(output: &Output, command: &str) -> Value {
+    assert!(output.status.success(), "stderr: {:?}", output.stderr);
+    let value = json_stdout(output);
+    assert_eq!(value["schema"], "algopal.cli.v1");
+    assert_eq!(value["command"], command);
+    assert_eq!(value["status"], "ok");
+    value["data"].clone()
+}
+
+/// Assert a typed JSON failure and return its `error`.
+fn error_value(output: &Output, command: &str) -> Value {
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let value = json_stdout(output);
+    assert_eq!(value["schema"], "algopal.cli.v1");
+    assert_eq!(value["command"], command);
+    assert_eq!(value["status"], "error");
+    value["error"].clone()
+}
+
+/// Loads the frozen BTC/USD hourly candles.
+fn btc_1h() -> Vec<Candle> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/datasets")
+        .join(format!("{DATASET}.json"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+    let value: Value = serde_json::from_str(&text).unwrap();
+    value["candles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|candle| serde_json::from_value(candle.clone()).unwrap())
+        .collect()
+}
+
+/// Projects fixture candles onto venue bars of one venue.
+fn bars(candles: &[Candle], venue: ProviderId) -> Vec<Bar> {
+    candles
+        .iter()
+        .map(|candle| Bar {
+            symbol: SYMBOL.to_owned(),
+            venue,
+            timeframe: Timeframe::H1,
+            open_time: candle.time,
+            open: candle.open,
+            high: candle.high,
+            low: candle.low,
+            close: candle.close,
+            volume: candle.volume,
+            trades: candle.trades,
+            received_at: candle
+                .time
+                .checked_add(jiff::SignedDuration::from_hours(1))
+                .unwrap(),
+        })
+        .collect()
+}
+
+/// Seeds the default history root (`<data dir>/history`) of `root`.
+///
+/// `limit` caps the number of candles; the fixture's most recent candles are
+/// not special, so the first `limit` bars are used, which keeps a short sample
+/// contiguous.
+fn seed(root: &Path, limit: usize, venue: ProviderId) -> PathBuf {
+    let candles = btc_1h();
+    let selected = &candles[..limit.min(candles.len())];
+    let store = HistoryStore::new(root.join("data").join("history"));
+    store.append(&bars(selected, venue)).unwrap();
+    store.root().to_path_buf()
+}
+
+#[test]
+fn backtest_runs_over_seeded_history_with_the_reference_defaults() {
+    let root = temp_root("backtest-json");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    let data = ok_data(&output, "backtest");
+
+    assert_eq!(data["symbol"], SYMBOL);
+    assert_eq!(data["timeframe"], TIMEFRAME);
+    assert_eq!(data["venue"], "HYPERLIQUID");
+    assert_eq!(data["researchOnly"], true);
+    assert_eq!(data["strategy"]["id"], "ema_crossover");
+    assert_eq!(data["result"]["candleCount"], 3000);
+    assert_eq!(data["result"]["strategyId"], "ema_crossover");
+    assert_eq!(data["result"]["provider"], "HYPERLIQUID");
+    assert_eq!(data["result"]["initialCapital"], 100_000.0);
+    assert_eq!(data["result"]["assumptions"]["feeBps"], 4.0);
+    assert_eq!(data["result"]["assumptions"]["slippageBps"], 3.0);
+    assert_eq!(
+        data["result"]["equityCurve"].as_array().map(Vec::len),
+        Some(3000)
+    );
+    assert!(
+        data["result"]["metrics"]["totalTrades"].is_number(),
+        "missing metrics: {data}"
+    );
+    assert!(
+        data["result"]["metrics"]["maxDrawdownPct"].is_number(),
+        "missing metrics: {data}"
+    );
+}
+
+#[test]
+fn backtest_prefers_coinbase_when_the_store_holds_several_venues() {
+    let root = temp_root("backtest-venue");
+    let candles = btc_1h();
+    let store = HistoryStore::new(root.join("data").join("history"));
+    store
+        .append(&bars(&candles[..200], ProviderId::Hyperliquid))
+        .unwrap();
+    store
+        .append(&bars(&candles[..200], ProviderId::Coinbase))
+        .unwrap();
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "rsi_mean_reversion",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    let data = ok_data(&output, "backtest");
+
+    assert_eq!(data["venue"], "COINBASE");
+    assert_eq!(data["result"]["provider"], "COINBASE");
+    assert_eq!(data["result"]["candleCount"], 200);
+}
+
+#[test]
+fn backtest_honors_the_history_dir_override() {
+    let root = temp_root("backtest-history-dir");
+    let history = root.join("custom-history");
+    let candles = btc_1h();
+    let store = HistoryStore::new(&history);
+    store
+        .append(&bars(&candles[..120], ProviderId::Kraken))
+        .unwrap();
+
+    let output = run(
+        &root,
+        &[(
+            "ALGOPAL_HISTORY_DIR",
+            history.to_string_lossy().into_owned(),
+        )],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "donchian_breakout",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    let data = ok_data(&output, "backtest");
+
+    assert_eq!(data["venue"], "KRAKEN");
+    assert_eq!(data["result"]["candleCount"], 120);
+    assert_eq!(
+        data["historyRoot"],
+        Value::String(history.to_string_lossy().into_owned())
+    );
+}
+
+#[test]
+fn backtest_rejects_a_short_sample_with_the_minimum() {
+    let root = temp_root("backtest-short");
+    seed(&root, 20, ProviderId::Hyperliquid);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+
+    assert_eq!(error["kind"], "validation");
+    assert_eq!(error["field"], "bars");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("minimum 35 required")),
+        "unexpected message: {error}"
+    );
+}
+
+#[test]
+fn backtest_reports_missing_history_with_a_seeder_hint() {
+    let root = temp_root("backtest-missing");
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+
+    assert_eq!(error["kind"], "validation");
+    assert_eq!(error["field"], "history");
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(message.contains("no closed 1h bars"), "{error}");
+    assert!(message.contains("data backfill"), "{error}");
+}
+
+#[test]
+fn backtest_rejects_bad_timeframes_and_dates() {
+    let root = temp_root("backtest-input");
+    seed(&root, 100, ProviderId::Hyperliquid);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            "2h",
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+    assert_eq!(error["field"], "tf");
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "13/01/2026",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+    assert_eq!(error["field"], "from");
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "not_a_strategy",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+    assert_eq!(error["field"], "strategy");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("strategy list")),
+        "unexpected message: {error}"
+    );
+}
+
+#[test]
+fn backtest_cpcv_is_a_typed_not_yet_error() {
+    let root = temp_root("backtest-cpcv");
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--cpcv",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+
+    assert_eq!(error["kind"], "validation");
+    assert_eq!(error["field"], "cpcv");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not implemented")),
+        "unexpected message: {error}"
+    );
+}
+
+#[test]
+fn backtest_walk_forward_reports_three_windows() {
+    let root = temp_root("backtest-wf");
+    seed(&root, usize::MAX, ProviderId::Coinbase);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "macd_momentum",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--wf",
+        ],
+    );
+    let data = ok_data(&output, "backtest");
+
+    let windows = data["walkForward"]["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 3);
+    assert!(data["walkForward"]["verdict"].is_string());
+    assert!(windows[0]["outOfSampleSharpe"].is_number());
+}
+
+#[test]
+fn backtest_walk_forward_rejects_less_than_110_bars() {
+    let root = temp_root("backtest-wf-short");
+    seed(&root, 50, ProviderId::Hyperliquid);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--wf",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+
+    assert_eq!(error["kind"], "validation");
+    assert_eq!(error["field"], "bars");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("at least 110 candles")),
+        "unexpected message: {error}"
+    );
+}
+
+#[test]
+fn strategy_list_returns_the_fourteen_built_ins() {
+    let root = temp_root("strategy-list");
+
+    let output = run(&root, &[], &["--json", "strategy", "list"]);
+    let data = ok_data(&output, "strategy list");
+
+    assert_eq!(data["count"], 14);
+    assert_eq!(data["strategies"].as_array().map(Vec::len), Some(14));
+    assert_eq!(data["strategies"][0]["id"], "ema_crossover");
+    assert_eq!(data["strategies"][13]["id"], "ai_adaptive_ensemble");
+    assert_eq!(data["strategies"][0]["category"], "TREND");
+}
+
+#[test]
+fn strategy_show_reports_metadata_and_defaults() {
+    let root = temp_root("strategy-show");
+
+    let output = run(&root, &[], &["--json", "strategy", "show", "ema_crossover"]);
+    let data = ok_data(&output, "strategy show");
+
+    assert_eq!(data["id"], "ema_crossover");
+    assert_eq!(data["name"], "EMA 20/50 Trend Crossover");
+    assert_eq!(data["params"].as_array().map(Vec::len), Some(3));
+    assert_eq!(data["defaults"]["fastPeriod"], 20.0);
+    assert_eq!(data["defaults"]["slowPeriod"], 50.0);
+    assert!(
+        data["rules"]["entry"]
+            .as_array()
+            .is_some_and(|rules| !rules.is_empty()),
+        "missing entry rules: {data}"
+    );
+    assert!(data["assumptions"].is_array());
+
+    let output = run(&root, &[], &["--json", "strategy", "show", "nope"]);
+    let error = error_value(&output, "strategy show");
+    assert_eq!(error["field"], "id");
+}
+
+#[test]
+fn strategy_validate_accepts_and_rejects_dsl_v1_files() {
+    let root = temp_root("strategy-validate");
+    let good = root.join("good.yaml");
+    std::fs::write(
+        &good,
+        "name: demo\ndescription: test strategy\nentry:\n  conditions:\n    - supertrend_up\n    - rsi_14 > 50\nexit:\n  conditions:\n    - supertrend_down\nrisk:\n  risk_per_trade_percent: 1.0\n  stop_loss_atr_multiplier: 2.0\n  leverage: 1\n",
+    )
+    .unwrap();
+    let output = run(
+        &root,
+        &[],
+        &["--json", "strategy", "validate", good.to_str().unwrap()],
+    );
+    let data = ok_data(&output, "strategy validate");
+
+    assert_eq!(data["valid"], true);
+    assert_eq!(data["name"], "demo");
+    assert_eq!(data["entryConditions"].as_array().map(Vec::len), Some(2));
+    assert_eq!(data["errors"].as_array().map(Vec::len), Some(0));
+
+    let bad = root.join("bad.yaml");
+    std::fs::write(
+        &bad,
+        "name: broken\nentry:\n  conditions:\n    - rm -rf everything\nexit:\n  conditions:\n    - supertrend_down\n",
+    )
+    .unwrap();
+    let output = run(
+        &root,
+        &[],
+        &["--json", "strategy", "validate", bad.to_str().unwrap()],
+    );
+    let error = error_value(&output, "strategy validate");
+    assert_eq!(error["kind"], "validation");
+    assert_eq!(error["field"], "strategy");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Unsupported condition")),
+        "unexpected message: {error}"
+    );
+
+    let missing = root.join("nope.yaml");
+    let output = run(
+        &root,
+        &[],
+        &["--json", "strategy", "validate", missing.to_str().unwrap()],
+    );
+    let error = error_value(&output, "strategy validate");
+    assert_eq!(error["field"], "file");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("could not read")),
+        "unexpected message: {error}"
+    );
+}
+
+#[test]
+fn strategy_new_writes_a_valid_scaffold_and_never_overwrites() {
+    let root = temp_root("strategy-new");
+    let target = root.join("momentum_v2.yaml");
+    let target_arg = target.to_string_lossy().into_owned();
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "strategy",
+            "new",
+            "Momentum v2",
+            "--out",
+            &target_arg,
+        ],
+    );
+    let data = ok_data(&output, "strategy new");
+    assert_eq!(data["created"], true);
+    assert_eq!(data["name"], "Momentum v2");
+    assert!(target.is_file(), "scaffold was not written");
+
+    let output = run(&root, &[], &["--json", "strategy", "validate", &target_arg]);
+    let validated = ok_data(&output, "strategy validate");
+    assert_eq!(validated["valid"], true);
+    assert_eq!(validated["name"], "Momentum v2");
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "strategy",
+            "new",
+            "Momentum v2",
+            "--out",
+            &target_arg,
+        ],
+    );
+    let error = error_value(&output, "strategy new");
+    assert_eq!(error["field"], "file");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("refusing to overwrite")),
+        "unexpected message: {error}"
+    );
+}
+
+#[test]
+fn strategy_new_rejects_a_name_that_could_escape_the_directory() {
+    let root = temp_root("strategy-new-escape");
+    let target = root.join("evil.yaml");
+    let target_arg = target.to_string_lossy().into_owned();
+
+    let output = run(
+        &root,
+        &[],
+        &["--json", "strategy", "new", "../evil", "--out", &target_arg],
+    );
+    let error = error_value(&output, "strategy new");
+
+    assert_eq!(error["field"], "name");
+    assert!(!target.exists(), "a rejected name must not create a file");
+}
+
+#[test]
+fn strategy_explain_reports_signals_over_local_bars() {
+    let root = temp_root("strategy-explain");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "strategy",
+            "explain",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--limit",
+            "5",
+        ],
+    );
+    let data = ok_data(&output, "strategy explain");
+
+    assert_eq!(data["candleCount"], 3000);
+    assert_eq!(data["window"]["bars"], 5);
+    assert_eq!(data["window"]["endIndex"], 2999);
+    let signals = data["signals"].as_array().unwrap();
+    assert_eq!(signals.len(), 5);
+    assert_eq!(signals[0]["index"], 2995);
+    assert_eq!(signals[4]["index"], 2999);
+    for signal in signals {
+        let wire = signal["signal"].as_str().unwrap();
+        assert!(
+            matches!(wire, "BUY" | "SELL" | "HOLD"),
+            "unexpected signal: {signal}"
+        );
+        assert!(signal["time"].is_string());
+        assert!(signal["close"].is_string());
+    }
+    let counts = &data["counts"];
+    let total = counts["buy"].as_u64().unwrap()
+        + counts["sell"].as_u64().unwrap()
+        + counts["hold"].as_u64().unwrap();
+    assert_eq!(total, 5);
+}
+
+#[test]
+fn strategy_promote_is_a_phase_five_stub() {
+    let root = temp_root("strategy-promote");
+
+    let output = run(
+        &root,
+        &[],
+        &["--json", "strategy", "promote", "ema_crossover"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let value = json_stdout(&output);
+
+    assert_eq!(value["schema"], "algopal.cli.v1");
+    assert_eq!(value["command"], "strategy promote");
+    assert_eq!(value["status"], "unimplemented");
+    assert_eq!(value["availableIn"], "Phase 5");
+    assert!(value.get("data").is_none());
+}
+
+#[test]
+fn scan_ranks_all_fourteen_strategies_deterministically() {
+    let root = temp_root("scan-deterministic");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+
+    let args = [
+        "--json",
+        "scan",
+        SYMBOL,
+        "--tf",
+        TIMEFRAME,
+        "--from",
+        "2026-01-01",
+    ];
+    let first = ok_data(&run(&root, &[], &args), "scan");
+    let second = ok_data(&run(&root, &[], &args), "scan");
+
+    assert_eq!(first["symbol"], SYMBOL);
+    assert_eq!(first["timeframe"], TIMEFRAME);
+    assert_eq!(first["venue"], "HYPERLIQUID");
+    assert_eq!(first["candleCount"], 3000);
+    assert!(first["barTime"].is_string());
+    assert!(
+        first["method"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+
+    let strategies = first["strategies"].as_array().unwrap();
+    assert_eq!(strategies.len(), 14);
+    assert_eq!(
+        first["strategies"], second["strategies"],
+        "scan output must be byte-stable across runs"
+    );
+
+    let mut previous_score = f64::INFINITY;
+    for (offset, strategy) in strategies.iter().enumerate() {
+        assert_eq!(strategy["rank"], u64::try_from(offset + 1).unwrap());
+        let wire = strategy["signal"].as_str().unwrap();
+        assert!(matches!(wire, "BUY" | "SELL" | "HOLD"), "{strategy}");
+        let score = strategy["score"].as_f64().unwrap();
+        assert!(
+            score <= previous_score,
+            "rows are not ranked: {strategies:?}"
+        );
+        previous_score = score;
+        assert!(strategy["name"].is_string());
+        assert!(strategy["category"].is_string());
+    }
+
+    let counts = &first["counts"];
+    let total = counts["buy"].as_u64().unwrap()
+        + counts["sell"].as_u64().unwrap()
+        + counts["hold"].as_u64().unwrap();
+    assert_eq!(total, 14);
+
+    let limited = ok_data(
+        &run(
+            &root,
+            &[],
+            &["--json", "scan", SYMBOL, "--tf", TIMEFRAME, "--limit", "3"],
+        ),
+        "scan",
+    );
+    assert_eq!(limited["strategies"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn scan_rejects_a_short_sample() {
+    let root = temp_root("scan-short");
+    seed(&root, 20, ProviderId::Hyperliquid);
+
+    let output = run(&root, &[], &["--json", "scan", SYMBOL, "--tf", TIMEFRAME]);
+    let error = error_value(&output, "scan");
+
+    assert_eq!(error["kind"], "validation");
+    assert_eq!(error["field"], "bars");
+}
+
+#[test]
+fn quant_help_lists_the_new_surface() {
+    let root = temp_root("quant-help");
+
+    for (args, needle) in [
+        (vec!["backtest", "--help"], "walk-forward"),
+        (vec!["strategy", "--help"], "explain"),
+        (vec!["scan", "--help"], "SYMBOL"),
+    ] {
+        let output = run(&root, &[], &args);
+        assert!(output.status.success(), "help failed: {args:?}");
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            help.contains(needle),
+            "`{needle}` missing from {args:?}: {help}"
+        );
+    }
+}
+
+#[test]
+fn backtest_json_envelope_keeps_the_quant_schema() {
+    let root = temp_root("backtest-schema");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    assert!(output.status.success(), "stderr: {:?}", output.stderr);
+    let value = json_stdout(&output);
+
+    assert_eq!(value["schema"], "algopal.cli.v1");
+    assert_eq!(value["command"], "backtest");
+    assert_eq!(value["status"], "ok");
+    assert!(value["data"].get("result").is_some());
+}

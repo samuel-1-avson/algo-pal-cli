@@ -144,9 +144,11 @@ name = "ap-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ap-backtest",
  "ap-config",
  "ap-core",
  "ap-data",
+ "ap-strategy",
  "clap",
  "clap_complete",
  "jiff",

@@ -2,7 +2,9 @@
 //!
 //! Phase 1 implements `config path`, `config validate`, `completions`, and
 //! `doctor`. Phase 2 adds `quote`, `candles`, `book`, `data backfill`, and
-//! `calendar`. Every other leaf returns [`Outcome::Stub`] with the phase from
+//! `calendar`. Phase 3 adds `backtest`, `strategy`, and `scan`, which read the
+//! local history store and the pure research crates (no network, no order
+//! path). Every other leaf returns [`Outcome::Stub`] with the phase from
 //! `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4. A stub performs no I/O: it does
 //! not open a socket, start a daemon, place an order, or read a secret.
 //!
@@ -28,6 +30,7 @@
 //! Yahoo request therefore fails closed with a typed error instead of silently
 //! falling back to another venue.
 
+mod backtest;
 mod book;
 mod calendar;
 mod candles;
@@ -36,6 +39,8 @@ mod config;
 mod data;
 mod doctor;
 mod quote;
+mod scan;
+mod strategy;
 
 use std::time::Duration;
 
@@ -110,6 +115,9 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Out
         Some(Command::Book(args)) => book::run(args, out).await,
         Some(Command::Data(args)) => data::run(args, out).await,
         Some(Command::Calendar(args)) => calendar::run(args, out),
+        Some(Command::Backtest(args)) => backtest::run(args, out).await,
+        Some(Command::Strategy(args)) => strategy::run(args, out).await,
+        Some(Command::Scan(args)) => scan::run(args, out).await,
         Some(Command::Config(args)) => config::run(args, out),
         Some(Command::Completions(args)) => completions::run(args, out),
         Some(Command::Doctor) => doctor::run(out),
@@ -132,7 +140,7 @@ const fn phase_of(command: &Command) -> u8 {
         | Command::Data(_)
         | Command::Calendar(_)
         | Command::Config(_) => phase::MARKET_DATA,
-        Command::Backtest(_) | Command::Strategy(_) => phase::QUANT,
+        Command::Backtest(_) | Command::Strategy(_) | Command::Scan(_) => phase::QUANT,
         Command::Daemon(_)
         | Command::Order(_)
         | Command::Bots(_)

@@ -3,7 +3,8 @@
 //! Every noun of `TARGET_ARCHITECTURE` section 10.2 is present from Phase 1 so
 //! that help text, shell completions, and scripts see the final surface. What
 //! each leaf does is decided in [`crate::commands`]; most are stubs until their
-//! phase lands. Phase 2 wires the market-data nouns and adds `calendar`.
+//! phase lands. Phase 2 wires the market-data nouns and adds `calendar`; Phase
+//! 3 adds `scan` and the quant nouns `backtest` and `strategy`.
 
 use std::path::PathBuf;
 
@@ -52,6 +53,8 @@ pub enum Command {
     Backtest(BacktestArgs),
     /// Create, validate, and promote strategies.
     Strategy(StrategyArgs),
+    /// Rank every built-in strategy at the latest closed bar.
+    Scan(ScanArgs),
     /// Preview and confirm order intents (paper only).
     Order(OrderArgs),
     /// Create and control trading bots.
@@ -225,7 +228,7 @@ pub struct BackfillArgs {
 /// `algopal backtest`.
 #[derive(Debug, Args)]
 pub struct BacktestArgs {
-    /// Strategy id or file, for example `ema_crossover`.
+    /// Built-in strategy id, for example `ema_crossover`.
     #[arg(long)]
     pub strategy: String,
     /// Instrument symbol.
@@ -240,7 +243,7 @@ pub struct BacktestArgs {
     /// Add walk-forward windows.
     #[arg(long)]
     pub wf: bool,
-    /// Add combinatorial purged cross-validation.
+    /// Request combinatorial purged cross-validation (rejected until it lands).
     #[arg(long)]
     pub cpcv: bool,
 }
@@ -265,7 +268,7 @@ pub enum StrategyCommand {
     /// Show a strategy's metadata and parameters.
     Show(StrategyIdArgs),
     /// Explain a strategy's signals bar by bar.
-    Explain(StrategyIdArgs),
+    Explain(StrategyExplainArgs),
     /// Move a strategy to its next lifecycle stage.
     Promote(StrategyIdArgs),
 }
@@ -273,9 +276,12 @@ pub enum StrategyCommand {
 /// Arguments of `strategy new`.
 #[derive(Debug, Args)]
 pub struct StrategyNewArgs {
-    /// Optional strategy name; prompts when omitted.
+    /// Strategy name used in the scaffold; required in this non-interactive build.
     #[arg(value_name = "NAME")]
     pub name: Option<String>,
+    /// Destination file; defaults to `<name>.yaml` in the current directory.
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
 }
 
 /// Arguments of `strategy validate`.
@@ -292,6 +298,43 @@ pub struct StrategyIdArgs {
     /// Strategy id.
     #[arg(value_name = "ID")]
     pub id: String,
+}
+
+/// Arguments of `strategy explain`.
+#[derive(Debug, Args)]
+pub struct StrategyExplainArgs {
+    /// Strategy id.
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// Instrument symbol.
+    #[arg(long, value_name = "SYMBOL", default_value = "BTC/USD")]
+    pub symbol: String,
+    /// Bar timeframe.
+    #[arg(long, value_name = "TF", default_value = "1h")]
+    pub tf: String,
+    /// First date to load, `YYYY-MM-DD`; defaults to the oldest stored bar.
+    #[arg(long, value_name = "DATE")]
+    pub from: Option<String>,
+    /// Number of most recent bars to report; `0` reports every bar.
+    #[arg(long, value_name = "N", default_value_t = 50)]
+    pub limit: usize,
+}
+
+/// `algopal scan <symbol>`.
+#[derive(Debug, Args)]
+pub struct ScanArgs {
+    /// Instrument symbol.
+    #[arg(value_name = "SYMBOL")]
+    pub symbol: String,
+    /// Bar timeframe.
+    #[arg(long, value_name = "TF", default_value = "1h")]
+    pub tf: String,
+    /// First date to load, `YYYY-MM-DD`; defaults to the oldest stored bar.
+    #[arg(long, value_name = "DATE")]
+    pub from: Option<String>,
+    /// Maximum number of ranked rows to report.
+    #[arg(long, value_name = "N", default_value_t = 14)]
+    pub limit: usize,
 }
 
 /// `algopal order <action>`.
@@ -690,7 +733,7 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 21] = [
+    const NOUNS: [&str; 22] = [
         "daemon",
         "quote",
         "candles",
@@ -699,6 +742,7 @@ mod tests {
         "calendar",
         "backtest",
         "strategy",
+        "scan",
         "order",
         "bots",
         "risk",
@@ -800,11 +844,35 @@ mod tests {
             ],
             &["strategy", "new"],
             &["strategy", "new", "momentum"],
+            &["strategy", "new", "momentum", "--out", "momentum.yaml"],
             &["strategy", "validate", "strategy.toml"],
             &["strategy", "list"],
             &["strategy", "show", "ema_crossover"],
-            &["strategy", "explain", "ema_crossover"],
+            &[
+                "strategy",
+                "explain",
+                "ema_crossover",
+                "--symbol",
+                "BTC/USD",
+                "--tf",
+                "1h",
+                "--from",
+                "2026-01-01",
+                "--limit",
+                "5",
+            ],
             &["strategy", "promote", "ema_crossover"],
+            &["scan", "BTC/USD"],
+            &[
+                "scan",
+                "BTC/USD",
+                "--tf",
+                "1h",
+                "--from",
+                "2026-01-01",
+                "--limit",
+                "14",
+            ],
             &[
                 "order", "preview", "BTC", "buy", "0.01", "--type", "limit", "--price", "60000",
             ],

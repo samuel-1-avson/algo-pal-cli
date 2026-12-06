@@ -156,23 +156,12 @@ fn unimplemented_command_reports_the_phase_and_exits_zero() {
 fn unimplemented_human_message_names_the_phase() {
     let root = temp_root("unimplemented-human");
 
-    let output = algopal(
-        &root,
-        &[
-            "backtest",
-            "--strategy",
-            "ema_crossover",
-            "--symbol",
-            "BTC",
-            "--from",
-            "2023-01-01",
-        ],
-    );
+    let output = algopal(&root, &["risk", "show"]);
     assert_eq!(output.status.code(), Some(0));
 
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "backtest is available in Phase 3."
+        "risk show is available in Phase 5."
     );
 }
 
@@ -292,6 +281,7 @@ fn help_lists_every_noun() {
         "calendar",
         "backtest",
         "strategy",
+        "scan",
         "order",
         "bots",
         "risk",
