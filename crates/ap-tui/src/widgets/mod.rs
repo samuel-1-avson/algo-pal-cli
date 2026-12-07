@@ -7,10 +7,17 @@
 //! (`Span::width`) and cut between characters, so a multibyte message can
 //! never panic a render pass.
 
+pub mod chart;
+pub mod clock;
 pub mod cmdline;
+pub mod gauge;
 pub mod help;
+mod numfmt;
 pub mod palette;
+pub mod price;
+pub mod spark;
 pub mod status;
+pub mod telemetry;
 pub mod toast;
 
 pub use help::HelpView;
