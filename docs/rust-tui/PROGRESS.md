@@ -9,7 +9,7 @@
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-4/tui-v1` (stacked on `phase-3/quant-parity`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-07 by P4-T07 |
+| Last updated | 2026-12-07 by P4-T09 |
 
 ---
 
@@ -128,7 +128,7 @@ P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the T
 | P4-T06 | Markets workspace: watchlist, chart, ladder, news, calendar | T03–T05 | subagent | done |
 | P4-T07 | Research workspace: backtest runner/report, DSL editor, optimization/WF views | T03–T05 | subagent | done |
 | P4-T08 | 8 themes, `NO_COLOR`, `--plain`, optional image protocol fallback | T03 | subagent | done |
-| P4-T09 | Reducer tests + `TestBackend`/`insta` snapshots at 80×24 and 200×60 | T06–T08 | subagent | todo |
+| P4-T09 | Reducer tests + `TestBackend`/`insta` snapshots at 80×24 and 200×60 | T06–T08 | subagent | done |
 | P4-T10 | CLI bare invocation, cold-start/render budgets, exit gate/report | all | lead | todo |
 
 ### P4 task details (owned files and acceptance)
@@ -234,6 +234,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-11 | `ap-cli` does not yet forward the `unofficial-sources` feature to `ap-data`, so Yahoo symbols fail closed at the CLI even in a feature-enabled build; add a CLI feature passthrough before treating Yahoo as a CLI source | P2-T13 | P3 |
 | B-12 | `cargo build --workspace --all-targets` intermittently fails on this host with `LNK1318: Unexpected PDB error; LIMIT (12)` while linking the `ap-data` test binary; normal workspace builds and nextest suites are green. Clean stale PDBs or build with reduced debuginfo before treating all-targets as a gate | P4-T03 | P4 |
 | B-13 | Markets News and Calendar pane renderers exist, but the default Markets layout still has only Watchlist/Chart/Order Book. Add a five-pane Markets layout (or a second tab) before claiming the full Markets workspace | P4-T06 | P4 |
+| B-14 | Research narrow-pane content is clipped by the paragraph width without an ellipsis, producing mid-word cuts (`pre`, `buil`, `drawdow`) at 80×24; elide or wrap those lines before the Phase 4 accessibility review | P4-T09 | P4 |
 
 ---
 
@@ -309,3 +310,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-07: P4-T06 done: Markets watchlist (loaded-candle changes only, no fabricated quotes), chart with compact/full paths, order-book schematic ladder, and News/Calendar empty states; 14 tests. Committed `f67c0cf`.
 - 2026-12-07: P4-T07 done: Research backtest runner, loaded report metrics/equity/drawdown, strategy-lab preview and optimizer/WF empty states; 7 tests. Committed `f67c0cf`.
 - 2026-12-07: Workspace content wired into the shared pane renderer; tiling interaction tests moved to the still-generic Execution placeholder. `ap-tui` **233/233** tests, fmt and clippy clean. Commit `b32cfdf`. B-13 records that News/Calendar still need a five-pane Markets layout.
+- 2026-12-07: P4-T09 done: 22 `insta` snapshots at 80×24 and 200×60 across every workspace, palette, command line, help, status/toasts and loaded data states, plus focused reducer tests. T09 review found and we fixed status-bar priority inversion and off-screen palette selection (`0ed0451`); **252/252** tests, fmt and clippy clean. B-14 records narrow Research clipping.
