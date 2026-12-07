@@ -1,33 +1,112 @@
 //! Frame-budget probe for the Phase 4 gate.
 //!
-//! Run with `cargo run -p ap-tui --example render_budget`. It renders 1,000
-//! frames at 200×60 through `TestBackend`, which is slower than a real
-//! terminal backend, and prints the p99 so the result is conservative.
+//! Run with `cargo run --release -p ap-tui --example render_budget`. It renders
+//! 1,000 frames at 200×60 through `TestBackend`, which is slower than a real
+//! terminal backend, for each of three frames, and prints one line per frame:
 //!
-//! The state is deliberately the empty default: the gate measures the render
-//! path and layout solver, not a live data feed. Populated-workspace snapshots
-//! and parity tests cover content correctness separately.
+//! - `default`: `AppState::new()`, the start screen (Research, three empty
+//!   panes). This is the frame the first Phase 4 measurement used.
+//! - `markets_loaded`: the five-pane Markets layout with the last 500 bars of
+//!   the frozen `btc_1h` dataset (real Hyperliquid candles) in the watchlist
+//!   and the full candle chart.
+//! - `research_loaded`: Research with a real `ap_backtest` replay of
+//!   `ema_crossover` over all 3,000 `btc_1h` bars in the report and the
+//!   strategy definition in the lab.
+//!
+//! The data comes from `fixtures/datasets`, so the probe is reproducible on
+//! any host; nothing is synthesized.
 
 use std::hint::black_box;
 use std::io::Write as _;
 use std::time::Instant;
 
-use ap_tui::{AppState, Viewport, draw_frame};
+use ap_api::{ApiClient, CandlesResponse};
+use ap_backtest::{BacktestRequest, run_historical_backtest};
+use ap_core::enums::{ProviderId, Timeframe};
+use ap_strategy::StrategyId;
+use ap_testkit::DatasetFixtures;
+use ap_tui::{Action, AppState, InProcessClient, Viewport, Workspace, draw_frame, reduce};
+use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 const WIDTH: u16 = 200;
 const HEIGHT: u16 = 60;
 const SAMPLES: usize = 1_000;
+/// Bars a watchlist `Enter` loads (`DEFAULT_CANDLE_LIMIT`).
+const MARKET_BARS: usize = 500;
 
-#[allow(clippy::cast_precision_loss)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dataset = DatasetFixtures::new().load("btc_1h")?;
+    let generated_at = dataset
+        .candles
+        .last()
+        .map_or(Timestamp::UNIX_EPOCH, |candle| candle.time);
+
     let started = Instant::now();
+    let default = fresh_state();
+    let init_ms = started.elapsed().as_secs_f64() * 1_000.0;
+
+    let mut markets = fresh_state();
+    let _ = reduce(&mut markets, Action::SelectWorkspace(Workspace::Markets));
+    let tail = dataset.candles.len().saturating_sub(MARKET_BARS);
+    let _ = reduce(
+        &mut markets,
+        Action::CandlesLoaded(Box::new(CandlesResponse {
+            symbol: dataset.symbol.clone(),
+            timeframe: Timeframe::H1,
+            venue: Some(ProviderId::Hyperliquid),
+            candles: dataset.candles[tail..].to_vec(),
+        })),
+    );
+
+    let mut research = fresh_state();
+    let request = BacktestRequest {
+        symbol: dataset.symbol.clone(),
+        timeframe: Timeframe::H1,
+        strategy_id: StrategyId::EmaCrossover,
+        initial_capital: 100_000.0,
+        fee_bps: 4.0,
+        slippage_bps: 3.0,
+        risk_per_trade_pct: 1.0,
+        stop_loss_atr_mult: 2.0,
+    };
+    let result = run_historical_backtest(
+        &request,
+        &dataset.candles,
+        ProviderId::Hyperliquid,
+        generated_at,
+    )?;
+    let detail = InProcessClient::new(std::env::temp_dir().join("ap-tui-render-budget-none"))
+        .strategy(StrategyId::EmaCrossover)?;
+    let _ = reduce(&mut research, Action::StrategyLoaded(Box::new(detail)));
+    let _ = reduce(&mut research, Action::BacktestFinished(Box::new(result)));
+
+    let mut out = std::io::stdout();
+    writeln!(out, "init_ms={init_ms:.3}")?;
+    for (name, state) in [
+        ("default", default),
+        ("markets_loaded", markets),
+        ("research_loaded", research),
+    ] {
+        let line = measure(name, state)?;
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+/// A state sized to the reference 200×60 terminal.
+fn fresh_state() -> AppState {
     let mut state = AppState::new();
     state.set_viewport(Viewport::new(WIDTH, HEIGHT));
-    let init = started.elapsed();
+    state
+}
 
+/// Renders `SAMPLES` frames of `state` and returns the timing summary.
+#[allow(clippy::cast_precision_loss)]
+fn measure(name: &str, mut state: AppState) -> Result<String, Box<dyn std::error::Error>> {
     let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT))?;
+    let panes = state.panes().len();
     let mut samples = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {
         state.mark_dirty();
@@ -45,14 +124,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sum::<f64>()
         / SAMPLES as f64;
 
-    writeln!(
-        std::io::stdout(),
-        "init_ms={:.3} p50_ms={:.3} p99_ms={:.3} max_ms={:.3} mean_ms={:.3}",
-        init.as_secs_f64() * 1_000.0,
+    Ok(format!(
+        "frame={name} panes={panes} p50_ms={:.3} p99_ms={:.3} max_ms={:.3} mean_ms={:.3}",
         p50.as_secs_f64() * 1_000.0,
         p99.as_secs_f64() * 1_000.0,
         max.as_secs_f64() * 1_000.0,
         mean * 1_000.0,
-    )?;
-    Ok(())
+    ))
 }
