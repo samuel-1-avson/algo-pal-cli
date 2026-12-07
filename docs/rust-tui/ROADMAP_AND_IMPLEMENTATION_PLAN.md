@@ -380,6 +380,9 @@ Run these in `compat` mode for parity; the default mode asserts the corrected be
 | Walk-forward windows | Fixed fractions of 240 bars | ≥ k × warmup |
 | Strategy params | Ignored | Applied |
 | Bot evaluation bar | Last (forming) bar | Last closed bar |
+| Risk-reducing test | `\|qty\| <= \|pos\| + 1e-9` | `\|qty\| <= \|pos\|` (exact; stricter) |
+| Short test | `resultingQty < -1e-9` | `resulting_qty < 0` (exact; stricter) |
+| Risk money math | binary `f64` products | exact `Decimal`, saturating (fails closed) |
 
 ---
 
