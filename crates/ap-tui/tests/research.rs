@@ -230,6 +230,28 @@ fn empty_research_panes_render_at_200x60() {
 }
 
 #[test]
+fn narrow_research_lines_are_elided_instead_of_cut_mid_word() {
+    let state = state_at(80, 24);
+    let text = render_research(&state);
+
+    for label in ["Validation", ":strategy <id>", "Metrics, equity"] {
+        let line = text
+            .lines()
+            .find(|line| line.contains(label))
+            .unwrap_or_else(|| panic!("{label} line missing:\n{text}"));
+        assert!(
+            line.contains('…'),
+            "narrow line `{line}` must carry an ellipsis"
+        );
+        assert_eq!(
+            line.matches('…').count(),
+            1,
+            "narrow line `{line}` must carry exactly one ellipsis"
+        );
+    }
+}
+
+#[test]
 fn loaded_backtest_fills_the_runner_and_report_at_80x24() {
     let mut state = state_at(80, 24);
     let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));

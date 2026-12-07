@@ -37,7 +37,7 @@ use crate::widgets::toast::{ToastSeverity, Toasts};
 pub enum Workspace {
     /// Backtest runner, strategy lab, and report.
     Research,
-    /// Watchlist, chart, and order book.
+    /// Watchlist, chart, order book, news, and calendar (five panes).
     Markets,
     /// Order ticket, blotter, and positions.
     Execution,
@@ -100,7 +100,7 @@ impl Workspace {
     pub const fn panes(self) -> &'static [&'static str] {
         match self {
             Self::Research => &["Backtest", "Strategy Lab", "Report"],
-            Self::Markets => &["Watchlist", "Chart", "Order Book"],
+            Self::Markets => &["Watchlist", "Chart", "Order Book", "News", "Calendar"],
             Self::Execution => &["Order Ticket", "Blotter", "Positions"],
             Self::Intelligence => &["Bots", "Strategies", "Agent Console"],
             Self::Governance => &["Risk Policy", "Audit", "Health"],
@@ -189,10 +189,15 @@ impl TabState {
     fn new(name: &str, workspace: Workspace) -> Self {
         let panes = panes_for(workspace);
         let focus = panes.first().map_or(PaneId::new(0), |pane| pane.id);
+        let tree = if panes.len() == 5 {
+            LayoutTree::five_pane_default()
+        } else {
+            LayoutTree::three_pane_default()
+        };
         Self {
             name: name.to_owned(),
             panes,
-            tree: LayoutTree::three_pane_default(),
+            tree,
             focus,
             zoomed: false,
         }
@@ -1135,11 +1140,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_workspace_has_three_placeholders_and_wraps() {
+    fn every_workspace_has_its_placeholders_and_wraps() {
         let mut seen = Vec::new();
         let mut workspace = Workspace::Research;
         for _ in 0..Workspace::ALL.len() {
-            assert_eq!(workspace.panes().len(), 3);
+            let expected = if workspace == Workspace::Markets {
+                5
+            } else {
+                3
+            };
+            assert_eq!(workspace.panes().len(), expected);
             seen.push(workspace);
             workspace = workspace.next();
         }

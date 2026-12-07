@@ -328,6 +328,53 @@ impl LayoutTree {
         }
     }
 
+    /// A five-pane Market layout: watchlist and chart on the left, order book
+    /// and news in the middle, calendar on the right.
+    ///
+    /// ```text
+    /// ┌──────────┬───────────┬──────────┐
+    /// │ pane 0   │ pane 2    │          │
+    /// ├──────────┼───────────┤  pane 4  │
+    /// │ pane 1   │ pane 3    │          │
+    /// └──────────┴───────────┴──────────┘
+    /// ```
+    #[must_use]
+    pub fn five_pane_default() -> Self {
+        const LEFT_RATIO: u16 = 300;
+        let left = LayoutNode::Split(Split::new(
+            SplitId::new(1),
+            Axis::Vertical,
+            DEFAULT_RATIO,
+            LayoutNode::Pane(PaneId::new(0)),
+            LayoutNode::Pane(PaneId::new(1)),
+        ));
+        let middle = LayoutNode::Split(Split::new(
+            SplitId::new(3),
+            Axis::Vertical,
+            DEFAULT_SIDE_RATIO,
+            LayoutNode::Pane(PaneId::new(2)),
+            LayoutNode::Pane(PaneId::new(3)),
+        ));
+        let right = LayoutNode::Split(Split::new(
+            SplitId::new(2),
+            Axis::Horizontal,
+            DEFAULT_SIDE_RATIO,
+            middle,
+            LayoutNode::Pane(PaneId::new(4)),
+        ));
+        let root = LayoutNode::Split(Split::new(
+            SplitId::new(0),
+            Axis::Horizontal,
+            LEFT_RATIO,
+            left,
+            right,
+        ));
+        Self {
+            root,
+            split_count: 4,
+        }
+    }
+
     /// The root node.
     #[must_use]
     pub const fn root(&self) -> &LayoutNode {
@@ -771,6 +818,28 @@ mod tests {
         assert_eq!(geometry.dividers[0].axis, Axis::Horizontal);
         assert_eq!(geometry.dividers[1].boundary, 12);
         assert_eq!(geometry.dividers[1].axis, Axis::Vertical);
+    }
+
+    #[test]
+    fn five_pane_market_tree_solves_to_three_columns() {
+        let tree = LayoutTree::five_pane_default();
+        let geometry = tree.geometry(Rect::new(5, 1, 75, 22), None);
+
+        assert_eq!(geometry.panes.len(), 5);
+        for (pane, area) in [
+            (0, Rect::new(5, 1, 22, 13)),
+            (1, Rect::new(5, 14, 22, 9)),
+            (2, Rect::new(27, 1, 26, 11)),
+            (3, Rect::new(27, 12, 26, 11)),
+            (4, Rect::new(53, 1, 27, 22)),
+        ] {
+            assert_eq!(
+                geometry.pane(PaneId::new(pane)).map(|rect| rect.area),
+                Some(area),
+                "pane {pane}"
+            );
+        }
+        assert_eq!(geometry.dividers.len(), 4);
     }
 
     #[test]

@@ -196,6 +196,32 @@ fn the_watchlist_lists_all_five_symbols_at_both_terminal_sizes() {
 }
 
 #[test]
+fn the_watchlist_keeps_symbols_change_and_both_signs_in_a_twenty_column_pane() {
+    // 80x24 gives the five-pane Markets watchlist a 20-cell inner width; the
+    // column and both legend signs must survive there without a wider frame.
+    let state = markets_state(80, 24);
+    let watchlist = state.panes()[0];
+    let text = render_content(&state, &watchlist, 20, 11);
+
+    assert!(text.contains("SYMBOL"), "symbol column missing:\n{text}");
+    assert!(
+        text.contains("CHG"),
+        "the change column must survive a narrow pane:\n{text}"
+    );
+    assert!(
+        text.contains("▲ up") && text.contains("▼ down"),
+        "both movement signs must stay readable:\n{text}"
+    );
+    for symbol in SYMBOLS {
+        assert!(text.contains(symbol), "{symbol} missing:\n{text}");
+    }
+    assert!(
+        !text.contains("……"),
+        "truncation must not double its ellipsis:\n{text}"
+    );
+}
+
+#[test]
 fn watchlist_direction_and_change_come_from_the_loaded_candle_window() {
     let mut up = markets_state(80, 24);
     load_candles(&mut up, "BTC/USD", &[100.0, 100.0, 110.0]);

@@ -33,7 +33,7 @@ use ratatui::widgets::Paragraph;
 use crate::state::{AppState, DataState, PaneState};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::chart;
-use crate::widgets::elide;
+use crate::widgets::{elide, truncate_to_width};
 
 /// Width of the label column in key/value lines.
 const FIELD_WIDTH: usize = 14;
@@ -60,14 +60,57 @@ pub fn render_pane_content(
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let mut lines = match pane.title {
+    let lines = match pane.title {
         "Backtest" => backtest_lines(state, theme),
         "Strategy Lab" => strategy_lab_lines(state, theme),
         "Report" => report_lines(state, area, theme),
         _ => return,
     };
+    let width = usize::from(area.width);
+    let mut lines: Vec<Line<'static>> = lines
+        .into_iter()
+        .map(|line| elide_line(line, width))
+        .collect();
     apply_selection(&mut lines, pane, theme);
     frame.render_widget(Paragraph::new(lines).scroll((pane.scroll, 0)), area);
+}
+
+/// Cuts one styled line to the pane width, ending with an ellipsis when cut.
+///
+/// Ratatui clips a `Paragraph` at the cell boundary without a marker, which
+/// turns words into fragments such as `drawdow` in a narrow Report pane. This
+/// preserves the span styles and makes the truncation explicit.
+fn elide_line(line: Line<'static>, max: usize) -> Line<'static> {
+    if max == 0 {
+        return Line::default();
+    }
+    if line.width() <= max {
+        return line;
+    }
+
+    // Keep whole spans while they fit in `max - 1` cells, cut the first span
+    // that does not without a marker of its own, then spend the last cell on
+    // exactly one ellipsis. (`elide` would add a second one.)
+    let budget = max - 1;
+    let mut used: usize = 0;
+    let mut spans = Vec::new();
+    let mut ellipsis_style = Style::default();
+    for span in line.spans {
+        ellipsis_style = span.style;
+        let span_width = span.width();
+        if used.saturating_add(span_width) <= budget {
+            used += span_width;
+            spans.push(span);
+            continue;
+        }
+        let text = truncate_to_width(span.content.as_ref(), budget - used);
+        if !text.is_empty() {
+            spans.push(Span::styled(text, span.style));
+        }
+        break;
+    }
+    spans.push(Span::styled("…", ellipsis_style));
+    Line::from(spans)
 }
 
 /// How the runner reports the state of the last or in-flight run.

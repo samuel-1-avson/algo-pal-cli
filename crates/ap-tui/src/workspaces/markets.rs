@@ -29,10 +29,10 @@ use crate::widgets::chart::{
     Cell, ChartCandle, ChartIndicators, ChartMode, ChartOverlays, MarketChartParams, Tone,
     render_market_chart,
 };
-use crate::widgets::elide;
 use crate::widgets::gauge::render_density_gauge;
 use crate::widgets::price::format_terminal_price;
 use crate::widgets::spark::render_sparkline;
+use crate::widgets::{elide, text_width};
 
 /// Symbols the Phase 4 watchlist tracks, in display order.
 const WATCHLIST_SYMBOLS: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
@@ -191,8 +191,21 @@ fn watchlist_rows(state: &AppState) -> Vec<WatchRow> {
         .collect()
 }
 
+/// The movement legend on one line.
+const WATCH_LEGEND: &str = "▲ up · ▼ down · = flat · · no feed";
+
+/// The movement legend over two lines, so both direction signs and their
+/// words stay readable in a narrow pane (80×24 gives the watchlist 20 cells).
+const WATCH_LEGEND_NARROW: [&str; 2] = ["▲ up · ▼ down", "= flat · · no feed"];
+
+/// The focused key hint, and the short form for narrow panes.
+const WATCH_HINT: &str = "focused · ↑/↓ row · PgUp/PgDn scroll · z zoom";
+const WATCH_HINT_NARROW: &str = "focused · ↑/↓ rows";
+
+/// Narrowest body that still shows the change column (`SYMBOL` + `CHG`).
+const WATCH_CHANGE_WIDTH: usize = 19;
+
 /// Renders the watchlist body.
-#[allow(clippy::too_many_lines)] // one table with three width tiers
 fn watchlist_lines(
     area: Rect,
     pane: &PaneState,
@@ -206,31 +219,34 @@ fn watchlist_lines(
     let scroll = usize::from(pane.scroll).min(rows.len().saturating_sub(1));
     let loaded = rows.iter().filter(|row| row.last.is_some()).count();
 
-    let mut heading = format!("WATCHLIST · {} symbols", rows.len());
-    if loaded == 0 {
-        heading.push_str(" · no quote feed");
-    } else {
-        let _ = write!(heading, " · {loaded} with candles");
-    }
-    if scroll > 0 {
-        let _ = write!(heading, " · scroll {scroll}");
-    }
-
+    let heading = watchlist_heading(rows.len(), scroll, width);
     let mut lines = vec![header_line(&heading, width, theme)];
+    if loaded == 0 {
+        lines.push(muted_line("no quote feed", width, theme));
+    } else {
+        lines.push(muted_line(&format!("{loaded} with candles"), width, theme));
+    }
     if height >= 3 {
         let table = if width >= 40 {
             format!("   {:<8}{:>12}{:>8}  SPARK", "SYMBOL", "LAST", "CHG")
         } else if width >= 29 {
             format!("   {:<8}{:>10}{:>8}", "SYMBOL", "LAST", "CHG")
+        } else if width >= WATCH_CHANGE_WIDTH {
+            format!("   {:<8}{:>8}", "SYMBOL", "CHG")
         } else {
             "   SYMBOL".to_owned()
         };
         lines.push(muted_line(&table, width, theme));
     }
 
-    // One legend row, plus one key-hint row while focused, stay pinned to the
+    // The legend, plus one key-hint row while focused, stay pinned to the
     // bottom so scrolling never hides the meaning of the glyphs.
-    let footer_rows = if focused { 2 } else { 1 };
+    let legend: &[&str] = if text_width(WATCH_LEGEND) <= width {
+        &[WATCH_LEGEND]
+    } else {
+        &WATCH_LEGEND_NARROW
+    };
+    let footer_rows = legend.len() + usize::from(focused);
     for (index, row) in rows.iter().enumerate().skip(scroll) {
         if lines.len() >= height.saturating_sub(footer_rows) {
             break;
@@ -238,28 +254,38 @@ fn watchlist_lines(
         lines.push(watch_row_line(row, index, pane, width, theme));
     }
 
-    if height > lines.len() {
-        let legend = "▲ up · ▼ down · = flat · · no feed";
-        let mut footer = String::new();
-        if focused {
-            footer.push_str("focused · ");
+    for text in legend {
+        if height > lines.len() {
+            push_footer(&mut lines, text, width, theme);
         }
-        if scroll > 0 {
-            let _ = write!(footer, "scroll {scroll} · ");
-        }
-        footer.push_str(legend);
-        push_footer(&mut lines, &footer, width, theme);
     }
     if focused && height > lines.len() {
-        push_footer(
-            &mut lines,
-            "↑/↓ row · PgUp/PgDn scroll · z zoom",
-            width,
-            theme,
-        );
+        let hint = if text_width(WATCH_HINT) <= width {
+            WATCH_HINT
+        } else {
+            WATCH_HINT_NARROW
+        };
+        push_footer(&mut lines, hint, width, theme);
     }
 
     lines
+}
+
+/// The widest watchlist heading that fits: count first, then the scroll offset.
+fn watchlist_heading(symbols: usize, scroll: usize, width: usize) -> String {
+    let scrolled = if scroll > 0 {
+        format!(" · scroll {scroll}")
+    } else {
+        String::new()
+    };
+    [
+        format!("WATCHLIST · {symbols} symbols{scrolled}"),
+        format!("WATCHLIST · {symbols}{scrolled}"),
+        format!("WATCHLIST{scrolled}"),
+    ]
+    .into_iter()
+    .find(|candidate| text_width(candidate) <= width)
+    .unwrap_or_else(|| "WATCHLIST".to_owned())
 }
 
 /// Renders one watchlist row at the widest tier that fits.
@@ -310,6 +336,9 @@ fn watch_row_line(
         let last = elide(&last, 10);
         let change = elide(&change, 8);
         format!(" {:<8}{last:>10}{change:>8}", row.symbol)
+    } else if width >= WATCH_CHANGE_WIDTH {
+        let change = elide(&change, 8);
+        format!(" {:<8}{change:>8}", row.symbol)
     } else {
         format!(" {:<8}", row.symbol)
     };

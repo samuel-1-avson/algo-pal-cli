@@ -65,7 +65,10 @@ fn selecting_a_workspace_replaces_the_panes_and_resets_focus() {
     assert_eq!(state.workspace(), Workspace::Markets);
     assert_eq!(state.focus(), PaneId::new(0));
     let titles: Vec<&str> = state.panes().iter().map(|pane| pane.title).collect();
-    assert_eq!(titles, vec!["Watchlist", "Chart", "Order Book"]);
+    assert_eq!(
+        titles,
+        vec!["Watchlist", "Chart", "Order Book", "News", "Calendar"]
+    );
 }
 
 #[test]
