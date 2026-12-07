@@ -1,0 +1,15 @@
+# QUANT//OS "DOS Blue" palette, ported from app/globals.css [data-theme="dos"].
+# Every semantic slot is required; see crates/ap-tui/src/theme.rs.
+name = "dos"
+bg = "#000042"
+fg = "#e8eefc"
+muted = "#8ca4e8"
+accent = "#55ffff"
+up = "#55ff55"
+down = "#ff5555"
+warn = "#ffff55"
+danger = "#ff5555"
+border = "#3b55cc"
+focus = "#55ffff"
+# rgba(85, 255, 255, 0.24) composited over bg: terminals need an opaque cell.
+selection = "#143d6f"

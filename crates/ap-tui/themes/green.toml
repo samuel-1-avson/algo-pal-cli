@@ -1,0 +1,15 @@
+# QUANT//OS "Phosphor" palette, ported from app/globals.css [data-theme="green"].
+# Every semantic slot is required; see crates/ap-tui/src/theme.rs.
+name = "green"
+bg = "#030905"
+fg = "#33ff66"
+muted = "#248a41"
+accent = "#00e676"
+up = "#4aff80"
+down = "#ff5252"
+warn = "#ffd740"
+danger = "#ff5252"
+border = "#174023"
+focus = "#00e676"
+# rgba(51, 255, 102, 0.2) composited over bg: terminals need an opaque cell.
+selection = "#0d3a18"

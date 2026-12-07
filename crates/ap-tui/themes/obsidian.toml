@@ -1,0 +1,15 @@
+# QUANT//OS "Obsidian" palette, ported from app/globals.css [data-theme="obsidian"].
+# Every semantic slot is required; see crates/ap-tui/src/theme.rs.
+name = "obsidian"
+bg = "#08090c"
+fg = "#d8dee9"
+muted = "#7c879c"
+accent = "#10b981"
+up = "#22c55e"
+down = "#ef4444"
+warn = "#f59e0b"
+danger = "#ef4444"
+border = "#1e2432"
+focus = "#10b981"
+# rgba(16, 185, 129, 0.22) composited over bg: terminals need an opaque cell.
+selection = "#0a3029"

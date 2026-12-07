@@ -1,0 +1,15 @@
+# QUANT//OS "Nordic Cyan" palette, ported from app/globals.css [data-theme="cyber"].
+# Every semantic slot is required; see crates/ap-tui/src/theme.rs.
+name = "cyber"
+bg = "#04070d"
+fg = "#66e0ff"
+muted = "#4b89a6"
+accent = "#ffb84d"
+up = "#2ee6a6"
+down = "#ff4d6d"
+warn = "#ffc857"
+danger = "#ff4d6d"
+border = "#1b3659"
+focus = "#ffb84d"
+# rgba(102, 224, 255, 0.22) composited over bg: terminals need an opaque cell.
+selection = "#1a3742"

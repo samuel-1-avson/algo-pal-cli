@@ -1,0 +1,15 @@
+# QUANT//OS "Amber CRT" palette, ported from app/globals.css [data-theme="amber"].
+# Every semantic slot is required; see crates/ap-tui/src/theme.rs.
+name = "amber"
+bg = "#070604"
+fg = "#ffb000"
+muted = "#9e7428"
+accent = "#ff8c00"
+up = "#2ee66b"
+down = "#ff4a4a"
+warn = "#ffcc00"
+danger = "#ff4a4a"
+border = "#362710"
+focus = "#ff8c00"
+# rgba(255, 176, 0, 0.22) composited over bg: terminals need an opaque cell.
+selection = "#3e2b03"

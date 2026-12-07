@@ -1,0 +1,15 @@
+# QUANT//OS "Alabaster Light" palette, ported from app/globals.css [data-theme="alabaster"].
+# Every semantic slot is required; see crates/ap-tui/src/theme.rs.
+name = "alabaster"
+bg = "#f6f7f9"
+fg = "#1e293b"
+muted = "#64748b"
+accent = "#0f172a"
+up = "#059669"
+down = "#dc2626"
+warn = "#d97706"
+danger = "#dc2626"
+border = "#e2e6ef"
+focus = "#0f172a"
+# rgba(15, 23, 42, 0.14) composited over bg: terminals need an opaque cell.
+selection = "#d6d8dc"

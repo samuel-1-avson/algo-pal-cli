@@ -1,0 +1,15 @@
+# QUANT//OS "High Contrast" palette, ported from app/globals.css [data-theme="contrast"].
+# Every semantic slot is required; see crates/ap-tui/src/theme.rs.
+name = "contrast"
+bg = "#000000"
+fg = "#ffffff"
+muted = "#c2c2c2"
+accent = "#ffff00"
+up = "#00ff66"
+down = "#ff3333"
+warn = "#ffff00"
+danger = "#ff3333"
+border = "#767676"
+focus = "#ffff00"
+# rgba(255, 255, 0, 0.3) composited over bg: terminals need an opaque cell.
+selection = "#4d4d00"

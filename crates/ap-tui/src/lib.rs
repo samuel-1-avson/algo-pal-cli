@@ -36,6 +36,7 @@ pub mod palette;
 pub mod reduce;
 pub mod render;
 pub mod state;
+pub mod theme;
 pub mod widgets;
 
 pub use action::{Action, RequestKind};
@@ -53,8 +54,17 @@ pub use layout::{
 };
 pub use palette::{Entry, PaletteState, entries as palette_entries, filtered as palette_filtered};
 pub use reduce::{Effect, reduce};
+pub use render::{
+    PLAIN_ENV, plain_requested, plain_requested_from_env, render_plain, render_with_theme,
+};
 pub use state::{
     AppState, ConnectionState, DataState, Mode, PaneId, PaneState, StatusState, Workspace,
+};
+pub use theme::{
+    ColorCapability, ColorRole, ImageProtocol, Movement, NO_COLOR_ENV, Palette, ResolveOptions,
+    ResolvedTheme, Rgb, THEME_ENV, Theme, ThemeError, ThemeName, active as active_theme,
+    detect_color_capability, detect_image_protocol, detect_image_protocol_from_env,
+    no_color_requested, resolve, resolve as resolve_theme,
 };
 pub use widgets::help::HelpView;
 pub use widgets::status::{FeedHealth, FeedProvider, FeedStatus, StatusBar, UtcClock};
