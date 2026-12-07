@@ -165,6 +165,7 @@ dependencies = [
  "ap-core",
  "ap-data",
  "ap-strategy",
+ "ap-tui",
  "clap",
  "clap_complete",
  "jiff",

@@ -55,6 +55,23 @@ fn json_stdout(output: &Output) -> Value {
 }
 
 #[test]
+fn bare_plain_prints_linear_tui_snapshot() {
+    let root = temp_root("bare-plain");
+    let output = algopal(&root, &["--plain"]);
+    assert!(output.status.success(), "exit: {:?}", output.status);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("Workspace: Research"),
+        "workspace missing: {text}"
+    );
+    assert!(text.contains("Panes:"), "pane list missing: {text}");
+    assert!(
+        !text.contains('┌'),
+        "plain mode must not draw boxes: {text}"
+    );
+}
+
+#[test]
 fn json_config_path_reports_the_four_directories() {
     let root = temp_root("config-path");
 
@@ -260,7 +277,7 @@ fn doctor_reports_the_build_and_phase() {
     assert_eq!(value["command"], "doctor");
     assert_eq!(value["status"], "ok");
     assert_eq!(value["data"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(value["data"]["phase"], 3);
+    assert_eq!(value["data"]["phase"], 4);
     assert_eq!(value["data"]["diagnostics"]["status"], "stub");
 }
 
@@ -301,13 +318,12 @@ fn help_lists_every_noun() {
 }
 
 #[test]
-fn bare_invocation_reports_the_tui_phase() {
+fn bare_invocation_uses_the_plain_renderer_when_requested() {
     let root = temp_root("bare");
-
-    let output = algopal(&root, &[]);
+    let output = algopal(&root, &["--plain"]);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "tui is available in Phase 4."
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Workspace: Research"),
+        "bare --plain must render the TUI state"
     );
 }

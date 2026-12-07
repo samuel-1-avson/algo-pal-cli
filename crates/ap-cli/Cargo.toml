@@ -16,6 +16,7 @@ ap-core = { path = "../ap-core" }
 ap-config = { path = "../ap-config" }
 ap-data = { path = "../ap-data" }
 ap-strategy = { path = "../ap-strategy" }
+ap-tui = { path = "../ap-tui" }
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true

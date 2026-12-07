@@ -19,7 +19,7 @@ pub fn run(out: &mut Output) -> Result<Outcome, CliError> {
 
     out.text(&format!("algopal {version}"))?;
     out.text(&format!(
-        "phase {PHASE}: quant core, indicators, strategies, backtest",
+        "phase {PHASE}: TUI v1, quant core, indicators, strategies, backtest"
     ))?;
     out.text(&format!(
         "diagnostics: stub (full doctor lands in Phase {FULL_DOCTOR_PHASE})"

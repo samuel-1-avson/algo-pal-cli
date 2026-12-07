@@ -14,14 +14,17 @@ mod error;
 mod output;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use ap_config::AppPaths;
+use ap_tui::{AppState, InProcessClient, render_plain};
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 
 use crate::cli::Cli;
 use crate::output::Output;
 
 /// Phase of the roadmap that this build implements (`PROGRESS.md`).
-pub const PHASE: u8 = 3;
+pub const PHASE: u8 = 4;
 
 fn main() -> ExitCode {
     match run() {
@@ -49,6 +52,20 @@ fn run() -> anyhow::Result<ExitCode> {
 
     let command_name = command_path(&matches);
     let cli = Cli::from_arg_matches(&matches)?;
+
+    if cli.command.is_none() {
+        // A bare `algopal` is the TUI. `--plain` prints one linear snapshot
+        // instead of entering the alternate screen.
+        if cli.plain {
+            let state = AppState::new();
+            output::write_stdout(&render_plain(&state))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        let paths = AppPaths::discover()?;
+        let client = Arc::new(InProcessClient::new(paths.data_dir.join("history")));
+        ap_tui::run(client)?;
+        return Ok(ExitCode::SUCCESS);
+    }
 
     let stdout = std::io::stdout();
     let mut out = Output::new(cli.json, Box::new(stdout.lock()));

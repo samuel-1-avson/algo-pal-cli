@@ -29,6 +29,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
+    /// Linear, screen-reader-friendly output with no box drawing or colour.
+    #[arg(long, global = true)]
+    pub plain: bool,
+
     /// Noun to run. Without one, `algopal` opens the TUI (Phase 4).
     #[command(subcommand)]
     pub command: Option<Command>,

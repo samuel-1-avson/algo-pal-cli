@@ -150,6 +150,18 @@ impl Output {
     }
 }
 
+/// Write one line to stdout.
+///
+/// # Errors
+///
+/// Returns the underlying I/O error when stdout cannot be written; a closed
+/// downstream pipe is treated as success.
+pub fn write_stdout(line: &str) -> std::io::Result<()> {
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    closed_pipe_is_ok(writeln!(handle, "{line}"))
+}
+
 /// Write one line to stderr, the human channel for failures.
 ///
 /// # Errors
