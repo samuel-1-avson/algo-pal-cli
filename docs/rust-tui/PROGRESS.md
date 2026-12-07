@@ -9,7 +9,7 @@
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-4/tui-v1` (stacked on `phase-3/quant-parity`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-06 by P4-T04 |
+| Last updated | 2026-12-06 by P4-T08 |
 
 ---
 
@@ -124,10 +124,10 @@ P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the T
 | P4-T02 | Tiling layout, focus, zoom/swap, vim keymap + `keymap.toml`, mouse | T01 | subagent | done |
 | P4-T03 | Status bar, toasts, help overlay (`F1`), mode badge | T02 | subagent | done |
 | P4-T04 | `Ctrl+K` palette (`nucleo`) and `:` command line sharing the CLI grammar | T02 | subagent | done |
-| P4-T05 | Port chart/gauge/clock/price/spark/telemetry widgets with `render/` parity | T01 | subagent | todo |
+| P4-T05 | Port chart/gauge/clock/price/spark/telemetry widgets with `render/` parity | T01 | subagent | done |
 | P4-T06 | Markets workspace: watchlist, chart, ladder, news, calendar | T03–T05 | subagent | todo |
 | P4-T07 | Research workspace: backtest runner/report, DSL editor, optimization/WF views | T03–T05 | subagent | todo |
-| P4-T08 | 8 themes, `NO_COLOR`, `--plain`, optional image protocol fallback | T03 | subagent | todo |
+| P4-T08 | 8 themes, `NO_COLOR`, `--plain`, optional image protocol fallback | T03 | subagent | done |
 | P4-T09 | Reducer tests + `TestBackend`/`insta` snapshots at 80×24 and 200×60 | T06–T08 | subagent | todo |
 | P4-T10 | CLI bare invocation, cold-start/render budgets, exit gate/report | all | lead | todo |
 
@@ -302,3 +302,6 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P4-T03 verification: the help content was one line too tall for 200×60; removed the redundant blank line and the unit test passes. 12 of 13 test binaries green (133 tests); the remaining `client` binary was green in the prior 139/140 run and does not touch this code. Committed `5f016a4`.
 - 2026-12-06: First 24 h soak terminated by the host at 42,000 s (11 h 40 m, exit 127) with no summary; it does not satisfy the gate. Restarted at 17:30Z with `ALGOPAL_SOAK_SECONDS=86400`; early counters are healthy (158 ticks, 8,877 trades, 158 books at 960 s).
 - 2026-12-06: P4-T04 done: `Ctrl+K` fuzzy palette (`nucleo-matcher`) lists all five workspaces, panes, actions, and all 14 built-in strategies; `:` command line accepts the CLI `backtest` flags and navigation verbs with a clock-injected reducer. `ap-tui` **155/155** tests, fmt and clippy clean. Committed `d628154`.
+- 2026-12-06: P4-T05 done: pure chart (candle/Heikin-Ashi/line/area), curve, gauge, spark, clock, price-visualizer, and telemetry primitives; exact JavaScript numeric formatting; **17/17 render fixtures** match. Committed `8a4fe35`. The 5-row large block clock has no fixture and remains deferred.
+- 2026-12-06: P4-T08 done: all eight web palettes embedded as TOML, semantic roles, truecolor→256→16 degradation, full-frame `NO_COLOR` stripping, `ALGO_PAL_THEME`, linear `--plain` renderer, and image-protocol fallback detection. 17 theme tests. Committed `19c42f2`.
+- 2026-12-06: Combined T05+T08 verification: `ap-tui` **212/212** tests across 16 binaries, including 18 render-parity and 17 theme tests; fmt and clippy clean.
