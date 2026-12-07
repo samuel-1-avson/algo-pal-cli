@@ -1,0 +1,580 @@
+//! Markets workspace content: watchlist, chart, order book, news, calendar.
+//!
+//! Every test drives the module through its public rendering seam and a
+//! `TestBackend`. No terminal, clock, network, or daemon is involved.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+
+use ap_api::CandlesResponse;
+use ap_core::enums::Timeframe;
+use ap_core::money::{Price, Qty};
+use ap_core::types::Candle;
+use ap_tui::workspaces::markets::render_pane_content;
+use ap_tui::{
+    Action, AppState, ColorCapability, PaneId, PaneState, ResolveOptions, ResolvedTheme, Theme,
+    ThemeName, Workspace, reduce, resolve_theme,
+};
+use jiff::Timestamp;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::layout::Rect;
+
+const SYMBOLS: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
+
+/// A deterministic truecolor theme, independent of the host environment.
+fn theme() -> ResolvedTheme {
+    resolve_theme(
+        Theme::builtin(ThemeName::Obsidian),
+        ResolveOptions::new(false, ColorCapability::TrueColor),
+    )
+}
+
+/// A Markets workspace resized to the terminal the test draws.
+fn markets_state(width: u16, height: u16) -> AppState {
+    let mut state = AppState::new();
+    let _ = reduce(&mut state, Action::SelectWorkspace(Workspace::Markets));
+    let _ = reduce(&mut state, Action::ResizeTo { width, height });
+    state
+}
+
+/// Reads a terminal buffer row by row.
+fn text_of(terminal: &Terminal<TestBackend>) -> String {
+    let buffer = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            text.push_str(buffer[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// Renders one pane body into a rectangle of its own size.
+fn render_content(state: &AppState, pane: &PaneState, width: u16, height: u16) -> String {
+    let theme = theme();
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            render_pane_content(frame, Rect::new(0, 0, width, height), pane, state, &theme);
+        })
+        .expect("frame renders");
+    text_of(&terminal)
+}
+
+/// Renders every visible Markets pane into its inner rectangle at one size.
+///
+/// The generic tiling renderer owns the one-cell border, so this mirrors what
+/// integration does: solve the real layout, shrink each pane by its border,
+/// then call the workspace module for the body.
+fn render_layout(state: &AppState, width: u16, height: u16) -> String {
+    let theme = theme();
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            for rect in &state.geometry().panes {
+                let Some(pane) = state.pane(rect.pane) else {
+                    continue;
+                };
+                if rect.area.width <= 2 || rect.area.height <= 2 {
+                    continue;
+                }
+                let inner = Rect::new(
+                    rect.area.x + 1,
+                    rect.area.y + 1,
+                    rect.area.width - 2,
+                    rect.area.height - 2,
+                );
+                render_pane_content(frame, inner, pane, state, &theme);
+            }
+        })
+        .expect("frame renders");
+    text_of(&terminal)
+}
+
+/// Builds an exact price from a display double used only as test input.
+fn price(value: f64) -> Price {
+    let text = format!("{value:.4}");
+    Price::try_from(text.as_str()).expect("test price")
+}
+
+/// Builds an exact quantity from a display double used only as test input.
+fn qty(value: f64) -> Qty {
+    let text = format!("{value:.4}");
+    Qty::try_from(text.as_str()).expect("test quantity")
+}
+
+/// Builds a closed candle window whose closes are `closes`, oldest first.
+fn candles_response(symbol: &str, closes: &[f64]) -> CandlesResponse {
+    CandlesResponse {
+        symbol: symbol.to_owned(),
+        timeframe: Timeframe::H1,
+        venue: None,
+        candles: closes
+            .iter()
+            .enumerate()
+            .map(|(index, close)| {
+                let previous = if index == 0 {
+                    *close
+                } else {
+                    closes[index - 1]
+                };
+                Candle {
+                    time: Timestamp::from_millisecond(
+                        1_767_225_600_000 + i64::try_from(index).unwrap_or(0) * 3_600_000,
+                    )
+                    .expect("test timestamp"),
+                    open: price(previous),
+                    high: price(close.max(previous) + 1.0),
+                    low: price(close.min(previous) - 1.0),
+                    close: price(*close),
+                    volume: qty(100.0 + f64::from(u32::try_from(index).unwrap_or(0))),
+                    trades: None,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Stores a candle window through the public reducer action.
+fn load_candles(state: &mut AppState, symbol: &str, closes: &[f64]) {
+    let _ = reduce(
+        state,
+        Action::CandlesLoaded(Box::new(candles_response(symbol, closes))),
+    );
+}
+
+/// A pane with a title that is not necessarily in the default workspace model.
+fn custom_pane(id: usize, title: &'static str) -> PaneState {
+    PaneState {
+        id: PaneId::new(id),
+        title,
+        scroll: 0,
+        selected_row: None,
+    }
+}
+
+/// True when `text` contains a block-ramp glyph from the P4-T05 sparkline.
+fn has_spark_glyph(text: &str) -> bool {
+    text.chars()
+        .any(|character| ('\u{2581}'..='\u{2588}').contains(&character))
+}
+
+/// True when `text` contains a depth-bar glyph from the P4-T05 gauge.
+fn has_depth_glyph(text: &str) -> bool {
+    text.chars()
+        .any(|character| matches!(character, '░' | '▒' | '▓' | '█'))
+}
+
+#[test]
+fn the_watchlist_lists_all_five_symbols_at_both_terminal_sizes() {
+    for (width, height) in [(80_u16, 24_u16), (200, 60)] {
+        let state = markets_state(width, height);
+        let text = render_layout(&state, width, height);
+
+        assert!(
+            text.contains("WATCHLIST"),
+            "watchlist heading missing at {width}x{height}:\n{text}"
+        );
+        for symbol in SYMBOLS {
+            assert!(
+                text.contains(symbol),
+                "{symbol} missing at {width}x{height}:\n{text}"
+            );
+        }
+        assert!(text.contains("no quote feed"));
+        assert!(
+            text.contains("▲ up") && text.contains("▼ down"),
+            "the movement legend must carry both signs:\n{text}"
+        );
+        assert!(
+            text.contains("CHG"),
+            "the watchlist column header must name the change it shows:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn watchlist_direction_and_change_come_from_the_loaded_candle_window() {
+    let mut up = markets_state(80, 24);
+    load_candles(&mut up, "BTC/USD", &[100.0, 100.0, 110.0]);
+    let watchlist = up.panes()[0];
+    let text = render_content(&up, &watchlist, 44, 20);
+
+    assert!(text.contains('▲'), "up sign missing:\n{text}");
+    assert!(text.contains("+10.00%"), "up change missing:\n{text}");
+    assert!(
+        text.contains("110.0000"),
+        "loaded last price missing:\n{text}"
+    );
+    let sol = text
+        .lines()
+        .find(|line| line.contains("SOL/USD"))
+        .expect("SOL/USD row");
+    assert!(
+        sol.contains('·'),
+        "an unloaded row must show the no-feed marker: {sol}"
+    );
+
+    let mut down = markets_state(80, 24);
+    load_candles(&mut down, "ETH/USD", &[110.0, 110.0, 100.0]);
+    let watchlist = down.panes()[0];
+    let text = render_content(&down, &watchlist, 44, 20);
+
+    assert!(text.contains('▼'), "down sign missing:\n{text}");
+    assert!(text.contains("-9.09%"), "down change missing:\n{text}");
+
+    let mut flat = markets_state(80, 24);
+    load_candles(&mut flat, "BTC/USD", &[100.0, 100.0, 100.0]);
+    let watchlist = flat.panes()[0];
+    let text = render_content(&flat, &watchlist, 44, 20);
+    let btc = text
+        .lines()
+        .find(|line| line.contains("BTC/USD"))
+        .expect("BTC/USD row");
+    assert!(
+        btc.contains('='),
+        "a loaded flat row must use the flat marker: {btc}"
+    );
+}
+
+#[test]
+fn a_loaded_window_adds_a_sparkline_to_its_watchlist_row() {
+    let mut state = markets_state(200, 60);
+    let closes: Vec<f64> = (0..30_u32)
+        .map(|index| 100.0 + f64::from(index % 7))
+        .collect();
+    load_candles(&mut state, "BTC/USD", &closes);
+
+    let watchlist = state.panes()[0];
+    let text = render_content(&state, &watchlist, 100, 40);
+
+    assert!(text.contains("SPARK"), "spark column missing:\n{text}");
+    assert!(
+        has_spark_glyph(&text),
+        "sparkline glyphs missing from the loaded row:\n{text}"
+    );
+}
+
+#[test]
+fn chart_without_candles_renders_a_deterministic_placeholder() {
+    let state = markets_state(80, 24);
+    let chart = state.panes()[1];
+
+    let first = render_content(&state, &chart, 32, 9);
+    let second = render_content(&state, &chart, 32, 9);
+
+    assert_eq!(first, second, "the placeholder must be deterministic");
+    assert!(first.contains("CHART"), "chart heading missing:\n{first}");
+    assert!(
+        first.contains("No closed candles loaded."),
+        "placeholder message missing:\n{first}"
+    );
+    assert!(first.contains("Feed: offline"));
+    assert!(!first.contains("VOL"), "no volume strip without candles");
+}
+
+#[test]
+fn chart_uses_the_full_t05_primitive_when_the_pane_has_room() {
+    let mut state = markets_state(200, 60);
+    let closes: Vec<f64> = (0..60_u32)
+        .map(|index| 100.0 + f64::from(index % 11) * 2.0)
+        .collect();
+    load_candles(&mut state, "BTC/USD", &closes);
+
+    let chart = state.panes()[1];
+    let text = render_content(&state, &chart, 72, 30);
+
+    assert!(
+        text.contains("CHART · BTC/USD · 1h · 60 bars"),
+        "chart heading missing:\n{text}"
+    );
+    assert!(text.contains("VOL"), "volume strip missing:\n{text}");
+    assert!(text.contains("UTC"), "time axis missing:\n{text}");
+    assert!(text.contains("range"), "range summary missing:\n{text}");
+    assert!(
+        text.chars()
+            .any(|character| matches!(character, '█' | '▓' | '│')),
+        "candle geometry missing:\n{text}"
+    );
+    assert!(
+        has_spark_glyph(&text),
+        "volume glyphs missing from the chart:\n{text}"
+    );
+    assert_eq!(text, render_content(&state, &chart, 72, 30));
+}
+
+#[test]
+fn chart_falls_back_to_a_sparkline_in_the_eighty_by_twenty_four_layout() {
+    let mut state = markets_state(80, 24);
+    let closes: Vec<f64> = (0..40_u32)
+        .map(|index| 100.0 + f64::from(index % 9))
+        .collect();
+    load_candles(&mut state, "BTC/USD", &closes);
+
+    let chart = state.panes()[1];
+    let rect = state
+        .geometry()
+        .pane(chart.id)
+        .expect("chart rectangle")
+        .area;
+    assert!(
+        rect.height <= 12,
+        "the default side column is short, got {rect:?}"
+    );
+
+    let text = render_content(&state, &chart, rect.width - 2, rect.height - 2);
+    assert!(text.contains("CHART"), "chart heading missing:\n{text}");
+    assert!(text.contains("last"), "last-price line missing:\n{text}");
+    assert!(has_spark_glyph(&text), "compact sparkline missing:\n{text}");
+    assert_eq!(
+        text,
+        render_content(&state, &chart, rect.width - 2, rect.height - 2)
+    );
+}
+
+#[test]
+fn order_book_placeholder_has_sides_depth_bars_and_explicit_empties() {
+    let mut state = markets_state(200, 60);
+    load_candles(&mut state, "BTC/USD", &[100.0, 101.0]);
+
+    let book = state.panes()[2];
+    for (width, height) in [(32_u16, 9_u16), (72, 27)] {
+        let text = render_content(&state, &book, width, height);
+
+        assert!(
+            text.contains("ORDER BOOK") && text.contains("BTC/USD"),
+            "book heading missing at {width}x{height}:\n{text}"
+        );
+        assert!(text.contains("ASKS"), "ask side label missing:\n{text}");
+        assert!(text.contains("BIDS"), "bid side label missing:\n{text}");
+        assert!(text.contains("SPREAD"), "spread divider missing:\n{text}");
+        assert!(text.contains("a1") && text.contains("b1"));
+        assert!(
+            text.contains("no depth feed") && text.contains("schematic"),
+            "placeholder disclosure missing:\n{text}"
+        );
+        assert!(has_depth_glyph(&text), "graded depth bars missing:\n{text}");
+        assert!(
+            text.chars().any(|character| character == '░'),
+            "empty gauge cells missing:\n{text}"
+        );
+        assert!(
+            text.contains("--"),
+            "unknown price and size must render as `--`:\n{text}"
+        );
+        assert_eq!(text, render_content(&state, &book, width, height));
+    }
+}
+
+#[test]
+fn news_and_calendar_render_deterministic_empty_states() {
+    let state = markets_state(80, 24);
+    let news = custom_pane(3, "News");
+    let calendar = custom_pane(4, "Calendar");
+
+    for (width, height) in [(80_u16, 24_u16), (200, 60)] {
+        let news_text = render_content(&state, &news, width, height);
+        assert!(
+            news_text.contains("NEWS"),
+            "news heading missing at {width}x{height}:\n{news_text}"
+        );
+        assert!(
+            news_text.contains("No verified headlines loaded."),
+            "news empty state missing at {width}x{height}:\n{news_text}"
+        );
+        assert!(news_text.contains("Feed: offline"));
+        assert_eq!(news_text, render_content(&state, &news, width, height));
+
+        let calendar_text = render_content(&state, &calendar, width, height);
+        assert!(
+            calendar_text.contains("CALENDAR") && calendar_text.contains("ECONOMIC EVENTS"),
+            "calendar heading missing at {width}x{height}:\n{calendar_text}"
+        );
+        assert!(
+            calendar_text.contains("No scheduled economic events loaded."),
+            "calendar empty state missing at {width}x{height}:\n{calendar_text}"
+        );
+        assert!(calendar_text.contains("UTC"));
+        assert_eq!(
+            calendar_text,
+            render_content(&state, &calendar, width, height)
+        );
+    }
+}
+
+#[test]
+fn focus_actions_move_the_focus_hint_between_panes() {
+    let mut state = markets_state(80, 24);
+    let watchlist = state.panes()[0];
+    let chart = state.panes()[1];
+    let book = state.panes()[2];
+
+    let text = render_content(&state, &watchlist, 44, 20);
+    assert!(
+        text.contains("focused"),
+        "focused watchlist hint missing:\n{text}"
+    );
+
+    let _ = reduce(&mut state, Action::FocusNextPane);
+    assert_eq!(state.focus(), PaneId::new(1));
+
+    let text = render_content(&state, &watchlist, 44, 20);
+    assert!(
+        !text.contains("focused"),
+        "unfocused watchlist still claims focus:\n{text}"
+    );
+    let text = render_content(&state, &chart, 40, 16);
+    assert!(
+        text.contains("focused"),
+        "focused chart hint missing:\n{text}"
+    );
+
+    let _ = reduce(&mut state, Action::FocusNextPane);
+    assert_eq!(state.focus(), PaneId::new(2));
+    let text = render_content(&state, &book, 32, 9);
+    assert!(
+        text.contains("focused"),
+        "focused book hint missing:\n{text}"
+    );
+
+    let _ = reduce(&mut state, Action::FocusPrevPane);
+    assert_eq!(state.focus(), PaneId::new(1));
+}
+
+#[test]
+fn scroll_actions_scroll_the_watchlist_and_pan_the_chart() {
+    let mut state = markets_state(80, 24);
+    let _ = reduce(&mut state, Action::ScrollFocused(3));
+    let watchlist = state.panes()[0];
+    assert_eq!(state.pane(watchlist.id).expect("watchlist pane").scroll, 3);
+    let text = render_content(&state, &watchlist, 44, 20);
+    assert!(text.contains("scroll 3"), "scroll marker missing:\n{text}");
+    assert!(
+        !text.contains("BTC/USD"),
+        "the first watchlist row should have scrolled off:\n{text}"
+    );
+    assert!(text.contains("XAU/USD"));
+
+    let _ = reduce(&mut state, Action::ScrollFocused(-10));
+    let watchlist = state.panes()[0];
+    let text = render_content(&state, &watchlist, 44, 20);
+    assert!(text.contains("BTC/USD"), "scroll clamp failed:\n{text}");
+
+    let closes: Vec<f64> = (0..80_u32)
+        .map(|index| 100.0 + f64::from(index % 13))
+        .collect();
+    load_candles(&mut state, "BTC/USD", &closes);
+
+    let _ = reduce(&mut state, Action::FocusNextPane);
+    assert_eq!(state.focus(), PaneId::new(1));
+    let _ = reduce(&mut state, Action::ScrollFocused(4));
+    let chart = state.panes()[1];
+    let text = render_content(&state, &chart, 72, 30);
+    assert!(text.contains("pan 4"), "chart pan marker missing:\n{text}");
+
+    // Mouse wheel scrolling reaches the pane under the cursor without
+    // changing keyboard focus.
+    let watch_rect = state
+        .geometry()
+        .pane(watchlist.id)
+        .expect("watchlist rectangle")
+        .area;
+    let _ = reduce(
+        &mut state,
+        Action::ScrollAt {
+            column: watch_rect.x + 2,
+            row: watch_rect.y + 2,
+            delta: 2,
+        },
+    );
+    assert_eq!(state.pane(watchlist.id).expect("watchlist pane").scroll, 2);
+    let watchlist = state.panes()[0];
+    let text = render_content(&state, &watchlist, 44, 20);
+    assert!(
+        text.contains("scroll 2"),
+        "wheel scroll not visible:\n{text}"
+    );
+}
+
+#[test]
+fn select_row_marks_the_chosen_watchlist_row() {
+    let mut state = markets_state(80, 24);
+
+    let _ = reduce(&mut state, Action::SelectRow(1));
+    let watchlist = state.panes()[0];
+    assert_eq!(
+        state
+            .pane(watchlist.id)
+            .expect("watchlist pane")
+            .selected_row,
+        Some(1)
+    );
+
+    let text = render_content(&state, &watchlist, 44, 20);
+    let eth = text
+        .lines()
+        .find(|line| line.contains("ETH/USD"))
+        .expect("ETH/USD row");
+    assert!(eth.contains('▸'), "selected-row marker missing: {eth}");
+    let btc = text
+        .lines()
+        .find(|line| line.contains("BTC/USD"))
+        .expect("BTC/USD row");
+    assert!(!btc.contains('▸'), "unselected row marked: {btc}");
+}
+
+#[test]
+fn every_markets_pane_is_deterministic_and_fits_both_terminal_sizes() {
+    for (width, height) in [(80_u16, 24_u16), (200, 60)] {
+        let mut state = markets_state(width, height);
+        let closes: Vec<f64> = (0..70_u32)
+            .map(|index| 100.0 + f64::from(index % 17))
+            .collect();
+        load_candles(&mut state, "BTC/USD", &closes);
+
+        let first = render_layout(&state, width, height);
+        let second = render_layout(&state, width, height);
+
+        assert_eq!(first, second, "render must be pure at {width}x{height}");
+        assert_eq!(first.lines().count(), usize::from(height));
+        assert!(first.contains("WATCHLIST"));
+        assert!(first.contains("CHART"));
+        assert!(first.contains("ORDER BOOK"));
+        for line in first.lines() {
+            assert!(
+                line.chars().count() <= usize::from(width),
+                "line overflows {width} columns: {line:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tiny_pane_bodies_do_not_panic() {
+    let mut state = markets_state(80, 24);
+    load_candles(&mut state, "BTC/USD", &[100.0, 101.0]);
+
+    for pane in state.panes() {
+        for (width, height) in [(1_u16, 1_u16), (2, 2), (4, 3)] {
+            let text = render_content(&state, pane, width, height);
+            assert_eq!(
+                text.lines().count(),
+                usize::from(height),
+                "a {width}x{height} body must still own exactly {height} rows"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unknown_pane_title_renders_a_stable_fallback() {
+    let state = markets_state(80, 24);
+    let pane = custom_pane(9, "Time & Sales");
+    let text = render_content(&state, &pane, 44, 12);
+
+    assert!(text.contains("TIME & SALES"));
+    assert!(text.contains("No Markets view is implemented"));
+    assert_eq!(text, render_content(&state, &pane, 44, 12));
+}

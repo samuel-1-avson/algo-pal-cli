@@ -38,6 +38,7 @@ pub mod render;
 pub mod state;
 pub mod theme;
 pub mod widgets;
+pub mod workspaces;
 
 pub use action::{Action, RequestKind};
 pub use app::{TerminalSession, draw_frame, run};
