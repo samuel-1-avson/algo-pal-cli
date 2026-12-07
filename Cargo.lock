@@ -164,6 +164,8 @@ dependencies = [
  "ap-config",
  "ap-core",
  "ap-data",
+ "ap-risk",
+ "ap-store",
  "ap-strategy",
  "ap-tui",
  "clap",
