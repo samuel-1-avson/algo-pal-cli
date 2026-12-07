@@ -6,5 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 description = "Event log, projections, snapshots, and hash-chained audit."
 
+[dependencies]
+ap-core = { path = "../ap-core" }
+blake3.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

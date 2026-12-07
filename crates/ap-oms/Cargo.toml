@@ -6,5 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 description = "Order state machine, venue trait, paper matcher, and testnet adapters."
 
+[dependencies]
+ap-core = { path = "../ap-core" }
+ap-risk = { path = "../ap-risk" }
+ap-store = { path = "../ap-store" }
+jiff.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

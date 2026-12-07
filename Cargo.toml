@@ -13,6 +13,7 @@ anyhow = "1"
 arrow = "60.2"
 async-trait = "0.1"
 backon = "1.7"
+blake3 = "1.8"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 crc32fast = "1"
@@ -27,9 +28,11 @@ insta = "1"
 jiff = { version = "0.2", features = ["serde"] }
 nucleo-matcher = "0.3.1"
 parquet = { version = "60.2", features = ["arrow"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 ratatui = "0.30.2"
 rayon = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 rust_decimal = { version = "1", features = ["serde"] }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }

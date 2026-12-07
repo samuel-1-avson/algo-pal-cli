@@ -6,5 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 description = "Pre-trade and in-trade risk checks, day roll, and budgets."
 
+[dependencies]
+ap-core = { path = "../ap-core" }
+jiff.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ap-testkit = { path = "../ap-testkit" }
+serde_json.workspace = true
+
 [lints]
 workspace = true
