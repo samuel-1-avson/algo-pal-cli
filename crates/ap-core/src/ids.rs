@@ -8,7 +8,7 @@
 //! `ap-core` never reads the system clock. Callers generate an identifier with
 //! [`OrderId::from_timestamp`] or [`OrderId::from_parts`], supplying the timestamp
 //! from a [`crate::clock::Clock`] and the random bits from their own source, or by
-//! wrapping an existing [`Ulid`]. All ten identifier types share the same API.
+//! wrapping an existing [`Ulid`]. All identifier types share the same API.
 //!
 //! The wire format is a plain 26-character `Crockford` base32 string; serde is
 //! transparent.
@@ -220,6 +220,16 @@ define_id!(
     /// Identifier for an audit entry.
     AuditId,
     "audit"
+);
+define_id!(
+    /// Identifier for a trading account (the owner of a ledger and its epochs).
+    AccountId,
+    "account"
+);
+define_id!(
+    /// Identifier that groups the ledger events caused by one request.
+    CorrelationId,
+    "correlation"
 );
 
 #[cfg(test)]
