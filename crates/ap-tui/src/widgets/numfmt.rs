@@ -49,7 +49,7 @@ pub(crate) fn ceil_index(value: f64) -> usize {
 }
 
 /// Formats `value` with exactly `digits` fraction digits, rounding an exact
-/// midpoint toward positive infinity like `Number.prototype.toFixed`.
+/// midpoint away from zero like `Number.prototype.toFixed`.
 #[must_use]
 pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
     if value.is_nan() {
@@ -62,7 +62,7 @@ pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
             "Infinity".to_owned()
         };
     }
-    match scaled_units(value, digits, false) {
+    match scaled_units(value, digits) {
         Some((negative, units)) => {
             let mut text = String::new();
             if negative {
@@ -92,7 +92,7 @@ pub(crate) fn to_locale_string(value: f64, min_digits: usize, max_digits: usize)
             "Infinity".to_owned()
         };
     }
-    let Some((negative, units)) = scaled_units(value, max_digits, true) else {
+    let Some((negative, units)) = scaled_units(value, max_digits) else {
         let fallback = to_fixed(value, max_digits);
         let (negative, body) = match fallback.strip_prefix('-') {
             Some(body) => (true, body),
@@ -172,11 +172,12 @@ pub(crate) fn pad_end(text: &str, width: usize, fill: char) -> String {
 /// Returns the exact decimal digits of `value * 10^digits`, rounded to an
 /// integer.
 ///
-/// `ties_away_from_zero` selects the tie rule: `false` is `toFixed`'s "round
-/// toward positive infinity", `true` is `Intl.NumberFormat`'s default
-/// `halfExpand`. The value is decomposed into its IEEE-754 mantissa and
-/// exponent, so the comparison against the midpoint is exact.
-fn scaled_units(value: f64, digits: usize, ties_away_from_zero: bool) -> Option<(bool, u128)> {
+/// An exact midpoint rounds away from zero, which is `Number.prototype.toFixed`
+/// (the specification takes the sign first, then picks the larger `n`) and also
+/// `Intl.NumberFormat`'s default `halfExpand`. The value is decomposed into its
+/// IEEE-754 mantissa and exponent, so the comparison against the midpoint is
+/// exact.
+fn scaled_units(value: f64, digits: usize) -> Option<(bool, u128)> {
     if !value.is_finite() || digits > 18 {
         return None;
     }
@@ -211,7 +212,7 @@ fn scaled_units(value: f64, digits: usize, ties_away_from_zero: bool) -> Option<
     let quotient = numerator / divisor;
     let remainder = numerator % divisor;
     let doubled = remainder * 2;
-    let round_up = doubled > divisor || (doubled == divisor && (ties_away_from_zero || !negative));
+    let round_up = doubled >= divisor;
     Some((negative, if round_up { quotient + 1 } else { quotient }))
 }
 
@@ -252,10 +253,14 @@ mod tests {
     fn to_fixed_matches_javascript_rounding() {
         // Values asserted against Node's `Number.prototype.toFixed`.
         assert_eq!(to_fixed(1.25, 1), "1.3");
-        assert_eq!(to_fixed(-1.25, 1), "-1.2");
+        assert_eq!(to_fixed(-1.25, 1), "-1.3");
         assert_eq!(to_fixed(1.005, 2), "1.00");
         assert_eq!(to_fixed(0.125, 2), "0.13");
-        assert_eq!(to_fixed(-0.125, 2), "-0.12");
+        assert_eq!(to_fixed(-0.125, 2), "-0.13");
+        // Negative exact midpoints also round away from zero (Node 22).
+        assert_eq!(to_fixed(-2.5, 0), "-3");
+        assert_eq!(to_fixed(-1.5, 0), "-2");
+        assert_eq!(to_fixed(-0.5, 0), "-1");
         assert_eq!(to_fixed(110_740.5, 0), "110741");
         assert_eq!(to_fixed(110_740.4, 0), "110740");
         assert_eq!(to_fixed(44_412.0, 1), "44412.0");
