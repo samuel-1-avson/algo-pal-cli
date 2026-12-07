@@ -15,8 +15,9 @@
 
 use std::fmt::{self, Write as _};
 
-use ap_api::CandlesResponse;
-use ap_core::enums::Timeframe;
+use ap_api::{CandlesQuery, CandlesResponse};
+use ap_core::enums::{ProviderId, Timeframe};
+use jiff::{SignedDuration, Timestamp};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -36,6 +37,59 @@ use crate::widgets::{elide, text_width};
 
 /// Symbols the Phase 4 watchlist tracks, in display order.
 const WATCHLIST_SYMBOLS: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
+
+/// Bars loaded when a watchlist row is opened; the default `--limit` of
+/// `algopal candles` and of `:candles`.
+pub const DEFAULT_CANDLE_LIMIT: u32 = 500;
+
+/// Timeframe loaded when a watchlist row is opened; the default `--tf` of
+/// `algopal candles` and of `:candles`.
+pub const DEFAULT_CANDLE_TIMEFRAME: Timeframe = Timeframe::H1;
+
+/// The watchlist symbol shown at `row`, or `None` past the last row.
+#[must_use]
+pub fn watchlist_symbol(row: usize) -> Option<&'static str> {
+    WATCHLIST_SYMBOLS.get(row).copied()
+}
+
+/// The closed-candle query for the latest `limit` bars of `symbol` up to
+/// `now`: the half-open window `[now - limit × timeframe, now)`.
+///
+/// `venue` restricts the read to one provider. Without it the client keeps a
+/// single venue by the same rule as `algopal backtest`, so bars from two
+/// venues are never interleaved. `now` comes from the shell; this function
+/// never reads a clock.
+///
+/// # Errors
+///
+/// Returns a readable reason when the symbol is blank, `limit` is zero, or
+/// the window does not fit the timestamp range.
+pub fn latest_candles_query(
+    symbol: &str,
+    timeframe: Timeframe,
+    limit: u32,
+    venue: Option<ProviderId>,
+    now: Timestamp,
+) -> Result<CandlesQuery, String> {
+    let symbol = symbol.trim();
+    if symbol.is_empty() {
+        return Err("candles needs a symbol, for example BTC/USD".to_owned());
+    }
+    if limit == 0 {
+        return Err("candles --limit must be at least 1".to_owned());
+    }
+    let span = ap_data::timeframe_millis(timeframe)
+        .checked_mul(i64::from(limit))
+        .ok_or_else(|| "candles window is too large".to_owned())?;
+    let start = now
+        .checked_sub(SignedDuration::from_millis(span))
+        .map_err(|error| format!("candles window is out of range: {error}"))?;
+    let query = CandlesQuery::new(symbol, timeframe, start, now);
+    Ok(match venue {
+        Some(venue) => query.with_venue(venue),
+        None => query,
+    })
+}
 
 /// Most ladder levels drawn on each side of the order-book placeholder.
 const MAX_BOOK_LEVELS: usize = 8;
@@ -199,7 +253,7 @@ const WATCH_LEGEND: &str = "▲ up · ▼ down · = flat · · no feed";
 const WATCH_LEGEND_NARROW: [&str; 2] = ["▲ up · ▼ down", "= flat · · no feed"];
 
 /// The focused key hint, and the short form for narrow panes.
-const WATCH_HINT: &str = "focused · ↑/↓ row · PgUp/PgDn scroll · z zoom";
+const WATCH_HINT: &str = "focused · ↑/↓ row · Enter chart · PgUp/PgDn · z zoom";
 const WATCH_HINT_NARROW: &str = "focused · ↑/↓ rows";
 
 /// Narrowest body that still shows the change column (`SYMBOL` + `CHG`).
@@ -519,7 +573,7 @@ fn chart_placeholder_lines(
     }
     if height > lines.len() {
         lines.push(muted_line(
-            "The chart fills when a closed-candle series arrives.",
+            "Enter on a watchlist row, or :candles <symbol>",
             width,
             theme,
         ));

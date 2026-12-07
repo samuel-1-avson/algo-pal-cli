@@ -46,7 +46,8 @@ pub use client::InProcessClient;
 pub use cmdline::{Command, CommandError, CommandLineState};
 pub use event::{
     FrameLimiter, LoopOptions, SharedClient, WHEEL_ROWS, action_for_event, action_for_input_event,
-    command_line_action, execute_effect, palette_action, run_with,
+    clock_actions, command_line_action, execute_effect, normal_mode_action, palette_action,
+    run_with,
 };
 pub use keymap::{Keymap, KeymapError};
 pub use layout::{

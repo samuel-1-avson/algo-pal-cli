@@ -13,13 +13,15 @@
 
 use ap_api::{BacktestRunRequest, CandlesQuery};
 use ap_strategy::StrategyId;
+use jiff::Timestamp;
 
 use crate::action::{Action, RequestKind};
 use crate::cmdline;
 use crate::layout::Direction;
 use crate::palette;
-use crate::state::AppState;
+use crate::state::{AppState, Workspace};
 use crate::widgets::toast::ToastSeverity;
+use crate::workspaces::markets;
 
 /// A side effect the shell must perform after a reduction.
 ///
@@ -268,6 +270,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             effects.extend(reduce(state, Action::LoadStrategy(id)));
             effects
         }
+        Action::ActivateSelection { now } => activate_selection(state, now),
         Action::FocusPaneNamed(title) => {
             if state.focus_pane_by_title(&title) {
                 Vec::new()
@@ -364,5 +367,45 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.fail_request(request, &reason);
             Vec::new()
         }
+    }
+}
+
+/// Opens the focused pane's selected row.
+///
+/// Only the Markets watchlist has an open action today: it loads the latest
+/// [`markets::DEFAULT_CANDLE_LIMIT`] closed bars of the selected symbol at
+/// [`markets::DEFAULT_CANDLE_TIMEFRAME`], ending at the shell-supplied `now`.
+/// Any other pane, or an open help overlay, makes this a no-op.
+fn activate_selection(state: &mut AppState, now: Timestamp) -> Vec<Effect> {
+    if state.help_visible() || state.workspace() != Workspace::Markets {
+        return Vec::new();
+    }
+    let focus = state.focus();
+    let Some(pane) = state.panes().iter().find(|pane| pane.id == focus) else {
+        return Vec::new();
+    };
+    if pane.title != "Watchlist" {
+        return Vec::new();
+    }
+    let row = usize::from(pane.selected_row.unwrap_or(0));
+    let Some(symbol) = markets::watchlist_symbol(row) else {
+        return Vec::new();
+    };
+
+    match markets::latest_candles_query(
+        symbol,
+        markets::DEFAULT_CANDLE_TIMEFRAME,
+        markets::DEFAULT_CANDLE_LIMIT,
+        None,
+        now,
+    ) {
+        Ok(query) => reduce(state, Action::LoadCandles(Box::new(query))),
+        Err(message) => reduce(
+            state,
+            Action::Notify {
+                severity: ToastSeverity::Warning,
+                message,
+            },
+        ),
     }
 }

@@ -13,7 +13,7 @@ expression: terminal.backend()
 "│   │┃ · XAU/USD           --      --                         ┃│a5          --       --  ████████████▓░░░░░░░                     ││                                                                   │"
 "│   │┃ · PAXG/USD          --      --                         ┃│a4          --       --  ██████████░░░░░░░░░░                     ││                                                                   │"
 "│   │┃▲ up · ▼ down · = flat · · no feed                      ┃│a3          --       --  ███████▓░░░░░░░░░░░░                     ││                                                                   │"
-"│   │┃focused · ↑/↓ row · PgUp/PgDn scroll · z zoom           ┃│a2          --       --  █████░░░░░░░░░░░░░░░                     ││                                                                   │"
+"│   │┃focused · ↑/↓ row · Enter chart · PgUp/PgDn · z zoom    ┃│a2          --       --  █████░░░░░░░░░░░░░░░                     ││                                                                   │"
 "│   │┃                                                        ┃│a1          --       --  ██▓░░░░░░░░░░░░░░░░░                     ││                                                                   │"
 "│   │┃                                                        ┃│--- SPREAD --  ·  -- bps ---                                      ││                                                                   │"
 "│   │┃                                                        ┃│BIDS                                                              ││                                                                   │"

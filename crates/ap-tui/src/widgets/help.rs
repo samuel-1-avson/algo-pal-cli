@@ -216,7 +216,7 @@ fn build() -> Vec<Line<'static>> {
 
     section(&mut lines, " Focus");
     entry(&mut lines, "h j k l", "focus left / down / up / right");
-    entry(&mut lines, "arrow keys", "same as h j k l");
+    entry(&mut lines, "Left / Right", "focus left / right");
     entry(&mut lines, "Tab / Shift+Tab", "focus next / previous pane");
 
     section(&mut lines, " Tiling");
@@ -237,7 +237,11 @@ fn build() -> Vec<Line<'static>> {
     section(&mut lines, " Data and overlays");
     entry(&mut lines, "F5", "refresh health");
     entry(&mut lines, "F1 or ?", "toggle this help");
-    entry(&mut lines, "Esc", "close this help / dismiss");
+    entry(
+        &mut lines,
+        "Enter, :candles",
+        "load a watchlist symbol's history",
+    );
     entry(&mut lines, "q or Ctrl+C", "quit");
 
     lines.push(Line::styled(

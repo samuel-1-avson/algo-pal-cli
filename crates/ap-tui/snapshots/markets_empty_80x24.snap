@@ -19,7 +19,7 @@ expression: terminal.backend()
 "│   │┌ Chart ─────────────┐│No verified headlines l…││                         │"
 "│   ││CHART · no data     ││The pane stays empty un…││                         │"
 "│   ││No closed candles l…││Feed: online            ││                         │"
-"│   ││The chart fills whe…││                        ││                         │"
+"│   ││Enter on a watchlis…││                        ││                         │"
 "│   ││Feed: online        ││                        ││                         │"
 "│   ││                    ││                        ││                         │"
 "│   ││                    ││                        ││                         │"

@@ -121,6 +121,16 @@ pub enum Action {
     },
     /// Open one built-in strategy and load its metadata.
     OpenStrategy(StrategyId),
+    /// Open the selected row of the focused pane (`Enter`).
+    ///
+    /// In the Markets watchlist this loads the latest closed candles of the
+    /// selected symbol; elsewhere it does nothing. `now` is injected by the
+    /// shell so the reducer stays clock-free, which is also why the action is
+    /// not bindable from `keymap.toml`.
+    ActivateSelection {
+        /// Wall-clock instant that ends the requested candle window.
+        now: Timestamp,
+    },
     /// Focus a pane by its visible title.
     FocusPaneNamed(String),
     /// Close the topmost modal surface, if any.

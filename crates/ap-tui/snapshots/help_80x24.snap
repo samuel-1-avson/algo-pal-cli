@@ -14,7 +14,7 @@ expression: terminal.backend()
 "│ │                                                                          │…│"
 "│ │ Focus                                                                    │…│"
 "│ │   h j k l         focus left / down / up / right                         │─┘"
-"│ │   arrow keys      same as h j k l                                        │─┐"
+"│ │   Left / Right    focus left / right                                     │─┐"
 "│ │   Tab / Shift+Tab focus next / previous pane                             │ │"
 "│ │                                                                          │ │"
 "│ │ Tiling                                                                   │ │"

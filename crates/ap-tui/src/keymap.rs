@@ -400,6 +400,7 @@ fn action_label(action: &Action) -> &'static str {
         Action::CommandLineBackspace => "command_line_backspace",
         Action::CommandLineSubmit { .. } => "command_line_submit",
         Action::OpenStrategy(_) => "open_strategy",
+        Action::ActivateSelection { .. } => "activate_selection",
         Action::FocusPaneNamed(_) => "focus_pane_named",
         Action::Dismiss => "dismiss",
         Action::Notify { .. } => "notify",

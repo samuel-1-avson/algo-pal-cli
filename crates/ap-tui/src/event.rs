@@ -35,6 +35,7 @@ use crate::keymap::Keymap;
 use crate::layout::Viewport;
 use crate::reduce::{Effect, reduce};
 use crate::state::AppState;
+use crate::widgets::status::UtcClock;
 
 /// The shared, thread-safe client handle the shell dispatches effects through.
 ///
@@ -174,6 +175,51 @@ pub fn action_for_input_event(event: &Event, keymap: &Keymap) -> Option<Action> 
         }),
         _ => None,
     }
+}
+
+/// Normal-mode translation used by the shell.
+///
+/// The keymap decides first, so a `keymap.toml` binding for `Enter` wins.
+/// An unbound `Enter` opens the focused pane's selected row with the
+/// shell-supplied `now`; the reducer itself never reads a clock.
+#[must_use]
+pub fn normal_mode_action(event: &Event, keymap: &Keymap, now: Timestamp) -> Option<Action> {
+    if let Some(action) = action_for_input_event(event, keymap) {
+        return Some(action);
+    }
+    match event {
+        Event::Key(key)
+            if key.kind == KeyEventKind::Press
+                && key.code == KeyCode::Enter
+                && key.modifiers.is_empty() =>
+        {
+            Some(Action::ActivateSelection { now })
+        }
+        _ => None,
+    }
+}
+
+/// The once-per-second actions for the wall-clock instant `now`.
+///
+/// Returns the status-bar clock reading and one toast [`Action::Tick`] the
+/// first time `now` falls in a new UTC second, and nothing otherwise. Toast
+/// lifetimes are counted in these ticks, so they must arrive once per second,
+/// not once per loop wake-up.
+#[must_use]
+pub fn clock_actions(last_second: &mut Option<i64>, now: Timestamp) -> Vec<Action> {
+    let second = now.as_second();
+    if *last_second == Some(second) {
+        return Vec::new();
+    }
+    *last_second = Some(second);
+
+    let mut actions = Vec::with_capacity(2);
+    let of_day = u32::try_from(second.rem_euclid(86_400)).ok();
+    if let Some(clock) = of_day.and_then(UtcClock::from_seconds_of_day) {
+        actions.push(Action::SetClock(clock));
+    }
+    actions.push(Action::Tick);
+    actions
 }
 
 /// Performs one API effect and returns the action that reports its outcome.
@@ -333,6 +379,7 @@ async fn run_async(
         frames.mark_drawn(now);
     }
 
+    let mut last_second = None;
     loop {
         let action = tokio::select! {
             biased;
@@ -344,7 +391,7 @@ async fn run_async(
                     Event::Key(key) if state.command_line_visible() => {
                         command_line_action(&state, *key)
                     }
-                    _ => action_for_input_event(&event, &keymap),
+                    _ => normal_mode_action(&event, &keymap, Timestamp::now()),
                 },
                 Some(Err(error)) => return Err(TuiError::Io(error)),
                 None => Some(Action::Quit),
@@ -352,6 +399,14 @@ async fn run_async(
             Some(action) = actions.recv() => Some(action),
             _ = ticker.tick() => None,
         };
+
+        // The status-bar clock and toast expiry advance once per wall-clock
+        // second, whatever woke the loop.
+        for clock_action in clock_actions(&mut last_second, Timestamp::now()) {
+            for effect in reduce(&mut state, clock_action) {
+                dispatch_effect(&client, effect, &results);
+            }
+        }
 
         if let Some(action) = action {
             let effects = reduce(&mut state, action);

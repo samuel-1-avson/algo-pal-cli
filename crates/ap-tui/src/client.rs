@@ -8,6 +8,7 @@
 //! synchronous and finishes on the calling thread; the future `IpcClient`
 //! implements the same trait over JSON-RPC.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ap_api::{
@@ -82,15 +83,14 @@ impl ApiClient for InProcessClient {
             .history
             .query(&query)
             .map_err(|error| ApiError::history(error.to_string()))?;
-        if bars.is_empty() {
+        let Some((venue, bars)) = select_venue(bars, request.end) else {
             return Err(ApiError::no_data(&request.symbol, request.timeframe));
-        }
+        };
 
-        let venue = request.venue.or_else(|| single_venue(&bars));
         Ok(CandlesResponse {
             symbol: request.symbol.clone(),
             timeframe: request.timeframe,
-            venue,
+            venue: Some(venue),
             candles: bars.iter().map(bar_to_candle).collect(),
         })
     }
@@ -123,18 +123,8 @@ impl ApiClient for InProcessClient {
         if bars.len() > MAX_BACKTEST_CANDLES {
             return Err(ApiError::too_many_candles(MAX_BACKTEST_CANDLES));
         }
-        if bars.is_empty() {
+        let Some((provider, bars)) = select_venue(bars, request.end) else {
             return Err(ApiError::no_data(&spec.symbol, spec.timeframe));
-        }
-
-        let provider = match request.venue {
-            Some(venue) => venue,
-            None => single_venue(&bars).ok_or_else(|| {
-                ApiError::invalid_request(
-                    "venue",
-                    "stored candles span multiple venues; pass venue explicitly",
-                )
-            })?,
         };
         let candles: Vec<Candle> = bars.iter().map(bar_to_candle).collect();
 
@@ -161,13 +151,40 @@ fn validate_window(
     Ok(())
 }
 
-/// The venue shared by every bar, or `None` when they differ.
-fn single_venue(bars: &[Bar]) -> Option<ProviderId> {
-    let first = bars.first()?;
-    if bars.iter().all(|bar| bar.venue == first.venue) {
-        Some(first.venue)
+/// Picks one venue's closed bars, the same rule `algopal backtest` uses.
+///
+/// A symbol can be stored from several venues. Interleaving them would put
+/// unrelated prices into one series, so exactly one venue is kept: Coinbase
+/// when present (D-016 makes it the history seeder), otherwise the first
+/// venue in `ProviderId` order. A request that names a venue has already been
+/// filtered to it by the store. Rows sharing an open time collapse to the one
+/// received last, and a bar that has not closed by `end` is dropped, so a
+/// forming row never reaches the chart or a strategy.
+///
+/// Returns `None` when no closed bar remains.
+fn select_venue(bars: Vec<Bar>, end: jiff::Timestamp) -> Option<(ProviderId, Vec<Bar>)> {
+    let mut by_venue: BTreeMap<ProviderId, Vec<Bar>> = BTreeMap::new();
+    for bar in bars {
+        by_venue.entry(bar.venue).or_default().push(bar);
+    }
+
+    let venue = if by_venue.contains_key(&ProviderId::Coinbase) {
+        ProviderId::Coinbase
     } else {
+        by_venue.keys().next().copied()?
+    };
+    let mut bars = by_venue.remove(&venue).unwrap_or_default();
+    bars.sort_by(|left, right| {
+        left.open_time
+            .cmp(&right.open_time)
+            .then_with(|| right.received_at.cmp(&left.received_at))
+    });
+    bars.dedup_by(|later, earlier| later.open_time == earlier.open_time);
+    bars.retain(|bar| bar.is_closed(end));
+    if bars.is_empty() {
         None
+    } else {
+        Some((venue, bars))
     }
 }
 

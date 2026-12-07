@@ -2,9 +2,10 @@
 //!
 //! The line accepts the CLI's leading grammar for the actions the TUI can run
 //! without a daemon: workspace and focus navigation, tab and layout commands,
-//! strategy lookup, and a local-only `backtest` with the same flags as
-//! `algopal backtest`. It deliberately does not invent a second grammar for
-//! those verbs.
+//! strategy lookup, a local-only `backtest` with the same flags as
+//! `algopal backtest`, and `candles`, which reads stored history with the
+//! flags of `algopal candles`. It deliberately does not invent a second
+//! grammar for those verbs.
 //!
 //! Parsing is pure. The shell supplies the current instant when it submits the
 //! line, so the reducer never reads a clock.
@@ -16,7 +17,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use ap_backtest::BacktestRequest;
-use ap_core::enums::Timeframe;
+use ap_core::enums::{ProviderId, Timeframe};
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -24,6 +25,7 @@ use jiff::tz::TimeZone;
 
 use crate::action::Action;
 use crate::state::Workspace;
+use crate::workspaces::markets;
 
 /// Reference backtest defaults, matching `algopal backtest`.
 const REFERENCE_INITIAL_CAPITAL: f64 = 100_000.0;
@@ -76,6 +78,18 @@ pub enum Command {
         timeframe: Timeframe,
         /// Inclusive start instant, parsed from `--from`.
         start: Timestamp,
+    },
+    /// Load the latest closed candles of one symbol into the Markets chart.
+    Candles {
+        /// Internal symbol.
+        symbol: String,
+        /// Bar interval, from `--tf` (default `1h`).
+        timeframe: Timeframe,
+        /// Number of bars ending now, from `--limit` (default 500).
+        limit: u32,
+        /// Stored venue to read, from `--provider`; `None` lets the client
+        /// pick one venue by the `algopal backtest` rule.
+        provider: Option<ProviderId>,
     },
 }
 
@@ -134,6 +148,19 @@ impl Command {
                 vec![Action::RunBacktest(Box::new(
                     ap_api::BacktestRunRequest::new(request, start, now, now),
                 ))]
+            }
+            Self::Candles {
+                symbol,
+                timeframe,
+                limit,
+                provider,
+            } => {
+                let query = markets::latest_candles_query(&symbol, timeframe, limit, provider, now)
+                    .map_err(CommandError::new)?;
+                vec![
+                    Action::SelectWorkspace(Workspace::Markets),
+                    Action::LoadCandles(Box::new(query)),
+                ]
             }
         };
         Ok(actions)
@@ -266,8 +293,9 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
         "swap" => Ok(Command::Swap),
         "strategy" => parse_strategy(&args),
         "backtest" => parse_backtest(&args),
+        "candles" => parse_candles(&args),
         other => Err(CommandError::new(format!(
-            "unknown command `{other}`; try :help, :workspace, :focus, :strategy or :backtest"
+            "unknown command `{other}`; try :help, :workspace, :focus, :strategy, :backtest or :candles"
         ))),
     }
 }
@@ -384,6 +412,91 @@ fn parse_backtest(args: &[&str]) -> Result<Command, CommandError> {
     })
 }
 
+/// Largest `--limit` the `:candles` line accepts; the same cap the in-process
+/// client applies to one backtest read, so one keystroke cannot load an
+/// unbounded series into memory.
+const MAX_CANDLE_LIMIT: u32 = 250_000;
+
+const CANDLES_USAGE: &str =
+    "usage: :candles <symbol> [--tf <tf>] [--limit <bars>] [--provider <venue>]";
+
+/// Parses `:candles <symbol> [--tf] [--limit] [--provider]`.
+///
+/// The flags mirror `algopal candles`. The TUI reads the local history store
+/// only, so `--provider` names a stored venue rather than a venue to fetch
+/// from, and the CLI's `--csv` has no meaning here.
+fn parse_candles(args: &[&str]) -> Result<Command, CommandError> {
+    let mut symbol: Option<&str> = None;
+    let mut timeframe = markets::DEFAULT_CANDLE_TIMEFRAME;
+    let mut limit = markets::DEFAULT_CANDLE_LIMIT;
+    let mut provider = None;
+
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index];
+        if !arg.starts_with("--") {
+            if symbol.replace(arg).is_some() {
+                return Err(CommandError::new(format!(
+                    "unexpected candles argument `{arg}`; {CANDLES_USAGE}"
+                )));
+            }
+            index += 1;
+            continue;
+        }
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(flag, value)| (flag, Some(value)));
+        let value = if let Some(value) = inline {
+            value
+        } else {
+            index += 1;
+            *args.get(index).ok_or_else(|| {
+                CommandError::new(format!("missing value for candles flag `{flag}`"))
+            })?
+        };
+        match flag {
+            "--tf" => timeframe = parse_timeframe(value)?,
+            "--limit" => limit = parse_limit(value)?,
+            "--provider" => provider = Some(parse_provider(value)?),
+            _ => {
+                return Err(CommandError::new(format!(
+                    "unknown candles flag `{flag}`; flags are --tf, --limit, --provider"
+                )));
+            }
+        }
+        index += 1;
+    }
+
+    let symbol = symbol.ok_or_else(|| CommandError::new(CANDLES_USAGE))?;
+    Ok(Command::Candles {
+        symbol: symbol.to_owned(),
+        timeframe,
+        limit,
+        provider,
+    })
+}
+
+fn parse_limit(text: &str) -> Result<u32, CommandError> {
+    match text.parse::<u32>() {
+        Ok(limit) if (1..=MAX_CANDLE_LIMIT).contains(&limit) => Ok(limit),
+        _ => Err(CommandError::new(format!(
+            "candles --limit must be a whole number from 1 to {MAX_CANDLE_LIMIT}, got `{text}`"
+        ))),
+    }
+}
+
+fn parse_provider(text: &str) -> Result<ProviderId, CommandError> {
+    match text.to_ascii_lowercase().as_str() {
+        "coinbase" => Ok(ProviderId::Coinbase),
+        "hyperliquid" => Ok(ProviderId::Hyperliquid),
+        "kraken" => Ok(ProviderId::Kraken),
+        "yahoo" => Ok(ProviderId::YahooFinance),
+        other => Err(CommandError::new(format!(
+            "unknown provider `{other}`; expected coinbase, hyperliquid, kraken or yahoo"
+        ))),
+    }
+}
+
 fn parse_timeframe(text: &str) -> Result<Timeframe, CommandError> {
     match text {
         "1m" => Ok(Timeframe::M1),
@@ -483,5 +596,66 @@ mod tests {
             actions.as_slice(),
             [crate::Action::RunBacktest(_)]
         ));
+    }
+
+    #[test]
+    fn candles_uses_the_cli_flags_and_defaults() {
+        assert_eq!(
+            parse(":candles BTC/USD").unwrap(),
+            Command::Candles {
+                symbol: "BTC/USD".into(),
+                timeframe: ap_core::enums::Timeframe::H1,
+                limit: 500,
+                provider: None,
+            }
+        );
+        assert_eq!(
+            parse(":candles --tf 15m ETH/USD --limit=96 --provider coinbase").unwrap(),
+            Command::Candles {
+                symbol: "ETH/USD".into(),
+                timeframe: ap_core::enums::Timeframe::M15,
+                limit: 96,
+                provider: Some(ap_core::enums::ProviderId::Coinbase),
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_candles_commands_are_typed_errors() {
+        for input in [
+            ":candles",
+            ":candles BTC/USD ETH/USD",
+            ":candles BTC/USD --tf 2h",
+            ":candles BTC/USD --limit 0",
+            ":candles BTC/USD --limit 250001",
+            ":candles BTC/USD --limit many",
+            ":candles BTC/USD --provider binance",
+            ":candles BTC/USD --csv",
+            ":candles BTC/USD --tf",
+        ] {
+            assert!(parse(input).is_err(), "{input} should be rejected");
+        }
+    }
+
+    #[test]
+    fn candles_opens_markets_and_loads_the_window_ending_now() {
+        let now = "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let actions = parse(":candles BTC/USD --limit 24 --provider hyperliquid")
+            .unwrap()
+            .into_actions(now)
+            .unwrap();
+        let [
+            crate::Action::SelectWorkspace(Workspace::Markets),
+            crate::Action::LoadCandles(query),
+        ] = actions.as_slice()
+        else {
+            panic!("expected a Markets switch and one candle load, got {actions:?}");
+        };
+        assert_eq!(query.symbol, "BTC/USD");
+        assert_eq!(query.timeframe, ap_core::enums::Timeframe::H1);
+        assert_eq!(query.end, now);
+        assert_eq!(query.start.to_string(), "2025-12-31T00:00:00Z");
+        assert_eq!(query.venue, Some(ap_core::enums::ProviderId::Hyperliquid));
+        assert_eq!(query.limit, None);
     }
 }
