@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/snapshot_test.rs
+expression: terminal.backend()
+---
+" ALGO PAL   PAPER  │ Execution │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online 14:32:07 UTC"
+"┌───┐┏ Order Ticket ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌ Blotter ──────────────────┐"
+"│ R │┃pane placeholder                            ┃│pane placeholder           │"
+"│ M │┃                                            ┃│                           │"
+"│ E │┃                                            ┃│                           │"
+"│ I │┃                                            ┃│                           │"
+"│ G │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃└───────────────────────────┘"
+"│   │┃                                            ┃┌ Positions ────────────────┐"
+"│   │┃                                            ┃│pane placeholder           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"└───┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────┘"
+" : command   Ctrl+K palette   z zoom   s swap   Alt+hjkl move   F1 help         "

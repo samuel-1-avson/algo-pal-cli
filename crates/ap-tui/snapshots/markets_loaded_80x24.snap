@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/snapshot_test.rs
+expression: terminal.backend()
+---
+" ALGO PAL   PAPER  │ Markets │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online   14:32:07 UTC"
+"┌───┐┏ Watchlist ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌ Chart ────────────────────┐"
+"│ R │┃WATCHLIST · 5 symbols · 1 with candles      ┃│CHART · BTC/USD · 1h · 48 …│"
+"│ M │┃   SYMBOL          LAST     CHG  SPARK      ┃│last 115.2500 ▲ +18.81%    │"
+"│ E │┃ ▲ BTC/USD     115.2500  +0.83%  ▁▁▂▂▃▄▄▅▆▂…┃│range 96.1000 – 118.9500  …│"
+"│ I │┃ · ETH/USD           --      --             ┃│▁▁▂▂▃▃▄▄▅▆▆▃▃▄▅▅▆▆▇▇██▅▆▆▇ │"
+"│ G │┃ · SOL/USD           --      --             ┃│                           │"
+"│   │┃ · XAU/USD           --      --             ┃│                           │"
+"│   │┃ · PAXG/USD          --      --             ┃│                           │"
+"│   │┃focused · ▲ up · ▼ down · = flat · · no feed┃│                           │"
+"│   │┃↑/↓ row · PgUp/PgDn scroll · z zoom         ┃│                           │"
+"│   │┃                                            ┃└───────────────────────────┘"
+"│   │┃                                            ┃┌ Order Book ───────────────┐"
+"│   │┃                                            ┃│ORDER BOOK · BTC/USD · L2 …│"
+"│   │┃                                            ┃│ASKS                       │"
+"│   │┃                                            ┃│a2  ████████████████████   │"
+"│   │┃                                            ┃│a1  ██████████░░░░░░░░░░   │"
+"│   │┃                                            ┃│--- SPREAD --  ·  -- bps -…│"
+"│   │┃                                            ┃│BIDS                       │"
+"│   │┃                                            ┃│b1  ██████████░░░░░░░░░░   │"
+"│   │┃                                            ┃│b2  ████████████████████   │"
+"│   │┃                                            ┃│no depth feed · schematic …│"
+"└───┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────┘"
+" : command   Ctrl+K palette   z zoom   s swap   Alt+hjkl move   F1 help         "

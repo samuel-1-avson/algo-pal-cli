@@ -24,6 +24,7 @@ toml.workspace = true
 
 [dev-dependencies]
 ap-testkit = { path = "../ap-testkit" }
+insta.workspace = true
 serde_json.workspace = true
 
 [lints]

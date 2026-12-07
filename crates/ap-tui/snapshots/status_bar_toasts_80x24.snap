@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/snapshot_test.rs
+expression: terminal.backend()
+---
+" ALGO PAL   PAPER  │ Research │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online  14:32:07 UTC"
+"┌───┐┏ Backtest ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌ Strategy Lab ─────────────┐"
+"│ R │┃Backtest runner                             ┃│YAML strategy editor       │"
+"│ M │┃Status        complete                      ┃│ema_crossover · EMA 20/50 T│"
+"│ E │┃Strategy      EMA 20/50 Trend Crossover     ┃│TREND · fast EMA crosses th│"
+"│ I │┃Symbol        BTC/USD                       ┃│                           │"
+"│ G │┃Timeframe     1h                            ┃│Entry rules                │"
+"│   │┃Venue         kraken                        ┃│· fast EMA crosses above sl│"
+"│   │┃Window        01/01 00:00 → 01/02 23:00 UTC ┃│Exit rules                 │"
+"│   │┃Bars          48                            ┃│· fast EMA crosses below sl│"
+"│   │┃Report        BT-SNAPSHOT                   ┃│Assumptions                │"
+"│   │┃                                            ┃└───────────────────────────┘"
+"│   │┃Assumptions                                 ┃┌ Report ───────────────────┐"
+"│   │┃Fees          4 bps · slippage 3 bps        ┃│BT-SNAPSHOT · complete     │"
+"│   │┃Fills         next bar open                 ┃│EMA 20/50 Trend Crossover  │"
+"│   │┃Annualization 8760 periods/yr (1h)          ┃│BTC/USD · 1h · kraken      │"
+"│   │┃Disclaimer    research only                 ┃│                           │"
+"│   │┃                                            ┃│Metrics                    │"
+"│   │┃:backtest runs · Ctrl+K palette · F1 keys   ┃│Net PnL       +$2,500.00   │"
+"│   │┃                                            ┃│Return        +2.50%       │"
+"│   │┃                           ✓ OK Backtest complete: BT-SNAPSHOT           │"
+"│   │┃                           ⚠ WARN Kraken feed is stale                   │"
+"└───┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━ ℹ INFO Paper mode: no live orders            ─┘"
+" : command   Ctrl+K palette   z zoom   s swap   Alt+hjkl move   F1 help         "

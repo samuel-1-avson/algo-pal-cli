@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/snapshot_test.rs
+expression: terminal.backend()
+---
+" ALGO PAL   PAPER  │ Research │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online  14:32:07 UTC"
+"┌───┐┏ Backtest ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌ Strategy Lab ─────────────┐"
+"│ R │┃Backtest runner                             ┃│YAML strategy editor       │"
+"│ M │┃Status        awaiting run                  ┃│No strategy open.          │"
+"│ E │┃Strategy      —                             ┃│Load one with :strategy <id│"
+"│ I │┃Symbol        —                             ┃│                           │"
+"│ G │┃Timeframe     —                             ┃│Validation    not run · pre│"
+"│   │┃                                            ┃│Editor        empty · YAML │"
+"│   │┃No report loaded.                           ┃│                           │"
+"│   │┃Run :backtest --strategy <id>               ┃│:strategy <id>  open a buil│"
+"│   │┃    --symbol <symbol> --tf 1h               ┃│:backtest ...   run a repor│"
+"│   │┃    --from YYYY-MM-DD                       ┃└───────────────────────────┘"
+"│   │┃                                            ┃┌ Report ───────────────────┐"
+"│   │┃:backtest runs · Ctrl+K palette · F1 keys   ┃│Backtest report            │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│No backtest report yet.    │"
+"│   │┃                                            ┃│Run a backtest from the : l│"
+"│   │┃                                            ┃│:backtest --strategy <id>  │"
+"│   │┃                                            ┃│  --symbol <sym> --tf 1h   │"
+"│   │┃                                            ┃│  --from YYYY-MM-DD        │"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│Metrics, equity and drawdow│"
+"└───┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────┘"
+" : backtest --strategy ema_crossover  Enter run · Esc close                     "

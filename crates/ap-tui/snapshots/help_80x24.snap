@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/snapshot_test.rs
+expression: terminal.backend()
+---
+" ALGO PAL   PAPER  │ Research │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online  14:32:07 UTC"
+"┌─┌ Help · F1 / ? / Esc close ───────────────────────────────────────────────┐─┐"
+"│ │ ALGO PAL · keyboard reference                                            │ │"
+"│ │ Esc closes · q quit · Ctrl+K palette · : command line                    │ │"
+"│ │                                                                          │d│"
+"│ │ Workspaces                                                               │ │"
+"│ │   r / m / e       research / markets / execution                         │e│"
+"│ │   i / g           intelligence / governance                              │ │"
+"│ │   ] / [           next / previous workspace                              │ │"
+"│ │                                                                          │l│"
+"│ │ Focus                                                                    │r│"
+"│ │   h j k l         focus left / down / up / right                         │─┘"
+"│ │   arrow keys      same as h j k l                                        │─┐"
+"│ │   Tab / Shift+Tab focus next / previous pane                             │ │"
+"│ │                                                                          │ │"
+"│ │ Tiling                                                                   │ │"
+"│ │   z               zoom the focused pane                                  │l│"
+"│ │   s               swap with the next pane                                │ │"
+"│ │   Alt+h j k l     move the focused pane                                  │ │"
+"│ │   Ctrl+arrows     resize the nearest split                               │ │"
+"│ │   Ctrl+T          open a new tab                                         │ │"
+"│ │   Ctrl+PgUp/PgDn  previous / next tab                                    │w│"
+"└─└──────────────────────────────────────────────────────────────────────────┘─┘"
+" : command   Ctrl+K palette   z zoom   s swap   Alt+hjkl move   F1 help         "
