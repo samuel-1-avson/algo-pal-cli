@@ -1,0 +1,113 @@
+//! Stable identifiers of the pre-trade risk rules.
+
+use std::fmt;
+
+/// One pre-trade risk rule, in the reference's evaluation order.
+///
+/// The derived ordering is the evaluation order of `lib/engine/risk.ts`, and
+/// [`RiskRule::as_str`] is the identifier stored in
+/// [`ap_core::types::RiskCheckItem::rule`]. Not every rule runs for every
+/// order; see [`crate::evaluate_pre_trade`] for when each one is present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum RiskRule {
+    /// Real-money execution stays locked.
+    LiveExecutionLock,
+    /// The global kill switch blocks everything except reduce-only closes.
+    GlobalKillSwitch,
+    /// Freeze-new-positions or reduce-only mode admits only reducing orders.
+    ReduceOnlyGuard,
+    /// An order flagged reduce-only must reduce an open position.
+    ReduceOnlyFlag,
+    /// New risk is blocked around high-impact macro releases.
+    EconomicBlackoutWindow,
+    /// The instrument must be tradable in paper mode.
+    InstrumentEligibility,
+    /// Quantity and reference price must be positive.
+    OrderParameters,
+    /// The quote must be fresh and come from a healthy feed.
+    DataFreshness,
+    /// The quoted spread must be within the policy limit.
+    SpreadThreshold,
+    /// The order notional must be within the policy limit.
+    MaxOrderNotional,
+    /// A buy must be covered by available cash.
+    AvailableCapital,
+    /// The order must not open a short under the default 1x policy.
+    LeverageAndShortPolicy,
+    /// The resulting position must stay within the concentration limit.
+    PositionConcentration,
+    /// The number of open positions must stay within the policy limit.
+    MaxOpenPositions,
+    /// The daily loss circuit breaker.
+    DailyLossBreaker,
+    /// The account drawdown circuit breaker.
+    MaxDrawdownBreaker,
+}
+
+impl RiskRule {
+    /// Every rule, in evaluation order.
+    pub const ALL: [Self; 16] = [
+        Self::LiveExecutionLock,
+        Self::GlobalKillSwitch,
+        Self::ReduceOnlyGuard,
+        Self::ReduceOnlyFlag,
+        Self::EconomicBlackoutWindow,
+        Self::InstrumentEligibility,
+        Self::OrderParameters,
+        Self::DataFreshness,
+        Self::SpreadThreshold,
+        Self::MaxOrderNotional,
+        Self::AvailableCapital,
+        Self::LeverageAndShortPolicy,
+        Self::PositionConcentration,
+        Self::MaxOpenPositions,
+        Self::DailyLossBreaker,
+        Self::MaxDrawdownBreaker,
+    ];
+
+    /// The reference identifier, for example `MAX_ORDER_NOTIONAL`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LiveExecutionLock => "LIVE_EXECUTION_LOCK",
+            Self::GlobalKillSwitch => "GLOBAL_KILL_SWITCH",
+            Self::ReduceOnlyGuard => "REDUCE_ONLY_GUARD",
+            Self::ReduceOnlyFlag => "REDUCE_ONLY_FLAG",
+            Self::EconomicBlackoutWindow => "ECONOMIC_BLACKOUT_WINDOW",
+            Self::InstrumentEligibility => "INSTRUMENT_ELIGIBILITY",
+            Self::OrderParameters => "ORDER_PARAMETERS",
+            Self::DataFreshness => "DATA_FRESHNESS",
+            Self::SpreadThreshold => "SPREAD_THRESHOLD",
+            Self::MaxOrderNotional => "MAX_ORDER_NOTIONAL",
+            Self::AvailableCapital => "AVAILABLE_CAPITAL",
+            Self::LeverageAndShortPolicy => "LEVERAGE_AND_SHORT_POLICY",
+            Self::PositionConcentration => "POSITION_CONCENTRATION",
+            Self::MaxOpenPositions => "MAX_OPEN_POSITIONS",
+            Self::DailyLossBreaker => "DAILY_LOSS_BREAKER",
+            Self::MaxDrawdownBreaker => "MAX_DRAWDOWN_BREAKER",
+        }
+    }
+}
+
+impl fmt::Display for RiskRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::RiskRule;
+
+    #[test]
+    fn every_rule_has_a_unique_reference_identifier_in_order() {
+        let names: Vec<&str> = RiskRule::ALL.iter().map(|rule| rule.as_str()).collect();
+        let unique: BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), 16);
+        assert!(RiskRule::ALL.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(RiskRule::MaxOrderNotional.to_string(), "MAX_ORDER_NOTIONAL");
+    }
+}
