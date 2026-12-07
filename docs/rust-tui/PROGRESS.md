@@ -9,7 +9,7 @@
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-4/tui-v1` (stacked on `phase-3/quant-parity`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-06 by P4-T08 |
+| Last updated | 2026-12-07 by P4-T07 |
 
 ---
 
@@ -125,8 +125,8 @@ P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the T
 | P4-T03 | Status bar, toasts, help overlay (`F1`), mode badge | T02 | subagent | done |
 | P4-T04 | `Ctrl+K` palette (`nucleo`) and `:` command line sharing the CLI grammar | T02 | subagent | done |
 | P4-T05 | Port chart/gauge/clock/price/spark/telemetry widgets with `render/` parity | T01 | subagent | done |
-| P4-T06 | Markets workspace: watchlist, chart, ladder, news, calendar | T03–T05 | subagent | todo |
-| P4-T07 | Research workspace: backtest runner/report, DSL editor, optimization/WF views | T03–T05 | subagent | todo |
+| P4-T06 | Markets workspace: watchlist, chart, ladder, news, calendar | T03–T05 | subagent | done |
+| P4-T07 | Research workspace: backtest runner/report, DSL editor, optimization/WF views | T03–T05 | subagent | done |
 | P4-T08 | 8 themes, `NO_COLOR`, `--plain`, optional image protocol fallback | T03 | subagent | done |
 | P4-T09 | Reducer tests + `TestBackend`/`insta` snapshots at 80×24 and 200×60 | T06–T08 | subagent | todo |
 | P4-T10 | CLI bare invocation, cold-start/render budgets, exit gate/report | all | lead | todo |
@@ -233,6 +233,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | B-10 | On this Windows host, parallel linking of the DuckDB-linked `ap-data` test binaries intermittently fails (`zstd_sys`/`libduckdb_sys` not available in rlib form, or `STATUS_STACK_BUFFER_OVERRUN`). Build with `CARGO_BUILD_JOBS=1` for workspace tests; Linux/macOS CI is not affected by this host quirk | P2-T11 | P2 |
 | B-11 | `ap-cli` does not yet forward the `unofficial-sources` feature to `ap-data`, so Yahoo symbols fail closed at the CLI even in a feature-enabled build; add a CLI feature passthrough before treating Yahoo as a CLI source | P2-T13 | P3 |
 | B-12 | `cargo build --workspace --all-targets` intermittently fails on this host with `LNK1318: Unexpected PDB error; LIMIT (12)` while linking the `ap-data` test binary; normal workspace builds and nextest suites are green. Clean stale PDBs or build with reduced debuginfo before treating all-targets as a gate | P4-T03 | P4 |
+| B-13 | Markets News and Calendar pane renderers exist, but the default Markets layout still has only Watchlist/Chart/Order Book. Add a five-pane Markets layout (or a second tab) before claiming the full Markets workspace | P4-T06 | P4 |
 
 ---
 
@@ -305,3 +306,6 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-06: P4-T05 done: pure chart (candle/Heikin-Ashi/line/area), curve, gauge, spark, clock, price-visualizer, and telemetry primitives; exact JavaScript numeric formatting; **17/17 render fixtures** match. Committed `8a4fe35`. The 5-row large block clock has no fixture and remains deferred.
 - 2026-12-06: P4-T08 done: all eight web palettes embedded as TOML, semantic roles, truecolor→256→16 degradation, full-frame `NO_COLOR` stripping, `ALGO_PAL_THEME`, linear `--plain` renderer, and image-protocol fallback detection. 17 theme tests. Committed `19c42f2`.
 - 2026-12-06: Combined T05+T08 verification: `ap-tui` **212/212** tests across 16 binaries, including 18 render-parity and 17 theme tests; fmt and clippy clean.
+- 2026-12-07: P4-T06 done: Markets watchlist (loaded-candle changes only, no fabricated quotes), chart with compact/full paths, order-book schematic ladder, and News/Calendar empty states; 14 tests. Committed `f67c0cf`.
+- 2026-12-07: P4-T07 done: Research backtest runner, loaded report metrics/equity/drawdown, strategy-lab preview and optimizer/WF empty states; 7 tests. Committed `f67c0cf`.
+- 2026-12-07: Workspace content wired into the shared pane renderer; tiling interaction tests moved to the still-generic Execution placeholder. `ap-tui` **233/233** tests, fmt and clippy clean. Commit `b32cfdf`. B-13 records that News/Calendar still need a five-pane Markets layout.
