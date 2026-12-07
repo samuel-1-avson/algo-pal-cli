@@ -102,8 +102,9 @@ sleep, logoff, reboot, disk exhaustion, or commit-memory exhaustion destroys 24 
 evidence. Check it with `tasklist | Select-String soak` and the last line of the
 `.err.log`.
 
-A cold **release** build (`cargo build --release -p ap-cli`, 4 jobs) may still be running
-when you start. Before your first cargo command, check:
+A cold **release** build finished at 12:31Z: `C:\Users\samue\.cargo-target\algopal\release\algopal.exe`
+(54.8 MB). Reuse it — a cold release rebuild is ~31 minutes — and before your first cargo
+command check that no other cargo/rustc is already using that target dir:
 
 ```powershell
 Get-CimInstance Win32_Process |
@@ -111,24 +112,21 @@ Get-CimInstance Win32_Process |
     Select-Object ProcessId, Name, CommandLine
 ```
 
-If any of them target `cargo-target\algopal`, **wait for it to finish** rather than
-starting a competing build; a concurrent build blocks on the target lock. Its output is
-`C:\Users\samue\.cargo-target\algopal\release\algopal.exe` — reuse it, it saves an hour.
+A second build blocks on the target lock.
 
 ## 5. Do this now, in this order
 
 ### A. Finish the Phase 4 gate
 
-1. **Release render budget.** `cargo run --release -p ap-tui --example render_budget`.
-   Budget p99 < 4 ms at 200×60 (previous build: 0.499 ms). Record p50/p99/max.
-2. **Cold and warm start.** Time ten launches of the release
-   `algopal --plain`; report the **first** launch separately from the warm median.
-   Budget: cold start < 300 ms. The previous build measured 21.8 ms warm and **780 ms**
-   on the first launch after a build. Also time a **copy of the same bytes under a new
-   file name** (first and second launch): if the copy's first launch is also slow and its
-   second is fast, the cost is host-side image verification of a 53 MB binary, not
-   application startup. Report that distinction explicitly. Do not quietly redefine the
-   budget — if cold start is unproven, the criterion is unproven.
+1. **Already measured — do not redo unless the artifacts are gone.** Release render:
+   `init_ms=0.016 p50_ms=0.447 p99_ms=0.993 max_ms=1.994 mean_ms=0.455` at 200×60 with
+   five panes (budget p99 < 4 ms → pass). Startup over ten launches of `algopal --plain`:
+   `1082.4, 25.2, 24.3, 25.2, 23.2, 21.5, 21.9, 26.7, 21.8, 23.4` ms — warm median
+   **23.4 ms**, first launch **1082.4 ms**. A copy of the same bytes under a new name
+   (already cached, so no disk read) took **647.3 ms** first and 21.3 / 20.7 ms after:
+   the first-launch cost is Windows image verification, not application startup. The
+   300 ms budget is met by the application and **unproven as literally written** on a
+   first launch. Report both facts; do not redefine the budget.
 3. **Workspace gate on the current tree** (expect a new ~5 GB DuckDB build for the clippy
    shape):
    `cargo fmt --all --check`;
