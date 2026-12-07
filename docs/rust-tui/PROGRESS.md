@@ -5,11 +5,11 @@
 
 | Field | Value |
 | --- | --- |
-| Current phase | **P4 accepted with caveats (D-030); P5 next, stacked on `phase-4/tui-v1`; P3 approved; P2 soak gate open** |
+| Current phase | **P5a in progress — store, risk, OMS (stacked on P4); P4 accepted with caveats; P3 approved; P2 soak gate open** |
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
-| Active branch | `phase-4/tui-v1` (stacked on `phase-3/quant-parity`) |
+| Active branch | `phase-5/engine-oms-risk` (stacked on `phase-4/tui-v1`, D-030) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-07 by the P4.1 closeout (P4-T11) |
+| Last updated | 2026-12-07 by P5-T00 |
 
 ---
 
@@ -22,7 +22,7 @@
 | P2 | Market data and history store | in-progress (gate pending: 24 h soak) | [PHASE-2](reports/PHASE-2.md) |
 | P3 | Quant core with golden parity | done | [PHASE-3](reports/PHASE-3.md) |
 | P4 | TUI v1 | done — **accepted with caveats 2026-12-07** (D-030: cold start as written, three-OS snapshots); unmerged until the P2 soak gate | [PHASE-4](reports/PHASE-4.md) |
-| P5 | Engine, OMS, risk, bots, daemon | todo | — |
+| P5 | Engine, OMS, risk, bots, daemon | in-progress (P5a: store, risk, OMS, paper venue) | — |
 | P6 | AI and agents | todo | — |
 | P7 | MCP, plugins, coding agents | todo | — |
 | P8 | Testnet and broker paper venues | todo | — |
@@ -113,41 +113,69 @@ P3 is stacked on `phase-2/market-data`; P2 remains unmerged until its soak gate 
 | P3-T12 | `.github/workflows/**`, `crates/ap-testkit/**`, benches | `cargo nextest -p ap-testkit --features parity`; criterion smoke |
 | P3-T13 | `docs/rust-tui/reports/PHASE-3.md`, `PROGRESS.md` | Full parity + workspace checks; gate report |
 
-### Phase 4 task board (active)
+### Phase 5 task board (active)
 
-P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the TUI uses an `ApiClient` trait with `InProcessClient`.
+The archived Phase 4 board is in [reports/PHASE-4.md](reports/PHASE-4.md#appendix-archived-task-board). P5 is stacked on `phase-4/tui-v1` (D-030), and P2–P4 stay unmerged until the soak gate. P5 is split into **P5a** and **P5b** (D-031). The P5a board below is final. P5b is an outline, finalized at the P5a checkpoint. While the P2 soak runs (until about 2026-12-08T09:44Z), cargo runs one invocation at a time with `CARGO_BUILD_JOBS=4`, so at most one Rust worker builds at a time.
+
+**P5a: store, risk, OMS, paper venue**
 
 | ID | Task | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| P4-T00 | `ApiClient`/`InProcessClient`, app state tree, dependencies, renderable shell | — | subagent | done |
-| P4-T01 | Elm reducer, action/effect loop, crossterm event stream, panic/terminal restore | T00 | subagent | done |
-| P4-T02 | Tiling layout, focus, zoom/swap, vim keymap + `keymap.toml`, mouse | T01 | subagent | done |
-| P4-T03 | Status bar, toasts, help overlay (`F1`), mode badge | T02 | subagent | done |
-| P4-T04 | `Ctrl+K` palette (`nucleo`) and `:` command line sharing the CLI grammar | T02 | subagent | done |
-| P4-T05 | Port chart/gauge/clock/price/spark/telemetry widgets with `render/` parity | T01 | subagent | done |
-| P4-T06 | Markets workspace: watchlist, chart, ladder, news, calendar | T03–T05 | subagent | done (data path added in P4-T11) |
-| P4-T07 | Research workspace: backtest runner/report, DSL editor, optimization/WF views | T03–T05 | subagent | done (runner/report; DSL editor, heatmap, WF/CPCV deferred to P5b by D-028) |
-| P4-T08 | 8 themes, `NO_COLOR`, `--plain`, optional image protocol fallback | T03 | subagent | done |
-| P4-T09 | Reducer tests + `TestBackend`/`insta` snapshots at 80×24 and 200×60 | T06–T08 | subagent | done (follow-up B-13/B-14 closed 2026-12-07) |
-| P4-T10 | CLI bare invocation, cold-start/render budgets, exit gate/report | all | lead | done (gate re-run 2026-12-07: CONDITIONAL, see PHASE-4.md) |
-| P4-T11 | P4.1 closeout (approved in chat): keyboard data path + one-venue rule (B-18, D-029), loaded-frame render probe (B-21), deferral decision (D-028) | T10 | lead | done (`e81e4d0`, `df6b29b`) |
+| P5-T00 | Board, stacked branch, D-031; workspace deps (`rusqlite` bundled, `blake3`, `proptest`); `ap-store`/`ap-risk`/`ap-oms` manifests | — | lead | done (`0675f4f`) |
+| P5-T01 | `ap-core` ledger domain: `AccountId`, `BookId` (manual + per-bot), `Epoch`, and the `LedgerEvent` payload enum: deposits, intent and order lifecycle, fills, fees, funding, marks, `DayRolled`, kill-switch, policy, budget, `PaperAccountReset`. Wire names are SCREAMING_SNAKE, and every event carries an `Actor` | T00 | lead | todo |
+| P5-T02 | `ap-store` event log: schema v1 with a `PRAGMA user_version` migration runner, WAL with `synchronous=FULL`, triggers rejecting `UPDATE`/`DELETE`, canonical JSON with a BLAKE3 chain (`hash = BLAKE3(prev_hash ‖ canonical_payload)`), single writer, range and tail reads | T01 | subagent:implementer | todo |
+| P5-T03 | `ap-store` audit: `verify` recomputes the chain and reports the first broken `seq`. Tamper tests cover an edited payload, a removed row (raw-file edit with triggers dropped) and reordering | T02 | subagent:implementer | todo |
+| P5-T04 | `ap-risk`: port all 16 checks from `lib/engine/risk.ts` in reference order as a pure `evaluate_pre_trade`. Blackout status is an input (no `ap-data` dependency). Golden parity on all 200 `fixtures/golden/risk` cases in `compat` mode | T01 | subagent:implementer + reviewer | todo |
+| P5-T05 | `ap-risk` corrected mode: day roll per account time zone (`DayRolled`, start-of-day equity exactly once; tests across midnight and both DST transitions; audit H2); real gross/net leverage caps; shorting as a separate policy flag (audit M6/M7); perp margin and liquidation checks | T04 | subagent:implementer + reviewer | todo |
+| P5-T06 | `ap-risk`: per-bot and per-agent budgets (max notional, orders/day, loss/day, expiry); kill-switch levels `HALT_NEW`/`FLATTEN`/`DISCONNECT` (reduce-only passes, risk-increasing blocked); in-trade evaluation (drawdown and exposure lead to proposed actions) | T04 | subagent:implementer + reviewer | todo |
+| P5-T07 | `ap-store` projections: portfolio, signed positions, orders, manual and per-bot books, fees as separate entries, realized/unrealized PnL, epochs. Ledger invariants 1–5 (`algopal-quant-domain` §3) are property-tested with `proptest` after every event | T01, T02 | subagent:implementer + reviewer | todo |
+| P5-T08 | `ap-store` snapshots every N events; restart = snapshot + tail replay; deterministic replay test (same events produce byte-equal canonical state) | T07 | subagent:implementer | todo |
+| P5-T09 | `ap-oms` order state machine (TARGET_ARCHITECTURE §6.7) as a transition table: every allowed and forbidden transition tested; intent TTL 120 s; idempotent client order ids (re-confirm returns the existing order) | T01 | subagent:implementer + reviewer | todo |
+| P5-T10 | `ap-oms` `ExecutionVenue` trait + paper venue v2 core: market and limit matching against L2, queue-position approximation, partial fills, maker/taker fees, deterministic latency model on `SimClock` | T09 | subagent:implementer | todo |
+| P5-T11 | Paper venue v2: `STOP`/`STOP_LIMIT`/`TRAILING_STOP` triggered on the trade path (audit H1); TIF `IOC`/`FOK`/`POST_ONLY`/`GTD`; perp funding accrual; short borrow cost | T10 | subagent:implementer | todo |
+| P5-T12 | `ap-oms` brackets/OCO and TWAP executed **over time** by an execution-algorithm component driven by the `Clock` (never instant) | T10 | subagent:implementer | todo |
+| P5-T13 | OMS service, the single writer: intent → pre-trade risk → confirm → re-check with a fresh quote → submit → venue events → hash-chained append. Every event carries an `Actor`. Per-bot sub-accounts: a bot can close only its own positions (audit M3) | T04–T12 | lead + reviewer | todo |
+| P5-T14 | Crash safety: a child process appends and is killed (`TerminateProcess` / `SIGKILL`); after restart no acknowledged event is lost and `audit verify` passes | T13 | lead | todo |
+| P5-T15 | CLI over the local store, in-process until the P5b daemon: `audit verify\|tail`, `risk show`, `order preview\|confirm`, `kill halt\|flatten\|off` | T13 | subagent:implementer | todo |
+| P5-T16 | Signed `store export` (tarball of events + snapshots + manifest). Needs a decision on where the signing key lives (OS keyring; B-06 deferred keyring work to P6) | T03 | lead | todo (decision first) |
+| P5a-CP | Checkpoint: workspace gate, reviewer pass over store/risk/OMS, finalize the P5b board | T00–T15 | lead | todo |
 
-### P4 task details (owned files and acceptance)
+**P5b outline (finalized at P5a-CP).** It covers:
+
+- `ap-engine`: actors and bus, bot runners on `BarClosed`, the guarded bot lifecycle, scheduler (day roll, snapshots, calendar refresh), scanner, and governance proposals.
+- Alerts and notifiers, with webhook URLs in the keyring (needs B-06).
+- `ap-api` JSON-RPC over a named pipe / Unix socket with a same-user ACL, subscriptions and `api_version`, plus the book/news/calendar methods (B-18 remainder).
+- The daemon: `run|start|stop|status|logs|install`, with a graceful snapshot on shutdown.
+- TUI: the Execution, Intelligence and Governance workspaces, with the execution-log and strategy-manager ports (D-028), and Research v2 (D-028).
+- `import web-sqlite`.
+- The exit runs:
+  - a **7-day paper run with 5 bots** (wall-clock; start it as early as P5b allows);
+  - daemon kill and restart with no event loss;
+  - backtest-versus-paper divergence on one recorded week.
+
+### P5a task details (owned files and acceptance)
+
+Every Rust task also passes the always-on suite: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo nextest run --workspace` with `INSTA_UPDATE=no`.
 
 | ID | Owned files | Acceptance commands / checks |
 | --- | --- | --- |
-| P4-T00 | `crates/ap-api/**`, `crates/ap-tui/{Cargo.toml,src/**}`, workspace deps | `cargo nextest run -p ap-api -p ap-tui`; TestBackend renders a frame |
-| P4-T01 | `crates/ap-tui/src/{state,action,reducer,event,app}.rs` | reducer unit tests; terminal restore on panic |
-| P4-T02 | `crates/ap-tui/src/{layout,keymap,focus}.rs` | split/resize/zoom/focus tests; keymap conflicts |
-| P4-T03 | `crates/ap-tui/src/widgets/{status,toast,help}.rs` | snapshot tests |
-| P4-T04 | `crates/ap-tui/src/{palette,cmdline}.rs` | fuzzy/command tests; CLI grammar reuse |
-| P4-T05 | `crates/ap-tui/src/widgets/**`, `tests/render_parity.rs` | 17 `render/` fixtures |
-| P4-T06 | `crates/ap-tui/src/workspaces/markets.rs` | keyboard-only flow test |
-| P4-T07 | `crates/ap-tui/src/workspaces/research.rs` | backtest→report flow test |
-| P4-T08 | `crates/ap-tui/themes/*.toml`, `src/theme.rs` | theme/NO_COLOR/plain tests |
-| P4-T09 | `crates/ap-tui/tests/**`, `snapshots/**` | 80×24 + 200×60 snapshots |
-| P4-T10 | `crates/ap-cli/src/main.rs`, `docs/rust-tui/reports/PHASE-4.md` | cold start <300 ms; p99 render <4 ms at 200×60 |
-| P4-T11 | `crates/ap-tui/src/{action,client,cmdline,event,keymap,lib,reduce}.rs`, `src/widgets/help.rs`, `src/workspaces/markets.rs`, `tests/candles_flow.rs`, `examples/render_budget.rs`, 5 snapshots | workspace nextest green with `INSTA_UPDATE=no`; loaded-frame p99 <4 ms in release; on-demand real-store smoke |
+| P5-T00 | `Cargo.toml`, `Cargo.lock`, `deny.toml` (only if needed), `crates/ap-{store,risk,oms}/{Cargo.toml,src/lib.rs}`, `docs/rust-tui/PROGRESS.md` | `cargo check --workspace`; `cargo deny check licenses bans sources` |
+| P5-T01 | `crates/ap-core/src/{ledger,ids}.rs`, `crates/ap-core/src/lib.rs` (tests inline, as in the rest of `ap-core`) | serde round-trip of every variant; SCREAMING_SNAKE kinds; `Actor` on every event |
+| P5-T02 | `crates/ap-store/src/{lib,error,schema,log,canonical}.rs`, `crates/ap-store/tests/log.rs` | append/read round-trip; `UPDATE`/`DELETE` rejected by triggers; chain links; reopen keeps `seq` and the head hash |
+| P5-T03 | `crates/ap-store/src/audit.rs`, `crates/ap-store/tests/audit.rs` | verify passes on a clean log; each tamper case reports the exact first broken `seq` |
+| P5-T04 | `crates/ap-risk/src/{lib,checks,eval,error}.rs`, `crates/ap-risk/tests/parity.rs` | 200/200 golden risk cases (rule names, pass/fail, detail text, estimates) in `compat` mode |
+| P5-T05 | `crates/ap-risk/src/{day_roll,leverage,margin}.rs`, `tests/{day_roll,leverage}.rs` | midnight, spring-forward and fall-back day rolls; start-of-day equity once per day; net/gross caps block; a short with shorting disabled blocks |
+| P5-T06 | `crates/ap-risk/src/{budget,kill,in_trade}.rs`, `tests/{budget,kill}.rs` | each budget limit blocks at the boundary; each kill level's allowed and blocked orders |
+| P5-T07 | `crates/ap-store/src/projection/**`, `crates/ap-store/tests/invariants.rs` | `proptest` over random event sequences: invariants 1–5 hold after every event |
+| P5-T08 | `crates/ap-store/src/snapshot.rs`, `tests/replay.rs` | snapshot + tail = full replay; two replays give byte-equal state |
+| P5-T09 | `crates/ap-oms/src/{lib,state,intent,error}.rs`, `tests/state_machine.rs` | the full allowed×forbidden transition matrix; TTL expiry; idempotent confirm |
+| P5-T10 | `crates/ap-oms/src/{venue,paper/{mod,book,matcher,fees,latency}}.rs`, `tests/paper_matching.rs` | limit fills only on trade-through or touch with queue; partial fills; fee entries separate |
+| P5-T11 | `crates/ap-oms/src/paper/{stops,tif,funding}.rs`, `tests/paper_stops.rs` | a stop fires on the first trade through its trigger, not on a poll; each TIF; funding accrual |
+| P5-T12 | `crates/ap-oms/src/algo/{mod,bracket,twap}.rs`, `tests/algos.rs` | OCO cancels the sibling; TWAP slices follow the clock schedule |
+| P5-T13 | `crates/ap-oms/src/service.rs`, `tests/service.rs` | end to end on a temporary store; a bot cannot close another bot's position; every event has an actor; re-check failure rejects |
+| P5-T14 | `crates/ap-store/tests/crash.rs` (+ a helper example) | kill mid-stream; every acknowledged `seq` is present; verify passes |
+| P5-T15 | `crates/ap-cli/src/commands/{audit,risk,order,kill}.rs`, `crates/ap-cli/tests/**` | CLI tests on a temporary store; `--json` envelopes |
+| P5-T16 | `crates/ap-store/src/export.rs` | blocked on the key-storage decision |
 
 ### Local Rust build environment (Windows host)
 
@@ -204,6 +232,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-028 | 2026-12-07 | P4 | **Approved by the human in chat on 2026-12-07 ("go").** These ROADMAP Phase 4 deliverables move out of Phase 4 and are not counted as done. The execution-log formatter and strategy-manager table go to **P5b**, with the Execution and Intelligence workspaces whose fills and bot data they display. The DSL editor (`tui-textarea`, highlighting, inline diagnostics), optimization heatmap and walk-forward/CPCV views go to **P5b** as a "Research v2" block, over the Phase 3 backends that already exist. Braille/half-block chart modes, `ratatui-image` rendering and the 5-row block clock go to **P9** polish. | Building the first two now would ship more empty panes, because their data arrives with the OMS and bots. The research views need only TUI work, and their backends were done in P3. Chart resolution and images are presentation. Alternative rejected: holding the gate until all of them exist, which is about a week and puts them ahead of the engine that feeds half of them |
 | D-029 | 2026-12-07 | P4 | **One venue per history series in the TUI, and a keyboard path to load it (B-18).** (1) When a request names no venue, `InProcessClient` keeps exactly one stored venue, using the rule `algopal backtest` already applies (P3): Coinbase when present (D-016), otherwise the first venue in `ProviderId` order. It collapses rows that share an open time to the one received last and drops bars not closed by the request's `end`. `CandlesResponse.venue` is therefore always set on success, and a backtest over a multi-venue symbol no longer fails with "pass venue explicitly". (2) `:candles <symbol> [--tf] [--limit] [--provider]` mirrors `algopal candles`, but reads the local store only. `--provider` selects a stored venue (`coinbase` is allowed because this is a read of seeded history, not a fetch, quote or order path), and there is no `--csv`. It defaults to `1h` × 500 bars ending at the shell-injected `now`, switches to Markets, and caps `--limit` at 250,000. (3) `Enter` on the focused Markets watchlist row loads that symbol with the same defaults. The shell injects `now`, so the reducer stays clock-free; a `keymap.toml` binding for `Enter` takes precedence. (4) The shell now emits `SetClock` and the toast `Tick` once per wall-clock second. | This host stores `BTC/USD` 1h from both Coinbase and Hyperliquid, so the old client would have interleaved two venues' prices into one chart and refused a `:backtest`. Reusing the CLI's documented rule keeps one behaviour on both surfaces without touching `ap-data`, which must stay byte-identical to `phase-2/market-data` (D-026). Before this change nothing emitted `LoadCandles`, `SetClock` or `Tick` outside tests, so the shipped status clock stayed at `--:--:--` and toasts never expired. Alternatives rejected: making the client fail closed on multiple venues (every BTC chart would error on this host), and defaulting to the instrument registry's provider (Hyperliquid has no ETH history here) |
 | D-030 | 2026-12-07 | P4/P5 | **Human verdict in chat: Phase 4 is accepted with two named caveats**: (1) the 300 ms cold start is unproven as literally written (warm 23.4 ms, first launch 1082 ms; B-22), and (2) snapshots are unverified on Linux/macOS. H-08 (GitHub Actions never runs) is **skipped** for now. Phase 5 starts now on `phase-5/engine-oms-risk`, **stacked on `phase-4/tui-v1`**, while the P2 soak runs. P2, P3 and P4 stay unmerged until the soak gate, then merge 2 → 3 → 4 into `main` as already approved. After that merge and the serde_json update (H-07), `main` is merged **into** the P5 branch (a merge commit, not a rebase), and `Cargo.lock` is regenerated with `cargo update -p serde_json` if it conflicts. Until the soak ends, P5 builds keep `CARGO_BUILD_JOBS=4` and one cargo invocation at a time. | "Recommend accepting it with two named caveats then continue, skip the github action." A wall-clock gate blocks the merge, not development. Stacking on P4 lets P5 reuse its `ap-api` and TUI work. Merging `main` in, rather than rebasing, keeps the pushed phase branches intact. Alternative rejected: waiting about 19 h for the soak before starting P5 |
+| D-031 | 2026-12-07 | P5 | **Phase 5 is split into P5a (store, risk, OMS, paper venue) and P5b (engine, bots, alerts, IPC, daemon, TUI workspaces, import, exit runs)**, as the ROADMAP risk note allows. The P5a board is final and P5b is finalized at the P5a checkpoint. **Crate boundaries:** the `LedgerEvent` payload enum and ledger ids live in `ap-core`, so `ap-store`, `ap-risk` and `ap-oms` share them without a cycle (`ap-store` and `ap-risk` depend only on `ap-core`, per TARGET_ARCHITECTURE §5). Projections and snapshots live in `ap-store` (§6.2). `ap-risk` stays pure: blackout status and quotes are inputs, and it does not depend on `ap-data`. **New dependencies:** `rusqlite` 0.43 (`bundled`, MIT), `blake3` 1.8 (CC0/Apache-2.0), and `proptest` 1.12 (MIT/Apache-2.0, dev-only), all named in FEATURES_AND_TECH_STACK §3. Migrations use an embedded `PRAGMA user_version` runner, not `refinery`, to avoid a dependency for one schema. **Signed export (P5-T16)** waits for a decision on signing-key storage, because keyring support (B-06) was deferred to P6 | It is the largest phase, and splitting it gives an early checkpoint on the money path (ledger, risk, OMS) before bots and IPC build on it. Shared event types in `ap-core` avoid making `ap-store` depend on `ap-oms`. Alternatives rejected: one 5-week board (too coarse to verify), and `sqlx` (async and heavier; the design uses a single writer thread) |
 
 ---
 
@@ -337,3 +366,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-07: P4-T10 gate re-run (Claude Code session, 12:46–13:14Z on `a2ee190`, the soak alive at every step). Verified state matched the handoff: clean tree, `phase-4/tui-v1`, stack `e431f17 → 7bee369 → 965015f → a2ee190`, nothing pushed. **Results:** `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean (9m54s, including a fresh DuckDB build for the check shape); `cargo nextest run --workspace --no-fail-fast` with `INSTA_UPDATE=no` gave **1248 run, 1248 passed, 6 skipped** (ap-tui 255, ap-cli 102); **`cargo deny check` and `cargo audit` failed** on RUSTSEC-2026-0649/-0650 in serde_json 1.0.154, published 2026-12-06 (H-07). **Discrepancies with the handoff (the repo wins):** `render_budget` measures the default three-pane **empty Research** frame, not the five-pane Markets layout (B-21), so p99 0.993 ms proves the literal criterion only. The previous PHASE-4.md listed execution-log and strategy-manager formatters as built, but no Rust counterpart exists (B-20). New finding: nothing in the shipped TUI emits `LoadCandles`, so Markets can never show data (B-18). Research also has ratio-only geometry (B-19). PHASE-4.md was rewritten (`0ee66f9`) and the gate stays **CONDITIONAL**. Stopped for the human's gate verdict, merge plan, push permission and the H-07 decision. Phase 5 not started.
 - 2026-12-07: The human approved the recommendation in chat ("go"): push the three phase branches but not `main`; do P4.1; defer the unbuilt deliverables (D-028); merge 2 → 3 → 4 in one sitting after the soak; take the serde_json update after the soak (H-07). Pushed `phase-2/market-data` `7bee369`, `phase-3/quant-parity` `965015f` and `phase-4/tui-v1` (`b227f89`, then `df6b29b`). **GitHub Actions created no run** (H-08). P4.1 [P4-T11]: `e81e4d0` adds watchlist `Enter`, `:candles`, the one-venue client rule and the 1 Hz clock/toast tick (B-18, D-029); `df6b29b` makes `render_budget` time loaded frames (B-21). Gate on the P4.1 tree (13:48–13:59Z, soak alive at every step): fmt and clippy clean. The first nextest run gave 1257/1260, failing exactly the three snapshot tests whose text changed. The 7 changed lines were reviewed and regenerated, then **1260/1260 passed, 7 skipped**. The real-store smoke turned `Enter` into **462 Coinbase BTC/USD 1h bars, 2026-11-16T18:00Z..2026-12-05T23:00Z** (B-23). Release p99 at 200×60 over three runs: loaded Markets 1.579/1.803/1.635 ms, loaded Research 1.024/1.042/0.968 ms. deny and audit were not re-run because the lockfile is unchanged (H-07). A follow-up restoring the help overlay's `Esc` row pushed the scroll footer out of view at 200×60, so it was reverted uncommitted; `Esc` stays in the overlay title and header line. PHASE-4.md revised: the gate is still **CONDITIONAL**, with 2 of 4 exit criteria met (render, keyboard-only); cold start as written and three-OS snapshots (H-08) are open. Soak at 15,603 s: 8/8 forced disconnects recovered, 0 late. Phase 5 not started.
 - 2026-12-07: **Phase 4 accepted with caveats** by the human in chat (D-030): the cold start as written and three-OS snapshots. H-08 skipped. Phase 5 approved to start, stacked on `phase-4/tui-v1`. Soak at 16,503 s: 9/9 forced disconnects recovered.
+- 2026-12-07: P5-T00 done: branch `phase-5/engine-oms-risk` from `phase-4/tui-v1` `5c21284`. The P5a board and P5b outline are written (D-031). Workspace deps added (`0675f4f`): `rusqlite` 0.43 bundled, `blake3` 1.8.9, `proptest` 1.12. `cargo clippy --workspace --all-targets -- -D warnings` clean (29.7 s, including the bundled SQLite build). `cargo deny check licenses bans sources` ok. Advisories still fail only on the two serde_json IDs (H-07); the new crates add none.
