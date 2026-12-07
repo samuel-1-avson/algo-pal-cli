@@ -4,14 +4,15 @@ use std::fmt;
 
 /// One pre-trade risk rule, in evaluation order.
 ///
-/// The first sixteen variants are the reference's, in the order of
-/// `lib/engine/risk.ts`; [`crate::evaluate_pre_trade`] emits exactly those and
-/// [`RiskRule::as_str`] is the identifier stored in
-/// [`ap_core::types::RiskCheckItem::rule`]. [`crate::evaluate_corrected`] adds
-/// the four leverage and margin rules, which sit between
-/// `LEVERAGE_AND_SHORT_POLICY` and `POSITION_CONCENTRATION`, and the four
-/// `BUDGET_*` rules, which sit between `GLOBAL_KILL_SWITCH` and
-/// `REDUCE_ONLY_GUARD`. Not every rule runs for every order; see the
+/// Sixteen of the twenty-four variants are the reference's, in the order of
+/// `lib/engine/risk.ts`; [`crate::evaluate_pre_trade`] emits exactly those
+/// sixteen and [`RiskRule::as_str`] is the identifier stored in
+/// [`ap_core::types::RiskCheckItem::rule`]. The other eight are Phase 5
+/// additions: the four `BUDGET_*` rules, inserted directly after
+/// `GLOBAL_KILL_SWITCH`, and the four gross/net leverage and perpetual margin
+/// rules, inserted between `LEVERAGE_AND_SHORT_POLICY` and
+/// `POSITION_CONCENTRATION`. The reference's sixteen keep their relative order
+/// around those inserts. Not every rule runs for every order; see the
 /// evaluators for when each one is present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]

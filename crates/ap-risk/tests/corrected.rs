@@ -490,6 +490,157 @@ fn leverage_caps_block_when_equity_is_not_positive() {
 }
 
 #[test]
+fn a_non_positive_mark_blocks_both_leverage_caps() {
+    // The rest of the book is 0.66x equity, far inside a 100x cap, so only the
+    // undefined ETH mark can block. A zero mark would add $0 to gross and
+    // silently understate it; a negative one would flip the leg's sign in net.
+    // Both are undefined, and the order must not be valued as if they were not.
+    let build = |mark: i64| Scenario {
+        portfolio: holding(vec![
+            position("BTC/USD", "1", 60_000, 60_000),
+            position("ETH/USD", "20", mark, 3_000),
+        ]),
+        policy: RiskPolicy {
+            max_gross_leverage: 100.0,
+            max_net_leverage: 100.0,
+            max_position_concentration_pct: 1_000.0,
+            ..RiskPolicy::default()
+        },
+        ..Scenario::btc_buy()
+    };
+    for (mark, printed) in [(0_i64, "$0.00"), (-3_000, "$-3000.00")] {
+        let evaluation = build(mark).evaluate();
+        let expected = format!("exposure undefined: ETH/USD mark {printed}");
+        for rule in [RiskRule::GrossLeverageCap, RiskRule::NetLeverageCap] {
+            let item = check(&evaluation, rule);
+            assert!(
+                !item.passed,
+                "{rule} passed with an ETH mark of {mark}: {evaluation:#?}"
+            );
+            assert_eq!(item.detail, expected);
+        }
+        assert!(!evaluation.approved);
+    }
+}
+
+#[test]
+fn a_cap_that_is_not_positive_and_finite_blocks() {
+    // `ratio <= +inf` would pass any exposure and the other three values have
+    // no meaning as a cap, so every non-positive or non-finite cap blocks.
+    for (cap, printed) in [
+        (f64::INFINITY, "Infinity"),
+        (f64::NAN, "NaN"),
+        (0.0, "0"),
+        (-1.0, "-1"),
+    ] {
+        let gross = Scenario {
+            policy: RiskPolicy {
+                max_gross_leverage: cap,
+                ..RiskPolicy::default()
+            },
+            ..Scenario::btc_buy()
+        };
+        let evaluation = gross.evaluate();
+        let item = check(&evaluation, RiskRule::GrossLeverageCap);
+        assert!(!item.passed, "a {printed} gross cap must block");
+        assert_eq!(
+            item.detail,
+            format!("gross leverage cap {printed} is not a positive finite number")
+        );
+
+        let net = Scenario {
+            policy: RiskPolicy {
+                max_net_leverage: cap,
+                ..RiskPolicy::default()
+            },
+            ..Scenario::btc_buy()
+        };
+        let evaluation = net.evaluate();
+        let item = check(&evaluation, RiskRule::NetLeverageCap);
+        assert!(!item.passed, "a {printed} net cap must block");
+        assert_eq!(
+            item.detail,
+            format!("net leverage cap {printed} is not a positive finite number")
+        );
+    }
+}
+
+#[test]
+fn gross_cap_passes_exactly_at_the_limit_and_blocks_one_cent_over() {
+    // Book: long 0.5 BTC at 60 000 ($30 000) plus short 10 ETH at 3 000
+    // ($30 000) is $60 000 gross and $0 net. Buying 0.4 BTC at 100 000 adds
+    // $40 000, so gross is exactly $100 000 = 1.00x the $100 000 equity. At
+    // 100 000.025 the added notional is $40 000.01: one cent over the cap.
+    let build = |order_price: &str| Scenario {
+        portfolio: holding(vec![
+            position("BTC/USD", "0.5", 60_000, 60_000),
+            position("ETH/USD", "-10", 3_000, 3_000),
+        ]),
+        policy: RiskPolicy {
+            max_gross_leverage: 1.0,
+            max_net_leverage: 10.0,
+            max_order_notional_usd: dec("10000000"),
+            max_position_concentration_pct: 1_000.0,
+            ..RiskPolicy::default()
+        },
+        order_price: price(order_price),
+        qty: qty("0.4"),
+        ..Scenario::btc_buy()
+    };
+    let exactly = build("100000");
+    let one_cent_over = build("100000.025");
+    assert_boundary(RiskRule::GrossLeverageCap, &exactly, &one_cent_over);
+    assert_eq!(
+        check(&exactly.evaluate(), RiskRule::GrossLeverageCap).detail,
+        "Gross exposure $100000.00 is 1.00x equity (max 1x)"
+    );
+    // The printed ratio rounds to two places; the comparison itself is exact.
+    assert_eq!(
+        check(&one_cent_over.evaluate(), RiskRule::GrossLeverageCap).detail,
+        "Gross exposure $100000.01 is 1.00x equity (max 1x)"
+    );
+}
+
+#[test]
+fn net_cap_passes_exactly_at_the_limit_and_blocks_one_cent_over() {
+    // Book: long 1 BTC at 60 000 ($60 000) and short 20 ETH at 3 000
+    // (-$60 000) is $0 net and $120 000 gross. Buying 1 BTC at 100 000 adds
+    // $100 000, so net is exactly $100 000 = 1.00x equity and gross is
+    // $220 000 = 2.20x, inside the 10x gross cap. At 100 000.01 net is one
+    // cent over the net cap.
+    let build = |order_price: &str| Scenario {
+        portfolio: holding(vec![
+            position("BTC/USD", "1", 60_000, 60_000),
+            position("ETH/USD", "-20", 3_000, 3_000),
+        ]),
+        policy: RiskPolicy {
+            max_gross_leverage: 10.0,
+            max_net_leverage: 1.0,
+            max_order_notional_usd: dec("10000000"),
+            max_position_concentration_pct: 1_000.0,
+            ..RiskPolicy::default()
+        },
+        order_price: price(order_price),
+        qty: qty("1"),
+        ..Scenario::btc_buy()
+    };
+    let exactly = build("100000");
+    let one_cent_over = build("100000.01");
+    assert_boundary(RiskRule::NetLeverageCap, &exactly, &one_cent_over);
+    assert_eq!(
+        check(&exactly.evaluate(), RiskRule::NetLeverageCap).detail,
+        "Net exposure $100000.00 is 1.00x equity (max 1x)"
+    );
+    assert_eq!(
+        check(&one_cent_over.evaluate(), RiskRule::NetLeverageCap).detail,
+        "Net exposure $100000.01 is 1.00x equity (max 1x)"
+    );
+    // The gross cap is wide enough for the same order in both cases.
+    assert!(check(&exactly.evaluate(), RiskRule::GrossLeverageCap).passed);
+    assert!(check(&one_cent_over.evaluate(), RiskRule::GrossLeverageCap).passed);
+}
+
+#[test]
 fn perp_margin_passes_exactly_at_the_free_margin_limit() {
     // 0.1 BTC at 60 000 is a $6 000 notional; at 1x that is $6 000 of margin.
     let with_locked = |locked: &str| Scenario {
@@ -625,6 +776,113 @@ fn a_short_already_past_liquidation_is_blocked() {
     let evaluation = scenario.evaluate();
     let item = check(&evaluation, RiskRule::LiquidationDistance);
     assert!(!item.passed, "already past liquidation: {item:#?}");
+}
+
+#[test]
+fn liquidation_distance_passes_exactly_at_the_buffer_and_blocks_just_inside() {
+    // At 200x the long factor is 1 - 1/200 + 0.005 = 1.000 exactly, so the
+    // liquidation price *is* the post-trade average entry. Blending 1 BTC at
+    // 90 000 with 1 BTC bought at the 100 000 mark gives an entry of
+    // (90 000 + 100 000) / 2 = 95 000, so the clearance is
+    // (100 000 - 95 000) / 100 000 = 5.00 %, exactly the buffer, which *blocks*
+    // because being within the buffer includes its boundary. An average entry
+    // of 89 900 blends to 94 950 and a clearance of 5 050 / 100 000 = 5.05 %,
+    // which passes.
+    let build = |avg_entry: i64| Scenario {
+        instrument: levered("BTC/USD", 200.0),
+        portfolio: holding(vec![position("BTC/USD", "1", 100_000, avg_entry)]),
+        policy: RiskPolicy {
+            max_gross_leverage: 10.0,
+            max_net_leverage: 10.0,
+            max_order_notional_usd: dec("10000000"),
+            max_position_concentration_pct: 1_000.0,
+            ..RiskPolicy::default()
+        },
+        qty: qty("1"),
+        order_price: price("100000"),
+        ..Scenario::btc_buy()
+    };
+    let at_the_buffer = build(90_000);
+    let just_outside = build(89_900);
+    assert_boundary(RiskRule::LiquidationDistance, &just_outside, &at_the_buffer);
+    assert_eq!(
+        check(&at_the_buffer.evaluate(), RiskRule::LiquidationDistance).detail,
+        "Long mark $100000.00 is 5.00% above estimated liquidation $95000.00 (buffer 5%)"
+    );
+    assert_eq!(
+        check(&just_outside.evaluate(), RiskRule::LiquidationDistance).detail,
+        "Long mark $100000.00 is 5.05% above estimated liquidation $94950.00 (buffer 5%)"
+    );
+}
+
+#[test]
+fn short_liquidation_passes_exactly_at_the_buffer_and_blocks_just_inside() {
+    // The same arithmetic on the short branch: at 200x the short factor is
+    // 1 + 1/200 - 0.005 = 1.000, so liquidation is the entry. Blending 1 short
+    // BTC at 110 000 with 1 BTC sold at the 100 000 mark gives 105 000 and a
+    // clearance of (105 000 - 100 000) / 100 000 = 5.00 %, which blocks because
+    // the boundary counts as within the buffer. An entry of 110 200 blends to
+    // 105 100: 5.10 %, which passes.
+    let build = |avg_entry: i64| Scenario {
+        instrument: levered("BTC/USD", 200.0),
+        portfolio: holding(vec![position("BTC/USD", "-1", 100_000, avg_entry)]),
+        policy: RiskPolicy {
+            allow_shorting: true,
+            max_gross_leverage: 10.0,
+            max_net_leverage: 10.0,
+            max_order_notional_usd: dec("10000000"),
+            max_position_concentration_pct: 1_000.0,
+            ..RiskPolicy::default()
+        },
+        side: OrderSide::Sell,
+        qty: qty("1"),
+        order_price: price("100000"),
+        ..Scenario::btc_buy()
+    };
+    let at_the_buffer = build(110_000);
+    let just_outside = build(110_200);
+    assert_boundary(RiskRule::LiquidationDistance, &just_outside, &at_the_buffer);
+    assert_eq!(
+        check(&at_the_buffer.evaluate(), RiskRule::LiquidationDistance).detail,
+        "Short mark $100000.00 is 5.00% below estimated liquidation $105000.00 (buffer 5%)"
+    );
+    assert_eq!(
+        check(&just_outside.evaluate(), RiskRule::LiquidationDistance).detail,
+        "Short mark $100000.00 is 5.10% below estimated liquidation $105100.00 (buffer 5%)"
+    );
+}
+
+#[test]
+fn flipping_through_zero_uses_the_order_price_as_the_new_entry() {
+    // Long 1 BTC at 50 000, selling 2 BTC at 60 000 flips the position to
+    // short 1: the new leg starts at the order price. At 10x the short factor
+    // is 1 + 0.1 - 0.005 = 1.095, so liquidation is 60 000 * 1.095 = 65 700
+    // and the clearance is (65 700 - 60 000) / 60 000 = 9.50 %. A blended
+    // entry of 55 000 would put liquidation at 60 225, only 0.375 % away, and
+    // block.
+    let scenario = Scenario {
+        instrument: levered("BTC/USD", 10.0),
+        portfolio: holding(vec![position("BTC/USD", "1", 60_000, 50_000)]),
+        policy: RiskPolicy {
+            allow_shorting: true,
+            max_gross_leverage: 10.0,
+            max_net_leverage: 10.0,
+            max_order_notional_usd: dec("10000000"),
+            max_position_concentration_pct: 1_000.0,
+            ..RiskPolicy::default()
+        },
+        side: OrderSide::Sell,
+        qty: qty("2"),
+        order_price: price("60000"),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::LiquidationDistance);
+    assert!(item.passed, "{item:#?}");
+    assert_eq!(
+        item.detail,
+        "Short mark $60000.00 is 9.50% below estimated liquidation $65700.00 (buffer 5%)"
+    );
 }
 
 #[test]

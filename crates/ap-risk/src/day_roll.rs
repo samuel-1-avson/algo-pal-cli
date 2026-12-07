@@ -13,6 +13,13 @@
 //! and every instant belongs to exactly one of them. `jiff` resolves the zone
 //! from the IANA database; nothing here hard-codes an offset (audit M12).
 //!
+//! The baseline is snapshotted once per date and never re-snapshotted while the
+//! date does not advance: a repeated date keeps the baseline even if equity has
+//! moved, and a date that goes *backwards* (a clock step, or an edit to the
+//! account's zone that moves local midnight later) keeps it too. Rolling on a
+//! backwards step would re-arm a tripped daily-loss breaker, so it is never a
+//! roll; [`DayRoll::went_backwards`] reports it so the caller can log or alert.
+//!
 //! The module is pure (D-031): it takes the instant, the zone name and the last
 //! remembered day, and returns the decision. It does not read a clock, does not
 //! persist anything and does not touch the portfolio. The caller is the engine,
@@ -35,16 +42,25 @@ use jiff::tz::TimeZone;
 use rust_decimal::Decimal;
 
 /// Everything the engine needs to decide whether a trading day began.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DayRoll {
     /// The trading day `now` belongs to, in the account's time zone.
     pub trading_day: Date,
     /// Whether the trading day advanced (or is being established for the
     /// first time).
     pub rolled: bool,
+    /// Whether the remembered trading day is *later* than today's, which is a
+    /// clock or zone regression, not a roll. The baseline is unchanged; the
+    /// caller should log or alert rather than treat the day as new.
+    pub went_backwards: bool,
     /// Start-of-day equity to use from now on: the current equity on a roll,
     /// otherwise the value passed in, unchanged.
     pub new_start_equity: Decimal,
+    /// The zone the trading day was computed in, normalised: the IANA name
+    /// `jiff` resolved, or `"UTC"` for the empty string. Never empty, so a
+    /// caller persisting `LedgerEvent::DayRolled { timezone }` cannot write an
+    /// empty zone.
+    pub time_zone: String,
 }
 
 /// Why a time zone could not be resolved.
@@ -77,13 +93,19 @@ pub fn trading_day(instant: Timestamp, time_zone: &str) -> Result<Date, DayRollE
 ///
 /// `last_rolled` is the trading day of the last roll the caller persisted, or
 /// `None` when the account has never rolled (a fresh account, or one created
-/// before day rolls existed), in which case this call rolls. `rolled` is true
-/// exactly when `last_rolled` differs from today's [`trading_day`].
+/// before day rolls existed), in which case this call rolls.
+///
+/// `rolled` is true exactly when the trading day **advances**:
+/// `last_rolled` is `None` or strictly earlier than today's [`trading_day`].
+/// A date that repeats does not roll, and neither does a date that goes
+/// backwards: `went_backwards` reports the latter so a caller can log or alert.
+/// Rolling on a backwards step would re-arm a tripped daily-loss breaker
+/// (audit H2).
 ///
 /// On a roll `new_start_equity` is the current `equity`, which snapshots the
 /// day baseline exactly once. Otherwise it is `start_of_day_equity` unchanged,
-/// so a second call on the same day cannot move the baseline even if equity
-/// has changed.
+/// so a second call on the same day — or any call whose date does not advance —
+/// cannot move the baseline even if equity has changed.
 ///
 /// # Errors
 ///
@@ -96,13 +118,18 @@ pub fn roll(
     start_of_day_equity: Decimal,
     equity: Decimal,
 ) -> Result<DayRoll, DayRollError> {
-    let trading_day = trading_day(now, time_zone)?;
-    let rolled = last_rolled != Some(trading_day);
+    let zone = resolve(time_zone)?;
+    let name = normalised_name(&zone, time_zone);
+    let trading_day = now.to_zoned(zone).date();
+    let rolled = last_rolled.is_none_or(|last| trading_day > last);
+    let went_backwards = last_rolled.is_some_and(|last| last > trading_day);
     let new_start_equity = if rolled { equity } else { start_of_day_equity };
     Ok(DayRoll {
         trading_day,
         rolled,
+        went_backwards,
         new_start_equity,
+        time_zone: name,
     })
 }
 
@@ -116,4 +143,19 @@ fn resolve(time_zone: &str) -> Result<TimeZone, DayRollError> {
     TimeZone::get(id).map_err(|_| DayRollError::UnknownTimeZone {
         id: time_zone.to_owned(),
     })
+}
+
+/// The zone's name for persistence: the IANA name `jiff` resolved when it has
+/// one, otherwise the configured name with `""` written as `"UTC"`.
+fn normalised_name(zone: &TimeZone, requested: &str) -> String {
+    zone.iana_name().map_or_else(
+        || {
+            if requested.is_empty() {
+                "UTC".to_owned()
+            } else {
+                requested.to_owned()
+            }
+        },
+        str::to_owned,
+    )
 }

@@ -58,16 +58,32 @@
 //! Detail text is printed with the compat formatters so both modes agree on how
 //! a number reads.
 //!
+//! That one conversion is a documented divergence from an exact comparison:
+//! a book at `1.0000000000000000001x` converts to the double `1.0` and passes
+//! a `1.0` cap, although the exact ratio is above it. This is deliberate, not
+//! an accident — it keeps the caps on the same footing as the reference's
+//! `POSITION_CONCENTRATION`, whose policy limit is also `f64` — and the gap is
+//! about `1e-16`, far below any amount the engine can print or book.
+//!
 //! The gross formula is the specified one: every open position valued at its
 //! mark, plus the order's whole notional when the order increases the
 //! instrument's absolute quantity. Valuing the added quantity at the order
 //! price rather than at the mark can move the ratio by the mark/price spread on
 //! that quantity; flipping through zero also counts the leg being closed, so it
 //! can only overstate exposure.
+//!
+//! # Undefined exposure
+//!
+//! A position whose mark is zero or negative makes its exposure undefined, so
+//! both caps block and name the offending symbol. Skipping the position, or
+//! valuing it at zero, would silently understate gross and could admit an
+//! over-levered order. For the same reason a cap that is not a positive finite
+//! number blocks: `ratio <= +inf` would pass any exposure, and a negative or
+//! zero cap has no meaning.
 
 use ap_core::enums::{InstrumentType, OrderSide};
 use ap_core::money::{Currency, Money};
-use ap_core::types::{PortfolioState, RiskCheckItem, RiskEvaluation};
+use ap_core::types::{PortfolioState, Position, RiskCheckItem, RiskEvaluation};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 
@@ -85,6 +101,14 @@ use crate::rules::RiskRule;
 /// recorded for D-034. A larger ratio puts the liquidation price closer to the
 /// entry and blocks more orders, so raising it errs on the safe side.
 pub const MAINTENANCE_MARGIN_RATIO: f64 = 0.005;
+
+/// [`MAINTENANCE_MARGIN_RATIO`] as an exact [`Decimal`]: 5 bps is `0.005`.
+///
+/// The liquidation formula uses this constant directly rather than converting
+/// the `f64`, so there is no fallback value that could move the liquidation
+/// price the wrong way. `from_parts(5, 0, 0, false, 3)` is `5 × 10^-3`; a unit
+/// test pins it against `Decimal::new(5, 3)` and against the `f64` constant.
+const MAINTENANCE_MARGIN: Decimal = Decimal::from_parts(5, 0, 0, false, 3);
 
 /// Distance from the estimated liquidation price within which an order blocks,
 /// in percent of the mark.
@@ -284,13 +308,16 @@ fn leverage_and_short_policy(request: &PreTradeRequest<'_>, facts: &OrderFacts) 
 
 /// `GROSS_LEVERAGE_CAP`: the absolute exposure of the post-trade book, as a
 /// multiple of equity, must stay within the policy cap (audit M7).
+///
+/// Blocks when the cap is not a positive finite number (`ratio <= +inf` would
+/// admit any exposure), and when any open position's mark is not positive,
+/// because its exposure is then undefined; see [`gross_position_notional`].
 fn gross_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outcome {
-    let equity = request.portfolio.equity_usd;
-    let mut gross = gross_position_notional(request.portfolio);
-    if facts.resulting_qty.abs() > facts.current_qty.abs() {
-        gross = gross.saturating_add(facts.notional);
-    }
     let limit = request.policy.max_gross_leverage;
+    if let Some(detail) = invalid_cap("gross", limit) {
+        return Outcome::new(false, detail);
+    }
+    let equity = request.portfolio.equity_usd;
     if equity <= Decimal::ZERO {
         return Outcome::new(
             false,
@@ -299,6 +326,13 @@ fn gross_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outc
                 decimal_to_fixed(equity, 2)
             ),
         );
+    }
+    let mut gross = match gross_position_notional(request.portfolio) {
+        Ok(gross) => gross,
+        Err(detail) => return Outcome::new(false, detail),
+    };
+    if facts.resulting_qty.abs() > facts.current_qty.abs() {
+        gross = gross.saturating_add(facts.notional);
     }
     let ratio = gross.checked_div(equity).unwrap_or(Decimal::MAX);
     let ratio_f64 = decimal_to_f64(ratio);
@@ -315,17 +349,14 @@ fn gross_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outc
 
 /// `NET_LEVERAGE_CAP`: the absolute signed exposure of the post-trade book, as
 /// a multiple of equity, must stay within the policy cap (audit M7).
+///
+/// Has the same cap and mark guards as [`gross_leverage_cap`].
 fn net_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outcome {
-    let equity = request.portfolio.equity_usd;
-    let signed_order = if request.side == OrderSide::Buy {
-        facts.notional
-    } else {
-        -facts.notional
-    };
-    let net = signed_position_notional(request.portfolio)
-        .saturating_add(signed_order)
-        .abs();
     let limit = request.policy.max_net_leverage;
+    if let Some(detail) = invalid_cap("net", limit) {
+        return Outcome::new(false, detail);
+    }
+    let equity = request.portfolio.equity_usd;
     if equity <= Decimal::ZERO {
         return Outcome::new(
             false,
@@ -335,6 +366,17 @@ fn net_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outcom
             ),
         );
     }
+    let signed_order = if request.side == OrderSide::Buy {
+        facts.notional
+    } else {
+        -facts.notional
+    };
+    let net = match signed_position_notional(request.portfolio) {
+        Ok(net) => net,
+        Err(detail) => return Outcome::new(false, detail),
+    }
+    .saturating_add(signed_order)
+    .abs();
     let ratio = net.checked_div(equity).unwrap_or(Decimal::MAX);
     let ratio_f64 = decimal_to_f64(ratio);
     Outcome::new(
@@ -346,6 +388,23 @@ fn net_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outcom
             number_to_string(limit)
         ),
     )
+}
+
+/// Why a policy leverage cap cannot be trusted, or `None` when it is a
+/// positive finite number.
+///
+/// `ratio <= limit` passes for any exposure when `limit` is `+inf` (a silent
+/// bypass) and is meaningless for `NaN`, zero or a negative cap, so those
+/// block instead.
+fn invalid_cap(name: &str, limit: f64) -> Option<String> {
+    if limit.is_finite() && limit > 0.0 {
+        None
+    } else {
+        Some(format!(
+            "{name} leverage cap {} is not a positive finite number",
+            number_to_string(limit)
+        ))
+    }
 }
 
 /// `PERP_MARGIN`: a perpetual order needs `notional / instrument.max_leverage`
@@ -390,6 +449,10 @@ fn perp_margin(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Option<Outc
 /// `LIQUIDATION_DISTANCE`: blocks when the mark is within
 /// [`LIQUIDATION_BUFFER_PCT`] of the estimated liquidation price.
 ///
+/// The buffer includes its own boundary: a clearance of exactly
+/// [`LIQUIDATION_BUFFER_PCT`] blocks, and only a strictly larger one passes.
+/// passes, and a clearance below it blocks.
+///
 /// The estimate is the isolated-margin formula at
 /// [`MAINTENANCE_MARGIN_RATIO`] and the instrument's maximum leverage, applied
 /// to the post-trade average entry. The mark is the request's reference price,
@@ -423,7 +486,7 @@ fn liquidation_distance(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Op
     }
 
     let inverse_leverage = Decimal::ONE.checked_div(leverage).unwrap_or(Decimal::ZERO);
-    let maintenance = ratio(MAINTENANCE_MARGIN_RATIO);
+    let maintenance = MAINTENANCE_MARGIN;
     let long = facts.resulting_qty > Decimal::ZERO;
     let factor = if long {
         // Long: liquidation sits below entry by (1/L - mmr).
@@ -477,35 +540,57 @@ fn liquidation_distance(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Op
             number_to_string(LIQUIDATION_BUFFER_PCT)
         )
     };
-    Some(Outcome::new(clearance_f64 > LIQUIDATION_BUFFER_PCT, detail))
+    Some(Outcome::new(
+        // Strictly greater: a clearance equal to the buffer is *within* it,
+        // so the order blocks. Err strict at a risk boundary.
+        clearance_f64 > LIQUIDATION_BUFFER_PCT,
+        detail,
+    ))
+}
+
+/// `qty × mark` for one position, or the reason its exposure is undefined.
+///
+/// A non-positive mark is refused: valuing the position at zero (or inverting
+/// the sign of a short) would silently understate gross and net exposure and
+/// could admit an over-levered order.
+fn position_notional(position: &Position) -> Result<Decimal, String> {
+    let mark = position.mark_price.amount();
+    if mark <= Decimal::ZERO {
+        return Err(format!(
+            "exposure undefined: {} mark ${}",
+            position.symbol,
+            decimal_to_fixed(mark, 2)
+        ));
+    }
+    Ok(position.qty.amount().saturating_mul(mark))
 }
 
 /// `Σ |qty × mark|` over every open position, in USD.
-fn gross_position_notional(portfolio: &PortfolioState) -> Decimal {
-    portfolio
-        .positions
-        .iter()
-        .fold(Decimal::ZERO, |total, position| {
-            let value = position
-                .qty
-                .amount()
-                .saturating_mul(position.mark_price.amount());
-            total.saturating_add(value.abs())
-        })
+///
+/// # Errors
+///
+/// The detail of the first position whose mark is not positive; see
+/// [`position_notional`].
+fn gross_position_notional(portfolio: &PortfolioState) -> Result<Decimal, String> {
+    let mut total = Decimal::ZERO;
+    for position in &portfolio.positions {
+        total = total.saturating_add(position_notional(position)?.abs());
+    }
+    Ok(total)
 }
 
 /// `Σ qty × mark` over every open position, in USD; negative when net short.
-fn signed_position_notional(portfolio: &PortfolioState) -> Decimal {
-    portfolio
-        .positions
-        .iter()
-        .fold(Decimal::ZERO, |total, position| {
-            let value = position
-                .qty
-                .amount()
-                .saturating_mul(position.mark_price.amount());
-            total.saturating_add(value)
-        })
+///
+/// # Errors
+///
+/// The detail of the first position whose mark is not positive; see
+/// [`position_notional`].
+fn signed_position_notional(portfolio: &PortfolioState) -> Result<Decimal, String> {
+    let mut total = Decimal::ZERO;
+    for position in &portfolio.positions {
+        total = total.saturating_add(position_notional(position)?);
+    }
+    Ok(total)
 }
 
 /// Average entry price after the order fills, used as the liquidation base.
@@ -559,25 +644,102 @@ fn positive_leverage(leverage: f64) -> Option<Decimal> {
     }
 }
 
-/// Converts a non-negative ratio constant to `Decimal`.
-///
-/// The fallback is unreachable for the constants in this module, which a unit
-/// test pins; it exists because [`Decimal::from_f64`] returns `Option`.
-fn ratio(value: f64) -> Decimal {
-    Decimal::from_f64(value).unwrap_or(Decimal::ZERO)
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use ap_core::enums::OperationalMode;
+    use ap_core::money::{Price, Qty};
+    use ap_core::types::{PortfolioState, Position};
+    use jiff::Timestamp;
     use rust_decimal::Decimal;
+    use rust_decimal::prelude::FromPrimitive;
 
-    use super::{LIQUIDATION_BUFFER_PCT, MAINTENANCE_MARGIN_RATIO, ratio};
+    use super::{
+        LIQUIDATION_BUFFER_PCT, MAINTENANCE_MARGIN, MAINTENANCE_MARGIN_RATIO,
+        gross_position_notional, number_to_string, signed_position_notional,
+    };
+
+    fn position(symbol: &str, qty: i64, mark: i64) -> Position {
+        Position {
+            symbol: symbol.to_owned(),
+            qty: Qty::new(Decimal::from(qty)).expect("qty"),
+            avg_entry_price: Price::new(Decimal::from(mark)).expect("price"),
+            mark_price: Price::new(Decimal::from(mark)).expect("price"),
+            market_value_usd: Decimal::ZERO,
+            unrealized_pnl_usd: Decimal::ZERO,
+            unrealized_pnl_pct: 0.0,
+            realized_pnl_usd: Decimal::ZERO,
+            fees_paid_usd: Decimal::ZERO,
+            stop_loss_price: None,
+            take_profit_price: None,
+            bot_id: None,
+            opened_at: Timestamp::from_millisecond(0).expect("timestamp"),
+            updated_at: Timestamp::from_millisecond(0).expect("timestamp"),
+        }
+    }
+
+    fn portfolio(positions: Vec<Position>) -> PortfolioState {
+        PortfolioState {
+            mode: OperationalMode::Paper,
+            starting_capital_usd: Decimal::from(100_000_u32),
+            net_deposits_usd: Decimal::from(100_000_u32),
+            cash_balance_usd: Decimal::from(100_000_u32),
+            locked_margin_usd: Decimal::ZERO,
+            equity_usd: Decimal::from(100_000_u32),
+            realized_pnl_usd: Decimal::ZERO,
+            unrealized_pnl_usd: Decimal::ZERO,
+            total_fees_usd: Decimal::ZERO,
+            peak_equity_usd: Decimal::from(100_000_u32),
+            drawdown_pct: 0.0,
+            daily_start_equity_usd: Decimal::from(100_000_u32),
+            daily_pnl_pct: 0.0,
+            leverage: 0.0,
+            positions,
+            equity_history: Vec::new(),
+            attribution: Vec::new(),
+            open_orders_count: 0,
+            filled_orders_count: 0,
+            updated_at: Timestamp::from_millisecond(0).expect("timestamp"),
+        }
+    }
 
     #[test]
-    fn calibration_ratios_convert_exactly_to_decimals() {
-        assert_eq!(ratio(MAINTENANCE_MARGIN_RATIO), Decimal::new(5, 3));
-        assert_eq!(ratio(LIQUIDATION_BUFFER_PCT), Decimal::from(5));
+    fn calibration_ratios_are_exact_decimals() {
+        assert_eq!(MAINTENANCE_MARGIN, Decimal::new(5, 3));
+        assert_eq!(
+            Decimal::from_f64(MAINTENANCE_MARGIN_RATIO),
+            Some(MAINTENANCE_MARGIN),
+            "the f64 constant must convert to the exact decimal constant"
+        );
+        assert_eq!(number_to_string(LIQUIDATION_BUFFER_PCT), "5");
+    }
+
+    #[test]
+    fn gross_notional_always_covers_net_notional() {
+        // A deterministic sweep over signed quantities and positive marks:
+        // 200 books of three legs. `gross >= |net|` and `gross >= 0` must hold
+        // for every book, including books whose legs cancel.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut step = |modulus: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % modulus
+        };
+        for _ in 0..200 {
+            let mut legs = Vec::with_capacity(3);
+            for _ in 0..3 {
+                let magnitude = i64::try_from(step(50)).expect("bound") + 1;
+                let qty = if step(2) == 1 { -magnitude } else { magnitude };
+                let mark = i64::try_from(step(100_000)).expect("bound") + 1;
+                legs.push(position("X/USD", qty, mark));
+            }
+            let book = portfolio(legs);
+            let gross = gross_position_notional(&book).expect("positive marks");
+            let net = signed_position_notional(&book).expect("positive marks");
+            assert!(gross >= Decimal::ZERO, "gross {gross} is negative");
+            assert!(gross >= net.abs(), "gross {gross} < |net {net}|");
+        }
     }
 }

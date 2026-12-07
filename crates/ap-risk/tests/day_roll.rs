@@ -194,6 +194,101 @@ fn the_next_local_midnight_rolls_and_re_snapshots() {
 }
 
 #[test]
+fn a_backwards_trading_day_does_not_roll_or_move_the_baseline() {
+    // The clock stepped back: the remembered day is one ahead of "now". A roll
+    // here would re-snapshot the baseline and re-arm a tripped daily-loss
+    // breaker (audit H2), so it must do neither.
+    let day = roll(
+        at("2026-12-07T12:00:00Z"),
+        "UTC",
+        Some(date(2026, 12, 8)),
+        dec("100000"),
+        dec("80000"),
+    )
+    .unwrap();
+    assert!(!day.rolled, "a backwards date is not a roll");
+    assert!(day.went_backwards, "the regression must be reported");
+    assert_eq!(day.trading_day, date(2026, 12, 7));
+    assert_eq!(
+        day.new_start_equity,
+        dec("100000"),
+        "the baseline stays at the passed start of day, not the new equity"
+    );
+}
+
+#[test]
+fn a_zone_edit_that_shifts_the_date_back_does_not_roll() {
+    // The same instant, but the account's zone moved far enough west that the
+    // local date is the previous one: 2026-12-08T02:00Z is 2026-12-07 in Los
+    // Angeles. The remembered day came from UTC, so it is now ahead.
+    let day = roll(
+        at("2026-12-08T02:00:00Z"),
+        "America/Los_Angeles",
+        Some(date(2026, 12, 8)),
+        dec("100000"),
+        dec("95000"),
+    )
+    .unwrap();
+    assert!(!day.rolled);
+    assert!(day.went_backwards);
+    assert_eq!(day.trading_day, date(2026, 12, 7));
+    assert_eq!(day.new_start_equity, dec("100000"));
+    assert_eq!(day.time_zone, "America/Los_Angeles");
+}
+
+#[test]
+fn a_forward_day_rolls_and_is_not_reported_as_backwards() {
+    let day = roll(
+        at("2026-12-08T00:00:00Z"),
+        "UTC",
+        Some(date(2026, 12, 7)),
+        dec("100000"),
+        dec("102000"),
+    )
+    .unwrap();
+    assert!(day.rolled);
+    assert!(!day.went_backwards);
+    assert_eq!(day.trading_day, date(2026, 12, 8));
+    assert_eq!(day.new_start_equity, dec("102000"));
+}
+
+#[test]
+fn the_same_day_neither_rolls_nor_goes_backwards() {
+    let day = roll(
+        at("2026-12-07T18:00:00Z"),
+        "UTC",
+        Some(date(2026, 12, 7)),
+        dec("100000"),
+        dec("99000"),
+    )
+    .unwrap();
+    assert!(!day.rolled);
+    assert!(!day.went_backwards);
+    assert_eq!(day.new_start_equity, dec("100000"));
+}
+
+#[test]
+fn a_roll_carries_the_normalised_time_zone() {
+    // An empty zone is UTC, and the persisted name must say so rather than
+    // writing an empty timezone into `LedgerEvent::DayRolled`.
+    let empty = roll(at("2026-12-07T00:00:00Z"), "", None, dec("1"), dec("2")).unwrap();
+    assert_eq!(empty.time_zone, "UTC");
+
+    let explicit = roll(at("2026-12-07T00:00:00Z"), "UTC", None, dec("1"), dec("2")).unwrap();
+    assert_eq!(explicit.time_zone, "UTC");
+
+    let named = roll(
+        at("2026-12-07T00:00:00Z"),
+        "America/New_York",
+        None,
+        dec("1"),
+        dec("2"),
+    )
+    .unwrap();
+    assert_eq!(named.time_zone, "America/New_York");
+}
+
+#[test]
 fn an_unknown_zone_is_an_error_not_a_silent_utc_fallback() {
     let instant = at("2026-12-07T00:00:00Z");
     let error = trading_day(instant, "Mars/Olympus").unwrap_err();
