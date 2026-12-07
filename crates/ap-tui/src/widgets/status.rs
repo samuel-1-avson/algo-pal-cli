@@ -224,20 +224,48 @@ impl<'a> StatusBar<'a> {
         };
         let budget = width.saturating_sub(reserve);
 
-        let mut chosen: Vec<Segment> = Vec::new();
-        let mut used: u16 = 0;
-        for (priority, segment) in self.fields() {
-            let separator = if chosen.is_empty() {
-                0
-            } else {
-                SEPARATOR_WIDTH
-            };
-            let required = used.saturating_add(separator).saturating_add(segment.width);
-            if priority == PRIORITY_MANDATORY || required <= budget {
-                used = required;
-                chosen.push(segment);
+        let fields = self.fields();
+        let mut included = vec![true; fields.len()];
+        let width_of = |included: &[bool]| {
+            let mut used = 0_u16;
+            let mut count = 0_u8;
+            for (index, (_, segment)) in fields.iter().enumerate() {
+                if !included[index] {
+                    continue;
+                }
+                if count > 0 {
+                    used = used.saturating_add(SEPARATOR_WIDTH);
+                }
+                used = used.saturating_add(segment.width);
+                count = count.saturating_add(1);
             }
+            used
+        };
+        // Drop the lowest-priority optional field first, regardless of where it
+        // sits in the display order. A long workspace label must not evict
+        // health while leaving lower-value placeholders behind.
+        loop {
+            if width_of(&included) <= budget {
+                break;
+            }
+            let victim = fields
+                .iter()
+                .enumerate()
+                .filter(|(index, (priority, _))| included[*index] && *priority > PRIORITY_MANDATORY)
+                .max_by_key(|(_, (priority, _))| *priority)
+                .map(|(index, _)| index);
+            let Some(victim) = victim else {
+                break;
+            };
+            included[victim] = false;
         }
+
+        let used = width_of(&included);
+        let mut chosen: Vec<Segment> = fields
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (_, segment))| included[index].then_some(segment))
+            .collect();
 
         let message = sanitize(self.state.status().message.trim());
         if !message.is_empty() {

@@ -149,6 +149,26 @@ fn a_backtest_command_emits_the_same_effect_as_the_cli_path() {
 }
 
 #[test]
+fn a_lower_palette_selection_scrolls_into_view() {
+    let mut state = AppState::new();
+    let _ = reduce(&mut state, Action::OpenPalette);
+    for _ in 0..30 {
+        let _ = reduce(&mut state, Action::PaletteNext);
+    }
+    let entries = palette_filtered(&state);
+    let selected = state
+        .palette()
+        .selected()
+        .min(entries.len().saturating_sub(1));
+    let label = entries[selected].label.clone();
+    let text = render(&state, 80, 24);
+    assert!(
+        text.contains(&label),
+        "selected palette row `{label}` must stay visible:\n{text}"
+    );
+}
+
+#[test]
 fn palette_and_command_line_state_are_exposed_for_tests() {
     let palette = PaletteState::default();
     assert!(!palette.is_open());

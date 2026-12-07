@@ -51,27 +51,38 @@ pub fn render(frame: &mut Frame<'_>, state: &AppState) {
         .palette()
         .selected()
         .min(entries.len().saturating_sub(1));
-    let lines = if entries.is_empty() {
-        vec![Line::styled(
-            " No matches. Try a workspace, pane, action, or strategy name.",
-            Style::default().fg(Color::DarkGray),
-        )]
+    let (lines, selected_line) = if entries.is_empty() {
+        (
+            vec![Line::styled(
+                " No matches. Try a workspace, pane, action, or strategy name.",
+                Style::default().fg(Color::DarkGray),
+            )],
+            0,
+        )
     } else {
         entry_lines(&entries, selected)
     };
+    let visible = usize::from(height.saturating_sub(2));
+    let scroll = selected_line.saturating_sub(visible.saturating_sub(1));
+    let scroll = u16::try_from(scroll).unwrap_or(u16::MAX);
 
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
-            .style(Style::default().bg(Color::Black)),
+            .style(Style::default().bg(Color::Black))
+            .scroll((scroll, 0)),
         popup,
     );
 }
 
 /// Builds the visible rows, inserting one group heading per section.
-fn entry_lines(entries: &[Entry], selected: usize) -> Vec<Line<'static>> {
+///
+/// Returns the lines and the index of the selected entry's row so the caller
+/// can scroll the popup without letting the highlight leave the viewport.
+fn entry_lines(entries: &[Entry], selected: usize) -> (Vec<Line<'static>>, usize) {
     let mut lines = Vec::with_capacity(entries.len() + 8);
     let mut group = "";
+    let mut selected_line = 0;
     for (index, entry) in entries.iter().enumerate() {
         if entry.group != group {
             group = entry.group;
@@ -81,6 +92,9 @@ fn entry_lines(entries: &[Entry], selected: usize) -> Vec<Line<'static>> {
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ));
+        }
+        if index == selected {
+            selected_line = lines.len();
         }
         let style = if index == selected {
             Style::default()
@@ -107,5 +121,5 @@ fn entry_lines(entries: &[Entry], selected: usize) -> Vec<Line<'static>> {
         " ↑↓ select · Enter run · Esc close",
         Style::default().fg(Color::DarkGray),
     ));
-    lines
+    (lines, selected_line)
 }

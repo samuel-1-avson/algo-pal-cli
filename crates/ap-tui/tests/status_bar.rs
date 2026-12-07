@@ -9,7 +9,8 @@
 use ap_api::HealthResponse;
 use ap_core::enums::OperationalMode;
 use ap_tui::{
-    Action, AppState, FeedHealth, FeedProvider, Mode, UtcClock, Viewport, draw_frame, reduce,
+    Action, AppState, FeedHealth, FeedProvider, Mode, UtcClock, Viewport, Workspace, draw_frame,
+    reduce,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -128,6 +129,29 @@ fn the_clock_has_an_honest_placeholder_before_the_first_tick() {
         status_line(&text).contains("--:--:-- UTC"),
         "unset clock placeholder missing"
     );
+}
+
+#[test]
+fn long_workspace_names_drop_placeholders_before_health() {
+    let mut state = fully_populated_state();
+    let _ = reduce(&mut state, Action::SelectWorkspace(Workspace::Intelligence));
+
+    let text = render(&state, 80, 24);
+    let line = status_line(&text);
+
+    assert!(
+        line.contains("api 0.1.0"),
+        "health must survive a long workspace label: {line:?}"
+    );
+    assert!(
+        line.contains("online"),
+        "connection state must survive: {line:?}"
+    );
+    assert!(
+        !line.contains("AGENTS —"),
+        "the lowest-priority placeholder drops first: {line:?}"
+    );
+    assert_eq!(line.chars().count(), 80, "the bar fills the row exactly");
 }
 
 #[test]
