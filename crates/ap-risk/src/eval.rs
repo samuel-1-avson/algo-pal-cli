@@ -217,9 +217,12 @@ impl CheckLog {
 
 /// Values derived once from the order and the current position.
 ///
-/// Shared with [`crate::corrected`] so both modes agree on what "risk
-/// reducing" and "notional" mean.
-pub(crate) struct OrderFacts {
+/// Shared by [`crate::evaluate_pre_trade`], [`crate::evaluate_corrected`] and
+/// [`crate::kill_switch`], so every caller agrees on what "risk reducing" and
+/// "notional" mean. Build one with [`OrderFacts::new`]; the fields are read by
+/// the crate's evaluators.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrderFacts {
     /// Signed quantity already held in the instrument, zero when flat.
     pub(crate) current_qty: Decimal,
     /// Signed quantity after the order fills.
@@ -235,7 +238,9 @@ pub(crate) struct OrderFacts {
 }
 
 impl OrderFacts {
-    pub(crate) fn new(request: &PreTradeRequest<'_>) -> Self {
+    /// Derives the facts of one order against the portfolio it would change.
+    #[must_use]
+    pub fn new(request: &PreTradeRequest<'_>) -> Self {
         let qty = request.qty.amount();
         let current_qty = request
             .portfolio

@@ -24,6 +24,20 @@
 //! engine feeds the rolled `daily_start_equity_usd` into the compat
 //! `DAILY_LOSS_BREAKER`.
 //!
+//! # Kill switch and budgets (P5-T06)
+//!
+//! When [`ap_core::types::RiskPolicy::kill_switch_level`] is `Some(level)`, the
+//! `GLOBAL_KILL_SWITCH` row comes from [`crate::kill_switch`] instead of the
+//! compat boolean; `None` keeps the compat row unchanged. The rule id stays
+//! `GLOBAL_KILL_SWITCH`, so exactly one row remains. See [`crate::kill`] for
+//! what each level permits (D-035).
+//!
+//! [`evaluate_corrected_with_budget`] additionally appends the four
+//! [`crate::budget`] rows directly after the kill-switch row and before
+//! `REDUCE_ONLY_GUARD`/`ECONOMIC_BLACKOUT_WINDOW`. [`evaluate_corrected`]
+//! evaluates no budget, so existing callers and every compat path are
+//! unchanged.
+//!
 //! # Presence
 //!
 //! The four new rules run only where the compat exposure block runs: on an
@@ -52,13 +66,16 @@
 //! can only overstate exposure.
 
 use ap_core::enums::{InstrumentType, OrderSide};
+use ap_core::money::{Currency, Money};
 use ap_core::types::{PortfolioState, RiskCheckItem, RiskEvaluation};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 
+use crate::budget::{BudgetContext, evaluate_budget};
 use crate::compat_fmt::{decimal_to_f64, decimal_to_fixed, number_to_string, to_fixed};
 use crate::eval::{OrderFacts, Outcome, evaluate_pre_trade, sign};
 use crate::input::{EvalContext, PreTradeRequest, RequestedMode};
+use crate::kill::kill_switch;
 use crate::rules::RiskRule;
 
 /// Maintenance margin ratio assumed by the isolated liquidation formula.
@@ -83,15 +100,18 @@ pub const LIQUIDATION_BUFFER_PCT: f64 = 5.0;
 /// Rules run in this order (the compat order, with the corrections in place):
 ///
 /// 1. `LIVE_EXECUTION_LOCK`, now unconditional
-/// 2. `GLOBAL_KILL_SWITCH`
-/// 3. `REDUCE_ONLY_GUARD` / `REDUCE_ONLY_FLAG`
-/// 4. `ECONOMIC_BLACKOUT_WINDOW` when enabled
-/// 5. `INSTRUMENT_ELIGIBILITY`
-/// 6. `ORDER_PARAMETERS`
-/// 7. `DATA_FRESHNESS`
-/// 8. `SPREAD_THRESHOLD` when a spread is known
-/// 9. `MAX_ORDER_NOTIONAL`
-/// 10. when the order is not risk-reducing: `AVAILABLE_CAPITAL`,
+/// 2. `GLOBAL_KILL_SWITCH`, from the configured level when the policy has one,
+///    otherwise the compat boolean
+/// 3. `BUDGET_NOTIONAL` / `BUDGET_ORDERS_PER_DAY` / `BUDGET_LOSS_PER_DAY` /
+///    `BUDGET_EXPIRED` only in [`evaluate_corrected_with_budget`]
+/// 4. `REDUCE_ONLY_GUARD` / `REDUCE_ONLY_FLAG`
+/// 5. `ECONOMIC_BLACKOUT_WINDOW` when enabled
+/// 6. `INSTRUMENT_ELIGIBILITY`
+/// 7. `ORDER_PARAMETERS`
+/// 8. `DATA_FRESHNESS`
+/// 9. `SPREAD_THRESHOLD` when a spread is known
+/// 10. `MAX_ORDER_NOTIONAL`
+/// 11. when the order is not risk-reducing: `AVAILABLE_CAPITAL`,
 ///     `LEVERAGE_AND_SHORT_POLICY`, `GROSS_LEVERAGE_CAP`, `NET_LEVERAGE_CAP`,
 ///     `PERP_MARGIN` and `LIQUIDATION_DISTANCE` for perpetuals,
 ///     `POSITION_CONCENTRATION`, `MAX_OPEN_POSITIONS`, `DAILY_LOSS_BREAKER`,
@@ -102,9 +122,36 @@ pub const LIQUIDATION_BUFFER_PCT: f64 = 5.0;
 /// evaluation, which computed them from the same request.
 #[must_use]
 pub fn evaluate_corrected(request: &PreTradeRequest<'_>, context: &EvalContext) -> RiskEvaluation {
+    evaluate(request, context, None)
+}
+
+/// [`evaluate_corrected`] plus one bot's or agent's budget.
+///
+/// The budget rows are inserted after the `GLOBAL_KILL_SWITCH` row, before the
+/// reduce-only and blackout rules. The caller passes a [`BudgetContext`] whose
+/// `today` comes from [`crate::day_roll::trading_day`] at `context.now`;
+/// a usage snapshot from an older day fails closed inside
+/// [`crate::evaluate_budget`]. A request that must satisfy both a bot budget
+/// and an agent budget is evaluated once per context: each call enforces the
+/// limits of the subject it names.
+#[must_use]
+pub fn evaluate_corrected_with_budget(
+    request: &PreTradeRequest<'_>,
+    context: &EvalContext,
+    budget: &BudgetContext<'_>,
+) -> RiskEvaluation {
+    evaluate(request, context, Some(budget))
+}
+
+/// Shared implementation: `budget` is `None` for plain corrected mode.
+fn evaluate(
+    request: &PreTradeRequest<'_>,
+    context: &EvalContext,
+    budget: Option<&BudgetContext<'_>>,
+) -> RiskEvaluation {
     let facts = OrderFacts::new(request);
     let mut evaluation = evaluate_pre_trade(request, context);
-    let mut checks = Vec::with_capacity(evaluation.checks.len() + 4);
+    let mut checks = Vec::with_capacity(evaluation.checks.len() + 8);
 
     for item in evaluation.checks {
         if item.rule == RiskRule::LiveExecutionLock.as_str() {
@@ -112,6 +159,34 @@ pub fn evaluate_corrected(request: &PreTradeRequest<'_>, context: &EvalContext) 
                 RiskRule::LiveExecutionLock,
                 live_execution_lock(request),
             ));
+        } else if item.rule == RiskRule::GlobalKillSwitch.as_str() {
+            match request.policy.kill_switch_level {
+                Some(level) => {
+                    let decision = kill_switch(level, request, &facts);
+                    checks.push(check_item(
+                        RiskRule::GlobalKillSwitch,
+                        Outcome::new(decision.passed, decision.detail),
+                    ));
+                }
+                None => checks.push(item),
+            }
+            if let Some(budget) = budget {
+                let order_notional = order_notional_in_usd(&facts);
+                for outcome in evaluate_budget(
+                    budget.subject,
+                    budget.budget,
+                    budget.usage,
+                    budget.today,
+                    context.now,
+                    order_notional,
+                    facts.risk_reducing,
+                ) {
+                    checks.push(check_item(
+                        outcome.rule,
+                        Outcome::new(outcome.passed, outcome.detail),
+                    ));
+                }
+            }
         } else if item.rule == RiskRule::LeverageAndShortPolicy.as_str() {
             checks.push(check_item(
                 RiskRule::LeverageAndShortPolicy,
@@ -153,6 +228,18 @@ fn check_item(rule: RiskRule, outcome: Outcome) -> RiskCheckItem {
         passed: outcome.passed,
         detail: outcome.detail,
     }
+}
+
+/// The order's absolute notional as [`Money`] in USD, the currency every
+/// portfolio and budget amount uses.
+///
+/// A notional with more fractional digits than [`Money`] accepts cannot be
+/// represented; it is replaced by the largest decimal amount so a single-order
+/// budget blocks (fail closed) instead of silently passing.
+fn order_notional_in_usd(facts: &OrderFacts) -> Money {
+    Money::new(facts.notional, Currency::Usd).unwrap_or_else(|_| {
+        Money::new(Decimal::MAX, Currency::Usd).unwrap_or_else(|_| Money::zero(Currency::Usd))
+    })
 }
 
 /// `LIVE_EXECUTION_LOCK`, corrected: a live request is blocked when the policy

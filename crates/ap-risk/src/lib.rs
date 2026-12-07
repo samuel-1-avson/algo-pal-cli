@@ -29,7 +29,13 @@
 //! trading-day boundary that resets the daily-loss baseline (audit H2); it
 //! takes the instant as an argument, so the crate stays pure (D-031).
 //!
-//! Budgets and kill-switch levels arrive in P5-T06.
+//! [`kill`] replaces the compat boolean with the three `HALT_NEW` / `FLATTEN` /
+//! `DISCONNECT` levels when a policy configures one (D-035), and [`budget`]
+//! evaluates a bot's or agent's single-order, orders-per-day, loss-per-day and
+//! expiry limits from a ledger-derived usage snapshot. Both are wired into
+//! [`evaluate_corrected_with_budget`]; [`evaluate_corrected`] keeps its
+//! P5-T05 signature and behaviour for existing callers, and compat mode never
+//! sees either.
 //!
 //! # Example
 //!
@@ -66,19 +72,26 @@
 //! ```
 
 mod blackout;
+pub mod budget;
 mod compat_fmt;
 pub mod corrected;
 pub mod day_roll;
 mod eval;
 mod input;
+pub mod kill;
 mod rules;
 
 pub use blackout::{
     BlackoutStatus, DEFAULT_BLACKOUT_WINDOW_MINUTES, MAX_BLACKOUT_HALF_WINDOW_MINUTES,
     MIN_BLACKOUT_HALF_WINDOW_MINUTES, compat_window_minutes, half_window_minutes,
 };
-pub use corrected::{LIQUIDATION_BUFFER_PCT, MAINTENANCE_MARGIN_RATIO, evaluate_corrected};
+pub use budget::{BudgetContext, BudgetOutcome, BudgetUsage, evaluate_budget};
+pub use corrected::{
+    LIQUIDATION_BUFFER_PCT, MAINTENANCE_MARGIN_RATIO, evaluate_corrected,
+    evaluate_corrected_with_budget,
+};
 pub use day_roll::{DayRoll, DayRollError};
-pub use eval::{PAPER_FEE_BPS, PAPER_SLIPPAGE_BPS, evaluate_pre_trade};
+pub use eval::{OrderFacts, PAPER_FEE_BPS, PAPER_SLIPPAGE_BPS, evaluate_pre_trade};
 pub use input::{EvalContext, PreTradeRequest, RequestedMode};
+pub use kill::{KillSwitchAction, KillSwitchOutcome, kill_switch};
 pub use rules::RiskRule;

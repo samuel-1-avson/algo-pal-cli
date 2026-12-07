@@ -34,6 +34,7 @@ use crate::enums::{
 };
 use crate::error::CoreError;
 use crate::ids::{AlertRuleId, BotId, FillId, IntentId, OrderId};
+use crate::ledger::KillSwitchLevel;
 use crate::money::{Price, Qty};
 
 /// Static metadata for a tradable instrument.
@@ -194,15 +195,20 @@ pub struct Candle {
 ///
 /// # Compat versus corrected mode
 ///
-/// The reference policy had no short flag, no leverage caps and no trading-day
-/// zone. The four fields below are Phase 5 additions, all with serde defaults
-/// so every 2026 fixture and config still loads:
+/// The reference policy had no short flag, no leverage caps, no trading-day
+/// zone and no kill-switch level. The five fields below are Phase 5
+/// additions, all with serde defaults so every 2026 fixture and config still
+/// loads:
 ///
 /// - [`Self::allow_shorting`], [`Self::max_gross_leverage`] and
 ///   [`Self::max_net_leverage`] are read only by `ap_risk::evaluate_corrected`;
 /// - [`Self::trading_day_time_zone`] is read only by `ap_risk::day_roll`;
-/// - `ap_risk::evaluate_pre_trade` (compat) ignores all four and keeps using
-///   [`Self::max_leverage`] as the reference's short toggle (D-033).
+/// - [`Self::kill_switch_level`] is read by `ap_risk::evaluate_corrected`,
+///   where `Some(level)` is authoritative and `None` falls back to
+///   [`Self::kill_switch_active`];
+/// - `ap_risk::evaluate_pre_trade` (compat) ignores all five and keeps using
+///   [`Self::max_leverage`] as the reference's short toggle and
+///   [`Self::kill_switch_active`] as its only kill switch (D-033, D-035).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
@@ -263,6 +269,20 @@ pub struct RiskPolicy {
     /// `day_roll`; compat mode ignores it.
     #[serde(default = "default_trading_day_time_zone")]
     pub trading_day_time_zone: String,
+    /// Kill-switch level enforced by corrected mode (Phase 5, D-035).
+    ///
+    /// `None` means "fall back to the compat boolean"
+    /// [`Self::kill_switch_active`]. `Some(level)` is the authoritative level
+    /// in corrected mode: [`KillSwitchLevel::HaltNew`] blocks risk-increasing
+    /// orders, [`KillSwitchLevel::Flatten`] also asks the engine to close every
+    /// position at market, and [`KillSwitchLevel::Disconnect`] blocks every
+    /// order including a close and stops the venue sessions.
+    ///
+    /// Compat mode never reads this field: it keeps using
+    /// [`Self::kill_switch_active`], so all 200 golden cases stay byte-for-byte
+    /// identical. Omitting the field from an older policy JSON loads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kill_switch_level: Option<KillSwitchLevel>,
 }
 
 impl Default for RiskPolicy {
@@ -287,6 +307,7 @@ impl Default for RiskPolicy {
             max_gross_leverage: default_leverage_cap(),
             max_net_leverage: default_leverage_cap(),
             trading_day_time_zone: default_trading_day_time_zone(),
+            kill_switch_level: None,
         }
     }
 }
@@ -1080,6 +1101,39 @@ mod tests {
         assert_eq!(encoded["tradingDayTimeZone"], json!("America/New_York"));
         let back: RiskPolicy = serde_json::from_value(encoded).expect("round-trips");
         assert_eq!(back, explicit);
+    }
+
+    #[test]
+    fn risk_policy_kill_switch_level_is_optional_and_screaming_snake_case_on_the_wire() {
+        // A policy written before P5-T06 has no `killSwitchLevel`: it loads as
+        // `None`, and a disarmed level is not written back to the JSON.
+        let mut value = serde_json::to_value(RiskPolicy::default()).expect("serializes");
+        assert!(
+            value.get("killSwitchLevel").is_none(),
+            "a disarmed kill switch must stay absent from the wire form"
+        );
+        let old: RiskPolicy = serde_json::from_value(value.clone()).expect("old policy loads");
+        assert_eq!(old.kill_switch_level, None);
+
+        // Explicit levels use the `SCREAMING_SNAKE_CASE` wire spelling.
+        for (wire, expected) in [
+            ("HALT_NEW", KillSwitchLevel::HaltNew),
+            ("FLATTEN", KillSwitchLevel::Flatten),
+            ("DISCONNECT", KillSwitchLevel::Disconnect),
+        ] {
+            value["killSwitchLevel"] = json!(wire);
+            let policy: RiskPolicy = serde_json::from_value(value.clone()).expect("level loads");
+            assert_eq!(policy.kill_switch_level, Some(expected), "{wire}");
+        }
+
+        let armed = RiskPolicy {
+            kill_switch_level: Some(KillSwitchLevel::Flatten),
+            ..RiskPolicy::default()
+        };
+        let encoded = serde_json::to_value(&armed).expect("serializes");
+        assert_eq!(encoded["killSwitchLevel"], json!("FLATTEN"));
+        let back: RiskPolicy = serde_json::from_value(encoded).expect("round-trips");
+        assert_eq!(back, armed);
     }
 
     #[test]

@@ -10,13 +10,14 @@
 
 use ap_core::enums::OrderSide;
 use ap_core::instruments::InstrumentRegistry;
+use ap_core::ledger::KillSwitchLevel;
 use ap_core::money::{Price, Qty};
 use ap_core::types::{
     Instrument, MarketQuote, PortfolioState, Position, RiskCheckItem, RiskEvaluation, RiskPolicy,
 };
 use ap_risk::{
-    BlackoutStatus, EvalContext, PreTradeRequest, RequestedMode, RiskRule, evaluate_corrected,
-    evaluate_pre_trade,
+    BlackoutStatus, EvalContext, KillSwitchAction, KillSwitchOutcome, OrderFacts, PreTradeRequest,
+    RequestedMode, RiskRule, evaluate_corrected, evaluate_pre_trade, kill_switch,
 };
 use jiff::Timestamp;
 use rust_decimal::Decimal;
@@ -31,6 +32,14 @@ const CORRECTED_RULES: [RiskRule; 4] = [
     RiskRule::NetLeverageCap,
     RiskRule::PerpMargin,
     RiskRule::LiquidationDistance,
+];
+
+/// Rules only a budget context emits.
+const BUDGET_RULES: [RiskRule; 4] = [
+    RiskRule::BudgetNotional,
+    RiskRule::BudgetOrdersPerDay,
+    RiskRule::BudgetLossPerDay,
+    RiskRule::BudgetExpired,
 ];
 
 fn at(millis: i64) -> Timestamp {
@@ -212,6 +221,33 @@ fn assert_boundary(rule: RiskRule, passing: &Scenario, blocking: &Scenario) {
         "{reason:?} missing from {:?}",
         block.blocked_reasons
     );
+}
+
+/// The raw kill-switch decision for a scenario at `level`.
+fn decide(scenario: &Scenario, level: KillSwitchLevel) -> KillSwitchOutcome {
+    let request = scenario.request();
+    let facts = OrderFacts::new(&request);
+    kill_switch(level, &request, &facts)
+}
+
+/// A $100k account long 1 BTC, selling 0.4: a strictly reducing close.
+fn reducing_close(policy: RiskPolicy, reduce_only: bool) -> Scenario {
+    Scenario {
+        policy,
+        portfolio: holding(vec![position("BTC/USD", "1", 60_000, 60_000)]),
+        side: OrderSide::Sell,
+        qty: qty("0.4"),
+        reduce_only,
+        ..Scenario::btc_buy()
+    }
+}
+
+/// A policy with one kill-switch level and the compat boolean disarmed.
+fn level_policy(level: KillSwitchLevel) -> RiskPolicy {
+    RiskPolicy {
+        kill_switch_level: Some(level),
+        ..RiskPolicy::default()
+    }
 }
 
 #[test]
@@ -679,4 +715,174 @@ fn a_non_positive_instrument_leverage_blocks_the_perp_rules() {
         "Liquidation price undefined: instrument leverage 0 is not positive."
     );
     assert!(!evaluation.approved);
+}
+
+#[test]
+fn halt_new_blocks_new_risk_and_allows_a_strictly_reducing_close() {
+    let opening = Scenario {
+        policy: level_policy(KillSwitchLevel::HaltNew),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = opening.evaluate();
+    let item = check(&evaluation, RiskRule::GlobalKillSwitch);
+    assert!(!item.passed, "{evaluation:#?}");
+    assert!(item.detail.starts_with("HALT_NEW:"), "{}", item.detail);
+    assert!(item.detail.contains("not risk-reducing"), "{}", item.detail);
+    assert!(!evaluation.approved);
+    // The rule id is unchanged, so there is exactly one kill-switch row.
+    assert_eq!(
+        evaluation
+            .checks
+            .iter()
+            .filter(|check| check.rule == RiskRule::GlobalKillSwitch.as_str())
+            .count(),
+        1
+    );
+
+    let close = reducing_close(level_policy(KillSwitchLevel::HaltNew), true);
+    let evaluation = close.evaluate();
+    assert!(evaluation.approved, "{evaluation:#?}");
+    let item = check(&evaluation, RiskRule::GlobalKillSwitch);
+    assert!(item.passed);
+    assert!(item.detail.starts_with("HALT_NEW:"), "{}", item.detail);
+    assert!(item.detail.contains("strictly reduces"), "{}", item.detail);
+
+    // The level keys on the risk direction, not the reduce-only flag. A sell
+    // that strictly reduces the position de-risks the book even unflagged, so
+    // HALT_NEW permits it; the compat boolean only ever admitted a flagged
+    // reduce-only close.
+    let unflagged = reducing_close(level_policy(KillSwitchLevel::HaltNew), false);
+    let evaluation = unflagged.evaluate();
+    assert!(evaluation.approved, "{evaluation:#?}");
+    assert!(check(&evaluation, RiskRule::GlobalKillSwitch).passed);
+}
+
+#[test]
+fn flatten_blocks_new_risk_and_requests_a_market_flatten() {
+    let opening = Scenario {
+        policy: level_policy(KillSwitchLevel::Flatten),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = opening.evaluate();
+    let item = check(&evaluation, RiskRule::GlobalKillSwitch);
+    assert!(!item.passed, "{evaluation:#?}");
+    assert!(item.detail.starts_with("FLATTEN:"), "{}", item.detail);
+    assert!(!evaluation.approved);
+
+    let decision = decide(&opening, KillSwitchLevel::Flatten);
+    assert!(!decision.passed);
+    assert!(decision.flatten, "FLATTEN must ask for a market flatten");
+    assert!(!decision.cancel_all);
+    assert!(!decision.disconnect);
+    assert_eq!(decision.action, KillSwitchAction::FlattenThenBlock);
+
+    // A strictly reducing close is permitted, and the engine must still close
+    // everything that remains.
+    let close = reducing_close(level_policy(KillSwitchLevel::Flatten), true);
+    let decision = decide(&close, KillSwitchLevel::Flatten);
+    assert!(
+        decision.passed,
+        "a reducing close is permitted under FLATTEN"
+    );
+    assert!(decision.flatten, "the remaining book still gets flattened");
+    assert_eq!(decision.action, KillSwitchAction::FlattenThenBlock);
+    assert!(close.evaluate().approved);
+}
+
+#[test]
+fn disconnect_blocks_even_a_reduce_only_close_and_stops_the_sessions() {
+    let close = reducing_close(level_policy(KillSwitchLevel::Disconnect), true);
+    let evaluation = close.evaluate();
+    let item = check(&evaluation, RiskRule::GlobalKillSwitch);
+    assert!(!item.passed, "{evaluation:#?}");
+    assert!(item.detail.starts_with("DISCONNECT:"), "{}", item.detail);
+    assert!(
+        item.detail.contains("including a strictly reducing close"),
+        "{}",
+        item.detail
+    );
+    assert!(!evaluation.approved);
+
+    let decision = decide(&close, KillSwitchLevel::Disconnect);
+    assert!(!decision.passed, "a stopped venue cannot fill a close");
+    assert!(decision.cancel_all);
+    assert!(decision.disconnect);
+    assert!(!decision.flatten);
+    assert_eq!(decision.action, KillSwitchAction::DisconnectAll);
+}
+
+#[test]
+fn a_configured_level_is_authoritative_over_the_compat_boolean() {
+    // The boolean is armed but the level is HALT_NEW and the order is a
+    // strictly reducing close without the reduce-only flag: compat blocks it,
+    // the level permits it.
+    let close = reducing_close(
+        RiskPolicy {
+            kill_switch_active: true,
+            ..level_policy(KillSwitchLevel::HaltNew)
+        },
+        false,
+    );
+    assert!(check(&close.evaluate(), RiskRule::GlobalKillSwitch).passed);
+    assert!(
+        !check(&close.evaluate_compat(), RiskRule::GlobalKillSwitch).passed,
+        "compat mode must keep reading the boolean"
+    );
+
+    // The boolean is disarmed but the level is FLATTEN: compat approves the
+    // new order, the level blocks it.
+    let opening = Scenario {
+        policy: level_policy(KillSwitchLevel::Flatten),
+        ..Scenario::btc_buy()
+    };
+    assert!(!opening.evaluate().approved);
+    assert!(opening.evaluate_compat().approved);
+}
+
+#[test]
+fn no_configured_level_falls_back_to_the_compat_boolean() {
+    let armed = Scenario {
+        policy: RiskPolicy {
+            kill_switch_active: true,
+            kill_switch_level: None,
+            ..RiskPolicy::default()
+        },
+        ..Scenario::btc_buy()
+    };
+    let corrected = armed.evaluate();
+    let item = check(&corrected, RiskRule::GlobalKillSwitch);
+    assert!(!item.passed);
+    assert_eq!(
+        item.detail,
+        "GLOBAL KILL SWITCH ACTIVE — all new risk-increasing orders blocked."
+    );
+    assert_eq!(
+        check(&armed.evaluate_compat(), RiskRule::GlobalKillSwitch),
+        item
+    );
+}
+
+#[test]
+fn compat_ignores_the_level_and_never_emits_budget_rules() {
+    let scenario = Scenario {
+        policy: RiskPolicy {
+            kill_switch_active: false,
+            ..level_policy(KillSwitchLevel::Disconnect)
+        },
+        ..Scenario::btc_buy()
+    };
+    let compat = scenario.evaluate_compat();
+    assert!(compat.approved, "compat must ignore the level: {compat:#?}");
+    assert!(check(&compat, RiskRule::GlobalKillSwitch).passed);
+    for rule in BUDGET_RULES {
+        assert!(find(&compat, rule).is_none(), "compat emitted {rule}");
+    }
+    // Plain corrected evaluation carries no budget rows either; they exist
+    // only when a budget context is supplied.
+    let corrected = scenario.evaluate();
+    for rule in BUDGET_RULES {
+        assert!(find(&corrected, rule).is_none(), "corrected emitted {rule}");
+    }
+    // But the configured DISCONNECT level still governs corrected mode.
+    assert!(!corrected.approved);
 }

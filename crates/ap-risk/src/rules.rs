@@ -9,15 +9,26 @@ use std::fmt;
 /// [`RiskRule::as_str`] is the identifier stored in
 /// [`ap_core::types::RiskCheckItem::rule`]. [`crate::evaluate_corrected`] adds
 /// the four leverage and margin rules, which sit between
-/// `LEVERAGE_AND_SHORT_POLICY` and `POSITION_CONCENTRATION`. Not every rule
-/// runs for every order; see the evaluators for when each one is present.
+/// `LEVERAGE_AND_SHORT_POLICY` and `POSITION_CONCENTRATION`, and the four
+/// `BUDGET_*` rules, which sit between `GLOBAL_KILL_SWITCH` and
+/// `REDUCE_ONLY_GUARD`. Not every rule runs for every order; see the
+/// evaluators for when each one is present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum RiskRule {
     /// Real-money execution stays locked.
     LiveExecutionLock,
-    /// The global kill switch blocks everything except reduce-only closes.
+    /// The global kill switch blocks new risk; `DISCONNECT` also blocks a
+    /// reducing close (D-035).
     GlobalKillSwitch,
+    /// A bot's or agent's single-order notional budget.
+    BudgetNotional,
+    /// A bot's or agent's orders-per-day budget.
+    BudgetOrdersPerDay,
+    /// A bot's or agent's daily loss budget.
+    BudgetLossPerDay,
+    /// A bot's or agent's budget expiry.
+    BudgetExpired,
     /// Freeze-new-positions or reduce-only mode admits only reducing orders.
     ReduceOnlyGuard,
     /// An order flagged reduce-only must reduce an open position.
@@ -58,9 +69,13 @@ pub enum RiskRule {
 
 impl RiskRule {
     /// Every rule, in evaluation order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 24] = [
         Self::LiveExecutionLock,
         Self::GlobalKillSwitch,
+        Self::BudgetNotional,
+        Self::BudgetOrdersPerDay,
+        Self::BudgetLossPerDay,
+        Self::BudgetExpired,
         Self::ReduceOnlyGuard,
         Self::ReduceOnlyFlag,
         Self::EconomicBlackoutWindow,
@@ -87,6 +102,10 @@ impl RiskRule {
         match self {
             Self::LiveExecutionLock => "LIVE_EXECUTION_LOCK",
             Self::GlobalKillSwitch => "GLOBAL_KILL_SWITCH",
+            Self::BudgetNotional => "BUDGET_NOTIONAL",
+            Self::BudgetOrdersPerDay => "BUDGET_ORDERS_PER_DAY",
+            Self::BudgetLossPerDay => "BUDGET_LOSS_PER_DAY",
+            Self::BudgetExpired => "BUDGET_EXPIRED",
             Self::ReduceOnlyGuard => "REDUCE_ONLY_GUARD",
             Self::ReduceOnlyFlag => "REDUCE_ONLY_FLAG",
             Self::EconomicBlackoutWindow => "ECONOMIC_BLACKOUT_WINDOW",
@@ -125,11 +144,20 @@ mod tests {
     fn every_rule_has_a_unique_reference_identifier_in_order() {
         let names: Vec<&str> = RiskRule::ALL.iter().map(|rule| rule.as_str()).collect();
         let unique: BTreeSet<&str> = names.iter().copied().collect();
-        assert_eq!(unique.len(), 20);
+        assert_eq!(unique.len(), 24);
         assert!(RiskRule::ALL.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(RiskRule::MaxOrderNotional.to_string(), "MAX_ORDER_NOTIONAL");
-        // The four corrected-mode rules sit between the short policy and the
-        // concentration check, matching the documented sequence.
+        // The four budget rules sit directly after the kill switch, where
+        // corrected mode inserts their rows, and before the reduce-only checks
+        // and the blackout window.
+        assert_eq!(RiskRule::ALL[1], RiskRule::GlobalKillSwitch);
+        assert_eq!(RiskRule::ALL[2], RiskRule::BudgetNotional);
+        assert_eq!(RiskRule::ALL[3], RiskRule::BudgetOrdersPerDay);
+        assert_eq!(RiskRule::ALL[4], RiskRule::BudgetLossPerDay);
+        assert_eq!(RiskRule::ALL[5], RiskRule::BudgetExpired);
+        assert_eq!(RiskRule::ALL[6], RiskRule::ReduceOnlyGuard);
+        // The four corrected-mode exposure rules sit between the short policy
+        // and the concentration check, matching the documented sequence.
         for (index, rule) in RiskRule::ALL.iter().enumerate() {
             let expected = match rule {
                 RiskRule::GrossLeverageCap => Some(RiskRule::LeverageAndShortPolicy),
