@@ -9,7 +9,7 @@
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-4/tui-v1` (stacked on `phase-3/quant-parity`) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-07 by P4-T09 |
+| Last updated | 2026-12-07 by P4-T10 |
 
 ---
 
@@ -129,7 +129,7 @@ P4 is stacked on `phase-3/quant-parity`; the daemon does not exist yet, so the T
 | P4-T07 | Research workspace: backtest runner/report, DSL editor, optimization/WF views | T03–T05 | subagent | done |
 | P4-T08 | 8 themes, `NO_COLOR`, `--plain`, optional image protocol fallback | T03 | subagent | done |
 | P4-T09 | Reducer tests + `TestBackend`/`insta` snapshots at 80×24 and 200×60 | T06–T08 | subagent | done |
-| P4-T10 | CLI bare invocation, cold-start/render budgets, exit gate/report | all | lead | todo |
+| P4-T10 | CLI bare invocation, cold-start/render budgets, exit gate/report | all | lead | done |
 
 ### P4 task details (owned files and acceptance)
 
@@ -196,6 +196,7 @@ Format: `D-NNN | date | phase | decision | reason | alternatives considered`
 | D-022 | 2026-12-06 | P3 | The CLI `scan` is a deterministic research-only consensus over the 14 built-in strategies at the latest local bar, not the live quote-alert scanner in `lib/quant/scanner.ts`; the payload names the method and reference explicitly. | The Phase 3 CLI must not fetch live quotes or place orders. A local-history scan preserves the research workflow while keeping the market-data and execution boundaries separate; product wording can revisit this in a later phase |
 | D-023 | 2026-12-06 | P3 | Indicator snapshots compute independent series with Rayon. `CandleView` uses the native decimal→f64 conversion for values with ≤12 fractional digits and the shortest-round-trip string for higher precision. `perf_1m` now runs 1,000,000 bars in 1.398 s (baseline 4.557 s). | The first 1M run missed the 3 s gate because every candle-based indicator re-converted exact decimals through strings. The fast path is exact for the crypto fixtures and keeps the 16-digit FX path; all 461 quant fixtures remain green. No gate tolerance was changed |
 | D-024 | 2026-12-06 | P4 | The TUI `:` line implements the executable subset of the CLI grammar locally (`workspace`, `focus`, `pane`, `tab`, `zoom`, `swap`, `strategy`, `backtest`) with the same `backtest` flags and all 14 strategy ids; it does not link `ap-cli`. | `ap-cli` will depend on `ap-tui` for bare invocation in P4-T10, so the reverse dependency would be a cycle. The parser is pure, clock-injected, and tested against the CLI's flag spellings; `--wf`/`--cpcv` remain CLI-only until their research views exist |
+| D-025 | 2026-12-07 | P4 | Bare `algopal` dispatches to `ap_tui::run` with an `InProcessClient` over the configured history directory. `--plain` prints one linear `render_plain` frame and exits rather than entering the alternate screen. | T10 requires a zero-argument launch of the real TUI without duplicating the shell in `ap-cli`. The release binary's warm start measured 21.8 ms median; the first post-build launch measured 780 ms with a cold OS file cache and is not claimed under the 300 ms budget |
 
 ---
 
@@ -311,3 +312,4 @@ One line per working session: date, phase, tasks touched, outcome.
 - 2026-12-07: P4-T07 done: Research backtest runner, loaded report metrics/equity/drawdown, strategy-lab preview and optimizer/WF empty states; 7 tests. Committed `f67c0cf`.
 - 2026-12-07: Workspace content wired into the shared pane renderer; tiling interaction tests moved to the still-generic Execution placeholder. `ap-tui` **233/233** tests, fmt and clippy clean. Commit `b32cfdf`. B-13 records that News/Calendar still need a five-pane Markets layout.
 - 2026-12-07: P4-T09 done: 22 `insta` snapshots at 80×24 and 200×60 across every workspace, palette, command line, help, status/toasts and loaded data states, plus focused reducer tests. T09 review found and we fixed status-bar priority inversion and off-screen palette selection (`0ed0451`); **252/252** tests, fmt and clippy clean. B-14 records narrow Research clipping.
+- 2026-12-07: P4-T10 done: bare `algopal` opens the TUI through `InProcessClient`, `--plain` prints the linear frame, `PHASE` reports 4, and `render_budget` gives release p99 **0.499 ms** at 200×60. Warm binary start **21.8 ms median**; first post-build launch **780 ms** with a cold cache. `ap-cli` integration tests 102 passed. PHASE-4.md written with B-13/B-14 and cold-start caveats.
