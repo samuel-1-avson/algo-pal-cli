@@ -11,6 +11,7 @@ ap-core = { path = "../ap-core" }
 jiff.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 ap-testkit = { path = "../ap-testkit" }

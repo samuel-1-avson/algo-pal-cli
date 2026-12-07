@@ -18,8 +18,18 @@
 //! `Decimal`. Percentages and policy ratios that `ap-core` stores as `f64`
 //! stay `f64`.
 //!
-//! The corrected mode (day roll, real leverage caps, short policy, margin)
-//! and budgets and kill-switch levels arrive in later tasks.
+//! # Corrected mode
+//!
+//! [`evaluate_corrected`] runs the same sequence and fixes the three reference
+//! behaviours the audit names: a `Live` request is blocked unconditionally
+//! (D-033), shorting is decided by `allow_shorting` instead of `maxLeverage`
+//! (audit M6), and real gross and net leverage caps replace the unused
+//! `max_leverage` (audit M7). It also adds perpetual initial-margin and
+//! liquidation-distance checks. [`day_roll`] supplies the per-account
+//! trading-day boundary that resets the daily-loss baseline (audit H2); it
+//! takes the instant as an argument, so the crate stays pure (D-031).
+//!
+//! Budgets and kill-switch levels arrive in P5-T06.
 //!
 //! # Example
 //!
@@ -57,6 +67,8 @@
 
 mod blackout;
 mod compat_fmt;
+pub mod corrected;
+pub mod day_roll;
 mod eval;
 mod input;
 mod rules;
@@ -65,6 +77,8 @@ pub use blackout::{
     BlackoutStatus, DEFAULT_BLACKOUT_WINDOW_MINUTES, MAX_BLACKOUT_HALF_WINDOW_MINUTES,
     MIN_BLACKOUT_HALF_WINDOW_MINUTES, compat_window_minutes, half_window_minutes,
 };
+pub use corrected::{LIQUIDATION_BUFFER_PCT, MAINTENANCE_MARGIN_RATIO, evaluate_corrected};
+pub use day_roll::{DayRoll, DayRollError};
 pub use eval::{PAPER_FEE_BPS, PAPER_SLIPPAGE_BPS, evaluate_pre_trade};
 pub use input::{EvalContext, PreTradeRequest, RequestedMode};
 pub use rules::RiskRule;

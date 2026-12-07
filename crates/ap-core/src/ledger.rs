@@ -220,8 +220,11 @@ impl fmt::Display for Epoch {
 
 /// Kill-switch level (`TARGET_ARCHITECTURE.md` §6.6).
 ///
-/// Orders that only reduce exposure pass at every level. Each level change is
-/// recorded as an audited [`LedgerEvent::KillSwitchSet`].
+/// [`HaltNew`](Self::HaltNew) and [`Flatten`](Self::Flatten) let an order that
+/// only reduces exposure through; [`Disconnect`](Self::Disconnect) blocks every
+/// order including a close, because a stopped venue session cannot fill one
+/// (D-035). Each level change is recorded as an audited
+/// [`LedgerEvent::KillSwitchSet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]

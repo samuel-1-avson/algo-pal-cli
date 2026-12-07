@@ -2,12 +2,15 @@
 
 use std::fmt;
 
-/// One pre-trade risk rule, in the reference's evaluation order.
+/// One pre-trade risk rule, in evaluation order.
 ///
-/// The derived ordering is the evaluation order of `lib/engine/risk.ts`, and
+/// The first sixteen variants are the reference's, in the order of
+/// `lib/engine/risk.ts`; [`crate::evaluate_pre_trade`] emits exactly those and
 /// [`RiskRule::as_str`] is the identifier stored in
-/// [`ap_core::types::RiskCheckItem::rule`]. Not every rule runs for every
-/// order; see [`crate::evaluate_pre_trade`] for when each one is present.
+/// [`ap_core::types::RiskCheckItem::rule`]. [`crate::evaluate_corrected`] adds
+/// the four leverage and margin rules, which sit between
+/// `LEVERAGE_AND_SHORT_POLICY` and `POSITION_CONCENTRATION`. Not every rule
+/// runs for every order; see the evaluators for when each one is present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum RiskRule {
@@ -35,6 +38,14 @@ pub enum RiskRule {
     AvailableCapital,
     /// The order must not open a short under the default 1x policy.
     LeverageAndShortPolicy,
+    /// Gross exposure must stay within the policy leverage cap.
+    GrossLeverageCap,
+    /// Net exposure must stay within the policy leverage cap.
+    NetLeverageCap,
+    /// A perpetual order must leave enough free margin for its initial margin.
+    PerpMargin,
+    /// The mark must stay clear of the estimated liquidation price.
+    LiquidationDistance,
     /// The resulting position must stay within the concentration limit.
     PositionConcentration,
     /// The number of open positions must stay within the policy limit.
@@ -47,7 +58,7 @@ pub enum RiskRule {
 
 impl RiskRule {
     /// Every rule, in evaluation order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 20] = [
         Self::LiveExecutionLock,
         Self::GlobalKillSwitch,
         Self::ReduceOnlyGuard,
@@ -60,6 +71,10 @@ impl RiskRule {
         Self::MaxOrderNotional,
         Self::AvailableCapital,
         Self::LeverageAndShortPolicy,
+        Self::GrossLeverageCap,
+        Self::NetLeverageCap,
+        Self::PerpMargin,
+        Self::LiquidationDistance,
         Self::PositionConcentration,
         Self::MaxOpenPositions,
         Self::DailyLossBreaker,
@@ -82,6 +97,10 @@ impl RiskRule {
             Self::MaxOrderNotional => "MAX_ORDER_NOTIONAL",
             Self::AvailableCapital => "AVAILABLE_CAPITAL",
             Self::LeverageAndShortPolicy => "LEVERAGE_AND_SHORT_POLICY",
+            Self::GrossLeverageCap => "GROSS_LEVERAGE_CAP",
+            Self::NetLeverageCap => "NET_LEVERAGE_CAP",
+            Self::PerpMargin => "PERP_MARGIN",
+            Self::LiquidationDistance => "LIQUIDATION_DISTANCE",
             Self::PositionConcentration => "POSITION_CONCENTRATION",
             Self::MaxOpenPositions => "MAX_OPEN_POSITIONS",
             Self::DailyLossBreaker => "DAILY_LOSS_BREAKER",
@@ -106,8 +125,23 @@ mod tests {
     fn every_rule_has_a_unique_reference_identifier_in_order() {
         let names: Vec<&str> = RiskRule::ALL.iter().map(|rule| rule.as_str()).collect();
         let unique: BTreeSet<&str> = names.iter().copied().collect();
-        assert_eq!(unique.len(), 16);
+        assert_eq!(unique.len(), 20);
         assert!(RiskRule::ALL.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(RiskRule::MaxOrderNotional.to_string(), "MAX_ORDER_NOTIONAL");
+        // The four corrected-mode rules sit between the short policy and the
+        // concentration check, matching the documented sequence.
+        for (index, rule) in RiskRule::ALL.iter().enumerate() {
+            let expected = match rule {
+                RiskRule::GrossLeverageCap => Some(RiskRule::LeverageAndShortPolicy),
+                RiskRule::NetLeverageCap => Some(RiskRule::GrossLeverageCap),
+                RiskRule::PerpMargin => Some(RiskRule::NetLeverageCap),
+                RiskRule::LiquidationDistance => Some(RiskRule::PerpMargin),
+                RiskRule::PositionConcentration => Some(RiskRule::LiquidationDistance),
+                _ => None,
+            };
+            if let Some(previous) = expected {
+                assert_eq!(RiskRule::ALL[index - 1], previous, "{rule} out of order");
+            }
+        }
     }
 }

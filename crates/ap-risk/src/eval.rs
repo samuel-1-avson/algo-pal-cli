@@ -164,13 +164,16 @@ pub fn evaluate_pre_trade(request: &PreTradeRequest<'_>, context: &EvalContext) 
 }
 
 /// The pass flag and detail text of one rule.
-struct Outcome {
-    passed: bool,
-    detail: String,
+///
+/// Shared with [`crate::corrected`], which rebuilds two rules and appends four
+/// more without changing the compat sequence.
+pub(crate) struct Outcome {
+    pub(crate) passed: bool,
+    pub(crate) detail: String,
 }
 
 impl Outcome {
-    fn new(passed: bool, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(passed: bool, detail: impl Into<String>) -> Self {
         Self {
             passed,
             detail: detail.into(),
@@ -213,15 +216,18 @@ impl CheckLog {
 }
 
 /// Values derived once from the order and the current position.
-struct OrderFacts {
+///
+/// Shared with [`crate::corrected`] so both modes agree on what "risk
+/// reducing" and "notional" mean.
+pub(crate) struct OrderFacts {
     /// Signed quantity already held in the instrument, zero when flat.
-    current_qty: Decimal,
+    pub(crate) current_qty: Decimal,
     /// Signed quantity after the order fills.
-    resulting_qty: Decimal,
+    pub(crate) resulting_qty: Decimal,
     /// Whether the order strictly reduces an existing position.
-    risk_reducing: bool,
+    pub(crate) risk_reducing: bool,
     /// `|qty * order_price|`, in USD.
-    notional: Decimal,
+    pub(crate) notional: Decimal,
     /// Estimated fee, in USD.
     fee: Decimal,
     /// Estimated slippage, in USD.
@@ -229,7 +235,7 @@ struct OrderFacts {
 }
 
 impl OrderFacts {
-    fn new(request: &PreTradeRequest<'_>) -> Self {
+    pub(crate) fn new(request: &PreTradeRequest<'_>) -> Self {
         let qty = request.qty.amount();
         let current_qty = request
             .portfolio
@@ -261,7 +267,7 @@ impl OrderFacts {
 }
 
 /// `Math.sign` for a decimal: `-1`, `0` or `1`.
-fn sign(value: Decimal) -> i8 {
+pub(crate) fn sign(value: Decimal) -> i8 {
     if value.is_zero() {
         0
     } else if value.is_sign_negative() {

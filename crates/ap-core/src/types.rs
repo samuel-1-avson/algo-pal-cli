@@ -191,6 +191,18 @@ pub struct Candle {
 /// The five independent booleans are deliberate: each one is a separate safety
 /// switch that an operator may flip without touching the others, so grouping
 /// them into an enum would make partial states harder to express safely.
+///
+/// # Compat versus corrected mode
+///
+/// The reference policy had no short flag, no leverage caps and no trading-day
+/// zone. The four fields below are Phase 5 additions, all with serde defaults
+/// so every 2026 fixture and config still loads:
+///
+/// - [`Self::allow_shorting`], [`Self::max_gross_leverage`] and
+///   [`Self::max_net_leverage`] are read only by `ap_risk::evaluate_corrected`;
+/// - [`Self::trading_day_time_zone`] is read only by `ap_risk::day_roll`;
+/// - `ap_risk::evaluate_pre_trade` (compat) ignores all four and keeps using
+///   [`Self::max_leverage`] as the reference's short toggle (D-033).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
@@ -223,10 +235,38 @@ pub struct RiskPolicy {
     pub blackout_window_enabled: bool,
     /// Minutes before and after a high-impact event in which new risk is blocked.
     pub blackout_minutes_before_after: u32,
+    /// Whether a sell may leave the account short (Phase 5, audit M6/M7).
+    ///
+    /// `false` blocks any order whose resulting quantity is negative, whatever
+    /// [`Self::max_leverage`] says. Read only by `evaluate_corrected`; compat
+    /// mode keeps the reference's `max_leverage > 1` toggle.
+    #[serde(default)]
+    pub allow_shorting: bool,
+    /// Largest allowed gross exposure, as a multiple of equity (Phase 5).
+    ///
+    /// Gross is the sum of the absolute notional of every open position, plus
+    /// the order's notional when it increases exposure. Read only by
+    /// `evaluate_corrected`; compat mode ignores it.
+    #[serde(default = "default_leverage_cap")]
+    pub max_gross_leverage: f64,
+    /// Largest allowed net exposure, as a multiple of equity (Phase 5).
+    ///
+    /// Net is the absolute sum of signed position notionals plus the signed
+    /// order notional. Read only by `evaluate_corrected`; compat mode ignores
+    /// it.
+    #[serde(default = "default_leverage_cap")]
+    pub max_net_leverage: f64,
+    /// IANA time zone that defines this account's trading-day boundary.
+    ///
+    /// An empty string means UTC, which is also the default. An unknown name is
+    /// an error in `ap_risk::day_roll`, never a silent fallback. Read only by
+    /// `day_roll`; compat mode ignores it.
+    #[serde(default = "default_trading_day_time_zone")]
+    pub trading_day_time_zone: String,
 }
 
 impl Default for RiskPolicy {
-    /// The conservative reference policy.
+    /// The conservative reference policy plus the Phase 5 risk fields.
     fn default() -> Self {
         Self {
             max_order_notional_usd: Decimal::from(25_000_u32),
@@ -243,8 +283,23 @@ impl Default for RiskPolicy {
             live_trading_locked: true,
             blackout_window_enabled: false,
             blackout_minutes_before_after: 30,
+            allow_shorting: false,
+            max_gross_leverage: default_leverage_cap(),
+            max_net_leverage: default_leverage_cap(),
+            trading_day_time_zone: default_trading_day_time_zone(),
         }
     }
+}
+
+/// Serde default of [`RiskPolicy::max_gross_leverage`] and
+/// [`RiskPolicy::max_net_leverage`]: no leverage.
+fn default_leverage_cap() -> f64 {
+    1.0
+}
+
+/// Serde default of [`RiskPolicy::trading_day_time_zone`]: UTC.
+fn default_trading_day_time_zone() -> String {
+    "UTC".to_owned()
 }
 
 /// Result of one risk rule.
@@ -982,6 +1037,49 @@ mod tests {
         let encoded = serde_json::to_string(&policy).expect("serializes");
         let back: RiskPolicy = serde_json::from_str(&encoded).expect("round-trips");
         assert_eq!(back, policy);
+    }
+
+    #[test]
+    fn risk_policy_defaults_the_phase_five_fields_when_json_omits_them() {
+        // Start from a complete policy, drop the four Phase 5 keys, and check
+        // that serde refills them: this is exactly what a 2026 fixture (or an
+        // operator config written before P5) looks like.
+        let mut value = serde_json::to_value(RiskPolicy::default()).expect("serializes");
+        for key in [
+            "allowShorting",
+            "maxGrossLeverage",
+            "maxNetLeverage",
+            "tradingDayTimeZone",
+        ] {
+            let removed = value
+                .as_object_mut()
+                .expect("policy serializes to an object")
+                .remove(key);
+            assert!(removed.is_some(), "{key} missing from the policy");
+        }
+
+        let policy: RiskPolicy = serde_json::from_value(value).expect("defaults apply");
+        assert_eq!(policy, RiskPolicy::default());
+        assert!(!policy.allow_shorting, "shorting stays off by default");
+        assert_eq!(policy.max_gross_leverage, 1.0);
+        assert_eq!(policy.max_net_leverage, 1.0);
+        assert_eq!(policy.trading_day_time_zone, "UTC");
+
+        // Explicit values use the camelCase wire names and round-trip.
+        let explicit = RiskPolicy {
+            allow_shorting: true,
+            max_gross_leverage: 2.5,
+            max_net_leverage: 1.5,
+            trading_day_time_zone: "America/New_York".to_owned(),
+            ..RiskPolicy::default()
+        };
+        let encoded = serde_json::to_value(&explicit).expect("serializes");
+        assert_eq!(encoded["allowShorting"], json!(true));
+        assert_eq!(encoded["maxGrossLeverage"], json!(2.5));
+        assert_eq!(encoded["maxNetLeverage"], json!(1.5));
+        assert_eq!(encoded["tradingDayTimeZone"], json!("America/New_York"));
+        let back: RiskPolicy = serde_json::from_value(encoded).expect("round-trips");
+        assert_eq!(back, explicit);
     }
 
     #[test]
