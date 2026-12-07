@@ -41,6 +41,7 @@ use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::help::HelpView;
 use crate::widgets::status::StatusBar;
 use crate::widgets::{cmdline, palette, toast};
+use crate::workspaces::{markets, research};
 
 /// Environment variable that requests plain output when truthy.
 pub const PLAIN_ENV: &str = "ALGO_PAL_PLAIN";
@@ -110,11 +111,12 @@ fn render_body(frame: &mut Frame<'_>, state: &AppState, theme: &ResolvedTheme) {
             state.focus() == pane.id,
             state.zoomed(),
             theme,
+            state,
         );
     }
 }
 
-/// One placeholder pane with a focused or unfocused border.
+/// One pane with a focused or unfocused border and workspace-specific content.
 fn render_pane(
     frame: &mut Frame<'_>,
     rect: &PaneRect,
@@ -122,7 +124,9 @@ fn render_pane(
     focused: bool,
     zoomed: bool,
     theme: &ResolvedTheme,
+    state: &AppState,
 ) {
+    let workspace = state.workspace();
     let (border, border_type) = if focused {
         (theme.style(ColorRole::Focus), BorderType::Thick)
     } else {
@@ -137,7 +141,24 @@ fn render_pane(
         .border_type(border_type)
         .title(Line::from(title))
         .border_style(border);
+    let inner = block.inner(rect.area);
+    frame.render_widget(block, rect.area);
 
+    match workspace {
+        Workspace::Markets => {
+            markets::render_pane_content(frame, inner, pane, state, theme);
+        }
+        Workspace::Research => {
+            research::render_pane_content(frame, inner, pane, state, theme);
+        }
+        _ => render_placeholder(frame, inner, pane, theme),
+    }
+}
+
+/// The generic placeholder body used by workspaces that do not have a custom
+/// content adapter yet. It also keeps the tiling layer's scroll/row readout
+/// visible for interaction tests.
+fn render_placeholder(frame: &mut Frame<'_>, area: Rect, pane: &PaneState, theme: &ResolvedTheme) {
     let mut lines = vec![Line::from("pane placeholder").style(theme.style(ColorRole::Muted))];
     if pane.scroll > 0 {
         lines.push(Line::from(format!("scroll {}", pane.scroll)));
@@ -150,7 +171,7 @@ fn render_pane(
         };
         lines.push(Line::styled(format!("row {row}"), selection));
     }
-    frame.render_widget(Paragraph::new(lines).block(block), rect.area);
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// The five workspace badges, with the active one highlighted.

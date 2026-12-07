@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ap_tui::{Action, AppState, draw_frame, reduce};
+use ap_tui::{Action, AppState, Workspace, draw_frame, reduce};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -60,6 +60,9 @@ fn a_second_tab_renders_a_tab_strip_and_shifts_the_panes() {
 #[test]
 fn a_clicked_row_is_visible_in_the_frame() {
     let mut state = AppState::new();
+    // The generic Execution placeholder is the tiling-layer fixture; Markets
+    // and Research now draw their real content.
+    let _ = reduce(&mut state, Action::SelectWorkspace(Workspace::Execution));
     let _ = reduce(&mut state, Action::MouseDown { column: 20, row: 6 });
 
     let text = render_at(&state, 80, 24);
@@ -69,6 +72,7 @@ fn a_clicked_row_is_visible_in_the_frame() {
 #[test]
 fn a_scrolled_pane_shows_its_offset() {
     let mut state = AppState::new();
+    let _ = reduce(&mut state, Action::SelectWorkspace(Workspace::Execution));
     let _ = reduce(&mut state, Action::ScrollFocused(3));
 
     let text = render_at(&state, 80, 24);
