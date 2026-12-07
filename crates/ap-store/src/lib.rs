@@ -1,3 +1,60 @@
-//! Event log, projections, snapshots, and hash-chained audit.
+//! Append-only, hash-chained event log for the Algo Pal paper-trading ledger.
 //!
-//! Placeholder crate created in Phase 1; implementation lands in later phases.
+//! Every change to trading state is an [`ap_core::LedgerEntry`]. This crate
+//! persists entries in one SQLite file and proves they were not changed
+//! afterwards (`TARGET_ARCHITECTURE.md` §6.2, D-032). Projections and snapshots
+//! build on this log in later tasks.
+//!
+//! # Invariants
+//!
+//! - **Append-only.** The `events` table has triggers that abort every
+//!   `UPDATE` and `DELETE` with `events are append-only`.
+//! - **Contiguous.** `seq` starts at 1 and grows by exactly 1 per event.
+//! - **Canonical payload.** `payload` is the canonical JSON of the whole entry
+//!   ([`to_canonical_json`]): keys sorted at every depth, no whitespace. An
+//!   entry that does not survive the round trip is rejected.
+//! - **Hash chain.** For every row:
+//!
+//!   ```text
+//!   hash = BLAKE3(prev_hash (32 bytes) || seq as u64 big-endian (8 bytes) || payload bytes)
+//!   ```
+//!
+//!   The genesis `prev_hash` for seq 1 is 32 zero bytes ([`GENESIS_HASH`]).
+//! - **Single writer.** [`EventStore`] owns one connection and every write
+//!   takes `&mut self`. Appends read the head inside `BEGIN IMMEDIATE`, so two
+//!   handles on one file cannot fork the chain.
+//! - **Durable acknowledgement.** WAL with `synchronous=FULL`; an append
+//!   returns only after `COMMIT` succeeds.
+//!
+//! # Audit
+//!
+//! [`EventStore::verify`] recomputes the chain and reports the first broken
+//! `seq`. It cannot see tail truncation on its own, so
+//! [`EventStore::verify_against`] also checks a remembered [`ChainHead`].
+//!
+//! # Example
+//!
+//! ```no_run
+//! # fn demo(entry: ap_core::LedgerEntry) -> Result<(), ap_store::StoreError> {
+//! let mut store = ap_store::EventStore::open("ledger.sqlite")?;
+//! let stored = store.append(&entry)?; // durable once this returns
+//! let report = store.verify_against(&ap_store::ChainHead {
+//!     seq: stored.seq,
+//!     hash: stored.hash,
+//! })?;
+//! assert!(report.is_intact());
+//! # Ok(())
+//! # }
+//! ```
+
+pub mod audit;
+pub mod canonical;
+pub mod error;
+pub mod log;
+pub mod schema;
+
+pub use audit::{BreakReason, ChainBreak, VerifyReport};
+pub use canonical::to_canonical_json;
+pub use error::StoreError;
+pub use log::{ChainHead, EventStore, GENESIS_HASH, StoredEvent, chain_hash};
+pub use schema::SCHEMA_VERSION;
