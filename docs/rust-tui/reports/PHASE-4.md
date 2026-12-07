@@ -6,7 +6,7 @@
 | Branch | `phase-4/tui-v1`, stacked on `phase-3/quant-parity 965015f` → `phase-2/market-data 7bee369` → `main e431f17` |
 | Commits | `8b2bb83..df6b29b`: 32 commits before this report revision (30 Phase 4, plus `7748d9e`/`081c60f`, which are Phase 2 soak work, D-026). The P4.1 closeout is `e81e4d0` (B-18, D-029) and `df6b29b` (B-21) |
 | Dates | 2026-12-06 → 2026-12-07. Workspace gate on `a2ee190` 12:46–13:14Z; P4.1 re-run on the closeout tree 13:48–13:59Z |
-| Result | **CONDITIONAL.** Two of the four exit criteria are met: render p99 on the busiest loaded layout, and keyboard-only operation. Cold start is unproven as written. Three-OS snapshots are unverified: the branches are pushed, but GitHub Actions created no run (H-08). `cargo deny` and `cargo audit` fail on two serde_json advisories published 2026-12-06 (H-07). Eight ROADMAP deliverables are deferred by D-028 and not counted as done (§5) |
+| Result | **ACCEPTED WITH CAVEATS by the human in chat on 2026-12-07** (D-030). The caveats are (1) the literal cold start is unproven: the app starts in about 23 ms warm, but a first launch on this host takes 1082 ms (B-22); and (2) snapshots are unverified on Linux and macOS. GitHub Actions created no runs (H-08), and the human chose to skip that check for now. Two of the four exit criteria are met: render p99 on the busiest loaded layout, and keyboard-only operation. `cargo deny` and `cargo audit` stay red on two serde_json advisories until the approved post-soak update (H-07). Eight ROADMAP deliverables are deferred by D-028 and not counted as done (§5). The branch stays unmerged until the Phase 2 soak gate closes |
 
 Every number below comes from a real run on this Windows 11 host. Linux and macOS have never been exercised. The startup numbers were measured on the release build from 12:31Z (see `HANDOFF-2026-12-07.md` §3.3). That binary predates the P4.1 commits, which did not change the `--plain` path. The render numbers in §1 come from the P4.1 tree.
 
@@ -115,15 +115,19 @@ Other deviations, stated plainly:
 
 ## 7. Needs from the human
 
-1. **Gate verdict for Phase 4:** approve, reject, or accept with named caveats. The open caveats are cold start as written, three-OS snapshots (blocked by H-08), and deny/audit red until H-07 lands.
-2. **H-08:** find out why GitHub Actions creates no runs on this repository.
-3. Optional: whether to test the cold-start hypothesis with a Defender exclusion for `C:\Users\samue\.cargo-target\algopal\release`.
+Decided in chat on 2026-12-07:
 
-Already decided in chat on 2026-12-07: push the phase branches (done); do P4.1 (done); merge after the soak; update serde_json after the soak.
+- The phase branches were pushed, and P4.1 is done.
+- Merge after the soak, and update serde_json after the soak.
+- **Gate verdict: accepted with the two caveats above.**
+- **H-08 skipped for now**: three-OS verification is deferred.
+- Phase 5 starts now, stacked on `phase-4/tui-v1` (D-030).
+
+Still optional: whether to test the cold-start hypothesis with a Defender exclusion for `C:\Users\samue\.cargo-target\algopal\release`.
 
 ## 8. Next phase
 
-Phase 5 (engine, OMS, risk, bots, daemon) does **not** start until the human approves this gate and the Phase 5 board. The planned split, to be finalized after approval:
+Phase 5 (engine, OMS, risk, bots, daemon) was approved to start on 2026-12-07, stacked on this branch (D-030). Its board is in PROGRESS.md. The planned split:
 
 | ID | Goal | Depends on | Owner |
 | --- | --- | --- | --- |
