@@ -15,9 +15,18 @@
 //! the renderer uses, which is why a click can never land on a different pane
 //! than the one under the cursor.
 
-use ap_api::{CandlesResponse, HealthResponse, HealthStatus, StrategyDetail, StrategySummary};
+use std::collections::BTreeMap;
+
+use ap_api::{
+    CandlesResponse, HealthResponse, HealthStatus, SqlQueryResponse, StrategyDetail,
+    StrategySummary,
+};
 use ap_backtest::BacktestResult;
-use ap_core::enums::OperationalMode;
+use ap_core::Price;
+use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
+use ap_core::types::Candle;
+use ap_data::{Bar, BookDelta, BookLevel, BookSnapshot, MarketEvent, timeframe_millis};
+use ap_strategy::IndicatorSnapshot;
 use ratatui::layout::{Position, Rect};
 
 use crate::action::RequestKind;
@@ -27,6 +36,7 @@ use crate::layout::{
     frame_regions,
 };
 use crate::palette::PaletteState;
+use crate::theme::ThemeName;
 use crate::widgets::help;
 use crate::widgets::status::{FeedHealth, FeedProvider, FeedStatus, UtcClock};
 use crate::widgets::toast::{ToastSeverity, Toasts};
@@ -78,6 +88,31 @@ impl Workspace {
             Self::Execution => 'E',
             Self::Intelligence => 'I',
             Self::Governance => 'G',
+        }
+    }
+
+    /// Stable lowercase identifier used in TOML profiles and CLI verbs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Research => "research",
+            Self::Markets => "markets",
+            Self::Execution => "execution",
+            Self::Intelligence => "intelligence",
+            Self::Governance => "governance",
+        }
+    }
+
+    /// Parses a workspace identifier case-insensitively.
+    #[must_use]
+    pub fn parse_id(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "research" | "r" => Some(Self::Research),
+            "markets" | "market" | "m" => Some(Self::Markets),
+            "execution" | "exec" | "e" => Some(Self::Execution),
+            "intelligence" | "intel" | "i" => Some(Self::Intelligence),
+            "governance" | "gov" | "g" => Some(Self::Governance),
+            _ => None,
         }
     }
 
@@ -189,10 +224,12 @@ impl TabState {
     fn new(name: &str, workspace: Workspace) -> Self {
         let panes = panes_for(workspace);
         let focus = panes.first().map_or(PaneId::new(0), |pane| pane.id);
-        let tree = if panes.len() == 5 {
-            LayoutTree::five_pane_default()
-        } else {
-            LayoutTree::three_pane_default()
+        let tree = match workspace {
+            Workspace::Markets => LayoutTree::markets_hero_default(),
+            Workspace::Research => LayoutTree::research_hero_default(),
+            Workspace::Execution | Workspace::Intelligence | Workspace::Governance => {
+                LayoutTree::three_pane_default()
+            }
         };
         Self {
             name: name.to_owned(),
@@ -356,6 +393,384 @@ impl StatusState {
     }
 }
 
+/// High-resolution or classic chart rendering style for the Markets chart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ChartStyle {
+    /// Subpixel Unicode half-block candlesticks (`▀`/`▄`/`█` + `│`/`╵`/`╷` wicks).
+    #[default]
+    HdCandle,
+    /// Subpixel half-block Heikin-Ashi candlesticks.
+    HdHeikinAshi,
+    /// High-resolution 2×4 Braille line chart.
+    BrailleLine,
+    /// High-resolution 2×4 Braille shaded area chart.
+    BrailleArea,
+    /// Classic reference ASCII candle chart (`widgets::chart`).
+    ClassicAscii,
+}
+
+impl ChartStyle {
+    /// Cycles to the next chart style in display order.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::HdCandle => Self::HdHeikinAshi,
+            Self::HdHeikinAshi => Self::BrailleLine,
+            Self::BrailleLine => Self::BrailleArea,
+            Self::BrailleArea => Self::ClassicAscii,
+            Self::ClassicAscii => Self::HdCandle,
+        }
+    }
+
+    /// Short uppercase badge label shown in the chart header.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::HdCandle => "HD CANDLE",
+            Self::HdHeikinAshi => "HD HEIKIN",
+            Self::BrailleLine => "BRAILLE LINE",
+            Self::BrailleArea => "BRAILLE AREA",
+            Self::ClassicAscii => "CLASSIC ASCII",
+        }
+    }
+
+    /// Stable `snake_case` identifier used in TOML layout profiles.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HdCandle => "hd_candle",
+            Self::HdHeikinAshi => "hd_heikin_ashi",
+            Self::BrailleLine => "braille_line",
+            Self::BrailleArea => "braille_area",
+            Self::ClassicAscii => "classic_ascii",
+        }
+    }
+
+    /// Parses a chart style identifier case-insensitively.
+    #[must_use]
+    pub fn parse_id(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hd_candle" | "candle" | "candles" | "hd" => Some(Self::HdCandle),
+            "hd_heikin_ashi" | "heikin" | "ha" | "heikin-ashi" => Some(Self::HdHeikinAshi),
+            "braille_line" | "line" | "braille" => Some(Self::BrailleLine),
+            "braille_area" | "area" => Some(Self::BrailleArea),
+            "classic_ascii" | "ascii" | "classic" => Some(Self::ClassicAscii),
+            _ => None,
+        }
+    }
+}
+
+/// Technical indicator overlay preset drawn on the Markets chart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum OverlayPreset {
+    /// EMA 20 + EMA 50 trend ribbons.
+    #[default]
+    TrendEma,
+    /// Bollinger Bands (20, 2σ) + session VWAP.
+    BandsVwap,
+    /// Full overlay suite (EMA 20/50 + BB + VWAP + R1/S1).
+    FullSuite,
+    /// Price action and volume only.
+    Clean,
+}
+
+impl OverlayPreset {
+    /// Cycles to the next overlay preset in display order.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::TrendEma => Self::BandsVwap,
+            Self::BandsVwap => Self::FullSuite,
+            Self::FullSuite => Self::Clean,
+            Self::Clean => Self::TrendEma,
+        }
+    }
+
+    /// Short badge label shown in the chart header.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TrendEma => "EMA 20/50",
+            Self::BandsVwap => "BB+VWAP",
+            Self::FullSuite => "FULL",
+            Self::Clean => "CLEAN",
+        }
+    }
+
+    /// Stable `snake_case` identifier used in TOML layout profiles.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TrendEma => "trend_ema",
+            Self::BandsVwap => "bands_vwap",
+            Self::FullSuite => "full_suite",
+            Self::Clean => "clean",
+        }
+    }
+
+    /// Parses an overlay preset identifier case-insensitively.
+    #[must_use]
+    pub fn parse_id(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "trend_ema" | "ema" | "trend" => Some(Self::TrendEma),
+            "bands_vwap" | "bb" | "vwap" | "bands" => Some(Self::BandsVwap),
+            "full_suite" | "all" | "full" => Some(Self::FullSuite),
+            "clean" | "off" | "none" => Some(Self::Clean),
+            _ => None,
+        }
+    }
+}
+
+/// Maximum recent live tick prices kept per symbol for sparklines.
+const MAX_LIVE_SPARK_POINTS: usize = 48;
+
+/// Maximum book depth per side kept in [`LiveOrderBook`].
+const MAX_LIVE_BOOK_LEVELS: usize = 20;
+
+/// Stored output of the last interactive `DuckDB` `:sql` query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlResultState {
+    /// Query text executed in `DuckDB`.
+    pub query: String,
+    /// Returned columns, formatted rows, and execution stats.
+    pub response: SqlQueryResponse,
+}
+
+/// One loaded timeframe tile inside [`MtfGridState`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MtfPaneData {
+    /// Bar interval displayed by this tile.
+    pub timeframe: Timeframe,
+    /// Closed candles for this interval.
+    pub response: CandlesResponse,
+    /// Technical indicators computed over `response.candles`.
+    pub indicators: Option<IndicatorSnapshot>,
+}
+
+/// State of the synchronized 2×2 multi-timeframe Markets chart grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MtfGridState {
+    /// Whether the Markets chart pane renders the 2×2 MTF grid.
+    pub enabled: bool,
+    /// Target symbol across all 4 timeframe tiles.
+    pub symbol: String,
+    /// Four ordered timeframes rendered top-left, top-right, bottom-left, bottom-right.
+    pub timeframes: [Timeframe; 4],
+    /// Loaded candle series for each configured timeframe.
+    pub panes: Vec<MtfPaneData>,
+    /// Shared crosshair timestamp (Unix ms) synchronized across every tile.
+    pub crosshair_time_ms: Option<i64>,
+}
+
+impl Default for MtfGridState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            symbol: "BTC/USD".to_owned(),
+            timeframes: [Timeframe::M1, Timeframe::M15, Timeframe::H1, Timeframe::H4],
+            panes: Vec::new(),
+            crosshair_time_ms: None,
+        }
+    }
+}
+
+impl MtfGridState {
+    /// Finds loaded data for `timeframe`, if present.
+    #[must_use]
+    pub fn pane_for(&self, timeframe: Timeframe) -> Option<&MtfPaneData> {
+        self.panes.iter().find(|pane| pane.timeframe == timeframe)
+    }
+
+    /// Inserts or replaces closed candles for `response.timeframe`.
+    pub fn store_pane(&mut self, response: CandlesResponse) {
+        let indicators = if response.candles.is_empty() {
+            None
+        } else {
+            Some(IndicatorSnapshot::from_candles(&response.candles))
+        };
+        if let Some(existing) = self
+            .panes
+            .iter_mut()
+            .find(|pane| pane.timeframe == response.timeframe)
+        {
+            existing.response = response;
+            existing.indicators = indicators;
+        } else {
+            self.panes.push(MtfPaneData {
+                timeframe: response.timeframe,
+                response,
+                indicators,
+            });
+        }
+    }
+
+    /// Collects timestamps (Unix ms, ascending) from the finest loaded timeframe.
+    #[must_use]
+    pub fn timeline_millis(&self) -> Vec<i64> {
+        self.panes
+            .iter()
+            .filter(|pane| !pane.response.candles.is_empty())
+            .min_by_key(|pane| timeframe_millis(pane.timeframe))
+            .map(|pane| {
+                pane.response
+                    .candles
+                    .iter()
+                    .map(|candle| candle.time.as_millisecond())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Live top-of-book quote accumulated from WebSocket ticks and trades.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveQuote {
+    /// Normalized symbol.
+    pub symbol: String,
+    /// Streaming venue.
+    pub venue: ProviderId,
+    /// Most recent observed price.
+    pub last: Price,
+    /// Best bid when supplied by the venue ticker.
+    pub bid: Option<Price>,
+    /// Best ask when supplied by the venue ticker.
+    pub ask: Option<Price>,
+    /// Previous distinct price observed on the stream.
+    pub prev: Option<Price>,
+    /// Rolling recent prices for watchlist sparklines.
+    pub history: Vec<f64>,
+}
+
+/// Live L2 order book assembled from WebSocket snapshots and deltas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveOrderBook {
+    /// Normalized symbol.
+    pub symbol: String,
+    /// Streaming venue.
+    pub venue: ProviderId,
+    /// Bid levels sorted best (highest price) first.
+    pub bids: Vec<BookLevel>,
+    /// Ask levels sorted best (lowest price) first.
+    pub asks: Vec<BookLevel>,
+    /// Latest venue book sequence number, when provided.
+    pub sequence: Option<u64>,
+}
+
+impl LiveOrderBook {
+    /// Replaces both sides from a validated [`BookSnapshot`].
+    pub fn apply_snapshot(&mut self, snapshot: &BookSnapshot) {
+        self.venue = snapshot.venue;
+        self.bids.clone_from(&snapshot.bids);
+        self.bids
+            .sort_by_key(|level| std::cmp::Reverse(level.price));
+        self.bids.truncate(MAX_LIVE_BOOK_LEVELS);
+        self.asks.clone_from(&snapshot.asks);
+        self.asks.sort_by_key(|level| level.price);
+        self.asks.truncate(MAX_LIVE_BOOK_LEVELS);
+        self.sequence = snapshot.sequence;
+    }
+
+    /// Applies an incremental [`BookDelta`] (`qty == 0` removes a level).
+    pub fn apply_delta(&mut self, delta: &BookDelta) {
+        self.venue = delta.venue;
+        self.sequence = delta.sequence;
+        apply_side_deltas(&mut self.bids, &delta.bids);
+        self.bids
+            .sort_by_key(|level| std::cmp::Reverse(level.price));
+        self.bids.truncate(MAX_LIVE_BOOK_LEVELS);
+        apply_side_deltas(&mut self.asks, &delta.asks);
+        self.asks.sort_by_key(|level| level.price);
+        self.asks.truncate(MAX_LIVE_BOOK_LEVELS);
+    }
+
+    /// Returns `(spread_abs, spread_bps)` when both top bid and top ask exist.
+    #[must_use]
+    pub fn spread(&self) -> Option<(Price, f64)> {
+        let bid = self.bids.first()?.price.amount();
+        let ask = self.asks.first()?.price.amount();
+        if ask < bid {
+            return None;
+        }
+        let diff = ask - bid;
+        let bid_f = bid.to_string().parse::<f64>().ok()?;
+        let ask_f = ask.to_string().parse::<f64>().ok()?;
+        let diff_f = (ask_f - bid_f).max(0.0);
+        let mid_f = f64::midpoint(ask_f, bid_f);
+        let bps = if mid_f > 0.0 {
+            (diff_f / mid_f) * 10_000.0
+        } else {
+            0.0
+        };
+        let price = Price::new(diff).ok()?;
+        Some((price, bps))
+    }
+}
+
+fn apply_side_deltas(levels: &mut Vec<BookLevel>, updates: &[BookLevel]) {
+    for update in updates {
+        if let Some(pos) = levels.iter().position(|lvl| lvl.price == update.price) {
+            if update.is_removal() {
+                levels.remove(pos);
+            } else {
+                levels[pos] = *update;
+            }
+        } else if !update.is_removal() {
+            levels.push(*update);
+        }
+    }
+}
+
+/// Real-time WebSocket preview state (`--live-feed` / `algopal live`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LiveMarketState {
+    /// True when live WebSocket streaming has been started for the session.
+    pub active: bool,
+    /// Streaming venue feeding this preview.
+    pub venue: Option<ProviderId>,
+    /// Latest live quotes indexed by symbol.
+    pub quotes: BTreeMap<String, LiveQuote>,
+    /// Latest live L2 order books indexed by symbol.
+    pub books: BTreeMap<String, LiveOrderBook>,
+    /// Count of market events ingested so far.
+    pub event_count: u64,
+}
+
+impl LiveMarketState {
+    /// Looks up a live quote matching `symbol` (case-insensitive exact or base match).
+    #[must_use]
+    pub fn quote_for(&self, symbol: &str) -> Option<&LiveQuote> {
+        if let Some(exact) = self.quotes.get(symbol) {
+            return Some(exact);
+        }
+        let base = symbol.split('/').next().unwrap_or(symbol);
+        self.quotes.iter().find_map(|(k, v)| {
+            (k.eq_ignore_ascii_case(symbol)
+                || k.split('/')
+                    .next()
+                    .is_some_and(|kb| kb.eq_ignore_ascii_case(base)))
+            .then_some(v)
+        })
+    }
+
+    /// Looks up a live order book matching `symbol` (case-insensitive exact or base match).
+    #[must_use]
+    pub fn book_for(&self, symbol: &str) -> Option<&LiveOrderBook> {
+        if let Some(exact) = self.books.get(symbol) {
+            return Some(exact);
+        }
+        let base = symbol.split('/').next().unwrap_or(symbol);
+        self.books.iter().find_map(|(k, v)| {
+            (k.eq_ignore_ascii_case(symbol)
+                || k.split('/')
+                    .next()
+                    .is_some_and(|kb| kb.eq_ignore_ascii_case(base)))
+            .then_some(v)
+        })
+    }
+}
+
 /// Everything the TUI has loaded from its data endpoint.
 ///
 /// The fields are plain owned values: the reducer stores a response here and
@@ -371,8 +786,16 @@ pub struct DataState {
     pub strategy_detail: Option<StrategyDetail>,
     /// Most recently loaded candle window.
     pub candles: Option<CandlesResponse>,
+    /// Precomputed indicator snapshot aligned to [`Self::candles`].
+    pub indicators: Option<IndicatorSnapshot>,
     /// Most recently completed backtest report.
     pub backtest: Option<BacktestResult>,
+    /// Most recent `DuckDB` `:sql` query table.
+    pub sql_result: Option<SqlResultState>,
+    /// Synchronized 2×2 multi-timeframe Markets chart state.
+    pub mtf: MtfGridState,
+    /// Real-time `--live-feed` WS quotes, order books, and streamed bars.
+    pub live: LiveMarketState,
     /// Last API failure, cleared by the next successful call.
     pub last_error: Option<String>,
     /// Requests dispatched but not yet answered.
@@ -403,6 +826,11 @@ pub struct AppState {
     dirty: bool,
     viewport: Viewport,
     drag: Option<SplitDrag>,
+    theme_override: Option<ThemeName>,
+    chart_style: ChartStyle,
+    overlay_preset: OverlayPreset,
+    active_layout_preset: String,
+    saved_layouts: Vec<String>,
 }
 
 impl AppState {
@@ -424,6 +852,11 @@ impl AppState {
             dirty: true,
             viewport: Viewport::default(),
             drag: None,
+            theme_override: None,
+            chart_style: ChartStyle::default(),
+            overlay_preset: OverlayPreset::default(),
+            active_layout_preset: "default".to_owned(),
+            saved_layouts: Vec::new(),
         }
     }
 
@@ -736,8 +1169,168 @@ impl AppState {
         self.dirty = true;
     }
 
-    /// Stores a candle window.
+    /// The active runtime theme override, if the user switched themes in-session.
+    #[must_use]
+    pub const fn theme_override(&self) -> Option<ThemeName> {
+        self.theme_override
+    }
+
+    /// The active chart rendering style for the Markets chart pane.
+    #[must_use]
+    pub const fn chart_style(&self) -> ChartStyle {
+        self.chart_style
+    }
+
+    /// The active indicator overlay preset for the Markets chart pane.
+    #[must_use]
+    pub const fn overlay_preset(&self) -> OverlayPreset {
+        self.overlay_preset
+    }
+
+    /// Sets the runtime theme override.
+    pub(crate) fn set_theme_override(&mut self, theme: ThemeName) {
+        if self.theme_override == Some(theme) {
+            return;
+        }
+        self.theme_override = Some(theme);
+        self.dirty = true;
+    }
+
+    /// Sets the chart rendering style.
+    pub(crate) fn set_chart_style(&mut self, style: ChartStyle) {
+        if self.chart_style == style {
+            return;
+        }
+        self.chart_style = style;
+        self.dirty = true;
+    }
+
+    /// Sets the chart indicator overlay preset.
+    pub(crate) fn set_overlay_preset(&mut self, preset: OverlayPreset) {
+        if self.overlay_preset == preset {
+            return;
+        }
+        self.overlay_preset = preset;
+        self.dirty = true;
+    }
+
+    /// Name of the active built-in or user-saved layout profile.
+    #[must_use]
+    pub fn layout_preset_name(&self) -> &str {
+        &self.active_layout_preset
+    }
+
+    /// User-saved custom layout profile names discovered in `layouts/`.
+    #[must_use]
+    pub fn saved_layouts(&self) -> &[String] {
+        &self.saved_layouts
+    }
+
+    /// Applies a validated [`crate::preset::LayoutProfile`] across its workspaces
+    /// and optional workspace/theme/chart/overlay preferences.
+    ///
+    /// # Errors
+    ///
+    /// Returns a readable reason if any tree inside `profile` fails validation.
+    pub(crate) fn apply_layout_profile(
+        &mut self,
+        profile: &crate::preset::LayoutProfile,
+    ) -> Result<(), String> {
+        profile.validate().map_err(|err| err.to_string())?;
+        let trees = profile.resolved_trees().map_err(|err| err.to_string())?;
+        for (workspace, tree) in trees {
+            let tab = self.workspaces[workspace.index()].active_tab_mut();
+            tab.tree = tree;
+            tab.zoomed = false;
+            if !tab.tree.contains(tab.focus) {
+                tab.focus = PaneId::new(0);
+            }
+        }
+        if let Some(ws) = profile.workspace.as_deref().and_then(Workspace::parse_id) {
+            self.workspace = ws;
+        }
+        if let Some(theme) = profile
+            .theme
+            .as_deref()
+            .and_then(|value| value.parse::<ThemeName>().ok())
+        {
+            self.theme_override = Some(theme);
+        }
+        if let Some(style) = profile
+            .chart_style
+            .as_deref()
+            .and_then(ChartStyle::parse_id)
+        {
+            self.chart_style = style;
+        }
+        if let Some(overlays) = profile
+            .overlay_preset
+            .as_deref()
+            .and_then(OverlayPreset::parse_id)
+        {
+            self.overlay_preset = overlays;
+        }
+        self.active_layout_preset.clone_from(&profile.name);
+        self.drag = None;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Captures all five workspaces' current active-tab split trees and view
+    /// settings into a portable [`crate::preset::LayoutProfile`].
+    #[must_use]
+    pub(crate) fn capture_layout_profile(&self, name: &str) -> crate::preset::LayoutProfile {
+        let mut workspaces = std::collections::BTreeMap::new();
+        for workspace in Workspace::ALL {
+            let tree = &self.workspaces[workspace.index()].active_tab().tree;
+            workspaces.insert(
+                workspace.as_str().to_owned(),
+                crate::preset::LayoutNodeDto::from_node(tree.root()),
+            );
+        }
+        crate::preset::LayoutProfile {
+            schema_version: crate::preset::LayoutProfile::SCHEMA_VERSION,
+            name: name.to_owned(),
+            description: format!("Saved layout profile '{name}'"),
+            workspace: Some(self.workspace.as_str().to_owned()),
+            theme: self.theme_override.map(|theme| theme.as_str().to_owned()),
+            chart_style: Some(self.chart_style.as_str().to_owned()),
+            overlay_preset: Some(self.overlay_preset.as_str().to_owned()),
+            workspaces,
+        }
+    }
+
+    /// Sets the active layout preset identifier directly (e.g. after saving).
+    pub(crate) fn set_active_layout_preset(&mut self, name: String) {
+        self.active_layout_preset = name;
+        self.dirty = true;
+    }
+
+    /// Replaces the known custom layout names list in sorted order.
+    pub(crate) fn set_saved_layouts(&mut self, mut names: Vec<String>) {
+        names.sort();
+        names.dedup();
+        self.saved_layouts = names;
+        self.dirty = true;
+    }
+
+    /// Records one newly saved custom layout name so the palette lists it.
+    pub(crate) fn record_saved_layout(&mut self, name: String) {
+        if !self.saved_layouts.contains(&name) {
+            self.saved_layouts.push(name);
+            self.saved_layouts.sort();
+        }
+        self.dirty = true;
+    }
+
+    /// Stores a candle window and precomputes its indicator snapshot once.
     pub(crate) fn store_candles(&mut self, candles: CandlesResponse) {
+        let snapshot = if candles.candles.is_empty() {
+            None
+        } else {
+            Some(IndicatorSnapshot::from_candles(&candles.candles))
+        };
+        self.data.indicators = snapshot;
         self.data.candles = Some(candles);
         self.data.last_error = None;
         self.dirty = true;
@@ -747,6 +1340,195 @@ impl AppState {
     pub(crate) fn store_backtest(&mut self, result: BacktestResult) {
         self.data.backtest = Some(result);
         self.data.last_error = None;
+        self.dirty = true;
+    }
+
+    /// Stores the result of an interactive `DuckDB` `:sql` query.
+    pub(crate) fn store_sql_result(&mut self, query: String, response: SqlQueryResponse) {
+        self.data.sql_result = Some(SqlResultState { query, response });
+        self.data.last_error = None;
+        self.dirty = true;
+    }
+
+    /// Clears the stored `:sql` query table back to the default Report view.
+    pub(crate) fn clear_sql_result(&mut self) {
+        if self.data.sql_result.take().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    /// Enables or toggles the 2×2 MTF grid state.
+    pub(crate) fn set_mtf_enabled(&mut self, enabled: bool) {
+        if self.data.mtf.enabled != enabled {
+            self.data.mtf.enabled = enabled;
+            if let Some(response) = &self.data.candles {
+                self.data.mtf.symbol.clone_from(&response.symbol);
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Updates MTF symbol/timeframes and clears stale panes when switching symbols.
+    pub(crate) fn configure_mtf(
+        &mut self,
+        symbol: Option<String>,
+        timeframes: Option<[Timeframe; 4]>,
+    ) {
+        if let Some(sym) = symbol
+            && !sym.eq_ignore_ascii_case(&self.data.mtf.symbol)
+        {
+            self.data.mtf.symbol = sym;
+            self.data.mtf.panes.clear();
+            self.data.mtf.crosshair_time_ms = None;
+        }
+        if let Some(tfs) = timeframes {
+            self.data.mtf.timeframes = tfs;
+        }
+        self.data.mtf.enabled = true;
+        self.dirty = true;
+    }
+
+    /// Stores one timeframe series loaded for the 2×2 MTF grid.
+    pub(crate) fn store_mtf_candles(&mut self, candles: CandlesResponse) {
+        if let Some(last) = candles.candles.last()
+            && self.data.mtf.crosshair_time_ms.is_none()
+        {
+            self.data.mtf.crosshair_time_ms = Some(last.time.as_millisecond());
+        }
+        self.data.mtf.store_pane(candles);
+        self.data.last_error = None;
+        self.dirty = true;
+    }
+
+    /// Steps the synchronized crosshair left or right across loaded bars.
+    pub(crate) fn step_crosshair(&mut self, delta: isize) {
+        let mut times = self.data.mtf.timeline_millis();
+        if times.is_empty()
+            && let Some(candles) = &self.data.candles
+        {
+            times = candles
+                .candles
+                .iter()
+                .map(|c| c.time.as_millisecond())
+                .collect();
+        }
+        if times.is_empty() {
+            return;
+        }
+        let current_idx = self
+            .data
+            .mtf
+            .crosshair_time_ms
+            .and_then(|target| times.iter().rposition(|t| *t <= target))
+            .unwrap_or(times.len() - 1);
+        let next_idx = if delta < 0 {
+            current_idx.saturating_sub(delta.unsigned_abs())
+        } else {
+            current_idx
+                .saturating_add(delta.unsigned_abs())
+                .min(times.len() - 1)
+        };
+        let next_ms = Some(times[next_idx]);
+        if self.data.mtf.crosshair_time_ms != next_ms {
+            self.data.mtf.crosshair_time_ms = next_ms;
+            self.dirty = true;
+        }
+    }
+
+    /// Clears the active crosshair timestamp.
+    pub(crate) fn clear_crosshair(&mut self) {
+        if self.data.mtf.crosshair_time_ms.take().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    /// Marks the session as streaming live market events from `venue`.
+    pub(crate) fn set_live_active(&mut self, venue: ProviderId) {
+        self.data.live.active = true;
+        self.data.live.venue = Some(venue);
+        self.dirty = true;
+    }
+
+    /// Applies one real-time [`MarketEvent`] to watchlist quotes, live L2 books, and closed charts.
+    pub(crate) fn apply_live_event(&mut self, event: &MarketEvent) {
+        self.data.live.active = true;
+        self.data.live.event_count = self.data.live.event_count.saturating_add(1);
+        match event {
+            MarketEvent::Tick(tick) => {
+                self.data.live.venue = Some(tick.venue);
+                if let Some(price) = tick.last.or(tick.bid).or(tick.ask) {
+                    record_live_price(
+                        &mut self.data.live.quotes,
+                        &tick.symbol,
+                        tick.venue,
+                        price,
+                        tick.bid,
+                        tick.ask,
+                    );
+                }
+            }
+            MarketEvent::Trade(trade) => {
+                self.data.live.venue = Some(trade.venue);
+                record_live_price(
+                    &mut self.data.live.quotes,
+                    &trade.symbol,
+                    trade.venue,
+                    trade.price,
+                    None,
+                    None,
+                );
+            }
+            MarketEvent::BookSnapshot(snapshot) => {
+                self.data.live.venue = Some(snapshot.venue);
+                let book = self
+                    .data
+                    .live
+                    .books
+                    .entry(snapshot.symbol.clone())
+                    .or_insert_with(|| LiveOrderBook {
+                        symbol: snapshot.symbol.clone(),
+                        venue: snapshot.venue,
+                        bids: Vec::new(),
+                        asks: Vec::new(),
+                        sequence: None,
+                    });
+                book.apply_snapshot(snapshot);
+            }
+            MarketEvent::BookDelta(delta) => {
+                self.data.live.venue = Some(delta.venue);
+                let book = self
+                    .data
+                    .live
+                    .books
+                    .entry(delta.symbol.clone())
+                    .or_insert_with(|| LiveOrderBook {
+                        symbol: delta.symbol.clone(),
+                        venue: delta.venue,
+                        bids: Vec::new(),
+                        asks: Vec::new(),
+                        sequence: None,
+                    });
+                book.apply_delta(delta);
+            }
+            MarketEvent::Bar(bar) => {
+                self.data.live.venue = Some(bar.venue);
+                record_live_price(
+                    &mut self.data.live.quotes,
+                    &bar.symbol,
+                    bar.venue,
+                    bar.close,
+                    None,
+                    None,
+                );
+                append_live_bar(
+                    &mut self.data.candles,
+                    &mut self.data.indicators,
+                    &mut self.data.mtf,
+                    bar,
+                );
+            }
+            _ => {}
+        }
         self.dirty = true;
     }
 
@@ -1117,6 +1899,110 @@ impl AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Updates a watchlist live quote entry with an observed exact price.
+fn record_live_price(
+    quotes: &mut BTreeMap<String, LiveQuote>,
+    symbol: &str,
+    venue: ProviderId,
+    last: Price,
+    bid: Option<Price>,
+    ask: Option<Price>,
+) {
+    let price_f = last.amount().to_string().parse::<f64>().unwrap_or(0.0);
+    if let Some(entry) = quotes.get_mut(symbol) {
+        if entry.last != last {
+            entry.prev = Some(entry.last);
+        }
+        entry.last = last;
+        if bid.is_some() {
+            entry.bid = bid;
+        }
+        if ask.is_some() {
+            entry.ask = ask;
+        }
+        entry.venue = venue;
+        if entry.history.len() >= MAX_LIVE_SPARK_POINTS {
+            entry.history.remove(0);
+        }
+        entry.history.push(price_f);
+    } else {
+        quotes.insert(
+            symbol.to_owned(),
+            LiveQuote {
+                symbol: symbol.to_owned(),
+                venue,
+                last,
+                bid,
+                ask,
+                prev: None,
+                history: vec![price_f],
+            },
+        );
+    }
+}
+
+/// Appends or updates a closed live bar into the active chart or MTF pane.
+fn append_live_bar(
+    candles_slot: &mut Option<CandlesResponse>,
+    indicators_slot: &mut Option<IndicatorSnapshot>,
+    mtf: &mut MtfGridState,
+    bar: &Bar,
+) {
+    let candle = Candle {
+        time: bar.open_time,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+        trades: bar.trades,
+    };
+
+    if let Some(response) = candles_slot.as_mut() {
+        if response.symbol.eq_ignore_ascii_case(&bar.symbol) && response.timeframe == bar.timeframe
+        {
+            if let Some(existing) = response.candles.iter_mut().find(|c| c.time == candle.time) {
+                *existing = candle;
+            } else {
+                response.candles.push(candle);
+                if response.candles.len() > 500 {
+                    let excess = response.candles.len() - 500;
+                    response.candles.drain(0..excess);
+                }
+            }
+            *indicators_slot = Some(IndicatorSnapshot::from_candles(&response.candles));
+        }
+    } else {
+        let candles = vec![candle];
+        *indicators_slot = Some(IndicatorSnapshot::from_candles(&candles));
+        *candles_slot = Some(CandlesResponse {
+            symbol: bar.symbol.clone(),
+            timeframe: bar.timeframe,
+            venue: Some(bar.venue),
+            candles,
+        });
+    }
+
+    if mtf.symbol.eq_ignore_ascii_case(&bar.symbol)
+        && let Some(pane) = mtf
+            .panes
+            .iter_mut()
+            .find(|pane| pane.timeframe == bar.timeframe)
+    {
+        if let Some(existing) = pane
+            .response
+            .candles
+            .iter_mut()
+            .find(|c| c.time == candle.time)
+        {
+            *existing = candle;
+        } else {
+            pane.response.candles.push(candle);
+        }
+        pane.indicators = Some(IndicatorSnapshot::from_candles(&pane.response.candles));
     }
 }
 

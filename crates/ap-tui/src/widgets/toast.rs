@@ -14,10 +14,11 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
+use crate::theme::{ColorRole, ResolvedTheme, active as active_theme};
 use crate::widgets::{elide, sanitize, text_width};
 
 /// Toasts are at most this many rows tall; the oldest is dropped first.
@@ -80,13 +81,13 @@ impl ToastSeverity {
         }
     }
 
-    /// The colour paired with [`Self::glyph`] and [`Self::label`].
-    const fn color(self) -> Color {
+    /// The colour role paired with [`Self::glyph`] and [`Self::label`].
+    const fn role(self) -> ColorRole {
         match self {
-            Self::Info => Color::Cyan,
-            Self::Success => Color::Green,
-            Self::Warning => Color::Yellow,
-            Self::Error => Color::Red,
+            Self::Info => ColorRole::Accent,
+            Self::Success => ColorRole::Up,
+            Self::Warning => ColorRole::Warn,
+            Self::Error => ColorRole::Danger,
         }
     }
 }
@@ -250,44 +251,60 @@ pub fn area(viewport: Rect, footer: Rect, count: usize) -> Rect {
     Rect::new(x, y, width, height)
 }
 
-/// Draws the stack over `viewport`, above `footer`.
+/// Draws the stack over `viewport`, above `footer`, using the active theme.
 ///
 /// The stack is painted over whatever is beneath it: the toasts are a
 /// notification surface, not a pane.
 pub fn render(frame: &mut Frame<'_>, viewport: Rect, footer: Rect, toasts: &Toasts) {
+    render_with_theme(frame, viewport, footer, toasts, active_theme());
+}
+
+/// Draws the stack over `viewport`, above `footer`, using an explicit [`ResolvedTheme`].
+pub fn render_with_theme(
+    frame: &mut Frame<'_>,
+    viewport: Rect,
+    footer: Rect,
+    toasts: &Toasts,
+    theme: &ResolvedTheme,
+) {
     let visible = toasts.visible();
     let area = area(viewport, footer, visible.len());
     if area.is_empty() {
         return;
     }
     frame.render_widget(Clear, area);
+    let bg_style = theme.surface_alt_style();
     for (index, toast) in visible.iter().enumerate() {
         let Ok(offset) = u16::try_from(index) else {
             break;
         };
         let row = Rect::new(area.x, area.y.saturating_add(offset), area.width, 1);
         frame.render_widget(
-            Paragraph::new(line_for(toast, area.width)).style(Style::default().bg(Color::Black)),
+            Paragraph::new(line_for(toast, area.width, theme)).style(bg_style),
             row,
         );
     }
 }
 
 /// Builds one toast row, eliding the message to the available width.
-fn line_for(toast: &Toast, width: u16) -> Line<'static> {
+fn line_for(toast: &Toast, width: u16, theme: &ResolvedTheme) -> Line<'static> {
     let severity = toast.severity();
+    let role_style = if severity == ToastSeverity::Info {
+        theme.info_style().add_modifier(Modifier::BOLD)
+    } else {
+        theme.style(severity.role()).add_modifier(Modifier::BOLD)
+    };
+    let bar = "▌";
     let prefix = format!(" {} {} ", severity.glyph(), severity.label());
-    let prefix_width = text_width(&prefix);
+    let prefix_width = text_width(bar) + text_width(&prefix);
     let available = usize::from(width).saturating_sub(prefix_width);
     let message = elide(toast.message(), available);
+    let pad = available.saturating_sub(text_width(&message));
     Line::from(vec![
-        Span::styled(
-            prefix,
-            Style::default()
-                .fg(severity.color())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(message, Style::default().fg(Color::White)),
+        Span::styled(bar, role_style),
+        Span::styled(prefix, role_style),
+        Span::styled(message, theme.bright_style()),
+        Span::styled(" ".repeat(pad), Style::default()),
     ])
 }
 

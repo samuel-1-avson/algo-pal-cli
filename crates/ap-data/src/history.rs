@@ -54,7 +54,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ap_core::Price;
 use ap_core::Qty;
@@ -63,11 +63,12 @@ use arrow::array::{ArrayRef, Int64Array, StringArray, UInt32Array};
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use duckdb::Connection;
-use duckdb::types::ToSql;
+use duckdb::types::{ToSql, ValueRef};
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use parquet::arrow::ArrowWriter;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::sleep;
 
@@ -80,6 +81,26 @@ use crate::types::{BackfillRequest, Bar};
 /// first venue call, so a bad page size cannot turn into thousands of REST
 /// requests. At one page per second the cap is roughly 17 minutes of paging.
 pub const MAX_BACKFILL_PAGES: u64 = 1_024;
+
+/// Default maximum row count returned by [`HistoryStore::query_sql`].
+pub const DEFAULT_SQL_MAX_ROWS: usize = 200;
+
+/// Hard upper bound on row count returned by [`HistoryStore::query_sql`].
+pub const MAX_SQL_ROWS: usize = 2_000;
+
+/// Tabular output of a read-only SQL query over [`HistoryStore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlTable {
+    /// Column names in result projection order.
+    pub columns: Vec<String>,
+    /// String-formatted rows (NULL rendered as `"NULL"`).
+    pub rows: Vec<Vec<String>>,
+    /// True when the query produced more rows than `max_rows`.
+    pub truncated: bool,
+    /// Query execution time in milliseconds.
+    pub elapsed_ms: u64,
+}
 
 /// Columns selected from every Parquet part, in schema order.
 const SELECT_COLUMNS: &str = "symbol, venue, timeframe, open_time_ms, open, high, low, close, \
@@ -372,6 +393,126 @@ impl HistoryStore {
         usize::try_from(total).map_err(|_| HistoryError::MalformedRow {
             field: "count",
             reason: "row count is negative or does not fit in usize".to_owned(),
+        })
+    }
+
+    /// Runs a validated read-only `DuckDB` SQL query over the store's Parquet data.
+    ///
+    /// Exposes temporary views `candles` and `bars` backed by all Parquet parts in
+    /// the store (with `DOUBLE` numeric OHLCV columns `open`, `high`, `low`,
+    /// `close`, `volume`, exact string `*_exact` columns, `open_time_ms`, and
+    /// `TIMESTAMP` `open_time`). Only single-statement `SELECT` / `WITH` queries
+    /// are permitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HistoryError::InvalidQuery`] if `sql` is empty, contains multiple
+    /// statements, or attempts a non-read-only operation; [`HistoryError::InvalidPath`]
+    /// if the store root is invalid; and [`HistoryError::Sql`] if `DuckDB` fails.
+    pub fn query_sql(&self, sql: &str, max_rows: usize) -> Result<SqlTable, HistoryError> {
+        let normalized = validate_read_only_sql(sql)?;
+        let effective_limit = if max_rows == 0 {
+            DEFAULT_SQL_MAX_ROWS
+        } else {
+            max_rows.min(MAX_SQL_ROWS)
+        };
+        let started = Instant::now();
+        let glob = self.glob_pattern()?;
+
+        let connection = Connection::open_in_memory()?;
+        let setup_sql = match glob {
+            Some(pattern) => {
+                let escaped = pattern.replace('\'', "''");
+                format!(
+                    "CREATE TEMP VIEW candles AS \
+                     SELECT DISTINCT \
+                         symbol, \
+                         venue, \
+                         timeframe, \
+                         open_time_ms, \
+                         to_timestamp(open_time_ms / 1000.0) AS open_time, \
+                         CAST(open AS DOUBLE) AS open, \
+                         CAST(high AS DOUBLE) AS high, \
+                         CAST(low AS DOUBLE) AS low, \
+                         CAST(close AS DOUBLE) AS close, \
+                         CAST(volume AS DOUBLE) AS volume, \
+                         open AS open_exact, \
+                         high AS high_exact, \
+                         low AS low_exact, \
+                         close AS close_exact, \
+                         volume AS volume_exact, \
+                         trades, \
+                         received_at_ms \
+                     FROM read_parquet('{escaped}', hive_partitioning = false); \
+                     CREATE TEMP VIEW bars AS SELECT * FROM candles;"
+                )
+            }
+            None => "CREATE TEMP VIEW candles AS \
+                     SELECT \
+                         CAST(NULL AS VARCHAR) AS symbol, \
+                         CAST(NULL AS VARCHAR) AS venue, \
+                         CAST(NULL AS VARCHAR) AS timeframe, \
+                         CAST(NULL AS BIGINT) AS open_time_ms, \
+                         CAST(NULL AS TIMESTAMP) AS open_time, \
+                         CAST(NULL AS DOUBLE) AS open, \
+                         CAST(NULL AS DOUBLE) AS high, \
+                         CAST(NULL AS DOUBLE) AS low, \
+                         CAST(NULL AS DOUBLE) AS close, \
+                         CAST(NULL AS DOUBLE) AS volume, \
+                         CAST(NULL AS VARCHAR) AS open_exact, \
+                         CAST(NULL AS VARCHAR) AS high_exact, \
+                         CAST(NULL AS VARCHAR) AS low_exact, \
+                         CAST(NULL AS VARCHAR) AS close_exact, \
+                         CAST(NULL AS VARCHAR) AS volume_exact, \
+                         CAST(NULL AS UINTEGER) AS trades, \
+                         CAST(NULL AS BIGINT) AS received_at_ms \
+                     WHERE 1 = 0; \
+                     CREATE TEMP VIEW bars AS SELECT * FROM candles;"
+                .to_owned(),
+        };
+        connection.execute_batch(&setup_sql)?;
+
+        let wrapped = format!(
+            "SELECT * FROM ({normalized}) AS _ap_query LIMIT {}",
+            effective_limit.saturating_add(1)
+        );
+        let mut statement = connection.prepare(&wrapped)?;
+        let mut result_rows = statement.query([])?;
+
+        let columns: Vec<String> = result_rows
+            .as_ref()
+            .map(|stmt| {
+                let count = stmt.column_count();
+                (0..count)
+                    .map(|idx| {
+                        stmt.column_name(idx)
+                            .map_or_else(|_| format!("col_{idx}"), Clone::clone)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut rows = Vec::new();
+        let mut truncated = false;
+
+        while let Some(row) = result_rows.next()? {
+            if rows.len() >= effective_limit {
+                truncated = true;
+                break;
+            }
+            let mut formatted = Vec::with_capacity(columns.len());
+            for idx in 0..columns.len() {
+                let value = row.get_ref(idx)?;
+                formatted.push(format_value_ref(value));
+            }
+            rows.push(formatted);
+        }
+
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(SqlTable {
+            columns,
+            rows,
+            truncated,
+            elapsed_ms,
         })
     }
 
@@ -937,4 +1078,254 @@ fn page_instant(millis: i64) -> Result<Timestamp, DataError> {
         field: "range",
         reason: "page boundary is not a representable instant".to_owned(),
     })
+}
+
+/// Disallowed SQL keywords outside string literals, quoted identifiers, and comments.
+const FORBIDDEN_SQL_KEYWORDS: &[&str] = &[
+    "ATTACH", "ALTER", "CALL", "COPY", "CREATE", "DELETE", "DETACH", "DROP", "EXPORT", "IMPORT",
+    "INSERT", "INSTALL", "LOAD", "MERGE", "PRAGMA", "REPLACE", "SET", "TRUNCATE", "UPDATE",
+    "UPSERT", "USE", "VACUUM",
+];
+
+/// Skips a SQL comment (`--` or `/* */`) or quoted token starting at `i`.
+///
+/// Returns `Ok(None)` when `bytes[i]` is not a comment or quote start.
+fn skip_sql_literal_or_comment(bytes: &[u8], i: usize) -> Result<Option<usize>, HistoryError> {
+    let b = bytes[i];
+    if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+        let mut cursor = i + 2;
+        while cursor < bytes.len() && bytes[cursor] != b'\n' {
+            cursor += 1;
+        }
+        return Ok(Some(cursor));
+    }
+    if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+        let mut cursor = i + 2;
+        while cursor + 1 < bytes.len() {
+            if bytes[cursor] == b'*' && bytes[cursor + 1] == b'/' {
+                return Ok(Some(cursor + 2));
+            }
+            cursor += 1;
+        }
+        return Err(HistoryError::InvalidQuery {
+            field: "sql",
+            reason: "unterminated SQL block comment".to_owned(),
+        });
+    }
+    if b == b'\'' || b == b'"' {
+        let quote = b;
+        let mut cursor = i + 1;
+        while cursor < bytes.len() {
+            if bytes[cursor] == quote {
+                cursor += 1;
+                if bytes.get(cursor) == Some(&quote) {
+                    cursor += 1;
+                    continue;
+                }
+                break;
+            }
+            cursor += 1;
+        }
+        return Ok(Some(cursor));
+    }
+    Ok(None)
+}
+
+/// Validates that `sql` is a single read-only `SELECT` or `WITH` statement.
+///
+/// Strips leading/trailing whitespace and at most one trailing semicolon, then
+/// tokenizes words outside single-quoted literals, double-quoted identifiers, and
+/// SQL comments to ensure no additional statements or mutating keywords appear.
+///
+/// # Errors
+///
+/// Returns [`HistoryError::InvalidQuery`] with `field: "sql"` when the query is
+/// empty, contains multiple statements, or uses mutating/system SQL statements.
+pub fn validate_read_only_sql(sql: &str) -> Result<String, HistoryError> {
+    let trimmed = sql.trim();
+    let stripped = trimmed.strip_suffix(';').map_or(trimmed, str::trim_end);
+    if stripped.is_empty() {
+        return Err(HistoryError::InvalidQuery {
+            field: "sql",
+            reason: "SQL query must not be empty".to_owned(),
+        });
+    }
+
+    let bytes = stripped.as_bytes();
+    let mut i = 0usize;
+    let mut first_keyword: Option<String> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if let Some(next_i) = skip_sql_literal_or_comment(bytes, i)? {
+            i = next_i;
+            continue;
+        }
+        if b == b';' {
+            return Err(HistoryError::InvalidQuery {
+                field: "sql",
+                reason: "only a single SQL statement is allowed".to_owned(),
+            });
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = stripped[start..i].to_ascii_uppercase();
+            if first_keyword.is_none() {
+                first_keyword = Some(word.clone());
+            }
+            if FORBIDDEN_SQL_KEYWORDS.contains(&word.as_str()) {
+                return Err(HistoryError::InvalidQuery {
+                    field: "sql",
+                    reason: format!("disallowed SQL keyword `{word}` in read-only console"),
+                });
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    match first_keyword.as_deref() {
+        Some("SELECT" | "WITH") => Ok(stripped.to_owned()),
+        Some(other) => Err(HistoryError::InvalidQuery {
+            field: "sql",
+            reason: format!("query must start with SELECT or WITH, found `{other}`"),
+        }),
+        None => Err(HistoryError::InvalidQuery {
+            field: "sql",
+            reason: "SQL query must not be empty".to_owned(),
+        }),
+    }
+}
+
+/// Formats one dynamic `DuckDB` cell into a concise display string.
+fn format_value_ref(value: ValueRef<'_>) -> String {
+    match value {
+        ValueRef::Null => "NULL".to_owned(),
+        ValueRef::Boolean(flag) => flag.to_string(),
+        ValueRef::TinyInt(num) => num.to_string(),
+        ValueRef::SmallInt(num) => num.to_string(),
+        ValueRef::Int(num) => num.to_string(),
+        ValueRef::BigInt(num) => num.to_string(),
+        ValueRef::HugeInt(num) => num.to_string(),
+        ValueRef::UTinyInt(num) => num.to_string(),
+        ValueRef::USmallInt(num) => num.to_string(),
+        ValueRef::UInt(num) => num.to_string(),
+        ValueRef::UBigInt(num) => num.to_string(),
+        ValueRef::Float(num) => format!("{num:.6}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned(),
+        ValueRef::Double(num) => {
+            if num.fract() == 0.0 && num.abs() < 1e15 {
+                format!("{num:.0}")
+            } else {
+                let s = format!("{num:.6}");
+                s.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }
+        }
+        ValueRef::Decimal(dec) => dec.to_string(),
+        ValueRef::Timestamp(unit, raw) => {
+            let nanos = match unit {
+                duckdb::types::TimeUnit::Second => i128::from(raw) * 1_000_000_000,
+                duckdb::types::TimeUnit::Millisecond => i128::from(raw) * 1_000_000,
+                duckdb::types::TimeUnit::Microsecond => i128::from(raw) * 1_000,
+                duckdb::types::TimeUnit::Nanosecond => i128::from(raw),
+            };
+            Timestamp::from_nanosecond(nanos).map_or_else(|_| raw.to_string(), |ts| ts.to_string())
+        }
+        ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        ValueRef::Blob(bytes) => format!("<blob:{}B>", bytes.len()),
+        other => format!("{other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod sql_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use ap_core::{Price, Qty};
+    use jiff::Timestamp;
+    use std::str::FromStr;
+
+    #[test]
+    fn validate_read_only_sql_accepts_select_and_with_and_blocks_mutations() {
+        assert_eq!(
+            validate_read_only_sql("  SELECT symbol, COUNT(*) FROM candles;  ")
+                .expect("select should pass"),
+            "SELECT symbol, COUNT(*) FROM candles"
+        );
+        assert!(validate_read_only_sql("WITH x AS (SELECT 1) SELECT * FROM x").is_ok());
+        assert!(validate_read_only_sql("").is_err());
+        assert!(validate_read_only_sql("DROP TABLE candles").is_err());
+        assert!(validate_read_only_sql("SELECT 1; DROP TABLE candles").is_err());
+        assert!(validate_read_only_sql("SELECT * FROM candles WHERE symbol = 'DROP'").is_ok());
+        assert!(validate_read_only_sql("PRAGMA show_tables").is_err());
+    }
+
+    #[test]
+    fn query_sql_runs_against_empty_and_populated_history_stores() {
+        let dir = std::env::temp_dir().join(format!(
+            "ap-history-sql-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let store = HistoryStore::new(&dir);
+        let empty = store
+            .query_sql("SELECT COUNT(*) AS n FROM candles", 50)
+            .expect("empty store query should succeed");
+        assert_eq!(empty.columns, vec!["n".to_owned()]);
+        assert_eq!(empty.rows, vec![vec!["0".to_owned()]]);
+        assert!(!empty.truncated);
+
+        let bar = Bar {
+            symbol: "BTC-USD".to_owned(),
+            venue: ProviderId::Hyperliquid,
+            timeframe: Timeframe::H1,
+            open_time: Timestamp::from_millisecond(1_735_689_600_000).expect("valid ts"),
+            open: Price::from_str("95000.5").expect("open"),
+            high: Price::from_str("95500").expect("high"),
+            low: Price::from_str("94900").expect("low"),
+            close: Price::from_str("95250").expect("close"),
+            volume: Qty::from_str("12.5").expect("vol"),
+            trades: Some(42),
+            received_at: Timestamp::from_millisecond(1_735_693_200_000).expect("recv"),
+        };
+        store.append(&[bar]).expect("append bar");
+
+        let table = store
+            .query_sql(
+                "SELECT symbol, timeframe, close, trades FROM bars WHERE symbol = 'BTC-USD'",
+                10,
+            )
+            .expect("populated query should succeed");
+        assert_eq!(
+            table.columns,
+            vec![
+                "symbol".to_owned(),
+                "timeframe".to_owned(),
+                "close".to_owned(),
+                "trades".to_owned()
+            ]
+        );
+        assert_eq!(
+            table.rows,
+            vec![vec![
+                "BTC-USD".to_owned(),
+                "1h".to_owned(),
+                "95250".to_owned(),
+                "42".to_owned(),
+            ]]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

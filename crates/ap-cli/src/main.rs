@@ -16,11 +16,15 @@ mod output;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use ap_config::AppPaths;
-use ap_tui::{AppState, InProcessClient, render_plain};
+use ap_tui::preset::LayoutPreset;
+use ap_tui::theme::ThemeName;
+use ap_tui::{
+    AppState, InProcessClient, Keymap, LiveFeedConfig, LiveVenue, LoopOptions, StartupOptions,
+    apply_startup_to_state, render_plain, run_with_startup,
+};
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command, LiveArgs, TuiArgs};
 use crate::output::Output;
 
 /// Phase of the roadmap that this build implements (`PROGRESS.md`).
@@ -53,40 +57,117 @@ fn run() -> anyhow::Result<ExitCode> {
     let command_name = command_path(&matches);
     let cli = Cli::from_arg_matches(&matches)?;
 
-    if cli.command.is_none() {
-        // A bare `algopal` is the TUI. `--plain` prints one linear snapshot
-        // instead of entering the alternate screen.
-        if cli.plain {
-            let state = AppState::new();
-            output::write_stdout(&render_plain(&state))?;
-            return Ok(ExitCode::SUCCESS);
+    match cli.command {
+        None => {
+            let startup = build_startup(
+                cli.live,
+                &cli.venue,
+                cli.symbol.map(|s| vec![s]).unwrap_or_default(),
+                cli.mtf,
+                cli.preset.as_deref(),
+                cli.theme.as_deref(),
+            )?;
+            launch_tui(cli.plain, startup)
         }
-        let paths = AppPaths::discover()?;
-        let client = Arc::new(InProcessClient::new(paths.data_dir.join("history")));
-        ap_tui::run(client)?;
+        Some(Command::Tui(args)) => launch_tui_from_args(cli.plain, &args),
+        Some(Command::Live(args)) => launch_live_from_args(cli.plain, &args),
+        Some(other) => {
+            let stdout = std::io::stdout();
+            let mut out = Output::new(cli.json, Box::new(stdout.lock()));
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+
+            match runtime.block_on(commands::dispatch(Some(&other), &mut out)) {
+                Ok(outcome) => {
+                    out.finish(&command_name, outcome)?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(error) => {
+                    out.fail(&command_name, &error)?;
+                    Ok(ExitCode::FAILURE)
+                }
+            }
+        }
+    }
+}
+
+fn launch_tui_from_args(plain: bool, args: &TuiArgs) -> anyhow::Result<ExitCode> {
+    let startup = build_startup(
+        args.live,
+        &args.venue,
+        args.symbol
+            .as_ref()
+            .map(|s| vec![s.clone()])
+            .unwrap_or_default(),
+        args.mtf,
+        args.preset.as_deref(),
+        args.theme.as_deref(),
+    )?;
+    launch_tui(plain, startup)
+}
+
+fn launch_live_from_args(plain: bool, args: &LiveArgs) -> anyhow::Result<ExitCode> {
+    let startup = build_startup(
+        true,
+        &args.venue,
+        args.symbols.clone(),
+        args.mtf,
+        args.preset.as_deref(),
+        args.theme.as_deref(),
+    )?;
+    launch_tui(plain, startup)
+}
+
+fn build_startup(
+    live: bool,
+    venue: &str,
+    symbols: Vec<String>,
+    mtf: bool,
+    preset: Option<&str>,
+    theme: Option<&str>,
+) -> anyhow::Result<StartupOptions> {
+    let canonical_symbols: Vec<String> = symbols
+        .into_iter()
+        .map(|s| commands::canonical_symbol(&s))
+        .collect();
+    let parsed_preset = preset
+        .map(|raw| raw.parse::<LayoutPreset>().map_err(anyhow::Error::msg))
+        .transpose()?;
+    let parsed_theme = theme
+        .map(|raw| raw.parse::<ThemeName>().map_err(anyhow::Error::msg))
+        .transpose()?;
+    let live_config = if live {
+        let parsed_venue = LiveVenue::parse_id(venue).map_err(anyhow::Error::msg)?;
+        Some(LiveFeedConfig::for_venue(
+            parsed_venue,
+            canonical_symbols.clone(),
+        ))
+    } else {
+        None
+    };
+    Ok(StartupOptions {
+        workspace: None,
+        preset: parsed_preset,
+        theme: parsed_theme,
+        symbol: canonical_symbols.into_iter().next(),
+        mtf,
+        live: live_config,
+    })
+}
+
+fn launch_tui(plain: bool, startup: StartupOptions) -> anyhow::Result<ExitCode> {
+    if plain {
+        let mut state = AppState::new();
+        apply_startup_to_state(&mut state, &startup);
+        output::write_stdout(&render_plain(&state))?;
         return Ok(ExitCode::SUCCESS);
     }
-
-    let stdout = std::io::stdout();
-    let mut out = Output::new(cli.json, Box::new(stdout.lock()));
-
-    // Help and version already returned above, so a runtime exists only for a
-    // command that will actually run. A current-thread runtime is enough for
-    // the request/response market commands and keeps startup cheap.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    match runtime.block_on(commands::dispatch(cli.command.as_ref(), &mut out)) {
-        Ok(outcome) => {
-            out.finish(&command_name, outcome)?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(error) => {
-            out.fail(&command_name, &error)?;
-            Ok(ExitCode::FAILURE)
-        }
-    }
+    let history_root = commands::discover_history_root()?;
+    let client = Arc::new(InProcessClient::new(history_root));
+    run_with_startup(client, Keymap::default(), LoopOptions::default(), startup)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Map clap's exit code to a process exit code (0 success, 2 usage).

@@ -25,7 +25,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use serde::Deserialize;
 
 /// Environment variable that selects a built-in theme by name.
@@ -939,5 +939,274 @@ impl Movement {
             Self::Down => ColorRole::Down,
             Self::Flat => ColorRole::Muted,
         }
+    }
+}
+
+/// Extended surface, emphasis, and contrast-foreground tokens for one theme.
+///
+/// The 11 primary slots live in `themes/*.toml`; these nine companion tokens
+/// mirror `app/globals.css` so panels, chrome bars, overlays, and indicator
+/// lines have clear surface elevation and crisp badge contrast without altering
+/// the TOML schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SurfaceTokens {
+    /// Elevated pane surface background.
+    pub surface: Rgb,
+    /// Chrome bar, modal popup, and rail background.
+    pub surface_alt: Rgb,
+    /// High-emphasis separator and keycap surface.
+    pub border_strong: Rgb,
+    /// High-contrast primary text and headings.
+    pub fg_bright: Rgb,
+    /// Informational accent (EMA-20, links, metadata).
+    pub info: Rgb,
+    /// Foreground paired with an `accent` background badge.
+    pub accent_fg: Rgb,
+    /// Foreground paired with an `up` background badge.
+    pub up_fg: Rgb,
+    /// Foreground paired with a `down` background badge.
+    pub down_fg: Rgb,
+    /// Foreground paired with a `warn` background badge.
+    pub warn_fg: Rgb,
+}
+
+/// Returns the extended surface and contrast tokens for one built-in theme.
+#[must_use]
+pub const fn surfaces_for(name: ThemeName) -> SurfaceTokens {
+    match name {
+        ThemeName::Obsidian => SurfaceTokens {
+            surface: Rgb::new(0x0f, 0x11, 0x17),
+            surface_alt: Rgb::new(0x16, 0x1a, 0x24),
+            border_strong: Rgb::new(0x2e, 0x37, 0x4d),
+            fg_bright: Rgb::new(0xf8, 0xfa, 0xfc),
+            info: Rgb::new(0x38, 0xbd, 0xf8),
+            accent_fg: Rgb::new(0x03, 0x15, 0x0e),
+            up_fg: Rgb::new(0x03, 0x15, 0x0e),
+            down_fg: Rgb::new(0xff, 0xff, 0xff),
+            warn_fg: Rgb::new(0x14, 0x0c, 0x02),
+        },
+        ThemeName::Alabaster => SurfaceTokens {
+            surface: Rgb::new(0xff, 0xff, 0xff),
+            surface_alt: Rgb::new(0xee, 0xf1, 0xf6),
+            border_strong: Rgb::new(0xc6, 0xcf, 0xdf),
+            fg_bright: Rgb::new(0x09, 0x0d, 0x16),
+            info: Rgb::new(0x02, 0x84, 0xc7),
+            accent_fg: Rgb::new(0xff, 0xff, 0xff),
+            up_fg: Rgb::new(0xff, 0xff, 0xff),
+            down_fg: Rgb::new(0xff, 0xff, 0xff),
+            warn_fg: Rgb::new(0xff, 0xff, 0xff),
+        },
+        ThemeName::Amber => SurfaceTokens {
+            surface: Rgb::new(0x0e, 0x0b, 0x07),
+            surface_alt: Rgb::new(0x16, 0x11, 0x0a),
+            border_strong: Rgb::new(0x6b, 0x4b, 0x18),
+            fg_bright: Rgb::new(0xff, 0xd4, 0x66),
+            info: Rgb::new(0x4c, 0xc2, 0xff),
+            accent_fg: Rgb::new(0x0a, 0x06, 0x02),
+            up_fg: Rgb::new(0x03, 0x14, 0x09),
+            down_fg: Rgb::new(0xff, 0xff, 0xff),
+            warn_fg: Rgb::new(0x0a, 0x06, 0x02),
+        },
+        ThemeName::Green => SurfaceTokens {
+            surface: Rgb::new(0x07, 0x12, 0x0a),
+            surface_alt: Rgb::new(0x0c, 0x1d, 0x11),
+            border_strong: Rgb::new(0x2d, 0x7d, 0x44),
+            fg_bright: Rgb::new(0x9b, 0xff, 0xb3),
+            info: Rgb::new(0x40, 0xc4, 0xff),
+            accent_fg: Rgb::new(0x03, 0x14, 0x09),
+            up_fg: Rgb::new(0x03, 0x14, 0x09),
+            down_fg: Rgb::new(0xff, 0xff, 0xff),
+            warn_fg: Rgb::new(0x0a, 0x06, 0x02),
+        },
+        ThemeName::Mono => SurfaceTokens {
+            surface: Rgb::new(0x0e, 0x0e, 0x0e),
+            surface_alt: Rgb::new(0x18, 0x18, 0x18),
+            border_strong: Rgb::new(0x52, 0x52, 0x52),
+            fg_bright: Rgb::new(0xff, 0xff, 0xff),
+            info: Rgb::new(0x93, 0xc5, 0xfd),
+            accent_fg: Rgb::new(0x0a, 0x0a, 0x0a),
+            up_fg: Rgb::new(0x03, 0x15, 0x0e),
+            down_fg: Rgb::new(0x1a, 0x04, 0x04),
+            warn_fg: Rgb::new(0x14, 0x0c, 0x02),
+        },
+        ThemeName::Dos => SurfaceTokens {
+            surface: Rgb::new(0x00, 0x00, 0x66),
+            surface_alt: Rgb::new(0x00, 0x00, 0x88),
+            border_strong: Rgb::new(0x73, 0x90, 0xff),
+            fg_bright: Rgb::new(0xff, 0xff, 0x55),
+            info: Rgb::new(0x55, 0xff, 0xff),
+            accent_fg: Rgb::new(0x00, 0x00, 0x33),
+            up_fg: Rgb::new(0x00, 0x22, 0x00),
+            down_fg: Rgb::new(0xff, 0xff, 0xff),
+            warn_fg: Rgb::new(0x00, 0x00, 0x33),
+        },
+        ThemeName::Cyber => SurfaceTokens {
+            surface: Rgb::new(0x09, 0x10, 0x1c),
+            surface_alt: Rgb::new(0x10, 0x1b, 0x2e),
+            border_strong: Rgb::new(0x2d, 0x62, 0x9e),
+            fg_bright: Rgb::new(0xcc, 0xf5, 0xff),
+            info: Rgb::new(0x80, 0xbf, 0xff),
+            accent_fg: Rgb::new(0x09, 0x0c, 0x14),
+            up_fg: Rgb::new(0x03, 0x15, 0x0e),
+            down_fg: Rgb::new(0xff, 0xff, 0xff),
+            warn_fg: Rgb::new(0x09, 0x0c, 0x14),
+        },
+        ThemeName::Contrast => SurfaceTokens {
+            surface: Rgb::new(0x00, 0x00, 0x00),
+            surface_alt: Rgb::new(0x12, 0x12, 0x12),
+            border_strong: Rgb::new(0xff, 0xff, 0xff),
+            fg_bright: Rgb::new(0xff, 0xff, 0x00),
+            info: Rgb::new(0x00, 0xe5, 0xff),
+            accent_fg: Rgb::new(0x00, 0x00, 0x00),
+            up_fg: Rgb::new(0x00, 0x00, 0x00),
+            down_fg: Rgb::new(0xff, 0xff, 0xff),
+            warn_fg: Rgb::new(0x00, 0x00, 0x00),
+        },
+    }
+}
+
+impl ResolvedTheme {
+    /// Degrades an arbitrary RGB colour to the resolved terminal capability.
+    #[must_use]
+    pub fn resolve_rgb(&self, rgb: Rgb) -> Option<Color> {
+        if !self.colors_enabled() {
+            return None;
+        }
+        Some(match self.capability {
+            ColorCapability::TrueColor => rgb.to_color(),
+            ColorCapability::Ansi256 => Color::Indexed(rgb.to_ansi256()),
+            ColorCapability::Ansi16 => rgb.to_ansi16(),
+            ColorCapability::Monochrome => return None,
+        })
+    }
+
+    /// Extended surface and contrast tokens for the resolved theme.
+    #[must_use]
+    pub const fn surfaces(&self) -> SurfaceTokens {
+        surfaces_for(self.theme.name())
+    }
+
+    /// Elevated pane surface colour, degraded to terminal capability.
+    #[must_use]
+    pub fn surface_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().surface)
+    }
+
+    /// Chrome and modal surface colour, degraded to terminal capability.
+    #[must_use]
+    pub fn surface_alt_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().surface_alt)
+    }
+
+    /// Strong separator and keycap background colour.
+    #[must_use]
+    pub fn border_strong_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().border_strong)
+    }
+
+    /// High-contrast foreground colour.
+    #[must_use]
+    pub fn fg_bright_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().fg_bright)
+    }
+
+    /// Informational accent colour.
+    #[must_use]
+    pub fn info_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().info)
+    }
+
+    /// Contrasting foreground for an `accent` badge.
+    #[must_use]
+    pub fn accent_fg_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().accent_fg)
+    }
+
+    /// Contrasting foreground for an `up` badge.
+    #[must_use]
+    pub fn up_fg_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().up_fg)
+    }
+
+    /// Contrasting foreground for a `down` badge.
+    #[must_use]
+    pub fn down_fg_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().down_fg)
+    }
+
+    /// Contrasting foreground for a `warn` badge.
+    #[must_use]
+    pub fn warn_fg_color(&self) -> Option<Color> {
+        self.resolve_rgb(self.surfaces().warn_fg)
+    }
+
+    /// Full-canvas foreground on background style.
+    #[must_use]
+    pub fn canvas_style(&self) -> Style {
+        self.style_with_bg(ColorRole::Fg, ColorRole::Bg)
+    }
+
+    /// Elevated pane foreground on `surface` background style.
+    #[must_use]
+    pub fn surface_style(&self) -> Style {
+        let mut style = self.style(ColorRole::Fg);
+        if let Some(bg) = self.surface_color() {
+            style = style.bg(bg);
+        }
+        style
+    }
+
+    /// Chrome and overlay foreground on `surface_alt` background style.
+    #[must_use]
+    pub fn surface_alt_style(&self) -> Style {
+        let mut style = self.style(ColorRole::Fg);
+        if let Some(bg) = self.surface_alt_color() {
+            style = style.bg(bg);
+        }
+        style
+    }
+
+    /// Bold high-contrast foreground style.
+    #[must_use]
+    pub fn bright_style(&self) -> Style {
+        let style = self
+            .fg_bright_color()
+            .map_or_else(Style::default, |fg| Style::default().fg(fg));
+        style.add_modifier(Modifier::BOLD)
+    }
+
+    /// Informational accent style.
+    #[must_use]
+    pub fn info_style(&self) -> Style {
+        self.info_color()
+            .map_or_else(Style::default, |fg| Style::default().fg(fg))
+    }
+
+    /// Bold pill badge style with automatic `REVERSED` fallback when colour is off.
+    #[must_use]
+    pub fn badge_style(&self, fg_rgb: Rgb, bg_rgb: Rgb) -> Style {
+        let mut style = Style::default().add_modifier(Modifier::BOLD);
+        if let (Some(fg), Some(bg)) = (self.resolve_rgb(fg_rgb), self.resolve_rgb(bg_rgb)) {
+            style = style.fg(fg).bg(bg);
+        } else {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        style
+    }
+
+    /// Keycap pill style for footer hints and help overlays.
+    #[must_use]
+    pub fn keycap_style(&self) -> Style {
+        let surfaces = self.surfaces();
+        self.badge_style(surfaces.fg_bright, surfaces.border_strong)
+    }
+
+    /// Resolves another built-in theme with this instance's terminal options.
+    #[must_use]
+    pub fn with_theme_name(&self, name: ThemeName) -> Self {
+        resolve(
+            Theme::builtin(name),
+            ResolveOptions::new(self.no_color, self.capability),
+        )
     }
 }

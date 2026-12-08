@@ -234,7 +234,7 @@ fn narrow_research_lines_are_elided_instead_of_cut_mid_word() {
     let state = state_at(80, 24);
     let text = render_research(&state);
 
-    for label in ["Validation", ":strategy <id>", "Metrics, equity"] {
+    for label in ["Validation", ":strategy <id>"] {
         let line = text
             .lines()
             .find(|line| line.contains(label))
@@ -249,6 +249,10 @@ fn narrow_research_lines_are_elided_instead_of_cut_mid_word() {
             "narrow line `{line}` must carry exactly one ellipsis"
         );
     }
+    assert!(
+        text.contains("Metrics, equity and drawdown appear here."),
+        "hero Report column is wide enough at 80x24 without truncation:\n{text}"
+    );
 }
 
 #[test]
@@ -291,7 +295,10 @@ fn loaded_backtest_shows_equity_and_drawdown_at_200x60() {
         text.contains('█') && text.contains('░'),
         "equity curve glyphs:\n{text}"
     );
-    assert!(text.contains('▓'), "underwater drawdown glyph:\n{text}");
+    assert!(
+        text.contains('▓') || text.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
+        "underwater drawdown glyph:\n{text}"
+    );
     assert_eq!(text.lines().count(), 60, "frame must fill the backend");
 }
 

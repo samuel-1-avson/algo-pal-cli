@@ -12,8 +12,8 @@ use ap_core::money::{Price, Qty};
 use ap_core::types::Candle;
 use ap_tui::workspaces::markets::render_pane_content;
 use ap_tui::{
-    Action, AppState, ColorCapability, PaneId, PaneState, ResolveOptions, ResolvedTheme, Theme,
-    ThemeName, Workspace, reduce, resolve_theme,
+    Action, AppState, ChartStyle, ColorCapability, OverlayPreset, PaneId, PaneState,
+    ResolveOptions, ResolvedTheme, Theme, ThemeName, Workspace, reduce, resolve_theme,
 };
 use jiff::Timestamp;
 use ratatui::Terminal;
@@ -316,19 +316,40 @@ fn chart_uses_the_full_t05_primitive_when_the_pane_has_room() {
         text.contains("CHART · BTC/USD · 1h · 60 bars"),
         "chart heading missing:\n{text}"
     );
+    assert!(
+        text.contains("[HD CANDLE]") && text.contains("[EMA 20/50]"),
+        "chart style / overlay HUD missing:\n{text}"
+    );
+    assert!(
+        text.contains("O ") && text.contains(" C "),
+        "OHLC HUD missing:\n{text}"
+    );
     assert!(text.contains("VOL"), "volume strip missing:\n{text}");
     assert!(text.contains("UTC"), "time axis missing:\n{text}");
-    assert!(text.contains("range"), "range summary missing:\n{text}");
+    assert!(text.contains("RSI(14)"), "RSI sub-panel missing:\n{text}");
     assert!(
         text.chars()
-            .any(|character| matches!(character, '█' | '▓' | '│')),
-        "candle geometry missing:\n{text}"
+            .any(|character| matches!(character, '█' | '▀' | '▄' | '│')),
+        "half-block candle geometry missing:\n{text}"
     );
     assert!(
         has_spark_glyph(&text),
         "volume glyphs missing from the chart:\n{text}"
     );
     assert_eq!(text, render_content(&state, &chart, 72, 30));
+
+    // Explicit P4-T05 classic ASCII mode remains intact with its range summary.
+    let _ = reduce(&mut state, Action::SetChartStyle(ChartStyle::ClassicAscii));
+    let classic = render_content(&state, &chart, 72, 30);
+    assert!(
+        classic.contains("range"),
+        "classic range missing:\n{classic}"
+    );
+    assert!(
+        classic.contains("VOL"),
+        "classic volume missing:\n{classic}"
+    );
+    assert!(classic.contains("UTC"), "classic axis missing:\n{classic}");
 }
 
 #[test]
@@ -346,18 +367,72 @@ fn chart_falls_back_to_a_sparkline_in_the_eighty_by_twenty_four_layout() {
         .expect("chart rectangle")
         .area;
     assert!(
-        rect.height <= 12,
-        "the default side column is short, got {rect:?}"
+        rect.height >= 14,
+        "hero Markets layout gives the chart room even at 80x24, got {rect:?}"
     );
 
-    let text = render_content(&state, &chart, rect.width - 2, rect.height - 2);
-    assert!(text.contains("CHART"), "chart heading missing:\n{text}");
-    assert!(text.contains("last"), "last-price line missing:\n{text}");
-    assert!(has_spark_glyph(&text), "compact sparkline missing:\n{text}");
-    assert_eq!(
-        text,
-        render_content(&state, &chart, rect.width - 2, rect.height - 2)
+    let hero_text = render_content(&state, &chart, rect.width - 2, rect.height - 2);
+    assert!(
+        hero_text.contains("CHART") && hero_text.contains("VOL"),
+        "full HD chart should fit at 80x24:\n{hero_text}"
     );
+
+    // Constrained pane still falls back cleanly to a compact sparkline.
+    let compact = render_content(&state, &chart, 24, 6);
+    assert!(
+        compact.contains("CHART"),
+        "chart heading missing:\n{compact}"
+    );
+    assert!(
+        compact.contains("last"),
+        "last-price line missing:\n{compact}"
+    );
+    assert!(
+        has_spark_glyph(&compact),
+        "compact sparkline missing:\n{compact}"
+    );
+    assert_eq!(compact, render_content(&state, &chart, 24, 6));
+}
+
+#[test]
+fn cycling_chart_style_and_overlays_updates_rendered_chart_output() {
+    let mut state = markets_state(200, 60);
+    let closes: Vec<f64> = (0..60_u32)
+        .map(|index| 100.0 + f64::from(index % 11) * 1.5)
+        .collect();
+    load_candles(&mut state, "BTC/USD", &closes);
+    let chart = state.panes()[1];
+
+    assert_eq!(state.chart_style(), ChartStyle::HdCandle);
+    let _ = reduce(&mut state, Action::CycleChartStyle);
+    assert_eq!(state.chart_style(), ChartStyle::HdHeikinAshi);
+    let _ = reduce(&mut state, Action::CycleChartStyle);
+    assert_eq!(state.chart_style(), ChartStyle::BrailleLine);
+    let braille_line = render_content(&state, &chart, 72, 28);
+    assert!(
+        braille_line.contains("[BRAILLE LINE]")
+            && braille_line
+                .chars()
+                .any(|c| ('\u{2800}'..='\u{28FF}').contains(&c)),
+        "braille glyphs missing:\n{braille_line}"
+    );
+
+    let _ = reduce(&mut state, Action::CycleChartStyle);
+    assert_eq!(state.chart_style(), ChartStyle::BrailleArea);
+    let _ = reduce(&mut state, Action::CycleChartStyle);
+    assert_eq!(state.chart_style(), ChartStyle::ClassicAscii);
+    let _ = reduce(&mut state, Action::CycleChartStyle);
+    assert_eq!(state.chart_style(), ChartStyle::HdCandle);
+
+    assert_eq!(state.overlay_preset(), OverlayPreset::TrendEma);
+    let _ = reduce(&mut state, Action::CycleOverlays);
+    assert_eq!(state.overlay_preset(), OverlayPreset::BandsVwap);
+    let _ = reduce(&mut state, Action::CycleOverlays);
+    assert_eq!(state.overlay_preset(), OverlayPreset::FullSuite);
+    let _ = reduce(&mut state, Action::CycleOverlays);
+    assert_eq!(state.overlay_preset(), OverlayPreset::Clean);
+    let _ = reduce(&mut state, Action::CycleOverlays);
+    assert_eq!(state.overlay_preset(), OverlayPreset::TrendEma);
 }
 
 #[test]

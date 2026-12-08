@@ -13,12 +13,13 @@ use std::path::PathBuf;
 
 use ap_api::{
     ApiClient, ApiError, BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse,
-    ParameterKind, StrategyDetail, StrategyParameter, StrategySummary,
+    ParameterKind, SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategyParameter,
+    StrategySummary,
 };
 use ap_backtest::{BacktestResult, run_historical_backtest};
 use ap_core::enums::{OperationalMode, ProviderId};
 use ap_core::types::Candle;
-use ap_data::{Bar, HistoryQuery, HistoryStore};
+use ap_data::{Bar, DEFAULT_SQL_MAX_ROWS, HistoryQuery, HistoryStore};
 use ap_strategy::{ParamSpec, StrategyDefinition, StrategyId, StrategyRegistry};
 
 /// Maximum number of candles one backtest may load.
@@ -130,6 +131,25 @@ impl ApiClient for InProcessClient {
 
         run_historical_backtest(spec, &candles, provider, request.generated_at)
             .map_err(|error| ApiError::backtest(error.to_string()))
+    }
+
+    fn sql_query(&self, request: &SqlQueryRequest) -> Result<SqlQueryResponse, ApiError> {
+        let max_rows = request.max_rows.unwrap_or(DEFAULT_SQL_MAX_ROWS);
+        let table =
+            self.history
+                .query_sql(&request.sql, max_rows)
+                .map_err(|error| match error {
+                    ap_data::HistoryError::InvalidQuery { field, reason } => {
+                        ApiError::invalid_request(field, reason)
+                    }
+                    other => ApiError::history(other.to_string()),
+                })?;
+        Ok(SqlQueryResponse {
+            columns: table.columns,
+            rows: table.rows,
+            truncated: table.truncated,
+            elapsed_ms: table.elapsed_ms,
+        })
     }
 }
 

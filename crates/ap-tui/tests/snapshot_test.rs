@@ -499,8 +499,15 @@ fn loaded_market_data_flows_through_the_reducer_into_both_workspaces() {
     let _ = reduce(&mut markets, Action::SelectWorkspace(Workspace::Markets));
     let markets_text = frame_text(&markets, 80, 24);
     assert!(
-        markets_text.contains("115.2500"),
-        "the loaded last close must reach the watchlist:\n{markets_text}"
+        markets_text.contains("BTC/USD")
+            && markets_text.contains("+0.83%")
+            && markets_text.contains("115.25"),
+        "the loaded close and change must reach the 80x24 Markets frame:\n{markets_text}"
+    );
+    let markets_wide = frame_text(&markets, 200, 60);
+    assert!(
+        markets_wide.contains("115.2500"),
+        "the loaded last close must reach the 200x60 watchlist:\n{markets_wide}"
     );
 
     let research_text = frame_text(&state, 200, 60);

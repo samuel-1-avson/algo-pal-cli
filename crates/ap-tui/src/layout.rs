@@ -202,6 +202,36 @@ impl SplitId {
     }
 }
 
+/// Minimum and maximum cell bounds on the first child of a split.
+///
+/// Bounds keep sidebars readable without over-expanding them on ultrawide
+/// terminals, while preserving at least `min_second` cells for the opposite
+/// child. User-driven resizes clear bounds so manual drags have the full range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SplitBounds {
+    /// Minimum cells given to the first child when space permits.
+    pub min_first: u16,
+    /// Optional maximum cells given to the first child.
+    pub max_first: Option<u16>,
+    /// Minimum cells reserved for the second child when space permits.
+    pub min_second: u16,
+}
+
+impl SplitBounds {
+    /// No content bounds beyond keeping both children at least one cell wide.
+    pub const UNCONSTRAINED: Self = Self {
+        min_first: 1,
+        max_first: None,
+        min_second: 1,
+    };
+}
+
+impl Default for SplitBounds {
+    fn default() -> Self {
+        Self::UNCONSTRAINED
+    }
+}
+
 /// One split node: two children and the share the first child receives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Split {
@@ -211,6 +241,8 @@ pub struct Split {
     pub axis: Axis,
     /// Share of the area given to `first`, in per-mille.
     pub ratio: u16,
+    /// Content-sizing bounds applied during layout solving.
+    pub bounds: SplitBounds,
     /// Left or top child.
     pub first: Box<LayoutNode>,
     /// Right or bottom child.
@@ -218,11 +250,29 @@ pub struct Split {
 }
 
 impl Split {
-    fn new(id: SplitId, axis: Axis, ratio: u16, first: LayoutNode, second: LayoutNode) -> Self {
+    pub(crate) fn new(
+        id: SplitId,
+        axis: Axis,
+        ratio: u16,
+        first: LayoutNode,
+        second: LayoutNode,
+    ) -> Self {
+        Self::with_bounds(id, axis, ratio, SplitBounds::UNCONSTRAINED, first, second)
+    }
+
+    pub(crate) fn with_bounds(
+        id: SplitId,
+        axis: Axis,
+        ratio: u16,
+        bounds: SplitBounds,
+        first: LayoutNode,
+        second: LayoutNode,
+    ) -> Self {
         Self {
             id,
             axis,
             ratio,
+            bounds,
             first: Box::new(first),
             second: Box::new(second),
         }
@@ -328,44 +378,108 @@ impl LayoutTree {
         }
     }
 
-    /// A five-pane Market layout: watchlist and chart on the left, order book
-    /// and news in the middle, calendar on the right.
+    /// A hero-first three-pane layout for Research: Backtest and Strategy Lab
+    /// stacked in a bounded left sidebar, with the Report filling the hero
+    /// column on the right (`B-19`).
     ///
     /// ```text
-    /// ┌──────────┬───────────┬──────────┐
-    /// │ pane 0   │ pane 2    │          │
-    /// ├──────────┼───────────┤  pane 4  │
-    /// │ pane 1   │ pane 3    │          │
-    /// └──────────┴───────────┴──────────┘
+    /// ┌──────────┬──────────────────────┐
+    /// │  pane 0  │                      │
+    /// ├──────────┤       pane 2         │
+    /// │  pane 1  │      (Report)        │
+    /// └──────────┴──────────────────────┘
     /// ```
     #[must_use]
-    pub fn five_pane_default() -> Self {
-        const LEFT_RATIO: u16 = 300;
-        let left = LayoutNode::Split(Split::new(
+    pub fn research_hero_default() -> Self {
+        let sidebar = LayoutNode::Split(Split::with_bounds(
             SplitId::new(1),
             Axis::Vertical,
-            DEFAULT_RATIO,
+            460,
+            SplitBounds {
+                min_first: 9,
+                max_first: None,
+                min_second: 9,
+            },
             LayoutNode::Pane(PaneId::new(0)),
             LayoutNode::Pane(PaneId::new(1)),
         ));
-        let middle = LayoutNode::Split(Split::new(
-            SplitId::new(3),
-            Axis::Vertical,
-            DEFAULT_SIDE_RATIO,
-            LayoutNode::Pane(PaneId::new(2)),
-            LayoutNode::Pane(PaneId::new(3)),
-        ));
-        let right = LayoutNode::Split(Split::new(
-            SplitId::new(2),
-            Axis::Horizontal,
-            DEFAULT_SIDE_RATIO,
-            middle,
-            LayoutNode::Pane(PaneId::new(4)),
-        ));
-        let root = LayoutNode::Split(Split::new(
+        let root = LayoutNode::Split(Split::with_bounds(
             SplitId::new(0),
             Axis::Horizontal,
-            LEFT_RATIO,
+            300,
+            SplitBounds {
+                min_first: 28,
+                max_first: Some(58),
+                min_second: 30,
+            },
+            sidebar,
+            LayoutNode::Pane(PaneId::new(2)),
+        ));
+        Self {
+            root,
+            split_count: 2,
+        }
+    }
+
+    /// A hero-first five-pane Markets layout: bounded Watchlist and Calendar
+    /// on the left, primary Chart hero in the center-top flanked by Order Book,
+    /// and a wide News strip below (`B-15`).
+    ///
+    /// ```text
+    /// ┌──────────┬─────────────────┬────────┐
+    /// │  pane 0  │     pane 1      │ pane 2 │
+    /// ├──────────┤    (Chart)      │ (Book) │
+    /// │  pane 4  ├─────────────────┴────────┤
+    /// │ (Cal)    │         pane 3 (News)    │
+    /// └──────────┴──────────────────────────┘
+    /// ```
+    #[must_use]
+    pub fn markets_hero_default() -> Self {
+        let left = LayoutNode::Split(Split::with_bounds(
+            SplitId::new(1),
+            Axis::Vertical,
+            620,
+            SplitBounds {
+                min_first: 13,
+                max_first: None,
+                min_second: 6,
+            },
+            LayoutNode::Pane(PaneId::new(0)),
+            LayoutNode::Pane(PaneId::new(4)),
+        ));
+        let top_hero = LayoutNode::Split(Split::with_bounds(
+            SplitId::new(3),
+            Axis::Horizontal,
+            710,
+            SplitBounds {
+                min_first: 26,
+                max_first: None,
+                min_second: 20,
+            },
+            LayoutNode::Pane(PaneId::new(1)),
+            LayoutNode::Pane(PaneId::new(2)),
+        ));
+        let right = LayoutNode::Split(Split::with_bounds(
+            SplitId::new(2),
+            Axis::Vertical,
+            740,
+            SplitBounds {
+                min_first: 14,
+                max_first: None,
+                min_second: 6,
+            },
+            top_hero,
+            LayoutNode::Pane(PaneId::new(3)),
+        ));
+        let root = LayoutNode::Split(Split::with_bounds(
+            SplitId::new(0),
+            Axis::Horizontal,
+            240,
+            SplitBounds {
+                min_first: 22,
+                max_first: Some(46),
+                min_second: 40,
+            },
             left,
             right,
         ));
@@ -375,10 +489,34 @@ impl LayoutTree {
         }
     }
 
+    /// A five-pane Market layout (legacy wrapper over [`Self::markets_hero_default`]).
+    #[must_use]
+    pub fn five_pane_default() -> Self {
+        Self::markets_hero_default()
+    }
+
     /// The root node.
     #[must_use]
     pub const fn root(&self) -> &LayoutNode {
         &self.root
+    }
+
+    /// Reconstructs a validated tree from an arbitrary [`LayoutNode`] root,
+    /// reassigning sequential split ids in pre-order traversal.
+    ///
+    /// # Errors
+    ///
+    /// Returns a static reason when any split ratio is outside
+    /// `MIN_RATIO..=MAX_RATIO`, split count overflows `u16`, or any [`PaneId`]
+    /// appears more than once.
+    pub fn from_root(mut root: LayoutNode) -> Result<Self, &'static str> {
+        let mut next_split: u16 = 0;
+        let mut seen_panes = Vec::new();
+        reindex_and_validate(&mut root, &mut next_split, &mut seen_panes)?;
+        Ok(Self {
+            root,
+            split_count: next_split,
+        })
     }
 
     /// Number of splits in the tree.
@@ -426,11 +564,15 @@ impl LayoutTree {
 
     /// Sets one split's ratio, clamped to [`MIN_RATIO`]..=[`MAX_RATIO`].
     ///
+    /// Manual ratio updates clear content bounds so keyboard/mouse resizes
+    /// keep the full `[MIN_RATIO, MAX_RATIO]` range.
+    ///
     /// Returns `false` when the id is unknown.
     pub fn set_ratio(&mut self, split: SplitId, ratio: u16) -> bool {
         match find_split_mut(&mut self.root, split) {
             Some(node) => {
                 node.ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
+                node.bounds = SplitBounds::UNCONSTRAINED;
                 true
             }
             None => false,
@@ -635,21 +777,63 @@ impl Geometry {
     }
 }
 
-/// Lengths of the two children of one split.
+fn reindex_and_validate(
+    node: &mut LayoutNode,
+    next_split: &mut u16,
+    seen_panes: &mut Vec<PaneId>,
+) -> Result<(), &'static str> {
+    match node {
+        LayoutNode::Pane(id) => {
+            if seen_panes.contains(id) {
+                return Err("layout tree contains duplicate pane id");
+            }
+            seen_panes.push(*id);
+            Ok(())
+        }
+        LayoutNode::Split(split) => {
+            if !(MIN_RATIO..=MAX_RATIO).contains(&split.ratio) {
+                return Err("split ratio must be within 100..=900");
+            }
+            let id = *next_split;
+            *next_split = next_split
+                .checked_add(1)
+                .ok_or("too many splits in layout tree")?;
+            split.id = SplitId::new(id);
+            reindex_and_validate(&mut split.first, next_split, seen_panes)?;
+            reindex_and_validate(&mut split.second, next_split, seen_panes)
+        }
+    }
+}
+
+/// Lengths of the two children of one split, respecting optional content bounds.
 ///
 /// Integer floor division keeps geometry reproducible. Both children get at
 /// least one cell whenever the area holds at least two cells.
-fn split_lengths(total: u16, ratio: u16) -> (u16, u16) {
+fn split_lengths_bounded(total: u16, ratio: u16, bounds: SplitBounds) -> (u16, u16) {
     match total {
         0 => (0, 0),
         1 => (1, 0),
         _ => {
             let raw = u32::from(total) * u32::from(ratio) / 1000;
-            let first = u16::try_from(raw).unwrap_or(total - 1);
-            let first = first.clamp(1, total - 1);
+            let base = u16::try_from(raw).unwrap_or(total - 1).clamp(1, total - 1);
+            let low = bounds.min_first.clamp(1, total - 1);
+            let high_from_second = total.saturating_sub(bounds.min_second).clamp(1, total - 1);
+            let high = bounds
+                .max_first
+                .map_or(high_from_second, |max_first| {
+                    max_first.min(high_from_second)
+                })
+                .max(low)
+                .min(total - 1);
+            let first = base.clamp(low, high);
             (first, total - first)
         }
     }
+}
+
+#[cfg(test)]
+fn split_lengths(total: u16, ratio: u16) -> (u16, u16) {
+    split_lengths_bounded(total, ratio, SplitBounds::UNCONSTRAINED)
 }
 
 fn overlap_x(a: Rect, b: Rect) -> u32 {
@@ -681,7 +865,8 @@ fn solve(node: &LayoutNode, area: Rect, geometry: &mut Geometry) {
 fn split_areas(split: &Split, area: Rect) -> (Rect, Rect, Option<Divider>) {
     match split.axis {
         Axis::Horizontal => {
-            let (first_width, second_width) = split_lengths(area.width, split.ratio);
+            let (first_width, second_width) =
+                split_lengths_bounded(area.width, split.ratio, split.bounds);
             let boundary = area.x.saturating_add(first_width);
             let first = Rect::new(area.x, area.y, first_width, area.height);
             let second = Rect::new(boundary, area.y, second_width, area.height);
@@ -696,7 +881,8 @@ fn split_areas(split: &Split, area: Rect) -> (Rect, Rect, Option<Divider>) {
             (first, second, divider)
         }
         Axis::Vertical => {
-            let (first_height, second_height) = split_lengths(area.height, split.ratio);
+            let (first_height, second_height) =
+                split_lengths_bounded(area.height, split.ratio, split.bounds);
             let boundary = area.y.saturating_add(first_height);
             let first = Rect::new(area.x, area.y, area.width, first_height);
             let second = Rect::new(area.x, boundary, area.width, second_height);
@@ -826,19 +1012,26 @@ mod tests {
         let geometry = tree.geometry(Rect::new(5, 1, 75, 22), None);
 
         assert_eq!(geometry.panes.len(), 5);
-        for (pane, area) in [
-            (0, Rect::new(5, 1, 22, 13)),
-            (1, Rect::new(5, 14, 22, 9)),
-            (2, Rect::new(27, 1, 26, 11)),
-            (3, Rect::new(27, 12, 26, 11)),
-            (4, Rect::new(53, 1, 27, 22)),
-        ] {
-            assert_eq!(
-                geometry.pane(PaneId::new(pane)).map(|rect| rect.area),
-                Some(area),
-                "pane {pane}"
-            );
-        }
+        assert_eq!(
+            geometry.pane(PaneId::new(0)).map(|rect| rect.area),
+            Some(Rect::new(5, 1, 22, 13))
+        );
+        assert_eq!(
+            geometry.pane(PaneId::new(4)).map(|rect| rect.area),
+            Some(Rect::new(5, 14, 22, 9))
+        );
+        assert_eq!(
+            geometry.pane(PaneId::new(1)).map(|rect| rect.area),
+            Some(Rect::new(27, 1, 33, 16))
+        );
+        assert_eq!(
+            geometry.pane(PaneId::new(2)).map(|rect| rect.area),
+            Some(Rect::new(60, 1, 20, 16))
+        );
+        assert_eq!(
+            geometry.pane(PaneId::new(3)).map(|rect| rect.area),
+            Some(Rect::new(27, 17, 53, 6))
+        );
         assert_eq!(geometry.dividers.len(), 4);
     }
 

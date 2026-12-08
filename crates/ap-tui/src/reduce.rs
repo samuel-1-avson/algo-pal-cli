@@ -11,22 +11,26 @@
 // The module and its central function intentionally share a name.
 #![allow(clippy::module_name_repetitions)]
 
-use ap_api::{BacktestRunRequest, CandlesQuery};
+use ap_api::{BacktestRunRequest, CandlesQuery, SqlQueryRequest};
+use ap_core::enums::Timeframe;
+use ap_data::timeframe_millis;
 use ap_strategy::StrategyId;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::action::{Action, RequestKind};
 use crate::cmdline;
 use crate::layout::Direction;
 use crate::palette;
+use crate::preset::{LayoutPreset, LayoutProfile, is_reserved_preset_name, validate_profile_name};
 use crate::state::{AppState, Workspace};
+use crate::theme::ThemeName;
 use crate::widgets::toast::ToastSeverity;
 use crate::workspaces::markets;
 
 /// A side effect the shell must perform after a reduction.
 ///
-/// Effects are plain data. The async shell turns each one into exactly one
-/// [`crate::ApiClient`] call on a blocking worker and feeds the answer back as
+/// Effects are plain data. The async shell turns each one into one off-thread
+/// [`crate::ApiClient`] or layout-persistence call and feeds the answer back as
 /// an [`Action`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -43,6 +47,21 @@ pub enum Effect {
     Candles(Box<CandlesQuery>),
     /// Replay a strategy over stored candles.
     Backtest(Box<BacktestRunRequest>),
+    /// Save a custom layout profile TOML file under `layouts/`.
+    SaveLayoutProfile(Box<LayoutProfile>),
+    /// Load a named custom layout profile from `layouts/<name>.toml`.
+    LoadLayoutProfile(String),
+    /// List custom `*.toml` layout profiles in `layouts/`.
+    ListLayoutProfiles,
+    /// Execute a read-only `DuckDB` SQL query via [`crate::ApiClient::sql_query`].
+    Sql {
+        /// Original query string entered by the user.
+        query: String,
+        /// Request payload.
+        request: Box<SqlQueryRequest>,
+    },
+    /// Fetch closed bars for one MTF chart grid tile.
+    MtfCandles(Box<CandlesQuery>),
 }
 
 /// Applies `action` to `state` and returns the effects to run.
@@ -367,24 +386,272 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.fail_request(request, &reason);
             Vec::new()
         }
+        Action::SetTheme(theme) => {
+            state.set_theme_override(theme);
+            state.notify(ToastSeverity::Info, &format!("Theme: {}", theme.label()));
+            Vec::new()
+        }
+        Action::CycleTheme => {
+            let current = state
+                .theme_override()
+                .unwrap_or_else(|| crate::theme::active().theme().name());
+            let next = ThemeName::ALL[(current.index() + 1) % ThemeName::ALL.len()];
+            state.set_theme_override(next);
+            state.notify(ToastSeverity::Info, &format!("Theme: {}", next.label()));
+            Vec::new()
+        }
+        Action::SetChartStyle(style) => {
+            state.set_chart_style(style);
+            state.notify(ToastSeverity::Info, &format!("Chart: {}", style.label()));
+            Vec::new()
+        }
+        Action::CycleChartStyle => {
+            let next = state.chart_style().next();
+            state.set_chart_style(next);
+            state.notify(ToastSeverity::Info, &format!("Chart: {}", next.label()));
+            Vec::new()
+        }
+        Action::SetOverlays(preset) => {
+            state.set_overlay_preset(preset);
+            state.notify(
+                ToastSeverity::Info,
+                &format!("Overlays: {}", preset.label()),
+            );
+            Vec::new()
+        }
+        Action::CycleOverlays => {
+            let next = state.overlay_preset().next();
+            state.set_overlay_preset(next);
+            state.notify(ToastSeverity::Info, &format!("Overlays: {}", next.label()));
+            Vec::new()
+        }
+        Action::ApplyLayoutPreset(preset) => {
+            apply_builtin_preset(state, preset);
+            Vec::new()
+        }
+        Action::CycleLayoutPreset => {
+            let current = state
+                .layout_preset_name()
+                .parse::<LayoutPreset>()
+                .unwrap_or(LayoutPreset::Default);
+            apply_builtin_preset(state, current.next());
+            Vec::new()
+        }
+        Action::SaveLayoutProfile(name) => save_layout_profile_action(state, &name),
+        Action::LoadLayoutProfile(name) => load_layout_profile_action(state, name),
+        Action::ListLayoutProfiles => vec![Effect::ListLayoutProfiles],
+        Action::LayoutProfileLoaded(profile) => {
+            if let Err(reason) = state.apply_layout_profile(&profile) {
+                state.notify(
+                    ToastSeverity::Error,
+                    &format!("layout '{}' failed: {reason}", profile.name),
+                );
+            } else {
+                state.notify(
+                    ToastSeverity::Success,
+                    &format!("Loaded layout '{}'", profile.name),
+                );
+            }
+            Vec::new()
+        }
+        Action::LayoutProfileSaved { name, path } => {
+            state.record_saved_layout(name.clone());
+            state.set_active_layout_preset(name.clone());
+            state.notify(
+                ToastSeverity::Success,
+                &format!("Saved layout '{name}' -> {path}"),
+            );
+            Vec::new()
+        }
+        Action::LayoutProfilesListed(names) => {
+            state.set_saved_layouts(names.clone());
+            let builtins = LayoutPreset::ALL
+                .iter()
+                .map(|preset| preset.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let message = if names.is_empty() {
+                format!("Built-in layouts: {builtins} (no custom layouts saved)")
+            } else {
+                format!(
+                    "Layouts — built-in: {builtins} · saved: {}",
+                    names.join(", ")
+                )
+            };
+            state.notify(ToastSeverity::Info, &message);
+            Vec::new()
+        }
+        Action::LayoutProfileFailed { action, reason } => {
+            state.notify(
+                ToastSeverity::Error,
+                &format!("layout {action} failed: {reason}"),
+            );
+            Vec::new()
+        }
+        Action::RunSql { query, request } => {
+            state.begin_request(RequestKind::Sql);
+            vec![Effect::Sql { query, request }]
+        }
+        Action::ClearSqlResult => {
+            state.clear_sql_result();
+            state.notify(ToastSeverity::Info, "Cleared SQL console view");
+            Vec::new()
+        }
+        Action::SqlLoaded { query, response } => {
+            let rows = response.rows.len();
+            let ms = response.elapsed_ms;
+            state.store_sql_result(query, *response);
+            state.finish_request(RequestKind::Sql);
+            state.notify(
+                ToastSeverity::Success,
+                &format!("SQL returned {rows} row(s) in {ms} ms"),
+            );
+            Vec::new()
+        }
+        Action::ToggleMtfGrid => {
+            let next_enabled = !state.data().mtf.enabled;
+            state.set_mtf_enabled(next_enabled);
+            if !next_enabled {
+                state.notify(ToastSeverity::Info, "MTF 2×2 grid: OFF");
+                return Vec::new();
+            }
+            let sym = state.data().mtf.symbol.clone();
+            state.notify(ToastSeverity::Info, &format!("MTF 2×2 grid: ON ({sym})"));
+            mtf_effects_from_loaded(state)
+        }
+        Action::ConfigureMtfGrid {
+            symbol,
+            timeframes,
+            now,
+        } => {
+            state.configure_mtf(symbol, timeframes);
+            let sym = state.data().mtf.symbol.clone();
+            state.notify(ToastSeverity::Info, &format!("MTF 2×2 grid: {sym}"));
+            mtf_effects_for_anchor(state, now)
+        }
+        Action::MtfCandlesLoaded(candles) => {
+            state.store_mtf_candles(*candles);
+            state.finish_request(RequestKind::MtfCandles);
+            Vec::new()
+        }
+        Action::StepCrosshair(delta) => {
+            state.step_crosshair(delta);
+            Vec::new()
+        }
+        Action::ClearCrosshair => {
+            state.clear_crosshair();
+            Vec::new()
+        }
+        Action::EnableLiveFeed(venue) => {
+            state.set_live_active(venue);
+            Vec::new()
+        }
+        Action::LiveMarketEvent(event) => {
+            state.apply_live_event(&event);
+            Vec::new()
+        }
     }
+}
+
+/// Number of bars fetched per tile in the 2×2 MTF chart grid.
+const MTF_TILE_BARS: u32 = 160;
+
+fn mtf_effects_from_loaded(state: &mut AppState) -> Vec<Effect> {
+    let Some(anchor) = state.data().candles.as_ref().and_then(|resp| {
+        let last = resp.candles.last()?;
+        let step = timeframe_millis(resp.timeframe);
+        last.time
+            .checked_add(SignedDuration::from_millis(step))
+            .ok()
+    }) else {
+        return Vec::new();
+    };
+    mtf_effects_for_anchor(state, anchor)
+}
+
+fn mtf_effects_for_anchor(state: &mut AppState, anchor_end: Timestamp) -> Vec<Effect> {
+    let symbol = state.data().mtf.symbol.clone();
+    let timeframes: [Timeframe; 4] = state.data().mtf.timeframes;
+    let venue = state.data().candles.as_ref().and_then(|c| c.venue);
+    let mut effects = Vec::with_capacity(4);
+    for tf in timeframes {
+        if let Ok(query) =
+            markets::latest_candles_query(&symbol, tf, MTF_TILE_BARS, venue, anchor_end)
+        {
+            state.begin_request(RequestKind::MtfCandles);
+            effects.push(Effect::MtfCandles(Box::new(query)));
+        }
+    }
+    effects
+}
+
+fn apply_builtin_preset(state: &mut AppState, preset: LayoutPreset) {
+    let profile = preset.profile();
+    if let Err(reason) = state.apply_layout_profile(&profile) {
+        state.notify(
+            ToastSeverity::Error,
+            &format!("layout {} failed: {reason}", preset.as_str()),
+        );
+    } else {
+        state.notify(
+            ToastSeverity::Info,
+            &format!("Layout: {} ({})", preset.label(), preset.description()),
+        );
+    }
+}
+
+fn save_layout_profile_action(state: &mut AppState, name: &str) -> Vec<Effect> {
+    if let Err(err) = validate_profile_name(name) {
+        state.notify(ToastSeverity::Warning, &err.to_string());
+        return Vec::new();
+    }
+    if is_reserved_preset_name(name) {
+        state.notify(
+            ToastSeverity::Warning,
+            &format!("layout name `{name}` is reserved by a built-in preset"),
+        );
+        return Vec::new();
+    }
+    let profile = state.capture_layout_profile(name);
+    vec![Effect::SaveLayoutProfile(Box::new(profile))]
+}
+
+fn load_layout_profile_action(state: &mut AppState, name: String) -> Vec<Effect> {
+    if let Ok(preset) = name.parse::<LayoutPreset>() {
+        apply_builtin_preset(state, preset);
+        return Vec::new();
+    }
+    if let Err(err) = validate_profile_name(&name) {
+        state.notify(ToastSeverity::Warning, &err.to_string());
+        return Vec::new();
+    }
+    vec![Effect::LoadLayoutProfile(name)]
 }
 
 /// Opens the focused pane's selected row.
 ///
-/// Only the Markets watchlist has an open action today: it loads the latest
+/// In the Markets watchlist this loads the latest
 /// [`markets::DEFAULT_CANDLE_LIMIT`] closed bars of the selected symbol at
 /// [`markets::DEFAULT_CANDLE_TIMEFRAME`], ending at the shell-supplied `now`.
-/// Any other pane, or an open help overlay, makes this a no-op.
+/// In the Intelligence Strategies pane this opens the selected built-in
+/// strategy inside Research's Strategy Lab. Any other pane, or an open help
+/// overlay, makes this a no-op.
 fn activate_selection(state: &mut AppState, now: Timestamp) -> Vec<Effect> {
-    if state.help_visible() || state.workspace() != Workspace::Markets {
+    if state.help_visible() {
         return Vec::new();
     }
     let focus = state.focus();
     let Some(pane) = state.panes().iter().find(|pane| pane.id == focus) else {
         return Vec::new();
     };
-    if pane.title != "Watchlist" {
+    if state.workspace() == Workspace::Intelligence && pane.title == "Strategies" {
+        let row = usize::from(pane.selected_row.unwrap_or(0));
+        let Some(id) = StrategyId::ALL.get(row).copied() else {
+            return Vec::new();
+        };
+        return reduce(state, Action::OpenStrategy(id));
+    }
+    if state.workspace() != Workspace::Markets || pane.title != "Watchlist" {
         return Vec::new();
     }
     let row = usize::from(pane.selected_row.unwrap_or(0));

@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use ap_api::SqlQueryRequest;
 use ap_backtest::BacktestRequest;
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_strategy::StrategyId;
@@ -24,7 +25,9 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use crate::action::Action;
-use crate::state::Workspace;
+use crate::preset::LayoutPreset;
+use crate::state::{ChartStyle, OverlayPreset, Workspace};
+use crate::theme::ThemeName;
 use crate::workspaces::markets;
 
 /// Reference backtest defaults, matching `algopal backtest`.
@@ -33,6 +36,9 @@ const REFERENCE_FEE_BPS: f64 = 4.0;
 const REFERENCE_SLIPPAGE_BPS: f64 = 3.0;
 const REFERENCE_RISK_PER_TRADE_PCT: f64 = 1.0;
 const REFERENCE_STOP_LOSS_ATR_MULT: f64 = 2.0;
+
+/// Default read-only `DuckDB` SQL query run when `:sql` has no arguments.
+pub const DEFAULT_SQL_INVENTORY_QUERY: &str = "SELECT symbol, timeframe, COUNT(*) AS bars, MIN(open_time) AS first_bar, MAX(open_time) AS last_bar FROM candles GROUP BY 1, 2 ORDER BY 1, 2";
 
 /// One parsed command.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +97,41 @@ pub enum Command {
         /// pick one venue by the `algopal backtest` rule.
         provider: Option<ProviderId>,
     },
+    /// Switch the active TUI palette (`None` cycles to the next theme).
+    Theme(Option<ThemeName>),
+    /// Switch the Markets chart rendering style (`None` cycles).
+    Chart(Option<ChartStyle>),
+    /// Switch the Markets chart indicator overlays (`None` cycles).
+    Overlay(Option<OverlayPreset>),
+    /// Manage built-in and saved `layouts/*.toml` profiles.
+    Layout(LayoutCommand),
+    /// Run a read-only `DuckDB` `:sql` query (`None` clears the SQL view).
+    Sql(Option<String>),
+    /// Toggle or configure the 2×2 MTF chart grid.
+    Mtf {
+        /// Toggle MTF grid instead of forcing enabled with explicit config.
+        toggle: bool,
+        /// Optional symbol override.
+        symbol: Option<String>,
+        /// Optional custom 4 timeframes.
+        timeframes: Option<[Timeframe; 4]>,
+    },
+}
+
+/// Subcommands accepted by `:layout` / `:profile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LayoutCommand {
+    /// Cycle through built-in layout presets (`:layout` or `:layout next`).
+    Cycle,
+    /// Apply a built-in layout preset (`:layout scalping`, `:layout reset`).
+    Preset(LayoutPreset),
+    /// Save the current workspace splits under `<name>.toml`.
+    Save(String),
+    /// Load a named saved layout `<name>.toml` (or built-in preset).
+    Load(String),
+    /// List built-in and user-saved layout profiles.
+    List,
 }
 
 impl Command {
@@ -102,6 +143,7 @@ impl Command {
     /// # Errors
     ///
     /// Returns a validation error when a backtest's start is not before `now`.
+    #[allow(clippy::too_many_lines)]
     pub fn into_actions(self, now: Timestamp) -> Result<Vec<Action>, CommandError> {
         let actions = match self {
             Self::Help => vec![Action::ToggleHelp],
@@ -162,6 +204,48 @@ impl Command {
                     Action::LoadCandles(Box::new(query)),
                 ]
             }
+            Self::Theme(Some(name)) => vec![Action::SetTheme(name)],
+            Self::Theme(None) => vec![Action::CycleTheme],
+            Self::Chart(Some(style)) => vec![Action::SetChartStyle(style)],
+            Self::Chart(None) => vec![Action::CycleChartStyle],
+            Self::Overlay(Some(preset)) => vec![Action::SetOverlays(preset)],
+            Self::Overlay(None) => vec![Action::CycleOverlays],
+            Self::Layout(sub) => match sub {
+                LayoutCommand::Cycle => vec![Action::CycleLayoutPreset],
+                LayoutCommand::Preset(preset) => vec![Action::ApplyLayoutPreset(preset)],
+                LayoutCommand::Save(name) => vec![Action::SaveLayoutProfile(name)],
+                LayoutCommand::Load(name) => vec![Action::LoadLayoutProfile(name)],
+                LayoutCommand::List => vec![Action::ListLayoutProfiles],
+            },
+            Self::Sql(None) => vec![Action::ClearSqlResult],
+            Self::Sql(Some(query)) => vec![
+                Action::SelectWorkspace(Workspace::Research),
+                Action::FocusPaneNamed("Report".to_owned()),
+                Action::RunSql {
+                    query: query.clone(),
+                    request: Box::new(SqlQueryRequest::new(query)),
+                },
+            ],
+            Self::Mtf {
+                toggle: true,
+                symbol: None,
+                timeframes: None,
+            } => vec![
+                Action::SelectWorkspace(Workspace::Markets),
+                Action::FocusPaneNamed("Chart".to_owned()),
+                Action::ToggleMtfGrid,
+            ],
+            Self::Mtf {
+                symbol, timeframes, ..
+            } => vec![
+                Action::SelectWorkspace(Workspace::Markets),
+                Action::FocusPaneNamed("Chart".to_owned()),
+                Action::ConfigureMtfGrid {
+                    symbol,
+                    timeframes,
+                    now,
+                },
+            ],
         };
         Ok(actions)
     }
@@ -265,9 +349,21 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
         ));
     }
 
-    let mut words = text.split_whitespace();
-    let verb = words.next().unwrap_or_default().to_ascii_lowercase();
-    let args: Vec<&str> = words.collect();
+    let (raw_verb, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let verb = raw_verb.to_ascii_lowercase();
+    if verb == "sql" || verb == "query" {
+        let trimmed = rest.trim();
+        if trimmed.eq_ignore_ascii_case("clear") {
+            return Ok(Command::Sql(None));
+        }
+        let sql = if trimmed.is_empty() {
+            DEFAULT_SQL_INVENTORY_QUERY.to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        return Ok(Command::Sql(Some(sql)));
+    }
+    let args: Vec<&str> = rest.split_whitespace().collect();
 
     match verb.as_str() {
         "help" | "?" => Ok(Command::Help),
@@ -294,8 +390,13 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
         "strategy" => parse_strategy(&args),
         "backtest" => parse_backtest(&args),
         "candles" => parse_candles(&args),
+        "theme" => parse_theme(&args),
+        "chart" => parse_chart(&args),
+        "overlay" | "overlays" => parse_overlay(&args),
+        "layout" | "profile" => parse_layout(&args),
+        "mtf" => parse_mtf(&args),
         other => Err(CommandError::new(format!(
-            "unknown command `{other}`; try :help, :workspace, :focus, :strategy, :backtest or :candles"
+            "unknown command `{other}`; try :help, :workspace, :focus, :strategy, :backtest, :candles, :sql, :mtf, :theme, :chart, :overlay or :layout"
         ))),
     }
 }
@@ -518,6 +619,137 @@ fn parse_date(text: &str) -> Result<Timestamp, CommandError> {
     date.to_zoned(TimeZone::UTC)
         .map(|zoned| zoned.timestamp())
         .map_err(|error| CommandError::new(format!("invalid date `{text}`: {error}")))
+}
+
+fn parse_mtf(args: &[&str]) -> Result<Command, CommandError> {
+    if args.is_empty() || matches!(args, ["toggle" | "off"]) {
+        return Ok(Command::Mtf {
+            toggle: true,
+            symbol: None,
+            timeframes: None,
+        });
+    }
+    if matches!(args, ["on"]) {
+        return Ok(Command::Mtf {
+            toggle: false,
+            symbol: None,
+            timeframes: None,
+        });
+    }
+    let mut symbol: Option<String> = None;
+    let mut timeframes: Option<[Timeframe; 4]> = None;
+    for arg in args {
+        if arg.contains(',') {
+            let parts: Vec<&str> = arg.split(',').collect();
+            if parts.len() != 4 {
+                return Err(CommandError::new(
+                    "usage: :mtf [on|off|SYMBOL] [tf1,tf2,tf3,tf4] (must specify 4 timeframes)",
+                ));
+            }
+            let parsed = [
+                parse_timeframe(parts[0])?,
+                parse_timeframe(parts[1])?,
+                parse_timeframe(parts[2])?,
+                parse_timeframe(parts[3])?,
+            ];
+            timeframes = Some(parsed);
+        } else if symbol.is_none() {
+            symbol = Some((*arg).to_owned());
+        } else {
+            return Err(CommandError::new(
+                "usage: :mtf [on|off|SYMBOL] [tf1,tf2,tf3,tf4]",
+            ));
+        }
+    }
+    Ok(Command::Mtf {
+        toggle: false,
+        symbol,
+        timeframes,
+    })
+}
+
+fn parse_theme(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["next"] => Ok(Command::Theme(None)),
+        [name] => name
+            .parse::<ThemeName>()
+            .map(|theme| Command::Theme(Some(theme)))
+            .map_err(|error| CommandError::new(error.to_string())),
+        _ => Err(CommandError::new(
+            "usage: :theme [next|obsidian|alabaster|amber|green|mono|dos|cyber|contrast]",
+        )),
+    }
+}
+
+fn parse_chart(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["next"] => Ok(Command::Chart(None)),
+        [mode] => match mode.to_ascii_lowercase().as_str() {
+            "candle" | "candles" | "hd" => Ok(Command::Chart(Some(ChartStyle::HdCandle))),
+            "heikin" | "ha" | "heikin-ashi" => Ok(Command::Chart(Some(ChartStyle::HdHeikinAshi))),
+            "line" | "braille" => Ok(Command::Chart(Some(ChartStyle::BrailleLine))),
+            "area" => Ok(Command::Chart(Some(ChartStyle::BrailleArea))),
+            "ascii" | "classic" => Ok(Command::Chart(Some(ChartStyle::ClassicAscii))),
+            other => Err(CommandError::new(format!(
+                "unknown chart style `{other}`; expected candle, heikin, line, area, ascii or next"
+            ))),
+        },
+        _ => Err(CommandError::new(
+            "usage: :chart [next|candle|heikin|line|area|ascii]",
+        )),
+    }
+}
+
+fn parse_overlay(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["next"] => Ok(Command::Overlay(None)),
+        [preset] => match preset.to_ascii_lowercase().as_str() {
+            "ema" | "trend" => Ok(Command::Overlay(Some(OverlayPreset::TrendEma))),
+            "bb" | "vwap" | "bands" => Ok(Command::Overlay(Some(OverlayPreset::BandsVwap))),
+            "all" | "full" => Ok(Command::Overlay(Some(OverlayPreset::FullSuite))),
+            "clean" | "off" | "none" => Ok(Command::Overlay(Some(OverlayPreset::Clean))),
+            other => Err(CommandError::new(format!(
+                "unknown overlay `{other}`; expected ema, bb, full, clean or next"
+            ))),
+        },
+        _ => Err(CommandError::new(
+            "usage: :overlay [next|ema|bb|full|clean]",
+        )),
+    }
+}
+
+fn parse_layout(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["next"] => Ok(Command::Layout(LayoutCommand::Cycle)),
+        ["reset"] => Ok(Command::Layout(LayoutCommand::Preset(
+            LayoutPreset::Default,
+        ))),
+        ["list"] => Ok(Command::Layout(LayoutCommand::List)),
+        ["save", name] => {
+            crate::preset::validate_profile_name(name)
+                .map_err(|err| CommandError::new(err.to_string()))?;
+            Ok(Command::Layout(LayoutCommand::Save((*name).to_owned())))
+        }
+        ["load", name] => {
+            if let Ok(preset) = name.parse::<LayoutPreset>() {
+                return Ok(Command::Layout(LayoutCommand::Preset(preset)));
+            }
+            crate::preset::validate_profile_name(name)
+                .map_err(|err| CommandError::new(err.to_string()))?;
+            Ok(Command::Layout(LayoutCommand::Load((*name).to_owned())))
+        }
+        [name] if !matches!(*name, "save" | "load") => {
+            if let Ok(preset) = name.parse::<LayoutPreset>() {
+                return Ok(Command::Layout(LayoutCommand::Preset(preset)));
+            }
+            crate::preset::validate_profile_name(name)
+                .map_err(|err| CommandError::new(err.to_string()))?;
+            Ok(Command::Layout(LayoutCommand::Load((*name).to_owned())))
+        }
+        _ => Err(CommandError::new(
+            "usage: :layout [next|reset|list|save <name>|load <name>|<preset>]",
+        )),
+    }
 }
 
 #[cfg(test)]

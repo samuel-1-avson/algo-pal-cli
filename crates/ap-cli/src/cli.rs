@@ -16,6 +16,7 @@ use clap_complete::Shell;
 /// Paper and testnet only: live trading is a compile-time feature that is
 /// never enabled in a released binary.
 #[derive(Debug, Parser)]
+#[allow(clippy::struct_excessive_bools)]
 #[command(
     name = "algopal",
     bin_name = "algopal",
@@ -33,6 +34,30 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub plain: bool,
 
+    /// Stream live public WebSocket market data directly into Markets on TUI startup.
+    #[arg(long = "live", alias = "live-feed")]
+    pub live: bool,
+
+    /// Venue for `--live` WebSocket preview (`hyperliquid`, `hl-testnet`, `kraken`).
+    #[arg(long, default_value = "hyperliquid")]
+    pub venue: String,
+
+    /// Symbol to focus on TUI startup (for example `BTC` or `BTC/USD`).
+    #[arg(short = 's', long)]
+    pub symbol: Option<String>,
+
+    /// Open the 2×2 synchronized MTF chart grid on TUI startup.
+    #[arg(long)]
+    pub mtf: bool,
+
+    /// Apply a named layout preset on TUI startup (`default`, `scalping`, `swing`, `quant`, `ops`).
+    #[arg(short = 'p', long)]
+    pub preset: Option<String>,
+
+    /// Apply a built-in TUI theme (`obsidian`, `alabaster`, `amber`, `green`, `mono`, `dos`, `cyber`, `contrast`).
+    #[arg(long)]
+    pub theme: Option<String>,
+
     /// Noun to run. Without one, `algopal` opens the TUI (Phase 4).
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -41,23 +66,37 @@ pub struct Cli {
 /// Top-level nouns.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Launch the interactive TUI with optional preset, MTF grid, and live WS flags.
+    #[command(visible_alias = "ui")]
+    Tui(TuiArgs),
+    /// Open Markets directly with a read-only live WebSocket feed (`algopal --live`).
+    Live(LiveArgs),
+    /// Run a read-only `DuckDB` SQL query over local Parquet market history.
+    #[command(visible_alias = "query")]
+    Sql(SqlArgs),
     /// Run and control the local daemon.
     Daemon(DaemonArgs),
     /// Show the latest quote for one or more symbols.
+    #[command(visible_alias = "q")]
     Quote(QuoteArgs),
     /// Print historical candles.
+    #[command(visible_alias = "c")]
     Candles(CandlesArgs),
     /// Print the order book for a symbol.
+    #[command(visible_alias = "ob")]
     Book(BookArgs),
     /// Download and inspect historical data.
     Data(DataArgs),
     /// Show scheduled macro releases from official ICS calendars.
     Calendar(CalendarArgs),
     /// Run a backtest over historical bars.
+    #[command(visible_alias = "bt")]
     Backtest(BacktestArgs),
     /// Create, validate, and promote strategies.
+    #[command(visible_alias = "strat")]
     Strategy(StrategyArgs),
     /// Rank every built-in strategy at the latest closed bar.
+    #[command(visible_alias = "sc")]
     Scan(ScanArgs),
     /// Preview and confirm order intents (paper only).
     Order(OrderArgs),
@@ -361,18 +400,31 @@ pub enum OrderCommand {
 /// Arguments of `order preview`.
 #[derive(Debug, Args)]
 pub struct OrderPreviewArgs {
-    /// Instrument symbol.
+    /// Instrument symbol, for example `BTC/USD` or the short form `BTC`.
     pub symbol: String,
     /// Side of the order.
     pub side: Side,
     /// Exact quantity as a decimal string, never a float.
     pub qty: String,
-    /// Order type.
+    /// Order type; `order preview` supports market and limit only.
     #[arg(long = "type", value_name = "TYPE", default_value = "market")]
     pub order_type: OrderKind,
-    /// Limit or stop price as a decimal string.
+    /// Caller-supplied reference price as a decimal string.
+    ///
+    /// Required: `order preview` is a local dry run with no market-data feed,
+    /// so the price you give here is the quote the risk checks see.
     #[arg(long, value_name = "PRICE")]
     pub price: Option<String>,
+    /// Mark the intent reduce-only; a reducing order is exempt from the
+    /// exposure checks.
+    #[arg(long)]
+    pub reduce_only: bool,
+    /// Book the intent trades for: `manual` (the default) or `BOT:<ulid>`.
+    #[arg(long, value_name = "BOOK", default_value = "manual")]
+    pub book: String,
+    /// Event store to append the intent to; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// Arguments of `order confirm`.
@@ -493,12 +545,33 @@ pub struct KillArgs {
 /// Kill-switch actions.
 #[derive(Debug, Subcommand)]
 pub enum KillCommand {
+    /// Print the level recorded by the last kill-switch event.
+    Status(KillStatusArgs),
     /// Halt new orders and keep positions.
-    Halt,
+    Halt(KillSetArgs),
     /// Flatten every open position.
-    Flatten,
+    Flatten(KillSetArgs),
     /// Disengage the kill switch.
-    Off,
+    Off(KillSetArgs),
+}
+
+/// Options shared by the state-changing kill-switch actions.
+#[derive(Debug, Args)]
+pub struct KillSetArgs {
+    /// Why the level changed; recorded in the ledger.
+    #[arg(long, value_name = "TEXT", default_value = "cli")]
+    pub reason: String,
+    /// Event store to append to; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
+/// Options of `kill status`.
+#[derive(Debug, Args)]
+pub struct KillStatusArgs {
+    /// Event store to read; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// `algopal ask <prompt>`.
@@ -651,10 +724,10 @@ pub struct AuditArgs {
 /// Audit actions.
 #[derive(Debug, Subcommand)]
 pub enum AuditCommand {
-    /// Print or follow the audit log.
+    /// Print the audit log.
     Tail(AuditTailArgs),
     /// Verify the hash chain.
-    Verify,
+    Verify(AuditVerifyArgs),
     /// Export a signed audit bundle.
     Export(AuditExportArgs),
 }
@@ -665,6 +738,20 @@ pub struct AuditTailArgs {
     /// Keep streaming new events instead of printing the current tail.
     #[arg(long)]
     pub follow: bool,
+    /// Maximum number of events to print; a value above 500 is capped at 500.
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    pub limit: usize,
+    /// Event store to read; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
+/// Options of `audit verify`.
+#[derive(Debug, Args)]
+pub struct AuditVerifyArgs {
+    /// Event store to verify; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// Options of `audit export`.
@@ -720,6 +807,70 @@ pub struct SecretNameArgs {
     pub name: String,
 }
 
+/// Options for `algopal tui` (`ui`).
+#[derive(Debug, Args)]
+pub struct TuiArgs {
+    /// Stream live public WebSocket market data into Markets.
+    #[arg(long = "live", alias = "live-feed")]
+    pub live: bool,
+
+    /// Venue for `--live` WebSocket preview (`hyperliquid`, `hl-testnet`, `kraken`).
+    #[arg(long, default_value = "hyperliquid")]
+    pub venue: String,
+
+    /// Symbol to focus on TUI startup (for example `BTC` or `BTC/USD`).
+    #[arg(short = 's', long)]
+    pub symbol: Option<String>,
+
+    /// Open the 2×2 synchronized MTF chart grid on startup.
+    #[arg(long)]
+    pub mtf: bool,
+
+    /// Named layout preset (`default`, `scalping`, `swing`, `quant`, `ops`).
+    #[arg(short = 'p', long)]
+    pub preset: Option<String>,
+
+    /// Built-in TUI theme (`obsidian`, `alabaster`, `amber`, `green`, `mono`, `dos`, `cyber`, `contrast`).
+    #[arg(long)]
+    pub theme: Option<String>,
+}
+
+/// Options for `algopal live`.
+#[derive(Debug, Args)]
+pub struct LiveArgs {
+    /// Symbols to stream (`BTC`, `ETH`, `SOL`, ...). Defaults to `BTC ETH SOL`.
+    #[arg(value_name = "SYMBOL")]
+    pub symbols: Vec<String>,
+
+    /// WebSocket venue (`hyperliquid`, `hl-testnet`, `kraken`).
+    #[arg(long, default_value = "hyperliquid")]
+    pub venue: String,
+
+    /// Open the 2×2 synchronized MTF chart grid alongside the live stream.
+    #[arg(long)]
+    pub mtf: bool,
+
+    /// Named layout preset (`default`, `scalping`, `swing`, `quant`, `ops`).
+    #[arg(short = 'p', long)]
+    pub preset: Option<String>,
+
+    /// Built-in TUI theme.
+    #[arg(long)]
+    pub theme: Option<String>,
+}
+
+/// Options for `algopal sql` (`query`).
+#[derive(Debug, Args)]
+pub struct SqlArgs {
+    /// Single-statement read-only `DuckDB` SQL (`SELECT ... FROM candles`). Omit for inventory summary.
+    #[arg(value_name = "QUERY")]
+    pub query: Option<String>,
+
+    /// Maximum rows returned (1..=2000).
+    #[arg(short = 'n', long, default_value_t = 200)]
+    pub limit: usize,
+}
+
 /// `algopal completions <shell>`.
 #[derive(Debug, Args)]
 pub struct CompletionsArgs {
@@ -737,7 +888,10 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 22] = [
+    const NOUNS: [&str; 25] = [
+        "tui",
+        "live",
+        "sql",
         "daemon",
         "quote",
         "candles",
@@ -890,7 +1044,16 @@ mod tests {
             &["bots", "logs", "01J0BOT", "--follow"],
             &["risk", "show"],
             &["risk", "set", "max_daily_loss_pct=2.0"],
+            &["kill", "status"],
             &["kill", "halt"],
+            &[
+                "kill",
+                "halt",
+                "--reason",
+                "operator",
+                "--store",
+                "ledger.sqlite",
+            ],
             &["kill", "flatten"],
             &["kill", "off"],
             &["ask", "summarize my risk and today's catalysts"],
@@ -908,7 +1071,9 @@ mod tests {
             &["plugin", "inspect", "ema"],
             &["plugin", "remove", "ema"],
             &["audit", "tail", "--follow"],
+            &["audit", "tail", "--limit", "5", "--store", "ledger.sqlite"],
             &["audit", "verify"],
+            &["audit", "verify", "--store", "ledger.sqlite"],
             &["audit", "export", "--out", "audit.json"],
             &["config", "path"],
             &["config", "edit"],
@@ -916,6 +1081,26 @@ mod tests {
             &["secrets", "set", "anthropic"],
             &["secrets", "delete", "anthropic"],
             &["secrets", "list"],
+            &["tui", "--live", "--mtf", "-s", "BTC", "-p", "scalping"],
+            &["ui", "--theme", "cyber"],
+            &["live", "BTC", "ETH", "--venue", "kraken"],
+            &["sql"],
+            &["sql", "SELECT COUNT(*) FROM candles", "--limit", "50"],
+            &["query", "SELECT * FROM bars LIMIT 5"],
+            &["q", "BTC"],
+            &["c", "BTC", "--tf", "1h"],
+            &["ob", "BTC"],
+            &[
+                "bt",
+                "--strategy",
+                "ema_crossover",
+                "--symbol",
+                "BTC",
+                "--from",
+                "2023-01-01",
+            ],
+            &["strat", "list"],
+            &["sc", "BTC"],
             &["doctor"],
             &["completions", "bash"],
             &["completions", "zsh"],

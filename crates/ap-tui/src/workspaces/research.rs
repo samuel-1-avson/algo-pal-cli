@@ -33,14 +33,20 @@ use ratatui::widgets::Paragraph;
 use crate::state::{AppState, DataState, PaneState};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::chart;
+use crate::widgets::gauge::render_density_gauge;
+use crate::widgets::hd_chart::{render_braille_drawdown_curve, render_braille_equity_curve};
 use crate::widgets::{elide, truncate_to_width};
 
 /// Width of the label column in key/value lines.
 const FIELD_WIDTH: usize = 14;
 /// Label width when two metric columns share the pane.
 const METRIC_LABEL_WIDTH: usize = 15;
+/// Label width when four metric columns share a wide hero pane.
+const FOUR_COL_LABEL_WIDTH: usize = 11;
 /// Panes at least this wide get a two-column metric grid.
 const TWO_COLUMN_MIN_WIDTH: usize = 52;
+/// Panes at least this wide get a four-column KPI metric grid.
+const FOUR_COLUMN_MIN_WIDTH: usize = 96;
 /// Width the chart label gutter consumes, including both `|` edges.
 const CHART_LABEL_WIDTH: usize = 11;
 
@@ -61,7 +67,7 @@ pub fn render_pane_content(
         return;
     }
     let lines = match pane.title {
-        "Backtest" => backtest_lines(state, theme),
+        "Backtest" => backtest_lines(state, area, theme),
         "Strategy Lab" => strategy_lab_lines(state, theme),
         "Report" => report_lines(state, area, theme),
         _ => return,
@@ -72,7 +78,12 @@ pub fn render_pane_content(
         .map(|line| elide_line(line, width))
         .collect();
     apply_selection(&mut lines, pane, theme);
-    frame.render_widget(Paragraph::new(lines).scroll((pane.scroll, 0)), area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(theme.surface_style())
+            .scroll((pane.scroll, 0)),
+        area,
+    );
 }
 
 /// Cuts one styled line to the pane width, ending with an ellipsis when cut.
@@ -167,16 +178,20 @@ fn run_state(data: &DataState) -> RunState {
 }
 
 /// The Backtest pane: configuration in use, run state, and cost assumptions.
-fn backtest_lines(state: &AppState, theme: &ResolvedTheme) -> Vec<Line<'static>> {
+fn backtest_lines(state: &AppState, area: Rect, theme: &ResolvedTheme) -> Vec<Line<'static>> {
     let data = state.data();
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    let compact = height < 12 || width < 34;
+    let label_width = if width < 32 { 11 } else { FIELD_WIDTH };
     let (strategy, symbol, timeframe) = runner_fields(data);
 
     let mut lines = vec![
         heading("Backtest runner", theme),
         status_line(run_state(data), theme),
-        field("Strategy", strategy, theme),
-        field("Symbol", symbol, theme),
-        field("Timeframe", timeframe, theme),
+        field_w("Strategy", strategy, label_width, theme),
+        field_w("Symbol", symbol, label_width, theme),
+        field_w("Timeframe", timeframe, label_width, theme),
     ];
     if data.pending_requests > 0 {
         let noun = if data.pending_requests == 1 {
@@ -184,19 +199,34 @@ fn backtest_lines(state: &AppState, theme: &ResolvedTheme) -> Vec<Line<'static>>
         } else {
             "requests"
         };
-        lines.push(field(
+        lines.push(field_w(
             "In flight",
             format!("{} {noun}", data.pending_requests),
+            label_width,
             theme,
         ));
     }
 
-    match data.backtest.as_ref() {
-        Some(result) => push_runner_result(&mut lines, result, theme),
-        None => push_runner_empty(&mut lines, data, theme),
+    if let Some(error) = &data.last_error
+        && data.backtest.is_none()
+    {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{:<label_width$}", "Last error"),
+                theme.style(ColorRole::Muted),
+            ),
+            Span::styled(elide(error, 80), theme.style(ColorRole::Danger)),
+        ]));
     }
 
-    if let Some(error) = &data.last_error {
+    match data.backtest.as_ref() {
+        Some(result) => push_runner_result(&mut lines, result, compact, label_width, theme),
+        None => push_runner_empty(&mut lines, data, label_width, theme),
+    }
+
+    if let Some(error) = &data.last_error
+        && data.backtest.is_some()
+    {
         lines.push(blank());
         lines.push(Line::from(vec![
             Span::styled("Last error  ", theme.style(ColorRole::Muted)),
@@ -239,53 +269,100 @@ fn runner_fields(data: &DataState) -> (&str, &str, &'static str) {
 fn push_runner_result(
     lines: &mut Vec<Line<'static>>,
     result: &BacktestResult,
+    compact: bool,
+    label_width: usize,
     theme: &ResolvedTheme,
 ) {
-    lines.push(field("Venue", provider_label(result.provider), theme));
-    lines.push(field(
+    lines.push(field_w(
+        "Venue",
+        provider_label(result.provider),
+        label_width,
+        theme,
+    ));
+    if compact {
+        lines.push(field_w(
+            "Fills",
+            result.assumptions.execution_model.clone(),
+            label_width,
+            theme,
+        ));
+        lines.push(field_w(
+            "Fees",
+            format!(
+                "{:.0} bps · slip {:.0} bps",
+                result.assumptions.fee_bps, result.assumptions.slippage_bps
+            ),
+            label_width,
+            theme,
+        ));
+        lines.push(field_w(
+            "Report",
+            format!("{} · {} bars", result.id, result.candle_count),
+            label_width,
+            theme,
+        ));
+        return;
+    }
+    lines.push(field_w(
         "Window",
         format!(
             "{} → {} UTC",
             short_stamp(result.start_time),
             short_stamp(result.end_time)
         ),
+        label_width,
         theme,
     ));
-    lines.push(field("Bars", result.candle_count.to_string(), theme));
-    lines.push(field("Report", result.id.clone(), theme));
+    lines.push(field_w(
+        "Bars",
+        result.candle_count.to_string(),
+        label_width,
+        theme,
+    ));
+    lines.push(field_w("Report", result.id.clone(), label_width, theme));
     lines.push(blank());
     lines.push(section("Assumptions", theme));
-    lines.push(field(
+    lines.push(field_w(
         "Fees",
         format!(
             "{:.0} bps · slippage {:.0} bps",
             result.assumptions.fee_bps, result.assumptions.slippage_bps
         ),
+        label_width,
         theme,
     ));
-    lines.push(field(
+    lines.push(field_w(
         "Fills",
         result.assumptions.execution_model.clone(),
+        label_width,
         theme,
     ));
-    lines.push(field(
+    lines.push(field_w(
         "Annualization",
         result.assumptions.annualization_basis.clone(),
+        label_width,
         theme,
     ));
-    lines.push(field(
+    lines.push(field_w(
         "Disclaimer",
         result.assumptions.disclaimer.clone(),
+        label_width,
         theme,
     ));
 }
 
 /// Appends the awaiting-run guidance when no report is loaded.
-fn push_runner_empty(lines: &mut Vec<Line<'static>>, data: &DataState, theme: &ResolvedTheme) {
+fn push_runner_empty(
+    lines: &mut Vec<Line<'static>>,
+    data: &DataState,
+    label_width: usize,
+    theme: &ResolvedTheme,
+) {
     if let Some(candles) = &data.candles {
-        lines.push(field(
+        lines.push(field_w(
             "Candles",
             format!("{} loaded", candles.candles.len()),
+            label_width,
             theme,
         ));
     }
@@ -297,6 +374,21 @@ fn push_runner_empty(lines: &mut Vec<Line<'static>>, data: &DataState, theme: &R
     lines.push(Line::from(Span::raw("Run :backtest --strategy <id>")));
     lines.push(Line::from(Span::raw("    --symbol <symbol> --tf 1h")));
     lines.push(Line::from(Span::raw("    --from YYYY-MM-DD")));
+}
+
+fn field_w(
+    label: &str,
+    value: impl Into<String>,
+    label_width: usize,
+    theme: &ResolvedTheme,
+) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            format!("{label:<label_width$}"),
+            theme.style(ColorRole::Muted),
+        ),
+        Span::styled(value.into(), theme.style(ColorRole::Fg)),
+    ])
 }
 
 /// The Strategy Lab pane: strategy metadata preview plus editor empty state.
@@ -335,11 +427,17 @@ fn strategy_lab_lines(state: &AppState, theme: &ResolvedTheme) -> Vec<Line<'stat
             }
         }
         if !detail.parameters.is_empty() {
-            lines.push(field(
-                "Parameters",
-                detail.parameters.len().to_string(),
-                theme,
-            ));
+            lines.push(section("Parameters", theme));
+            for param in &detail.parameters {
+                lines.push(Line::from(vec![
+                    Span::styled("· ", theme.style(ColorRole::Accent)),
+                    Span::styled(format!("{:<16}", param.name), theme.style(ColorRole::Fg)),
+                    Span::styled(
+                        format!("default {}  [{}..{}]", param.default, param.min, param.max),
+                        theme.style(ColorRole::Muted),
+                    ),
+                ]));
+            }
         }
     } else {
         lines.push(Line::from(Span::styled(
@@ -362,11 +460,145 @@ fn strategy_lab_lines(state: &AppState, theme: &ResolvedTheme) -> Vec<Line<'stat
     lines
 }
 
-/// The Report pane: empty state, or metrics plus equity/drawdown sections.
+/// The Report pane: `DuckDB` SQL table when queried, or backtest report / empty state.
 fn report_lines(state: &AppState, area: Rect, theme: &ResolvedTheme) -> Vec<Line<'static>> {
+    if let Some(sql) = &state.data().sql_result {
+        return sql_report_lines(sql, state.data().backtest.is_some(), area, theme);
+    }
     match &state.data().backtest {
         Some(result) => report_loaded(result, area, theme),
         None => report_empty(theme),
+    }
+}
+
+/// Renders the interactive `DuckDB` `:sql` console table inside Research Report.
+fn sql_report_lines(
+    sql: &crate::state::SqlResultState,
+    has_backtest: bool,
+    area: Rect,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "DUCKDB SQL CONSOLE",
+                theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    " · {} row(s) · {} ms{}",
+                    sql.response.rows.len(),
+                    sql.response.elapsed_ms,
+                    if sql.response.truncated {
+                        " · capped"
+                    } else {
+                        ""
+                    }
+                ),
+                theme.style(ColorRole::Up),
+            ),
+        ]),
+        Line::from(Span::styled(
+            elide(&format!("SQL> {}", sql.query), width),
+            theme.style(ColorRole::Muted),
+        )),
+        blank(),
+    ];
+
+    append_sql_table(&mut lines, &sql.response, width, theme);
+
+    lines.push(blank());
+    let footer = if has_backtest {
+        "Run :sql <SELECT ...> for a new query · :sql clear to restore backtest report"
+    } else {
+        "Run :sql <SELECT ... FROM candles> · :sql clear to reset"
+    };
+    lines.push(Line::from(Span::styled(
+        footer,
+        theme.style(ColorRole::Muted),
+    )));
+    lines
+}
+
+fn append_sql_table(
+    lines: &mut Vec<Line<'static>>,
+    response: &ap_api::SqlQueryResponse,
+    width: usize,
+    theme: &ResolvedTheme,
+) {
+    if response.columns.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "Query completed with no columns.",
+            theme.style(ColorRole::Muted),
+        )));
+        return;
+    }
+
+    let col_count = response.columns.len();
+    let mut widths: Vec<usize> = response
+        .columns
+        .iter()
+        .map(|c| c.chars().count().max(4))
+        .collect();
+    for row in &response.rows {
+        for (idx, cell) in row.iter().enumerate() {
+            if let Some(w) = widths.get_mut(idx) {
+                *w = (*w).max(cell.chars().count());
+            }
+        }
+    }
+    let max_col =
+        ((width.saturating_sub(col_count.saturating_sub(1) * 3)) / col_count.max(1)).max(8);
+    for w in &mut widths {
+        *w = (*w).min(max_col);
+    }
+
+    let header_cells: Vec<String> = response
+        .columns
+        .iter()
+        .zip(&widths)
+        .map(|(col, w)| format!("{:<w$}", elide(col, *w)))
+        .collect();
+    let divider_line = widths
+        .iter()
+        .map(|w| "─".repeat(*w))
+        .collect::<Vec<_>>()
+        .join("─┼─");
+
+    lines.push(Line::from(Span::styled(
+        header_cells.join(" │ "),
+        theme.style(ColorRole::Focus).add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(Span::styled(
+        divider_line,
+        theme.style(ColorRole::Border),
+    )));
+
+    if response.rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "(0 rows returned)",
+            theme.style(ColorRole::Muted),
+        )));
+        return;
+    }
+
+    for (row_idx, row) in response.rows.iter().enumerate() {
+        let formatted = widths
+            .iter()
+            .enumerate()
+            .map(|(idx, w)| {
+                let cell = row.get(idx).map_or("", String::as_str);
+                format!("{:<w$}", elide(cell, *w))
+            })
+            .collect::<Vec<_>>()
+            .join(" │ ");
+        let row_style = if row_idx % 2 == 0 {
+            theme.style(ColorRole::Fg)
+        } else {
+            theme.style(ColorRole::Muted)
+        };
+        lines.push(Line::from(Span::styled(formatted, row_style)));
     }
 }
 
@@ -411,7 +643,7 @@ fn report_loaded(result: &BacktestResult, area: Rect, theme: &ResolvedTheme) -> 
         ]),
         Line::from(Span::styled(
             result.strategy_name.clone(),
-            theme.style(ColorRole::Fg),
+            theme.bright_style(),
         )),
         Line::from(Span::styled(
             format!(
@@ -425,40 +657,13 @@ fn report_loaded(result: &BacktestResult, area: Rect, theme: &ResolvedTheme) -> 
         blank(),
         section("Metrics", theme),
     ];
-    let metrics = report_metrics(result);
+    let metrics = report_metrics(result, width >= FOUR_COLUMN_MIN_WIDTH);
     lines.extend(metric_lines(&metrics, width, theme));
 
-    let chart_width = width.saturating_sub(CHART_LABEL_WIDTH);
-    let chart_height = (height / 6).clamp(3, 6);
-    let strict_ascii = !theme.colors_enabled();
-
-    lines.push(blank());
-    lines.push(section("Equity", theme));
-    let equity: Vec<chart::EquityPoint> = result
-        .equity_curve
-        .iter()
-        .map(|point| chart::EquityPoint {
-            equity: point.equity,
-            drawdown_pct: point.drawdown_pct,
-        })
-        .collect();
-    for row in chart::render_equity_curve(&equity, chart_width, chart_height, strict_ascii) {
-        lines.push(Line::from(Span::styled(row, theme.style(ColorRole::Fg))));
+    if width >= TWO_COLUMN_MIN_WIDTH {
+        lines.push(gauge_strip(result, theme));
     }
-
-    lines.push(blank());
-    lines.push(section("Drawdown", theme));
-    let drawdown: Vec<chart::DrawdownPoint> = result
-        .equity_curve
-        .iter()
-        .map(|point| chart::DrawdownPoint {
-            drawdown_pct: point.drawdown_pct,
-        })
-        .collect();
-    for row in chart::render_drawdown_curve(&drawdown, chart_width, chart_height, strict_ascii) {
-        lines.push(Line::from(Span::styled(row, theme.style(ColorRole::Down))));
-    }
-
+    append_equity_and_drawdown(&mut lines, result, width, height, theme);
     lines.push(blank());
     lines.push(Line::from(Span::styled(
         format!(
@@ -480,12 +685,153 @@ fn report_loaded(result: &BacktestResult, area: Rect, theme: &ResolvedTheme) -> 
                 format_money(result.initial_capital),
                 format_money(result.final_equity)
             ),
-            theme.style(ColorRole::Fg),
+            theme.bright_style(),
         ),
     ]));
     lines.push(field("Optimizer", "not run", theme));
     lines.push(field("Walk-forward", "not run", theme));
+
+    if !result.trades.is_empty() && height >= 34 && width >= 64 {
+        append_recent_trades(&mut lines, &result.trades, theme);
+    }
     lines
+}
+
+fn append_equity_and_drawdown(
+    lines: &mut Vec<Line<'static>>,
+    result: &BacktestResult,
+    width: usize,
+    height: usize,
+    theme: &ResolvedTheme,
+) {
+    let use_braille = width >= 26 && height >= 16;
+    let eq_height = if use_braille {
+        (height / 5).clamp(5, 12)
+    } else {
+        (height / 6).clamp(3, 6)
+    };
+    let dd_height = if use_braille {
+        (height / 8).clamp(3, 6)
+    } else {
+        (height / 6).clamp(3, 6)
+    };
+    let chart_width = width.saturating_sub(CHART_LABEL_WIDTH);
+    let strict_ascii = !theme.colors_enabled();
+
+    lines.push(blank());
+    lines.push(section("Equity", theme));
+    let mut eq_done = false;
+    if use_braille {
+        let eq_vals: Vec<f64> = result.equity_curve.iter().map(|p| p.equity).collect();
+        let bm_vals: Vec<f64> = result.equity_curve.iter().map(|p| p.benchmark).collect();
+        let braille = render_braille_equity_curve(
+            &eq_vals,
+            &bm_vals,
+            result.initial_capital,
+            width,
+            eq_height,
+            theme,
+        );
+        if !braille.is_empty() {
+            lines.extend(braille);
+            eq_done = true;
+        }
+    }
+    if !eq_done {
+        let equity: Vec<chart::EquityPoint> = result
+            .equity_curve
+            .iter()
+            .map(|point| chart::EquityPoint {
+                equity: point.equity,
+                drawdown_pct: point.drawdown_pct,
+            })
+            .collect();
+        for row in chart::render_equity_curve(&equity, chart_width, eq_height, strict_ascii) {
+            lines.push(Line::from(Span::styled(row, theme.style(ColorRole::Fg))));
+        }
+    }
+
+    lines.push(blank());
+    lines.push(section("Drawdown", theme));
+    let mut dd_done = false;
+    if use_braille {
+        let dd_vals: Vec<f64> = result.equity_curve.iter().map(|p| p.drawdown_pct).collect();
+        let braille = render_braille_drawdown_curve(&dd_vals, width, dd_height, theme);
+        if !braille.is_empty() {
+            lines.extend(braille);
+            dd_done = true;
+        }
+    }
+    if !dd_done {
+        let drawdown: Vec<chart::DrawdownPoint> = result
+            .equity_curve
+            .iter()
+            .map(|point| chart::DrawdownPoint {
+                drawdown_pct: point.drawdown_pct,
+            })
+            .collect();
+        for row in chart::render_drawdown_curve(&drawdown, chart_width, dd_height, strict_ascii) {
+            lines.push(Line::from(Span::styled(row, theme.style(ColorRole::Down))));
+        }
+    }
+}
+
+fn append_recent_trades(
+    lines: &mut Vec<Line<'static>>,
+    trades: &[ap_backtest::BacktestTrade],
+    theme: &ResolvedTheme,
+) {
+    lines.push(blank());
+    lines.push(section("Recent Trades", theme));
+    lines.push(Line::styled(
+        format!(
+            "{:<8}{:>11}{:>11}{:>12}{:>9}  REASON",
+            "ID", "ENTRY", "EXIT", "NET PNL", "RET"
+        ),
+        theme.surface_alt_style().add_modifier(Modifier::BOLD),
+    ));
+    for trade in trades.iter().rev().take(6) {
+        let pnl_role = sign_role(trade.net_pnl);
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:<8}", trade.id), theme.style(ColorRole::Muted)),
+            Span::styled(
+                format!("{:>11.2}", trade.entry_price),
+                theme.style(ColorRole::Fg),
+            ),
+            Span::styled(
+                format!("{:>11.2}", trade.exit_price),
+                theme.style(ColorRole::Fg),
+            ),
+            Span::styled(
+                format!("{:>12}", signed_money(trade.net_pnl)),
+                theme.style(pnl_role),
+            ),
+            Span::styled(
+                format!("{:>9}", signed_percent(trade.return_pct)),
+                theme.style(pnl_role),
+            ),
+            Span::styled(
+                format!("  {:?}", trade.exit_reason),
+                theme.style(ColorRole::Muted),
+            ),
+        ]));
+    }
+}
+
+/// Visual density gauges for Win Rate and Exposure.
+fn gauge_strip(result: &BacktestResult, theme: &ResolvedTheme) -> Line<'static> {
+    let m = &result.metrics;
+    let win_bar = render_density_gauge(m.win_rate_pct, 100.0, 10, !theme.colors_enabled());
+    let exp_bar = render_density_gauge(m.exposure_pct, 100.0, 10, !theme.colors_enabled());
+    let dd_bar = render_density_gauge(m.max_drawdown_pct, 25.0, 10, !theme.colors_enabled());
+    Line::from(vec![
+        Span::styled("Win ", theme.style(ColorRole::Muted)),
+        Span::styled(win_bar, theme.style(ColorRole::Up)),
+        Span::styled("  Exp ", theme.style(ColorRole::Muted)),
+        Span::styled(exp_bar, theme.info_style()),
+        Span::styled("  DD ", theme.style(ColorRole::Muted)),
+        Span::styled(dd_bar, theme.style(ColorRole::Down)),
+    ])
 }
 
 /// One headline metric of a loaded report.
@@ -499,10 +845,10 @@ struct Metric {
     role: ColorRole,
 }
 
-/// The ten headline metrics shown by the Report pane.
-fn report_metrics(result: &BacktestResult) -> Vec<Metric> {
+/// Headline metrics shown by the Report pane (16 in 4-col wide hero, 10 compact).
+fn report_metrics(result: &BacktestResult, extended: bool) -> Vec<Metric> {
     let metrics = &result.metrics;
-    vec![
+    let mut rows = vec![
         Metric {
             label: "Net PnL",
             value: signed_money(metrics.net_pnl),
@@ -553,11 +899,68 @@ fn report_metrics(result: &BacktestResult) -> Vec<Metric> {
             value: format!("{:.0}%", metrics.exposure_pct),
             role: ColorRole::Fg,
         },
-    ]
+    ];
+    if extended {
+        rows.extend([
+            Metric {
+                label: "CAGR",
+                value: signed_percent(metrics.cagr_pct),
+                role: sign_role(metrics.cagr_pct),
+            },
+            Metric {
+                label: "Excess",
+                value: signed_percent(metrics.excess_return_pct),
+                role: sign_role(metrics.excess_return_pct),
+            },
+            Metric {
+                label: "Calmar",
+                value: ratio(metrics.calmar_ratio),
+                role: ColorRole::Fg,
+            },
+            Metric {
+                label: "Avg Win",
+                value: signed_money(metrics.avg_win),
+                role: ColorRole::Up,
+            },
+            Metric {
+                label: "Avg Loss",
+                value: signed_money(metrics.avg_loss),
+                role: ColorRole::Down,
+            },
+            Metric {
+                label: "Expect",
+                value: signed_money(metrics.expectancy),
+                role: sign_role(metrics.expectancy),
+            },
+        ]);
+    }
+    rows
 }
 
-/// Lays metrics out in one column, or two when the pane is wide enough.
+/// Lays metrics out in one, two, or four columns depending on pane width.
 fn metric_lines(metrics: &[Metric], width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
+    if width >= FOUR_COLUMN_MIN_WIDTH {
+        let col_width = width.saturating_sub(6) / 4;
+        let value_width = col_width.saturating_sub(FOUR_COL_LABEL_WIDTH);
+        return metrics
+            .chunks(4)
+            .map(|row| {
+                let mut spans = Vec::new();
+                for (idx, metric) in row.iter().enumerate() {
+                    if idx > 0 {
+                        spans.push(Span::raw("  "));
+                    }
+                    let mut cell = metric_cell(metric, FOUR_COL_LABEL_WIDTH, value_width, theme);
+                    let used: usize = cell.iter().map(Span::width).sum();
+                    if used < col_width {
+                        cell.push(Span::raw(" ".repeat(col_width - used)));
+                    }
+                    spans.extend(cell);
+                }
+                Line::from(spans)
+            })
+            .collect();
+    }
     if width < TWO_COLUMN_MIN_WIDTH {
         return metrics
             .iter()

@@ -17,6 +17,7 @@
 //! terminal on normal quit, on drop, and from the panic hook. `SIGINT` and
 //! `Ctrl+C` both become [`Action::Quit`].
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,16 +27,19 @@ use crossterm::event::{
 };
 use futures::StreamExt;
 use jiff::Timestamp;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::TuiError;
 use crate::action::{Action, RequestKind};
 use crate::app::TerminalSession;
 use crate::keymap::Keymap;
 use crate::layout::Viewport;
+use crate::live::{StartupOptions, spawn_live_feed};
+use crate::preset;
 use crate::reduce::{Effect, reduce};
-use crate::state::AppState;
+use crate::state::{AppState, Workspace};
 use crate::widgets::status::UtcClock;
+use crate::workspaces::markets;
 
 /// The shared, thread-safe client handle the shell dispatches effects through.
 ///
@@ -247,10 +251,73 @@ pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action>
             Ok(candles) => Action::CandlesLoaded(Box::new(candles)),
             Err(error) => request_failed(RequestKind::Candles, &error),
         }),
+        Effect::MtfCandles(query) => Some(match client.candles(query) {
+            Ok(candles) => Action::MtfCandlesLoaded(Box::new(candles)),
+            Err(error) => request_failed(RequestKind::MtfCandles, &error),
+        }),
+        Effect::Sql { query, request } => Some(match client.sql_query(request) {
+            Ok(response) => Action::SqlLoaded {
+                query: query.clone(),
+                response: Box::new(response),
+            },
+            Err(error) => request_failed(RequestKind::Sql, &error),
+        }),
         Effect::Backtest(request) => Some(match client.run_backtest(request) {
             Ok(result) => Action::BacktestFinished(Box::new(result)),
             Err(error) => request_failed(RequestKind::Backtest, &error),
         }),
+        Effect::SaveLayoutProfile(_)
+        | Effect::LoadLayoutProfile(_)
+        | Effect::ListLayoutProfiles => match preset::default_layouts_dir() {
+            Some(dir) => execute_layout_effect_in_dir(&dir, effect),
+            None => Some(Action::LayoutProfileFailed {
+                action: match effect {
+                    Effect::SaveLayoutProfile(_) => "save",
+                    Effect::LoadLayoutProfile(_) => "load",
+                    Effect::ListLayoutProfiles => "list",
+                    _ => "unknown",
+                }
+                .to_owned(),
+                reason: preset::PresetError::NoConfigDir.to_string(),
+            }),
+        },
+    }
+}
+
+/// Runs a layout-profile effect against an explicit directory.
+///
+/// Exposed so integration tests can verify disk round-trips in a temporary
+/// directory without mutating the caller's environment or home directory.
+#[must_use]
+pub fn execute_layout_effect_in_dir(dir: &Path, effect: &Effect) -> Option<Action> {
+    match effect {
+        Effect::SaveLayoutProfile(profile) => {
+            Some(match preset::save_profile_to_dir(dir, profile) {
+                Ok(path) => Action::LayoutProfileSaved {
+                    name: profile.name.clone(),
+                    path: path.display().to_string(),
+                },
+                Err(error) => Action::LayoutProfileFailed {
+                    action: "save".to_owned(),
+                    reason: error.to_string(),
+                },
+            })
+        }
+        Effect::LoadLayoutProfile(name) => Some(match preset::load_profile_from_dir(dir, name) {
+            Ok(profile) => Action::LayoutProfileLoaded(Box::new(profile)),
+            Err(error) => Action::LayoutProfileFailed {
+                action: "load".to_owned(),
+                reason: error.to_string(),
+            },
+        }),
+        Effect::ListLayoutProfiles => Some(match preset::list_profiles_in_dir(dir) {
+            Ok(names) => Action::LayoutProfilesListed(names),
+            Err(error) => Action::LayoutProfileFailed {
+                action: "list".to_owned(),
+                reason: error.to_string(),
+            },
+        }),
+        _ => None,
     }
 }
 
@@ -332,34 +399,58 @@ pub fn run_with(
     keymap: Keymap,
     options: LoopOptions,
 ) -> Result<(), TuiError> {
+    run_with_startup(client, keymap, options, StartupOptions::default())
+}
+
+/// Runs the TUI with explicit CLI startup options (`--live`, `--mtf`, `--preset`, `-s`).
+///
+/// # Errors
+///
+/// Returns [`TuiError::Io`] when the runtime cannot be built or the terminal
+/// cannot be entered, drawn, or read.
+pub fn run_with_startup(
+    client: SharedClient,
+    keymap: Keymap,
+    options: LoopOptions,
+    startup: StartupOptions,
+) -> Result<(), TuiError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()?;
-    let outcome = runtime.block_on(run_async(client, keymap, options));
+    let outcome = runtime.block_on(run_async(client, keymap, options, startup));
     // A quit must not wait for a long backtest that is still on a blocking
     // worker; anything unfinished is abandoned with the process.
     runtime.shutdown_timeout(Duration::from_millis(100));
     outcome
 }
 
-/// The async body of [`run_with`].
+/// The async body of [`run_with_startup`].
 async fn run_async(
     client: SharedClient,
     keymap: Keymap,
     options: LoopOptions,
+    startup: StartupOptions,
 ) -> Result<(), TuiError> {
     let mut state = AppState::new();
+    apply_startup_to_state(&mut state, &startup);
     let mut session = TerminalSession::enter()?;
     if let Ok(size) = session.size() {
         state.set_viewport(Viewport::new(size.width, size.height));
     }
     let (results, mut actions) = mpsc::channel::<Action>(RESULT_CHANNEL_CAPACITY);
 
-    // The initial health probe is just another effect, so startup never blocks
-    // on the data source.
-    for effect in reduce(&mut state, Action::RefreshHealth) {
-        dispatch_effect(&client, effect, &results);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let live_handle = startup
+        .live
+        .clone()
+        .map(|cfg| spawn_live_feed(cfg, results.clone(), shutdown_rx));
+
+    // Dispatch startup effects (health probe + optional candles / MTF grid).
+    for action in startup_initial_actions(&startup, Timestamp::now()) {
+        for effect in reduce(&mut state, action) {
+            dispatch_effect(&client, effect, &results);
+        }
     }
 
     let mut events = EventStream::new();
@@ -411,6 +502,10 @@ async fn run_async(
         if let Some(action) = action {
             let effects = reduce(&mut state, action);
             if effects.iter().any(|effect| matches!(effect, Effect::Quit)) {
+                let _ = shutdown_tx.send(true);
+                if let Some(handle) = live_handle {
+                    handle.abort();
+                }
                 session.restore()?;
                 return Ok(());
             }
@@ -426,6 +521,57 @@ async fn run_async(
             frames.mark_drawn(now);
         }
     }
+}
+
+/// Applies pure initial UI configuration (`StartupOptions`) onto `state` before first draw.
+///
+/// Exposed so CLI `--plain` rendering matches the configured workspace/preset/MTF state.
+pub fn apply_startup_to_state(state: &mut AppState, startup: &StartupOptions) {
+    if let Some(preset) = startup.preset {
+        let _ = reduce(state, Action::ApplyLayoutPreset(preset));
+    }
+    if let Some(theme) = startup.theme {
+        let _ = reduce(state, Action::SetTheme(theme));
+    }
+    if let Some(workspace) = startup.workspace {
+        let _ = reduce(state, Action::SelectWorkspace(workspace));
+    } else if startup.mtf || startup.live.is_some() || startup.symbol.is_some() {
+        let _ = reduce(state, Action::SelectWorkspace(Workspace::Markets));
+    }
+    if let Some(symbol) = &startup.symbol {
+        state.configure_mtf(Some(symbol.clone()), None);
+        if !startup.mtf {
+            state.set_mtf_enabled(false);
+        }
+    }
+    if startup.mtf {
+        state.set_mtf_enabled(true);
+    }
+    if let Some(live) = &startup.live {
+        let _ = reduce(state, Action::EnableLiveFeed(live.venue.provider_id()));
+    }
+}
+
+fn startup_initial_actions(startup: &StartupOptions, now: Timestamp) -> Vec<Action> {
+    let mut actions = vec![Action::RefreshHealth];
+    if startup.mtf {
+        actions.push(Action::ConfigureMtfGrid {
+            symbol: startup.symbol.clone(),
+            timeframes: None,
+            now,
+        });
+    } else if let Some(symbol) = &startup.symbol
+        && let Ok(query) = markets::latest_candles_query(
+            symbol,
+            markets::DEFAULT_CANDLE_TIMEFRAME,
+            markets::DEFAULT_CANDLE_LIMIT,
+            None,
+            now,
+        )
+    {
+        actions.push(Action::LoadCandles(Box::new(query)));
+    }
+    actions
 }
 
 /// Resolves when the process receives `SIGTERM` on Unix.

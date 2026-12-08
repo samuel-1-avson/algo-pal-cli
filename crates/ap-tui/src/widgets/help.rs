@@ -19,7 +19,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+
+use crate::theme::{ColorRole, ResolvedTheme, active as active_theme};
 
 /// The block title.
 const TITLE: &str = " Help · F1 / ? / Esc close ";
@@ -91,19 +93,26 @@ impl HelpView {
         Self { scroll }
     }
 
-    /// Draws the overlay over the whole viewport.
+    /// Draws the overlay over the whole viewport using the active theme.
     ///
     /// The popup is cleared first, then painted with an opaque background, so
     /// the panes underneath cannot leak into it.
     pub fn render(&self, frame: &mut Frame<'_>, viewport: Rect) {
+        self.render_with_theme(frame, viewport, active_theme());
+    }
+
+    /// Draws the overlay over the whole viewport using an explicit [`ResolvedTheme`].
+    pub fn render_with_theme(&self, frame: &mut Frame<'_>, viewport: Rect, theme: &ResolvedTheme) {
         let popup = area(viewport);
         if popup.is_empty() {
             return;
         }
+        let bg_style = theme.surface_alt_style();
         let block = Block::bordered()
-            .title(Line::from(TITLE))
-            .border_style(Style::default().fg(Color::Cyan))
-            .style(Style::default().bg(Color::Black));
+            .border_type(BorderType::Rounded)
+            .title(Line::from(Span::styled(TITLE, theme.bright_style())))
+            .border_style(theme.style(ColorRole::Focus))
+            .style(bg_style);
         let inner_height = usize::from(block.inner(popup).height);
         let scroll = usize::from(self.scroll).min(line_count().saturating_sub(inner_height));
         let offset = u16::try_from(scroll).unwrap_or(u16::MAX);
@@ -111,7 +120,7 @@ impl HelpView {
         frame.render_widget(Clear, popup);
         let paragraph = Paragraph::new(Text::from(CONTENT.to_vec()))
             .block(block)
-            .style(Style::default().bg(Color::Black).fg(Color::Gray))
+            .style(bg_style)
             .scroll((offset, 0));
         frame.render_widget(paragraph, popup);
     }
@@ -210,8 +219,11 @@ fn build() -> Vec<Line<'static>> {
     ));
 
     section(&mut lines, " Workspaces");
-    entry(&mut lines, "r / m / e", "research / markets / execution");
-    entry(&mut lines, "i / g", "intelligence / governance");
+    entry(
+        &mut lines,
+        "r / m / e / i / g",
+        "research / markets / exec / intel / gov",
+    );
     entry(&mut lines, "] / [", "next / previous workspace");
 
     section(&mut lines, " Focus");
@@ -240,7 +252,12 @@ fn build() -> Vec<Line<'static>> {
     entry(
         &mut lines,
         "Enter, :candles",
-        "load a watchlist symbol's history",
+        "load history · ,/. crosshair · :sql",
+    );
+    entry(
+        &mut lines,
+        "t/c/o/p/f",
+        "theme / chart / overlays / layout / MTF",
     );
     entry(&mut lines, "q or Ctrl+C", "quit");
 

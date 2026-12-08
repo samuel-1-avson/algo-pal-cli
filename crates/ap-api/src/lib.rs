@@ -35,6 +35,6 @@ pub use client::ApiClient;
 pub use error::ApiError;
 pub use types::{
     API_VERSION, ApiCapabilities, BacktestRunRequest, BacktestRunResponse, CandlesQuery,
-    CandlesResponse, HealthResponse, HealthStatus, ParameterKind, StrategyDetail,
-    StrategyParameter, StrategySummary,
+    CandlesResponse, HealthResponse, HealthStatus, ParameterKind, SqlQueryRequest,
+    SqlQueryResponse, StrategyDetail, StrategyParameter, StrategySummary,
 };

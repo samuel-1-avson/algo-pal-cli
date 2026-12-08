@@ -317,6 +317,49 @@ impl BacktestRunRequest {
 /// to the golden fixtures.
 pub type BacktestRunResponse = BacktestResult;
 
+/// Request document for [`crate::ApiClient::sql_query`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlQueryRequest {
+    /// Single-statement read-only `DuckDB` SQL (`SELECT` or `WITH`).
+    pub sql: String,
+    /// Optional row cap (`None` uses the server default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+}
+
+impl SqlQueryRequest {
+    /// Creates a new read-only SQL request with default row cap.
+    #[must_use]
+    pub fn new(sql: impl Into<String>) -> Self {
+        Self {
+            sql: sql.into(),
+            max_rows: None,
+        }
+    }
+
+    /// Sets the maximum number of rows to return.
+    #[must_use]
+    pub const fn with_max_rows(mut self, max_rows: usize) -> Self {
+        self.max_rows = Some(max_rows);
+        self
+    }
+}
+
+/// Response document returned by [`crate::ApiClient::sql_query`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlQueryResponse {
+    /// Column names in projection order.
+    pub columns: Vec<String>,
+    /// String-formatted result rows.
+    pub rows: Vec<Vec<String>>,
+    /// True when rows were capped at `max_rows`.
+    pub truncated: bool,
+    /// Query runtime in milliseconds.
+    pub elapsed_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]

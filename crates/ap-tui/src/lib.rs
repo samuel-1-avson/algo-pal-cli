@@ -32,7 +32,9 @@ pub mod cmdline;
 pub mod event;
 pub mod keymap;
 pub mod layout;
+pub mod live;
 pub mod palette;
+pub mod preset;
 pub mod reduce;
 pub mod render;
 pub mod state;
@@ -43,30 +45,37 @@ pub mod workspaces;
 pub use action::{Action, RequestKind};
 pub use app::{TerminalSession, draw_frame, run};
 pub use client::InProcessClient;
-pub use cmdline::{Command, CommandError, CommandLineState};
+pub use cmdline::{Command, CommandError, CommandLineState, LayoutCommand};
 pub use event::{
     FrameLimiter, LoopOptions, SharedClient, WHEEL_ROWS, action_for_event, action_for_input_event,
-    clock_actions, command_line_action, execute_effect, normal_mode_action, palette_action,
-    run_with,
+    apply_startup_to_state, clock_actions, command_line_action, execute_effect,
+    execute_layout_effect_in_dir, normal_mode_action, palette_action, run_with, run_with_startup,
 };
 pub use keymap::{Keymap, KeymapError};
 pub use layout::{
     Axis, Direction, Divider, FrameRegions, Geometry, Hit, LayoutNode, LayoutTree, PaneRect, Split,
-    SplitId, Viewport, frame_regions,
+    SplitBounds, SplitId, Viewport, frame_regions,
 };
+pub use live::{LiveFeedConfig, LiveVenue, StartupOptions, spawn_live_feed};
 pub use palette::{Entry, PaletteState, entries as palette_entries, filtered as palette_filtered};
+pub use preset::{
+    LayoutNodeDto, LayoutPreset, LayoutProfile, PresetError, layouts_dir_with,
+    list_profiles_in_dir, load_profile_from_dir, save_profile_to_dir,
+};
 pub use reduce::{Effect, reduce};
 pub use render::{
     PLAIN_ENV, plain_requested, plain_requested_from_env, render_plain, render_with_theme,
 };
 pub use state::{
-    AppState, ConnectionState, DataState, Mode, PaneId, PaneState, StatusState, Workspace,
+    AppState, ChartStyle, ConnectionState, DataState, Mode, OverlayPreset, PaneId, PaneState,
+    StatusState, Workspace,
 };
 pub use theme::{
     ColorCapability, ColorRole, ImageProtocol, Movement, NO_COLOR_ENV, Palette, ResolveOptions,
-    ResolvedTheme, Rgb, THEME_ENV, Theme, ThemeError, ThemeName, active as active_theme,
-    detect_color_capability, detect_image_protocol, detect_image_protocol_from_env,
-    no_color_requested, resolve, resolve as resolve_theme,
+    ResolvedTheme, Rgb, SurfaceTokens, THEME_ENV, Theme, ThemeError, ThemeName,
+    active as active_theme, detect_color_capability, detect_image_protocol,
+    detect_image_protocol_from_env, no_color_requested, resolve, resolve as resolve_theme,
+    surfaces_for,
 };
 pub use widgets::help::HelpView;
 pub use widgets::status::{FeedHealth, FeedProvider, FeedStatus, StatusBar, UtcClock};

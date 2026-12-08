@@ -14,15 +14,19 @@
 #![allow(clippy::module_name_repetitions)]
 
 use ap_api::{
-    BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse, StrategyDetail,
-    StrategySummary,
+    BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse, SqlQueryRequest,
+    SqlQueryResponse, StrategyDetail, StrategySummary,
 };
 use ap_backtest::BacktestResult;
+use ap_core::enums::{ProviderId, Timeframe};
+use ap_data::MarketEvent;
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
 
 use crate::layout::Direction;
-use crate::state::{PaneId, Workspace};
+use crate::preset::{LayoutPreset, LayoutProfile};
+use crate::state::{ChartStyle, OverlayPreset, PaneId, Workspace};
+use crate::theme::ThemeName;
 use crate::widgets::status::{FeedHealth, FeedProvider, UtcClock};
 use crate::widgets::toast::ToastSeverity;
 
@@ -41,8 +45,12 @@ pub enum RequestKind {
     Strategy,
     /// [`ap_api::ApiClient::candles`].
     Candles,
+    /// [`ap_api::ApiClient::candles`] for an MTF grid tile.
+    MtfCandles,
     /// [`ap_api::ApiClient::run_backtest`].
     Backtest,
+    /// [`ap_api::ApiClient::sql_query`].
+    Sql,
 }
 
 impl RequestKind {
@@ -54,7 +62,9 @@ impl RequestKind {
             Self::Strategies => "strategies",
             Self::Strategy => "strategy",
             Self::Candles => "candles",
+            Self::MtfCandles => "mtf",
             Self::Backtest => "backtest",
+            Self::Sql => "sql",
         }
     }
 }
@@ -243,6 +253,83 @@ pub enum Action {
         /// Human-readable reason. Never contains secrets.
         reason: Box<str>,
     },
+    /// Switch to a specific built-in theme at runtime.
+    SetTheme(ThemeName),
+    /// Cycle to the next built-in theme.
+    CycleTheme,
+    /// Switch the Markets chart to a specific rendering style.
+    SetChartStyle(ChartStyle),
+    /// Cycle the Markets chart rendering style (`HD CANDLE` → `HD HEIKIN` → `BRAILLE LINE` → `BRAILLE AREA` → `CLASSIC ASCII`).
+    CycleChartStyle,
+    /// Switch the Markets chart indicator overlays to a preset.
+    SetOverlays(OverlayPreset),
+    /// Switch the Markets chart indicator overlays (`EMA 20/50` → `BB+VWAP` → `FULL` → `CLEAN`).
+    CycleOverlays,
+    /// Apply one built-in named workflow layout preset.
+    ApplyLayoutPreset(LayoutPreset),
+    /// Cycle through the 5 built-in layout presets (`p`).
+    CycleLayoutPreset,
+    /// Save the current workspace splits and view defaults to `layouts/<name>.toml`.
+    SaveLayoutProfile(String),
+    /// Load a named layout profile from `layouts/<name>.toml` (or built-in preset).
+    LoadLayoutProfile(String),
+    /// List available built-in and saved layout profiles.
+    ListLayoutProfiles,
+    /// A custom layout profile finished loading from disk.
+    LayoutProfileLoaded(Box<LayoutProfile>),
+    /// A custom layout profile finished saving to disk.
+    LayoutProfileSaved {
+        /// Saved layout stem name.
+        name: String,
+        /// Full path written on disk.
+        path: String,
+    },
+    /// Discovered saved layout profile names in `layouts/`.
+    LayoutProfilesListed(Vec<String>),
+    /// A layout save, load, or listing operation failed.
+    LayoutProfileFailed {
+        /// Verb that failed (`save`, `load`, or `list`).
+        action: String,
+        /// Human-readable reason.
+        reason: String,
+    },
+    /// Execute a read-only `DuckDB` SQL query over local market history.
+    RunSql {
+        /// Raw query text entered by the operator.
+        query: String,
+        /// Structured API request payload.
+        request: Box<SqlQueryRequest>,
+    },
+    /// Clear the active SQL console result from Research Report.
+    ClearSqlResult,
+    /// A `DuckDB` SQL query completed.
+    SqlLoaded {
+        /// Original query string.
+        query: String,
+        /// Returned table rows, columns, and timing.
+        response: Box<SqlQueryResponse>,
+    },
+    /// Toggle the 2×2 synchronized MTF chart grid (`f`) using loaded context.
+    ToggleMtfGrid,
+    /// Explicitly configure and load the 2×2 MTF chart grid (`:mtf` / startup).
+    ConfigureMtfGrid {
+        /// Target symbol, or `None` to keep current symbol.
+        symbol: Option<String>,
+        /// Target 4 timeframes, or `None` to keep current set.
+        timeframes: Option<[Timeframe; 4]>,
+        /// Wall-clock instant ending each MTF window.
+        now: Timestamp,
+    },
+    /// One timeframe tile for the MTF grid finished loading.
+    MtfCandlesLoaded(Box<CandlesResponse>),
+    /// Step the synchronized crosshair across bars (`delta < 0` moves left).
+    StepCrosshair(isize),
+    /// Clear the synchronized chart crosshair.
+    ClearCrosshair,
+    /// Mark a live public WebSocket preview stream active.
+    EnableLiveFeed(ProviderId),
+    /// One normalized market-data event streamed by `--live-feed`.
+    LiveMarketEvent(Box<MarketEvent>),
 }
 
 impl Action {
@@ -290,6 +377,19 @@ impl Action {
             "workspace_execution" => Some(Self::SelectWorkspace(Workspace::Execution)),
             "workspace_intelligence" => Some(Self::SelectWorkspace(Workspace::Intelligence)),
             "workspace_governance" => Some(Self::SelectWorkspace(Workspace::Governance)),
+            "cycle_theme" => Some(Self::CycleTheme),
+            "cycle_chart_style" => Some(Self::CycleChartStyle),
+            "cycle_overlays" => Some(Self::CycleOverlays),
+            "cycle_layout_preset" => Some(Self::CycleLayoutPreset),
+            "layout_default" => Some(Self::ApplyLayoutPreset(LayoutPreset::Default)),
+            "layout_scalping" => Some(Self::ApplyLayoutPreset(LayoutPreset::Scalping)),
+            "layout_swing" => Some(Self::ApplyLayoutPreset(LayoutPreset::Swing)),
+            "layout_quant_lab" => Some(Self::ApplyLayoutPreset(LayoutPreset::QuantLab)),
+            "layout_ops_monitor" => Some(Self::ApplyLayoutPreset(LayoutPreset::OpsMonitor)),
+            "toggle_mtf_grid" => Some(Self::ToggleMtfGrid),
+            "crosshair_left" => Some(Self::StepCrosshair(-1)),
+            "crosshair_right" => Some(Self::StepCrosshair(1)),
+            "clear_crosshair" => Some(Self::ClearCrosshair),
             _ => None,
         }
     }

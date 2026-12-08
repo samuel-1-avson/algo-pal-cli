@@ -63,6 +63,12 @@ impl Output {
         Self { json, writer }
     }
 
+    /// Returns `true` when machine-readable JSON output is enabled.
+    #[must_use]
+    pub const fn is_json(&self) -> bool {
+        self.json
+    }
+
     /// Print one human line. Does nothing in JSON mode.
     ///
     /// # Errors

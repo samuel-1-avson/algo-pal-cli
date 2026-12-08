@@ -13,9 +13,9 @@ use std::str::FromStr;
 
 use ap_tui::{
     Action, AppState, ColorCapability, ColorRole, ImageProtocol, Movement, NO_COLOR_ENV,
-    ResolveOptions, ResolvedTheme, Rgb, Theme, ThemeError, ThemeName, detect_color_capability,
-    detect_image_protocol, no_color_requested, plain_requested, reduce, render_plain,
-    render_with_theme, resolve as resolve_theme,
+    ResolveOptions, ResolvedTheme, Rgb, Theme, ThemeError, ThemeName, ToastSeverity, Viewport,
+    Workspace, detect_color_capability, detect_image_protocol, no_color_requested, plain_requested,
+    reduce, render_plain, render_with_theme, resolve as resolve_theme, surfaces_for,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -484,5 +484,104 @@ fn no_color_rendering_resets_every_cell() {
     for (index, cell) in buffer.content.iter().enumerate() {
         assert_eq!(cell.fg, Color::Reset, "cell {index} kept a foreground");
         assert_eq!(cell.bg, Color::Reset, "cell {index} kept a background");
+    }
+}
+
+#[test]
+fn surface_tokens_and_runtime_theme_switching_work_across_all_eight_themes() {
+    let base_theme = resolve_theme(
+        Theme::builtin(ThemeName::Obsidian),
+        ResolveOptions::new(false, ColorCapability::TrueColor),
+    );
+    let mut state = AppState::new();
+    let _ = reduce(
+        &mut state,
+        Action::ResizeTo {
+            width: 120,
+            height: 36,
+        },
+    );
+
+    for name in ThemeName::ALL {
+        let palette = Theme::builtin(name);
+        let tokens = surfaces_for(name);
+        if name != ThemeName::Contrast {
+            assert_ne!(palette.get(ColorRole::Bg), tokens.surface);
+        }
+        assert_ne!(tokens.surface, tokens.surface_alt);
+        assert_ne!(tokens.fg_bright, palette.get(ColorRole::Bg));
+
+        let _ = reduce(&mut state, Action::SetTheme(name));
+        assert_eq!(state.theme_override(), Some(name));
+
+        let terminal = draw(&state, &base_theme);
+        let expected_focus = Color::Rgb(
+            palette.get(ColorRole::Focus).r,
+            palette.get(ColorRole::Focus).g,
+            palette.get(ColorRole::Focus).b,
+        );
+        let rect = state.geometry().panes[0].area;
+        assert_eq!(
+            terminal.backend().buffer()[(rect.x, rect.y)].fg,
+            expected_focus,
+            "runtime theme override {name:?} did not change border focus color"
+        );
+    }
+
+    let _ = reduce(&mut state, Action::CycleTheme);
+    assert_eq!(state.theme_override(), Some(ThemeName::ALL[0]));
+}
+
+#[test]
+fn no_color_strips_all_fg_and_bg_across_workspaces_and_overlays() {
+    let theme = resolve_theme(
+        Theme::builtin(ThemeName::Cyber),
+        ResolveOptions::new(true, ColorCapability::TrueColor),
+    );
+    assert!(!theme.colors_enabled());
+
+    for workspace in Workspace::ALL {
+        let mut state = AppState::new();
+        let _ = reduce(
+            &mut state,
+            Action::ResizeTo {
+                width: 120,
+                height: 36,
+            },
+        );
+        let _ = reduce(&mut state, Action::SelectWorkspace(workspace));
+        let _ = reduce(
+            &mut state,
+            Action::Notify {
+                severity: ToastSeverity::Warning,
+                message: "paper mode".to_owned(),
+            },
+        );
+
+        for overlay in [None, Some(Action::OpenPalette), Some(Action::ToggleHelp)] {
+            let mut copy = state.clone();
+            if let Some(action) = overlay {
+                let _ = reduce(&mut copy, action);
+            }
+            let mut terminal = Terminal::new(TestBackend::new(120, 36)).expect("test terminal");
+            terminal
+                .draw(|frame| {
+                    let _ = Viewport::new(120, 36);
+                    render_with_theme(frame, &copy, &theme);
+                })
+                .expect("draw succeeds");
+            for (idx, cell) in terminal.backend().buffer().content.iter().enumerate() {
+                assert_eq!(
+                    cell.fg,
+                    Color::Reset,
+                    "{workspace:?} cell {idx} leaked fg color"
+                );
+                assert_eq!(
+                    cell.bg,
+                    Color::Reset,
+                    "{workspace:?} cell {idx} leaked bg color"
+                );
+            }
+        }
     }
 }

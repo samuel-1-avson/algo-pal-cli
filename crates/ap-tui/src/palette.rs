@@ -20,7 +20,9 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::action::Action;
+use crate::preset::LayoutPreset;
 use crate::state::{AppState, Workspace};
+use crate::theme::ThemeName;
 
 /// One selectable palette row.
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +129,7 @@ impl PaletteState {
 /// been fetched, so the palette can never present the web reference's
 /// eight-of-fourteen subset.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn entries(state: &AppState) -> Vec<Entry> {
     let mut entries = Vec::with_capacity(5 + state.panes().len() + 8 + StrategyId::ALL.len());
 
@@ -170,6 +173,41 @@ pub fn entries(state: &AppState) -> Vec<Entry> {
             "Type a `:` command with CLI syntax",
             Action::OpenCommandLine,
         ),
+        (
+            "Cycle chart style",
+            "Switch HD Candle, Heikin-Ashi, Braille Line/Area, Classic ASCII",
+            Action::CycleChartStyle,
+        ),
+        (
+            "Cycle chart overlays",
+            "Switch Trend, Bands+VWAP, Full Suite, or Clean chart overlays",
+            Action::CycleOverlays,
+        ),
+        (
+            "Cycle theme",
+            "Rotate through the 8 built-in terminal themes",
+            Action::CycleTheme,
+        ),
+        (
+            "Cycle layout preset",
+            "Rotate Default Hero, Scalping, Swing, Quant Lab, Ops Monitor",
+            Action::CycleLayoutPreset,
+        ),
+        (
+            "Toggle MTF 2x2 grid",
+            "Link 1m / 15m / 1h / 4h charts with synchronized crosshair",
+            Action::ToggleMtfGrid,
+        ),
+        (
+            "Run DuckDB SQL inventory",
+            "Inspect local Parquet candles table in Research Report",
+            Action::RunSql {
+                query: crate::cmdline::DEFAULT_SQL_INVENTORY_QUERY.to_owned(),
+                request: Box::new(ap_api::SqlQueryRequest::new(
+                    crate::cmdline::DEFAULT_SQL_INVENTORY_QUERY,
+                )),
+            },
+        ),
     ] {
         entries.push(Entry::new("Actions", label, detail, action));
     }
@@ -181,6 +219,33 @@ pub fn entries(state: &AppState) -> Vec<Entry> {
             definition.name,
             format!("{} · load strategy metadata", definition.category.as_str()),
             Action::OpenStrategy(id),
+        ));
+    }
+
+    for preset in LayoutPreset::ALL {
+        entries.push(Entry::new(
+            "Layouts",
+            preset.label(),
+            preset.description(),
+            Action::ApplyLayoutPreset(preset),
+        ));
+    }
+
+    for saved in state.saved_layouts() {
+        entries.push(Entry::new(
+            "Layouts",
+            saved,
+            format!("Load saved layout profile `{saved}`"),
+            Action::LoadLayoutProfile(saved.clone()),
+        ));
+    }
+
+    for theme in ThemeName::ALL {
+        entries.push(Entry::new(
+            "Themes",
+            theme.label(),
+            format!("Switch palette to {}", theme.as_str()),
+            Action::SetTheme(theme),
         ));
     }
 
@@ -205,9 +270,12 @@ pub fn filtered(state: &AppState) -> Vec<Entry> {
     let mut scored: Vec<(u32, Entry)> = Vec::new();
     let mut buffer = Vec::new();
     for entry in entries {
-        if let Some(score) = pattern.score(Utf32Str::new(&entry.search, &mut buffer), &mut matcher)
-        {
-            scored.push((score, entry));
+        if let Some(base) = pattern.score(Utf32Str::new(&entry.search, &mut buffer), &mut matcher) {
+            let label_bonus = pattern
+                .score(Utf32Str::new(&entry.label, &mut buffer), &mut matcher)
+                .unwrap_or(0);
+            let combined = base.saturating_add(label_bonus);
+            scored.push((combined, entry));
         }
     }
     scored.sort_by_key(|(score, _)| Reverse(*score));

@@ -40,10 +40,13 @@ mod data;
 mod doctor;
 mod quote;
 mod scan;
+mod sql;
 mod strategy;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
+use ap_config::AppPaths;
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_data::{
     BackfillRequest, Bar, BookSnapshot, COINBASE_EXCHANGE, CoinbaseRest, DataError,
@@ -109,7 +112,7 @@ mod phase {
 /// not errors: they return [`Outcome::Stub`] and exit zero.
 pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Outcome, CliError> {
     match command {
-        None => Ok(Outcome::Stub { phase: phase::TUI }),
+        None | Some(Command::Tui(_) | Command::Live(_)) => Ok(Outcome::Stub { phase: phase::TUI }),
         Some(Command::Quote(args)) => quote::run(args, out).await,
         Some(Command::Candles(args)) => candles::run(args, out).await,
         Some(Command::Book(args)) => book::run(args, out).await,
@@ -118,6 +121,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Out
         Some(Command::Backtest(args)) => backtest::run(args, out).await,
         Some(Command::Strategy(args)) => strategy::run(args, out).await,
         Some(Command::Scan(args)) => scan::run(args, out).await,
+        Some(Command::Sql(args)) => sql::run(args, out).await,
         Some(Command::Config(args)) => config::run(args, out),
         Some(Command::Completions(args)) => completions::run(args, out),
         Some(Command::Doctor) => doctor::run(out),
@@ -127,6 +131,27 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Out
     }
 }
 
+/// Resolves the local Parquet history store root (`ALGOPAL_HISTORY_DIR` or `<data_dir>/history`).
+///
+/// # Errors
+///
+/// Returns [`CliError`] if OS directory discovery fails or `ALGOPAL_HISTORY_DIR` is empty.
+pub fn discover_history_root() -> Result<PathBuf, CliError> {
+    if let Some(raw) = std::env::var_os(backtest::ENV_HISTORY_DIR) {
+        let path = PathBuf::from(raw);
+        if path.as_os_str().is_empty() {
+            return Err(CliError::validation(
+                "historyDir",
+                format!("{} must not be empty", backtest::ENV_HISTORY_DIR),
+            ));
+        }
+        return Ok(path);
+    }
+    let paths = AppPaths::discover()
+        .map_err(|error| CliError::new(ErrorKind::Config, error.to_string()))?;
+    Ok(paths.data_dir.join("history"))
+}
+
 /// Phase in which a stubbed noun becomes functional.
 ///
 /// Implemented commands never reach this table through [`dispatch`]; their arms
@@ -134,6 +159,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Out
 /// still missing (`config edit`, `data status`).
 const fn phase_of(command: &Command) -> u8 {
     match command {
+        Command::Tui(_) | Command::Live(_) | Command::Sql(_) => phase::TUI,
         Command::Quote(_)
         | Command::Candles(_)
         | Command::Book(_)

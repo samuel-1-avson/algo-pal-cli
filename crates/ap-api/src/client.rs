@@ -5,8 +5,8 @@ use ap_strategy::StrategyId;
 
 use crate::error::ApiError;
 use crate::types::{
-    BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse, StrategyDetail,
-    StrategySummary,
+    BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse, SqlQueryRequest,
+    SqlQueryResponse, StrategyDetail, StrategySummary,
 };
 
 /// Everything the Phase 4 TUI needs from a data endpoint.
@@ -78,4 +78,20 @@ pub trait ApiClient {
     /// venue, and [`ApiError::Backtest`] when the simulator rejects the sample
     /// (for example fewer than its minimum candle count).
     fn run_backtest(&self, request: &BacktestRunRequest) -> Result<BacktestResult, ApiError>;
+
+    /// Executes a read-only `DuckDB` SQL query over local market history.
+    ///
+    /// Endpoints that do not expose SQL analytics inherit the default
+    /// `invalid_request` rejection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::InvalidRequest`] for non-read-only SQL or unsupported
+    /// endpoints, and [`ApiError::History`] when the underlying store fails.
+    fn sql_query(&self, _request: &SqlQueryRequest) -> Result<SqlQueryResponse, ApiError> {
+        Err(ApiError::invalid_request(
+            "sql",
+            "SQL queries are not supported by this endpoint",
+        ))
+    }
 }

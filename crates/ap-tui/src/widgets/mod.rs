@@ -11,6 +11,7 @@ pub mod chart;
 pub mod clock;
 pub mod cmdline;
 pub mod gauge;
+pub mod hd_chart;
 pub mod help;
 mod numfmt;
 pub mod palette;

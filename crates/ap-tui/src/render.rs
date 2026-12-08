@@ -31,7 +31,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph};
 
@@ -41,7 +41,7 @@ use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::help::HelpView;
 use crate::widgets::status::StatusBar;
 use crate::widgets::{cmdline, palette, toast};
-use crate::workspaces::{markets, research};
+use crate::workspaces::{execution, governance, intelligence, markets, research};
 
 /// Environment variable that requests plain output when truthy.
 pub const PLAIN_ENV: &str = "ALGO_PAL_PLAIN";
@@ -58,27 +58,34 @@ pub fn render(frame: &mut Frame<'_>, state: &AppState) {
 /// disabled, every cell is reset to the terminal default at the end, including
 /// cells painted by widgets that predate theming.
 pub fn render_with_theme(frame: &mut Frame<'_>, state: &AppState, theme: &ResolvedTheme) {
+    let override_theme = state
+        .theme_override()
+        .map(|name| theme.with_theme_name(name));
+    let theme = override_theme.as_ref().unwrap_or(theme);
+
+    frame.render_widget(Block::default().style(theme.canvas_style()), frame.area());
+
     let regions = state.frame_regions();
 
-    StatusBar::new(state).render(frame, regions.status);
+    StatusBar::new(state).render_themed(frame, regions.status, theme);
     if let Some(tabs) = regions.tabs {
         render_tab_bar(frame, tabs, state, theme);
     }
     render_rail(frame, regions.rail, state.workspace(), theme);
     render_body(frame, state, theme);
     if state.command_line_visible() {
-        cmdline::render(frame, regions.footer, state);
+        cmdline::render_with_theme(frame, regions.footer, state, theme);
     } else {
         render_footer(frame, regions.footer, state, theme);
     }
 
     // Toasts sit above pane content but below the modal surfaces, so a toast
     // can never punch a hole through help or the palette.
-    toast::render(frame, frame.area(), regions.footer, state.toasts());
+    toast::render_with_theme(frame, frame.area(), regions.footer, state.toasts(), theme);
     if state.help_visible() {
-        HelpView::new(state.help_scroll()).render(frame, frame.area());
+        HelpView::new(state.help_scroll()).render_with_theme(frame, frame.area(), theme);
     }
-    palette::render(frame, state);
+    palette::render_with_theme(frame, state, theme);
 
     if !theme.colors_enabled() {
         strip_colors(frame);
@@ -116,7 +123,8 @@ fn render_body(frame: &mut Frame<'_>, state: &AppState, theme: &ResolvedTheme) {
     }
 }
 
-/// One pane with a focused or unfocused border and workspace-specific content.
+/// One pane with a focused or unfocused border, elevated surface, and
+/// workspace-specific content.
 fn render_pane(
     frame: &mut Frame<'_>,
     rect: &PaneRect,
@@ -127,20 +135,44 @@ fn render_pane(
     state: &AppState,
 ) {
     let workspace = state.workspace();
-    let (border, border_type) = if focused {
-        (theme.style(ColorRole::Focus), BorderType::Thick)
+    let (border, border_type, title_style) = if focused {
+        (
+            theme.style(ColorRole::Focus),
+            BorderType::Thick,
+            theme.bright_style(),
+        )
     } else {
-        (theme.style(ColorRole::Border), BorderType::Plain)
+        (
+            theme.style(ColorRole::Border),
+            BorderType::Rounded,
+            theme.style(ColorRole::Muted),
+        )
     };
     let title = if zoomed && focused {
-        format!(" {} · zoom ", pane.title)
+        format!(" ◈ {} · zoom ", pane.title)
+    } else if focused {
+        format!(" ◈ {} ", pane.title)
     } else {
         format!(" {} ", pane.title)
     };
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(border_type)
-        .title(Line::from(title))
-        .border_style(border);
+        .title(Line::from(Span::styled(title.clone(), title_style)))
+        .border_style(border)
+        .style(theme.surface_style());
+    if let Some(badge) = pane_badge(pane, state, rect.area.width, &title) {
+        block = block.title_top(
+            Line::from(Span::styled(
+                format!(" {badge} "),
+                if focused {
+                    theme.info_style()
+                } else {
+                    theme.style(ColorRole::Muted)
+                },
+            ))
+            .right_aligned(),
+        );
+    }
     let inner = block.inner(rect.area);
     frame.render_widget(block, rect.area);
 
@@ -151,27 +183,58 @@ fn render_pane(
         Workspace::Research => {
             research::render_pane_content(frame, inner, pane, state, theme);
         }
-        _ => render_placeholder(frame, inner, pane, theme),
+        Workspace::Execution => {
+            execution::render_pane_content(frame, inner, pane, state, theme);
+        }
+        Workspace::Intelligence => {
+            intelligence::render_pane_content(frame, inner, pane, state, theme);
+        }
+        Workspace::Governance => {
+            governance::render_pane_content(frame, inner, pane, state, theme);
+        }
     }
 }
 
-/// The generic placeholder body used by workspaces that do not have a custom
-/// content adapter yet. It also keeps the tiling layer's scroll/row readout
-/// visible for interaction tests.
-fn render_placeholder(frame: &mut Frame<'_>, area: Rect, pane: &PaneState, theme: &ResolvedTheme) {
-    let mut lines = vec![Line::from("pane placeholder").style(theme.style(ColorRole::Muted))];
-    if pane.scroll > 0 {
-        lines.push(Line::from(format!("scroll {}", pane.scroll)));
+/// Optional contextual badge displayed at the top-right corner of a pane border.
+///
+/// Badges are only attached when both the full pane title and the badge fit
+/// comfortably inside the border width so pane titles are never clipped.
+fn pane_badge(pane: &PaneState, state: &AppState, pane_width: u16, title: &str) -> Option<String> {
+    let total_width = usize::from(pane_width);
+    let title_width = crate::widgets::text_width(title);
+    let fits =
+        |candidate: &str| title_width + crate::widgets::text_width(candidate) + 5 <= total_width;
+
+    match (state.workspace(), pane.title) {
+        (Workspace::Markets, "Chart") => {
+            let full = format!(
+                "[{}] [{}]",
+                state.chart_style().label(),
+                state.overlay_preset().label()
+            );
+            if fits(&full) {
+                return Some(full);
+            }
+            let compact = format!("[{}]", state.chart_style().label());
+            fits(&compact).then_some(compact)
+        }
+        (Workspace::Markets, "Watchlist") => fits("[5 SYM]").then(|| "[5 SYM]".to_owned()),
+        (Workspace::Intelligence, "Strategies") => {
+            fits("[14 BUILT-IN]").then(|| "[14 BUILT-IN]".to_owned())
+        }
+        (Workspace::Research, "Report") => {
+            let badge = if state.data().backtest.is_some() {
+                "[REPORT]"
+            } else {
+                "[AWAITING]"
+            };
+            fits(badge).then(|| badge.to_owned())
+        }
+        (Workspace::Governance, "Risk Policy") => {
+            fits("[LIVE LOCKED]").then(|| "[LIVE LOCKED]".to_owned())
+        }
+        _ => None,
     }
-    if let Some(row) = pane.selected_row {
-        let selection = if theme.colors_enabled() {
-            theme.selection_style()
-        } else {
-            Style::default().add_modifier(Modifier::REVERSED)
-        };
-        lines.push(Line::styled(format!("row {row}"), selection));
-    }
-    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// The five workspace badges, with the active one highlighted.
@@ -188,7 +251,12 @@ fn render_rail(frame: &mut Frame<'_>, area: Rect, active: Workspace, theme: &Res
         })
         .collect();
     frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().border_style(theme.style(ColorRole::Border))),
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(theme.style(ColorRole::Border))
+                .style(theme.surface_alt_style()),
+        ),
         area,
     );
 }
@@ -206,23 +274,54 @@ fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, theme: &R
         spans.push(Span::styled(format!(" {} {name} ", index + 1), style));
         spans.push(Span::raw(" "));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-/// The bottom hint line.
-fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState, theme: &ResolvedTheme) {
-    let hint = if state.tab_count() > 1 {
-        format!(
-            " tab {} · z zoom · s swap · Alt+hjkl move · Ctrl+←→↑↓ resize · Ctrl+K palette · F1 help",
-            state.tab_name()
-        )
-    } else {
-        " : command   Ctrl+K palette   z zoom   s swap   Alt+hjkl move   F1 help".to_owned()
-    };
     frame.render_widget(
-        Paragraph::new(Line::from(hint)).style(theme.style(ColorRole::Muted)),
+        Paragraph::new(Line::from(spans)).style(theme.surface_alt_style()),
         area,
     );
+}
+
+/// The bottom context-aware keycap hint bar.
+fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState, theme: &ResolvedTheme) {
+    let bar_bg = theme.surface_alt_style();
+    let key_style = theme.keycap_style();
+    let desc_style = theme.style(ColorRole::Muted);
+
+    let mut spans = Vec::new();
+    if state.tab_count() > 1 {
+        spans.push(Span::styled(
+            format!(" tab {} · ", state.tab_name()),
+            theme.bright_style(),
+        ));
+    } else {
+        spans.push(Span::styled(" ", bar_bg));
+    }
+
+    let focused_title = state.pane(state.focus()).map_or("", |pane| pane.title);
+
+    let mut pairs: Vec<(&str, &str)> = vec![(":", " cmd  "), ("^K", " palette  ")];
+    match (state.workspace(), focused_title) {
+        (Workspace::Markets, "Chart") => {
+            pairs.extend([
+                ("c", " style  "),
+                ("o", " overlay  "),
+                ("PgUp/Dn", " pan  "),
+            ]);
+        }
+        (Workspace::Markets, "Watchlist") | (Workspace::Intelligence, "Strategies") => {
+            pairs.extend([("↑/↓", " row  "), ("↵", " open  ")]);
+        }
+        _ => {
+            pairs.extend([("z", " zoom  "), ("s", " swap  ")]);
+        }
+    }
+    pairs.extend([("t", " theme  "), ("F1", " help")]);
+
+    for (key, desc) in pairs {
+        spans.push(Span::styled(format!(" {key} "), key_style));
+        spans.push(Span::styled(desc, desc_style));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(bar_bg), area);
 }
 
 /// The style for an active rail badge or tab.
@@ -230,14 +329,8 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState, theme: &Re
 /// Without colour the badge keeps a reverse-video modifier, so the active
 /// workspace is never signalled by colour alone.
 fn active_badge_style(theme: &ResolvedTheme) -> Style {
-    let style = theme
-        .style_with_bg(ColorRole::Bg, ColorRole::Focus)
-        .add_modifier(Modifier::BOLD);
-    if theme.colors_enabled() {
-        style
-    } else {
-        style.add_modifier(Modifier::REVERSED)
-    }
+    let surfaces = theme.surfaces();
+    theme.badge_style(surfaces.accent_fg, theme.theme().get(ColorRole::Focus))
 }
 
 /// Whether a value requests plain output.

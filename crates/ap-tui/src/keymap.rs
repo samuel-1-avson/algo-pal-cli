@@ -267,7 +267,7 @@ impl Default for Keymap {
 /// The default vim-style bindings.
 fn default_bindings() -> Vec<Binding> {
     let none = KeyModifiers::NONE;
-    vec![
+    let mut bindings = vec![
         Binding::new(KeyCode::Char('q'), none, Action::Quit),
         Binding::new(KeyCode::Char('c'), KeyModifiers::CONTROL, Action::Quit),
         Binding::new(KeyCode::Char('h'), none, Action::FocusLeft),
@@ -276,6 +276,42 @@ fn default_bindings() -> Vec<Binding> {
         Binding::new(KeyCode::Char('l'), none, Action::FocusRight),
         Binding::new(KeyCode::Tab, none, Action::FocusNextPane),
         Binding::new(KeyCode::BackTab, none, Action::FocusPrevPane),
+        Binding::new(KeyCode::Char('?'), none, Action::ToggleHelp),
+        Binding::new(KeyCode::F(1), none, Action::ToggleHelp),
+        Binding::new(KeyCode::Char(':'), none, Action::OpenCommandLine),
+        Binding::new(
+            KeyCode::Char('k'),
+            KeyModifiers::CONTROL,
+            Action::OpenPalette,
+        ),
+        Binding::new(KeyCode::Esc, none, Action::Dismiss),
+        Binding::new(KeyCode::F(5), none, Action::RefreshHealth),
+        Binding::new(KeyCode::Char('z'), none, Action::ToggleZoom),
+        Binding::new(KeyCode::Char('s'), none, Action::SwapPaneNext),
+        Binding::new(KeyCode::PageUp, none, Action::ScrollFocused(-3)),
+        Binding::new(KeyCode::PageDown, none, Action::ScrollFocused(3)),
+        Binding::new(KeyCode::Up, none, Action::SelectRow(-1)),
+        Binding::new(KeyCode::Down, none, Action::SelectRow(1)),
+        Binding::new(KeyCode::Left, none, Action::FocusLeft),
+        Binding::new(KeyCode::Right, none, Action::FocusRight),
+        Binding::new(KeyCode::Char('t'), KeyModifiers::CONTROL, Action::NewTab),
+        Binding::new(KeyCode::PageDown, KeyModifiers::CONTROL, Action::NextTab),
+        Binding::new(KeyCode::PageUp, KeyModifiers::CONTROL, Action::PrevTab),
+        Binding::new(KeyCode::Char('t'), none, Action::CycleTheme),
+        Binding::new(KeyCode::Char('c'), none, Action::CycleChartStyle),
+        Binding::new(KeyCode::Char('o'), none, Action::CycleOverlays),
+        Binding::new(KeyCode::Char('p'), none, Action::CycleLayoutPreset),
+        Binding::new(KeyCode::Char('f'), none, Action::ToggleMtfGrid),
+        Binding::new(KeyCode::Char(','), none, Action::StepCrosshair(-1)),
+        Binding::new(KeyCode::Char('.'), none, Action::StepCrosshair(1)),
+    ];
+    bindings.extend(workspace_and_tiling_bindings());
+    bindings
+}
+
+fn workspace_and_tiling_bindings() -> Vec<Binding> {
+    let none = KeyModifiers::NONE;
+    vec![
         Binding::new(
             KeyCode::Char('r'),
             none,
@@ -303,18 +339,6 @@ fn default_bindings() -> Vec<Binding> {
         ),
         Binding::new(KeyCode::Char(']'), none, Action::NextWorkspace),
         Binding::new(KeyCode::Char('['), none, Action::PrevWorkspace),
-        Binding::new(KeyCode::Char('?'), none, Action::ToggleHelp),
-        Binding::new(KeyCode::F(1), none, Action::ToggleHelp),
-        Binding::new(KeyCode::Char(':'), none, Action::OpenCommandLine),
-        Binding::new(
-            KeyCode::Char('k'),
-            KeyModifiers::CONTROL,
-            Action::OpenPalette,
-        ),
-        Binding::new(KeyCode::Esc, none, Action::Dismiss),
-        Binding::new(KeyCode::F(5), none, Action::RefreshHealth),
-        Binding::new(KeyCode::Char('z'), none, Action::ToggleZoom),
-        Binding::new(KeyCode::Char('s'), none, Action::SwapPaneNext),
         Binding::new(
             KeyCode::Char('h'),
             KeyModifiers::ALT,
@@ -355,15 +379,6 @@ fn default_bindings() -> Vec<Binding> {
             KeyModifiers::CONTROL,
             Action::ResizePane(Direction::Down),
         ),
-        Binding::new(KeyCode::PageUp, none, Action::ScrollFocused(-3)),
-        Binding::new(KeyCode::PageDown, none, Action::ScrollFocused(3)),
-        Binding::new(KeyCode::Up, none, Action::SelectRow(-1)),
-        Binding::new(KeyCode::Down, none, Action::SelectRow(1)),
-        Binding::new(KeyCode::Left, none, Action::FocusLeft),
-        Binding::new(KeyCode::Right, none, Action::FocusRight),
-        Binding::new(KeyCode::Char('t'), KeyModifiers::CONTROL, Action::NewTab),
-        Binding::new(KeyCode::PageDown, KeyModifiers::CONTROL, Action::NextTab),
-        Binding::new(KeyCode::PageUp, KeyModifiers::CONTROL, Action::PrevTab),
     ]
 }
 
@@ -442,6 +457,30 @@ fn action_label(action: &Action) -> &'static str {
         Action::CandlesLoaded(_) => "candles_loaded",
         Action::BacktestFinished(_) => "backtest_finished",
         Action::RequestFailed { .. } => "request_failed",
+        Action::SetTheme(_) => "set_theme",
+        Action::CycleTheme => "cycle_theme",
+        Action::SetChartStyle(_) => "set_chart_style",
+        Action::CycleChartStyle => "cycle_chart_style",
+        Action::SetOverlays(_) => "set_overlays",
+        Action::CycleOverlays => "cycle_overlays",
+        Action::ApplyLayoutPreset(_) => "apply_layout_preset",
+        Action::CycleLayoutPreset => "cycle_layout_preset",
+        Action::SaveLayoutProfile(_) => "save_layout_profile",
+        Action::LoadLayoutProfile(_) => "load_layout_profile",
+        Action::ListLayoutProfiles => "list_layout_profiles",
+        Action::LayoutProfileLoaded(_) => "layout_profile_loaded",
+        Action::LayoutProfileSaved { .. } => "layout_profile_saved",
+        Action::LayoutProfilesListed(_) => "layout_profiles_listed",
+        Action::LayoutProfileFailed { .. } => "layout_profile_failed",
+        Action::RunSql { .. } => "run_sql",
+        Action::ClearSqlResult => "clear_sql_result",
+        Action::SqlLoaded { .. } => "sql_loaded",
+        Action::ToggleMtfGrid | Action::ConfigureMtfGrid { .. } => "toggle_mtf_grid",
+        Action::MtfCandlesLoaded(_) => "mtf_candles_loaded",
+        Action::StepCrosshair(delta) if *delta < 0 => "crosshair_left",
+        Action::StepCrosshair(_) => "crosshair_right",
+        Action::ClearCrosshair => "clear_crosshair",
+        Action::EnableLiveFeed(_) | Action::LiveMarketEvent(_) => "live_market_event",
     }
 }
 

@@ -24,16 +24,17 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::state::{AppState, PaneState};
+use crate::state::{AppState, ChartStyle, OverlayPreset, PaneState};
 use crate::theme::{ColorRole, Movement, ResolvedTheme};
 use crate::widgets::chart::{
     Cell, ChartCandle, ChartIndicators, ChartMode, ChartOverlays, MarketChartParams, Tone,
     render_market_chart,
 };
 use crate::widgets::gauge::render_density_gauge;
+use crate::widgets::hd_chart::{HdChartParams, candle_at_time, render_hd_market_chart};
 use crate::widgets::price::format_terminal_price;
 use crate::widgets::spark::render_sparkline;
-use crate::widgets::{elide, text_width};
+use crate::widgets::{elide, text_width, truncate_to_width};
 
 /// Symbols the Phase 4 watchlist tracks, in display order.
 const WATCHLIST_SYMBOLS: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
@@ -125,7 +126,7 @@ pub fn render_pane_content(
     };
 
     let lines: Vec<Line<'static>> = lines.into_iter().take(usize::from(area.height)).collect();
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(Paragraph::new(lines).style(theme.surface_style()), area);
 }
 
 /// Whether `pane` is the focused pane of the active tab.
@@ -135,10 +136,7 @@ fn is_focused(pane: &PaneState, state: &AppState) -> bool {
 
 /// A bold pane heading, elided to the available width.
 fn header_line(text: &str, width: usize, theme: &ResolvedTheme) -> Line<'static> {
-    Line::from(Span::styled(
-        elide(text, width),
-        theme.style(ColorRole::Fg).add_modifier(Modifier::BOLD),
-    ))
+    Line::from(Span::styled(elide(text, width), theme.bright_style()))
 }
 
 /// A muted single-line note, elided to the available width.
@@ -189,11 +187,49 @@ fn watchlist_rows(state: &AppState) -> Vec<WatchRow> {
         .iter()
         .copied()
         .map(|symbol| {
+            let live_quote = state.data().live.quote_for(symbol);
             let window = state
                 .data()
                 .candles
                 .as_ref()
                 .filter(|response| response.symbol.eq_ignore_ascii_case(symbol));
+
+            if let Some(quote) = live_quote {
+                let last_f = quote.last.amount().to_string().parse::<f64>().ok();
+                let prev_f = quote
+                    .prev
+                    .and_then(|p| p.amount().to_string().parse::<f64>().ok());
+                let change_pct = match (last_f, prev_f) {
+                    (Some(last), Some(prev)) if prev.abs() > 0.0 => {
+                        Some((last - prev) / prev * 100.0)
+                    }
+                    _ => None,
+                };
+                let movement = movement_of(change_pct);
+                let sparkline = if quote.history.len() >= 2 {
+                    let start = quote.history.len().saturating_sub(24);
+                    Some(render_sparkline(&quote.history[start..], false))
+                } else {
+                    window.and_then(|w| {
+                        let closes: Vec<f64> = w
+                            .candles
+                            .iter()
+                            .map(|candle| decimal_as_f64(&candle.close.amount()))
+                            .collect();
+                        (!closes.is_empty()).then(|| {
+                            let start = closes.len().saturating_sub(24);
+                            render_sparkline(&closes[start..], false)
+                        })
+                    })
+                };
+                return WatchRow {
+                    symbol,
+                    last: last_f,
+                    change_pct,
+                    movement,
+                    sparkline,
+                };
+            }
 
             let Some(window) = window else {
                 return WatchRow {
@@ -275,7 +311,22 @@ fn watchlist_lines(
 
     let heading = watchlist_heading(rows.len(), scroll, width);
     let mut lines = vec![header_line(&heading, width, theme)];
-    if loaded == 0 {
+    if state.data().live.active {
+        let venue_tag = state.data().live.venue.map_or("WS", provider_label);
+        lines.push(Line::from(vec![
+            Span::styled(
+                "● LIVE ",
+                theme.style(ColorRole::Up).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                elide(
+                    &format!("{venue_tag} · {loaded} live"),
+                    width.saturating_sub(7),
+                ),
+                theme.style(ColorRole::Muted),
+            ),
+        ]));
+    } else if loaded == 0 {
         lines.push(muted_line("no quote feed", width, theme));
     } else {
         lines.push(muted_line(&format!("{loaded} with candles"), width, theme));
@@ -377,15 +428,39 @@ fn watch_row_line(
         .change_pct
         .map_or_else(|| "--".to_owned(), |value| format!("{value:+.2}%"));
 
-    let body = if width >= 40 {
-        let last = elide(&last, 12);
-        let change = elide(&change, 8);
+    let body_prefix = if width >= 40 {
+        let last_txt = format!("{:>12}", elide(&last, 12));
+        let chg_txt = format!("{:>8}", elide(&change, 8));
         let spark_width = width.saturating_sub(33);
-        let spark = row.sparkline.as_deref().map_or_else(
+        let spark_txt = row.sparkline.as_deref().map_or_else(
             || " ".repeat(spark_width),
             |text| format!("{:<spark_width$}", elide(text, spark_width)),
         );
-        format!(" {:<8}{last:>12}{change:>8}  {spark}", row.symbol)
+        let sym_txt = format!(" {:<8}", row.symbol);
+        let marker = if selected { "▸" } else { " " };
+        let last_style = if selected {
+            selection_style(theme).add_modifier(Modifier::BOLD)
+        } else if row.last.is_some() {
+            theme.bright_style()
+        } else {
+            theme.style(ColorRole::Muted)
+        };
+        let spark_style = if selected {
+            selection_style(theme)
+        } else if row.last.is_some() {
+            theme.movement_style(row.movement)
+        } else {
+            theme.style(ColorRole::Muted)
+        };
+        return Line::from(vec![
+            Span::styled(marker.to_owned(), base),
+            Span::styled(glyph.to_owned(), movement_style),
+            Span::styled(sym_txt, base),
+            Span::styled(last_txt, last_style),
+            Span::styled(chg_txt, movement_style),
+            Span::styled("  ", base),
+            Span::styled(spark_txt, spark_style),
+        ]);
     } else if width >= 29 {
         let last = elide(&last, 10);
         let change = elide(&change, 8);
@@ -401,7 +476,7 @@ fn watch_row_line(
     Line::from(vec![
         Span::styled(marker.to_owned(), base),
         Span::styled(glyph.to_owned(), movement_style),
-        Span::styled(body, base),
+        Span::styled(body_prefix, base),
     ])
 }
 
@@ -409,13 +484,18 @@ fn watch_row_line(
 // Chart
 // ---------------------------------------------------------------------------
 
-/// Renders the chart body, choosing the full primitive or a compact fallback.
+/// Renders the chart body, choosing the HD half-block/Braille engine, the
+/// classic ASCII reference chart, or a compact sparkline fallback.
 fn chart_lines(
     area: Rect,
     pane: &PaneState,
     state: &AppState,
     theme: &ResolvedTheme,
 ) -> Vec<Line<'static>> {
+    if state.data().mtf.enabled {
+        return mtf_grid_lines(area, pane, state, theme);
+    }
+
     let Some(response) = state.data().candles.as_ref() else {
         return chart_placeholder_lines(area, pane, state, theme, "No closed candles loaded.");
     };
@@ -427,11 +507,427 @@ fn chart_lines(
     let width = usize::from(area.width);
     let height = usize::from(area.height);
     let footer_rows = usize::from(is_focused(pane, state));
-    let chart_height = height.saturating_sub(3 + footer_rows);
-    if width >= 30 && chart_height >= 10 {
-        full_chart_lines(area, pane, state, theme, response, &candles)
+    let show_hud = width >= 46 && height >= 14;
+    let header_rows = 1 + usize::from(show_hud);
+
+    if state.chart_style() == ChartStyle::ClassicAscii {
+        let chart_height = height.saturating_sub(2 + header_rows + footer_rows);
+        if width >= 30 && chart_height >= 10 {
+            return full_chart_lines(area, pane, state, theme, response, &candles);
+        }
+        return compact_chart_lines(area, pane, state, theme, response, &candles);
+    }
+
+    let plot_height = height.saturating_sub(header_rows + footer_rows);
+    if width >= 26 && plot_height >= 6 {
+        return hd_chart_lines(
+            area,
+            pane,
+            state,
+            theme,
+            response,
+            &candles,
+            show_hud,
+            plot_height,
+        );
+    }
+
+    compact_chart_lines(area, pane, state, theme, response, &candles)
+}
+
+/// Renders the high-resolution HD candlestick / Braille chart with live HUD.
+#[allow(clippy::too_many_arguments)]
+fn hd_chart_lines(
+    area: Rect,
+    pane: &PaneState,
+    state: &AppState,
+    theme: &ResolvedTheme,
+    response: &CandlesResponse,
+    candles: &[ChartCandle],
+    show_hud: bool,
+    plot_height: usize,
+) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    let focused = is_focused(pane, state);
+
+    let style_mode = state.chart_style();
+    let overlays = state.overlay_preset();
+    let heading = format!(
+        "{} · [{}] · [{}]",
+        chart_header_text(response, candles, pane.scroll),
+        style_mode.label(),
+        overlays.label()
+    );
+    let mut lines = vec![header_line(&heading, width, theme)];
+
+    if show_hud {
+        lines.push(chart_hud_line(
+            candles,
+            state.data().indicators.as_ref(),
+            overlays,
+            state.data().mtf.crosshair_time_ms,
+            width,
+            theme,
+        ));
+    }
+
+    let body = render_hd_market_chart(
+        &HdChartParams {
+            candles,
+            indicators: state.data().indicators.as_ref(),
+            style: style_mode,
+            overlays,
+            width,
+            height: plot_height,
+            pan_offset: usize::from(pane.scroll),
+            precision: 2,
+            crosshair_time_ms: state.data().mtf.crosshair_time_ms,
+        },
+        theme,
+    );
+    if body.is_empty() {
+        return chart_placeholder_lines(
+            area,
+            pane,
+            state,
+            theme,
+            "No bars in the selected window.",
+        );
+    }
+    lines.extend(body);
+
+    if focused && lines.len() < height {
+        push_footer(
+            &mut lines,
+            "focused · f MTF grid · ,/. crosshair · c style · o overlays · z zoom",
+            width,
+            theme,
+        );
+    }
+    lines
+}
+
+/// Renders the synchronized 2×2 multi-timeframe chart grid (`1m | 15m` over `1h | 4h`).
+#[allow(clippy::too_many_lines)]
+fn mtf_grid_lines(
+    area: Rect,
+    pane: &PaneState,
+    state: &AppState,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    let focused = is_focused(pane, state);
+    let mtf = &state.data().mtf;
+    let footer_rows = usize::from(focused && height >= 8);
+
+    let cross_badge = mtf.crosshair_time_ms.map_or_else(
+        || "no crosshair".to_owned(),
+        |ms| {
+            Timestamp::from_millisecond(ms)
+                .map_or_else(|_| "synced".to_owned(), |ts| ts.to_string())
+        },
+    );
+    let top_header = format!(
+        "MTF 2×2 · {} · [{}] · {}",
+        mtf.symbol,
+        state.chart_style().label(),
+        cross_badge
+    );
+    let mut out = vec![header_line(&top_header, width, theme)];
+
+    if width < 56 || height < 14 {
+        let tf_list: String = mtf
+            .timeframes
+            .iter()
+            .map(|tf| timeframe_label(*tf))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        out.push(muted_line(&format!("TFs: {tf_list}"), width, theme));
+        if let Some(resp) = state.data().candles.as_ref() {
+            let candles = chart_candles(resp);
+            if !candles.is_empty() {
+                let closes: Vec<f64> = candles.iter().map(|c| c.close).collect();
+                let spark_w = width.saturating_sub(2).max(4);
+                let start = closes.len().saturating_sub(spark_w);
+                out.push(Line::from(Span::styled(
+                    render_sparkline(&closes[start..], false),
+                    theme.style(ColorRole::Up),
+                )));
+            }
+        } else {
+            out.push(muted_line("Expand pane or run :mtf BTC/USD", width, theme));
+        }
+        if focused && out.len() < height {
+            push_footer(&mut out, "f MTF off · ,/. crosshair · z zoom", width, theme);
+        }
+        return out;
+    }
+
+    let body_rows = height.saturating_sub(1 + footer_rows);
+    let left_w = width.saturating_sub(3) / 2;
+    let right_w = width.saturating_sub(3).saturating_sub(left_w);
+    let top_h = body_rows.saturating_sub(1) / 2;
+    let bot_h = body_rows.saturating_sub(1).saturating_sub(top_h);
+    let border_style = theme.style(ColorRole::Border);
+
+    let render_pair =
+        |tf_a: Timeframe, tf_b: Timeframe, tile_h: usize, out: &mut Vec<Line<'static>>| {
+            let left_lines = mtf_tile_lines(tf_a, left_w, tile_h, state, theme);
+            let right_lines = mtf_tile_lines(tf_b, right_w, tile_h, state, theme);
+            for row_idx in 0..tile_h {
+                let l = left_lines.get(row_idx).cloned().unwrap_or_default();
+                let r = right_lines.get(row_idx).cloned().unwrap_or_default();
+                let mut spans = fit_line_to_width(l, left_w, theme.surface_style());
+                spans.push(Span::styled(" │ ", border_style));
+                spans.extend(fit_line_to_width(r, right_w, theme.surface_style()));
+                out.push(Line::from(spans));
+            }
+        };
+
+    render_pair(mtf.timeframes[0], mtf.timeframes[1], top_h, &mut out);
+    let h_sep = format!("{}─┼─{}", "─".repeat(left_w), "─".repeat(right_w));
+    out.push(Line::from(Span::styled(h_sep, border_style)));
+    render_pair(mtf.timeframes[2], mtf.timeframes[3], bot_h, &mut out);
+
+    if focused && out.len() < height {
+        push_footer(
+            &mut out,
+            "focused · f single chart · ,/. step crosshair · c style · :mtf <sym> · z zoom",
+            width,
+            theme,
+        );
+    }
+    out
+}
+
+/// Renders one timeframe quadrant of the 2×2 MTF grid.
+fn mtf_tile_lines(
+    timeframe: Timeframe,
+    tile_w: usize,
+    tile_h: usize,
+    state: &AppState,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    if tile_h == 0 || tile_w == 0 {
+        return Vec::new();
+    }
+    let mtf = &state.data().mtf;
+    let pane_data = mtf.pane_for(timeframe);
+    let tf_tag = timeframe_label(timeframe).to_ascii_uppercase();
+
+    let Some(data) = pane_data else {
+        let mut lines = vec![Line::from(vec![
+            Span::styled(
+                format!("[{tf_tag}] "),
+                theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(mtf.symbol.clone(), theme.style(ColorRole::Muted)),
+        ])];
+        if tile_h > 1 {
+            lines.push(muted_line("No bars for timeframe", tile_w, theme));
+        }
+        return lines;
+    };
+
+    let candles = chart_candles(&data.response);
+    if candles.is_empty() {
+        return vec![Line::from(vec![
+            Span::styled(format!("[{tf_tag}] "), theme.style(ColorRole::Accent)),
+            Span::styled("empty", theme.style(ColorRole::Muted)),
+        ])];
+    }
+
+    let focused_candle = mtf
+        .crosshair_time_ms
+        .and_then(|ms| candle_at_time(&candles, ms).map(|(_, c)| c))
+        .unwrap_or_else(|| &candles[candles.len() - 1]);
+    let is_up = focused_candle.close >= focused_candle.open;
+    let delta_style = theme.style(if is_up {
+        ColorRole::Up
     } else {
-        compact_chart_lines(area, pane, state, theme, response, &candles)
+        ColorRole::Down
+    });
+    let title_line = Line::from(vec![
+        Span::styled(
+            format!("[{tf_tag}] "),
+            theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("C:{} ", format_terminal_price(Some(focused_candle.close))),
+            delta_style.add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(
+                "H:{} L:{}",
+                format_terminal_price(Some(focused_candle.high)),
+                format_terminal_price(Some(focused_candle.low))
+            ),
+            theme.style(ColorRole::Muted),
+        ),
+    ]);
+
+    let mut lines = vec![title_line];
+    let plot_h = tile_h.saturating_sub(1);
+    if tile_w >= 26 && plot_h >= 6 {
+        let style = match state.chart_style() {
+            ChartStyle::ClassicAscii => ChartStyle::HdCandle,
+            other => other,
+        };
+        let chart = render_hd_market_chart(
+            &HdChartParams {
+                candles: &candles,
+                indicators: data.indicators.as_ref(),
+                style,
+                overlays: state.overlay_preset(),
+                width: tile_w,
+                height: plot_h,
+                pan_offset: 0,
+                precision: 2,
+                crosshair_time_ms: mtf.crosshair_time_ms,
+            },
+            theme,
+        );
+        if !chart.is_empty() {
+            lines.extend(chart);
+            return lines;
+        }
+    }
+
+    if lines.len() < tile_h {
+        let closes: Vec<f64> = candles.iter().map(|c| c.close).collect();
+        let spark_w = tile_w.saturating_sub(1).max(4);
+        let start = closes.len().saturating_sub(spark_w);
+        lines.push(Line::from(Span::styled(
+            render_sparkline(&closes[start..], false),
+            delta_style,
+        )));
+    }
+    lines
+}
+
+/// Truncates and right-pads a [`Line`] so horizontally tiled spans align cleanly.
+fn fit_line_to_width(line: Line<'static>, width: usize, fill_style: Style) -> Vec<Span<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for span in line.spans {
+        if used >= width {
+            break;
+        }
+        let span_w = span.width();
+        if used + span_w <= width {
+            used += span_w;
+            out.push(span);
+        } else {
+            let sliced = truncate_to_width(span.content.as_ref(), width - used);
+            let sw = text_width(&sliced);
+            if sw > 0 {
+                used += sw;
+                out.push(Span::styled(sliced, span.style));
+            }
+            break;
+        }
+    }
+    if used < width {
+        out.push(Span::styled(" ".repeat(width - used), fill_style));
+    }
+    out
+}
+
+/// Builds the OHLCV + indicator telemetry bar beneath the chart title.
+fn chart_hud_line(
+    candles: &[ChartCandle],
+    indicators: Option<&ap_strategy::IndicatorSnapshot>,
+    overlays: OverlayPreset,
+    crosshair_time_ms: Option<i64>,
+    width: usize,
+    theme: &ResolvedTheme,
+) -> Line<'static> {
+    let (idx, last) =
+        if let Some(hit) = crosshair_time_ms.and_then(|ms| candle_at_time(candles, ms)) {
+            hit
+        } else {
+            let Some(last) = candles.last() else {
+                return Line::default();
+            };
+            (candles.len().saturating_sub(1), last)
+        };
+    let is_up = last.close >= last.open;
+    let price_style = theme.style(if is_up {
+        ColorRole::Up
+    } else {
+        ColorRole::Down
+    });
+    let mut spans = vec![
+        Span::styled("O ", theme.style(ColorRole::Muted)),
+        Span::styled(
+            format_terminal_price(Some(last.open)),
+            theme.style(ColorRole::Fg),
+        ),
+        Span::styled("  H ", theme.style(ColorRole::Muted)),
+        Span::styled(
+            format_terminal_price(Some(last.high)),
+            theme.style(ColorRole::Fg),
+        ),
+        Span::styled("  L ", theme.style(ColorRole::Muted)),
+        Span::styled(
+            format_terminal_price(Some(last.low)),
+            theme.style(ColorRole::Fg),
+        ),
+        Span::styled("  C ", theme.style(ColorRole::Muted)),
+        Span::styled(
+            format_terminal_price(Some(last.close)),
+            price_style.add_modifier(Modifier::BOLD),
+        ),
+    ];
+
+    if let Some(snapshot) = indicators {
+        if matches!(overlays, OverlayPreset::TrendEma | OverlayPreset::FullSuite) {
+            if let Some(ema20) = snapshot.ema20.get(idx).and_then(|v| *v) {
+                spans.push(Span::styled("  │  EMA20 ", theme.style(ColorRole::Muted)));
+                spans.push(Span::styled(
+                    format_terminal_price(Some(ema20)),
+                    theme.info_style(),
+                ));
+            }
+            if let Some(ema50) = snapshot.ema50.get(idx).and_then(|v| *v) {
+                spans.push(Span::styled("  EMA50 ", theme.style(ColorRole::Muted)));
+                spans.push(Span::styled(
+                    format_terminal_price(Some(ema50)),
+                    theme.style(ColorRole::Warn),
+                ));
+            }
+        }
+        if let Some(rsi) = snapshot.rsi14.get(idx).and_then(|v| *v) {
+            spans.push(Span::styled("  RSI ", theme.style(ColorRole::Muted)));
+            let rsi_role = if rsi >= 70.0 {
+                ColorRole::Down
+            } else if rsi <= 30.0 {
+                ColorRole::Up
+            } else {
+                ColorRole::Fg
+            };
+            spans.push(Span::styled(format!("{rsi:.1}"), theme.style(rsi_role)));
+        }
+        if let Some(adx) = snapshot.adx14.get(idx).and_then(|v| *v) {
+            spans.push(Span::styled("  ADX ", theme.style(ColorRole::Muted)));
+            spans.push(Span::styled(
+                format!("{adx:.1}"),
+                theme.style(ColorRole::Accent),
+            ));
+        }
+    }
+
+    let total: usize = spans.iter().map(Span::width).sum();
+    if total <= width {
+        Line::from(spans)
+    } else {
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        muted_line(&text, width, theme)
     }
 }
 
@@ -543,9 +1039,10 @@ fn compact_chart_lines(
         let closes: Vec<f64> = candles.iter().map(|candle| candle.close).collect();
         let spark_width = width.saturating_sub(1).max(4);
         let start = closes.len().saturating_sub(spark_width);
+        let change = window_change(candles);
         lines.push(Line::from(Span::styled(
             render_sparkline(&closes[start..], false),
-            theme.style(ColorRole::Fg),
+            theme.movement_style(movement_of(change)),
         )));
     }
     if focused && height > lines.len() {
@@ -706,9 +1203,26 @@ fn order_book_lines(
         .data()
         .candles
         .as_ref()
+        .map_or(state.data().mtf.symbol.as_str(), |response| {
+            response.symbol.as_str()
+        });
+    let live_book = state
+        .data()
+        .live
+        .book_for(symbol)
+        .or_else(|| state.data().live.books.values().next());
+
+    if let Some(book) = live_book {
+        return live_order_book_lines(area, pane, book, focused, theme);
+    }
+
+    let display_symbol = state
+        .data()
+        .candles
+        .as_ref()
         .map_or("--", |response| response.symbol.as_str());
 
-    let mut heading = format!("ORDER BOOK · {symbol} · L2 placeholder");
+    let mut heading = format!("ORDER BOOK · {display_symbol} · L2 placeholder");
     if pane.scroll > 0 {
         let _ = write!(heading, " · scroll {}", pane.scroll);
     }
@@ -744,7 +1258,10 @@ fn order_book_lines(
                 theme,
             ));
         }
-        lines.push(muted_line("--- SPREAD --  ·  -- bps ---", width, theme));
+        lines.push(Line::from(Span::styled(
+            elide("--- SPREAD --  ·  -- bps ---", width),
+            theme.surface_alt_style().add_modifier(Modifier::BOLD),
+        )));
         if section_rows > 0 {
             lines.push(side_header("BIDS", ColorRole::Up, width, theme));
         }
@@ -777,6 +1294,144 @@ fn order_book_lines(
     }
 
     lines
+}
+
+/// Renders a live L2 order book fed by WebSocket snapshots and deltas.
+fn live_order_book_lines(
+    area: Rect,
+    pane: &PaneState,
+    book: &crate::state::LiveOrderBook,
+    focused: bool,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    let mut heading = format!(
+        "ORDER BOOK · {} · LIVE L2 ({})",
+        book.symbol,
+        provider_label(book.venue)
+    );
+    if pane.scroll > 0 {
+        let _ = write!(heading, " · scroll {}", pane.scroll);
+    }
+    let mut lines = vec![header_line(&heading, width, theme)];
+
+    let footer_rows = 1;
+    let show_columns = height >= 12 && width >= 40;
+    if show_columns && height > lines.len() + footer_rows {
+        lines.push(muted_line(
+            &format!("{:<4}{:>10}{:>9}  DEPTH", "SIDE", "PRICE", "SIZE"),
+            width,
+            theme,
+        ));
+    }
+
+    let section_rows = usize::from(height >= 8);
+    let remaining = height.saturating_sub(lines.len() + footer_rows + 1 + section_rows);
+    let per_side = (remaining / 2).min(MAX_BOOK_LEVELS);
+    let offset = usize::from(pane.scroll);
+
+    let max_qty = book
+        .asks
+        .iter()
+        .skip(offset)
+        .take(per_side)
+        .chain(book.bids.iter().skip(offset).take(per_side))
+        .filter_map(|lvl| lvl.qty.amount().to_string().parse::<f64>().ok())
+        .fold(0.0_f64, f64::max)
+        .max(1e-9);
+
+    if per_side > 0 {
+        if section_rows > 0 {
+            lines.push(side_header("ASKS", ColorRole::Down, width, theme));
+        }
+        let asks_slice: Vec<_> = book.asks.iter().skip(offset).take(per_side).collect();
+        for (rev_idx, level) in asks_slice.iter().rev().enumerate() {
+            let rank = asks_slice.len().saturating_sub(rev_idx);
+            lines.push(live_book_level_line(
+                true, rank, level, max_qty, offset, width, theme,
+            ));
+        }
+
+        let spread_text = match book.spread() {
+            Some((diff, bps)) => format!("--- SPREAD {} · {:.1} bps ---", diff.amount(), bps),
+            None => "--- SPREAD -- · -- bps ---".to_owned(),
+        };
+        lines.push(Line::from(Span::styled(
+            elide(&spread_text, width),
+            theme.surface_alt_style().add_modifier(Modifier::BOLD),
+        )));
+
+        if section_rows > 0 {
+            lines.push(side_header("BIDS", ColorRole::Up, width, theme));
+        }
+        for (idx, level) in book.bids.iter().skip(offset).take(per_side).enumerate() {
+            lines.push(live_book_level_line(
+                false,
+                idx + 1,
+                level,
+                max_qty,
+                offset,
+                width,
+                theme,
+            ));
+        }
+    }
+
+    if height > lines.len() {
+        let footer = if focused {
+            "focused · live WS L2 depth · z zoom".to_owned()
+        } else {
+            format!("{} bids / {} asks · live", book.bids.len(), book.asks.len())
+        };
+        push_footer(&mut lines, &footer, width, theme);
+    }
+
+    lines
+}
+
+fn live_book_level_line(
+    ask: bool,
+    rank: usize,
+    level: &ap_data::BookLevel,
+    max_qty: f64,
+    offset: usize,
+    width: usize,
+    theme: &ResolvedTheme,
+) -> Line<'static> {
+    let tag = if ask {
+        format!("a{}", rank + offset)
+    } else {
+        format!("b{}", rank + offset)
+    };
+    let role = if ask { ColorRole::Down } else { ColorRole::Up };
+    let gauge_width = if width >= 40 {
+        width.saturating_sub(25).clamp(4, 20)
+    } else {
+        width.saturating_sub(6).clamp(4, 20)
+    };
+    let qty_f = level.qty.amount().to_string().parse::<f64>().unwrap_or(0.0);
+    let bar = render_density_gauge(qty_f, max_qty, gauge_width, false);
+
+    if width >= 40 {
+        Line::from(vec![
+            Span::styled(format!("{tag:<4}"), theme.style(role)),
+            Span::styled(
+                format!("{:>10}", elide(&level.price.to_string(), 10)),
+                theme.bright_style(),
+            ),
+            Span::styled(
+                format!("{:>9}  ", elide(&level.qty.to_string(), 9)),
+                theme.style(ColorRole::Muted),
+            ),
+            Span::styled(bar, theme.style(role)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(format!("{tag:<4}"), theme.style(role)),
+            Span::styled(bar, theme.style(role)),
+        ])
+    }
 }
 
 /// One ladder row with a side tag and a graded depth bar.
@@ -937,6 +1592,17 @@ fn timeframe_label(timeframe: Timeframe) -> &'static str {
         Timeframe::H4 => "4h",
         Timeframe::D1 => "1d",
         _ => "?",
+    }
+}
+
+/// The uppercase label of a market-data venue.
+fn provider_label(provider: ProviderId) -> &'static str {
+    match provider {
+        ProviderId::Hyperliquid => "HYPERLIQUID",
+        ProviderId::Kraken => "KRAKEN",
+        ProviderId::Coinbase => "COINBASE",
+        ProviderId::YahooFinance => "YAHOO",
+        _ => "VENUE",
     }
 }
 

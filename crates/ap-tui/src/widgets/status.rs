@@ -17,11 +17,12 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::state::{AppState, ConnectionState, Mode, StatusState};
+use crate::theme::{ColorRole, ResolvedTheme, active as active_theme};
 use crate::widgets::{elide, sanitize, text_width};
 
 /// A UTC wall-clock reading for the right edge of the status bar.
@@ -149,13 +150,13 @@ impl FeedHealth {
         }
     }
 
-    /// The colour paired with [`Self::glyph`].
-    const fn color(self) -> Color {
+    /// The semantic role paired with [`Self::glyph`].
+    const fn role(self) -> ColorRole {
         match self {
-            Self::Live => Color::Green,
-            Self::Stale => Color::Yellow,
-            Self::Down => Color::Red,
-            Self::Unknown => Color::DarkGray,
+            Self::Live => ColorRole::Up,
+            Self::Stale => ColorRole::Warn,
+            Self::Down => ColorRole::Down,
+            Self::Unknown => ColorRole::Muted,
         }
     }
 }
@@ -196,24 +197,38 @@ impl<'a> StatusBar<'a> {
         Self { state }
     }
 
-    /// Draws the bar into `area`.
+    /// Draws the bar into `area` using the process-active theme.
     ///
     /// The line always fills `area.width`, so stale cells from a previous
     /// frame cannot show through.
     pub fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        frame.render_widget(Paragraph::new(self.line(area.width)), area);
+        self.render_themed(frame, area, active_theme());
     }
 
-    /// Builds the bar at exactly `width` cells.
+    /// Draws the bar into `area` using an explicit [`ResolvedTheme`].
+    pub fn render_themed(&self, frame: &mut Frame<'_>, area: Rect, theme: &ResolvedTheme) {
+        frame.render_widget(
+            Paragraph::new(self.line_themed(area.width, theme)).style(theme.surface_alt_style()),
+            area,
+        );
+    }
+
+    /// Builds the bar at exactly `width` cells using the process-active theme.
     ///
     /// Pure: this is what the render pass draws and what the tests assert on.
     #[must_use]
     pub fn line(&self, width: u16) -> Line<'static> {
+        self.line_themed(width, active_theme())
+    }
+
+    /// Builds the bar at exactly `width` cells using an explicit [`ResolvedTheme`].
+    #[must_use]
+    pub fn line_themed(&self, width: u16, theme: &ResolvedTheme) -> Line<'static> {
         if width == 0 {
             return Line::default();
         }
 
-        let clock = self.clock_segment();
+        let clock = self.clock_segment(theme);
         let clock_width = clock.width;
         // Keep the clock at the right edge, with at least one gap, whenever the
         // bar is wide enough for it to be worth reserving.
@@ -224,7 +239,7 @@ impl<'a> StatusBar<'a> {
         };
         let budget = width.saturating_sub(reserve);
 
-        let fields = self.fields();
+        let fields = self.fields(theme);
         let mut included = vec![true; fields.len()];
         let width_of = |included: &[bool]| {
             let mut used = 0_u16;
@@ -278,12 +293,13 @@ impl<'a> StatusBar<'a> {
             if remaining >= MIN_MESSAGE_WIDTH {
                 let text = elide(&message, usize::from(remaining));
                 if !text.is_empty() {
-                    chosen.push(Segment::styled(text, message_style()));
+                    chosen.push(Segment::styled(text, message_style(theme)));
                 }
             }
         }
 
-        let mut spans = join(&chosen);
+        let bar_bg = theme.surface_alt_style();
+        let mut spans = join(&chosen, bar_bg);
         let available = if reserve == 0 { width } else { budget };
         if spans_width(&spans) > usize::from(available) {
             spans = truncate_spans(spans, available);
@@ -292,11 +308,11 @@ impl<'a> StatusBar<'a> {
         let body_width = u16::try_from(spans_width(&spans)).unwrap_or(available);
         if reserve == 0 {
             if let Some(padding) = width.checked_sub(body_width) {
-                push_padding(&mut spans, padding);
+                push_padding(&mut spans, padding, bar_bg);
             }
         } else {
             let gap = width.saturating_sub(body_width).saturating_sub(clock_width);
-            push_padding(&mut spans, gap);
+            push_padding(&mut spans, gap, bar_bg);
             spans.extend(clock.spans);
         }
 
@@ -308,54 +324,54 @@ impl<'a> StatusBar<'a> {
     }
 
     /// Every structured field, in display order, with its drop priority.
-    fn fields(self) -> Vec<(u8, Segment)> {
+    fn fields(self, theme: &ResolvedTheme) -> Vec<(u8, Segment)> {
         let status = self.state.status();
         let mut fields = Vec::with_capacity(8);
 
-        let mut identity = vec![Span::styled(" ALGO PAL ", app_style())];
-        identity.push(Span::raw(" "));
+        let mut identity = vec![Span::styled(" ALGO PAL ", app_style(theme))];
+        identity.push(Span::styled(" ", theme.surface_alt_style()));
         identity.push(Span::styled(
             format!(" {} ", status.mode.badge()),
-            mode_style(status.mode),
+            mode_style(status.mode, theme),
         ));
         fields.push((PRIORITY_MANDATORY, Segment::new(identity)));
 
         fields.push((
             PRIORITY_MANDATORY,
-            Segment::styled(self.state.workspace().label(), workspace_style()),
+            Segment::styled(self.state.workspace().label(), workspace_style(theme)),
         ));
 
         if self.state.zoomed() {
-            fields.push((PRIORITY_ZOOM, Segment::styled("ZOOM", zoom_style())));
+            fields.push((PRIORITY_ZOOM, Segment::styled("ZOOM", zoom_style(theme))));
         }
 
         if !status.feeds.is_empty() {
-            fields.push((PRIORITY_FEEDS, feeds_segment(status)));
+            fields.push((PRIORITY_FEEDS, feeds_segment(status, theme)));
         }
-        fields.push((PRIORITY_HEALTH, health_segment(status)));
+        fields.push((PRIORITY_HEALTH, health_segment(status, theme)));
         fields.push((
             PRIORITY_EQUITY,
-            Segment::styled(EQUITY_PLACEHOLDER, placeholder_style()),
+            Segment::styled(EQUITY_PLACEHOLDER, placeholder_style(theme)),
         ));
         fields.push((
             PRIORITY_RISK,
-            Segment::styled(RISK_PLACEHOLDER, placeholder_style()),
+            Segment::styled(RISK_PLACEHOLDER, placeholder_style(theme)),
         ));
         fields.push((
             PRIORITY_AGENTS,
-            Segment::styled(AGENTS_PLACEHOLDER, placeholder_style()),
+            Segment::styled(AGENTS_PLACEHOLDER, placeholder_style(theme)),
         ));
         fields
     }
 
     /// The UTC clock, or its unset placeholder.
-    fn clock_segment(self) -> Segment {
+    fn clock_segment(self, theme: &ResolvedTheme) -> Segment {
         let label = self
             .state
             .status()
             .clock
             .map_or_else(|| UNSET_CLOCK.to_owned(), UtcClock::label);
-        Segment::styled(label, clock_style())
+        Segment::styled(label, clock_style(theme))
     }
 }
 
@@ -412,11 +428,11 @@ impl Segment {
 }
 
 /// Joins segments with [`SEPARATOR`].
-fn join(segments: &[Segment]) -> Vec<Span<'static>> {
+fn join(segments: &[Segment], bar_bg: Style) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     for (index, segment) in segments.iter().enumerate() {
         if index > 0 {
-            spans.push(Span::raw(SEPARATOR));
+            spans.push(Span::styled(SEPARATOR, bar_bg));
         }
         spans.extend(segment.spans.iter().cloned());
     }
@@ -429,9 +445,9 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 }
 
 /// Appends `padding` spaces.
-fn push_padding(spans: &mut Vec<Span<'static>>, padding: u16) {
+fn push_padding(spans: &mut Vec<Span<'static>>, padding: u16, bar_bg: Style) {
     if padding > 0 {
-        spans.push(Span::raw(" ".repeat(usize::from(padding))));
+        spans.push(Span::styled(" ".repeat(usize::from(padding)), bar_bg));
     }
 }
 
@@ -469,47 +485,54 @@ fn truncate_spans(spans: Vec<Span<'static>>, max: u16) -> Vec<Span<'static>> {
 }
 
 /// The health field: API schema version plus the connection word.
-fn health_segment(status: &StatusState) -> Segment {
+fn health_segment(status: &StatusState, theme: &ResolvedTheme) -> Segment {
     let version = status
         .api_version
         .as_deref()
         .map_or_else(|| "api ?".to_owned(), |version| format!("api {version}"));
     Segment::new(vec![
-        Span::styled(version, version_style()),
-        Span::raw(" "),
+        Span::styled(version, version_style(theme)),
+        Span::styled(" ", theme.surface_alt_style()),
         Span::styled(
             status.connection.label(),
-            connection_style(status.connection),
+            connection_style(status.connection, theme),
         ),
     ])
 }
 
 /// The feed field: one glyph-plus-tag chip per provider.
-fn feeds_segment(status: &StatusState) -> Segment {
+fn feeds_segment(status: &StatusState, theme: &ResolvedTheme) -> Segment {
     let mut spans = Vec::with_capacity(status.feeds.len() * 2);
+    let bg = theme.surface_alt_color();
     for (index, feed) in status.feeds.iter().enumerate() {
         if index > 0 {
-            spans.push(Span::raw(" "));
+            spans.push(Span::styled(" ", theme.surface_alt_style()));
+        }
+        let mut style = theme.style(feed.health.role());
+        if let Some(bg_color) = bg {
+            style = style.bg(bg_color);
         }
         spans.push(Span::styled(
             format!("{}{}", feed.health.glyph(), feed.provider.tag()),
-            Style::default().fg(feed.health.color()),
+            style,
         ));
     }
     Segment::new(spans)
 }
 
 /// The app-name plate.
-fn app_style() -> Style {
-    Style::default()
-        .fg(Color::Black)
-        .bg(Color::Cyan)
-        .add_modifier(Modifier::BOLD)
+fn app_style(theme: &ResolvedTheme) -> Style {
+    let surfaces = theme.surfaces();
+    theme.badge_style(surfaces.accent_fg, theme.theme().get(ColorRole::Accent))
 }
 
 /// The workspace name.
-fn workspace_style() -> Style {
-    Style::default().add_modifier(Modifier::BOLD)
+fn workspace_style(theme: &ResolvedTheme) -> Style {
+    let mut style = theme.bright_style();
+    if let Some(bg) = theme.surface_alt_color() {
+        style = style.bg(bg);
+    }
+    style
 }
 
 /// The mode badge.
@@ -517,57 +540,60 @@ fn workspace_style() -> Style {
 /// The badge always spells the mode out, so colour is never the only signal.
 /// `LIVE` renders in reverse video red and only exists in a build compiled
 /// with the gated `live` feature.
-fn mode_style(mode: Mode) -> Style {
+fn mode_style(mode: Mode, theme: &ResolvedTheme) -> Style {
+    let surfaces = theme.surfaces();
+    let palette = theme.theme();
     match mode {
-        Mode::Paper => Style::default()
-            .fg(Color::Black)
-            .bg(Color::Green)
-            .add_modifier(Modifier::BOLD),
-        Mode::Testnet => Style::default()
-            .fg(Color::Black)
-            .bg(Color::Yellow)
-            .add_modifier(Modifier::BOLD),
+        Mode::Paper => theme.badge_style(surfaces.up_fg, palette.get(ColorRole::Up)),
+        Mode::Testnet => theme.badge_style(surfaces.warn_fg, palette.get(ColorRole::Warn)),
         #[cfg(feature = "live")]
-        Mode::Live => Style::default()
-            .fg(Color::Red)
+        Mode::Live => theme
+            .style(ColorRole::Danger)
             .add_modifier(Modifier::REVERSED | Modifier::BOLD),
     }
 }
 
 /// The `online`/`offline` word.
-fn connection_style(connection: ConnectionState) -> Style {
-    match connection {
-        ConnectionState::Online => Style::default().fg(Color::Green),
-        ConnectionState::Offline => Style::default().fg(Color::Red),
+fn connection_style(connection: ConnectionState, theme: &ResolvedTheme) -> Style {
+    let role = match connection {
+        ConnectionState::Online => ColorRole::Up,
+        ConnectionState::Offline => ColorRole::Danger,
+    };
+    let mut style = theme.style(role);
+    if let Some(bg) = theme.surface_alt_color() {
+        style = style.bg(bg);
     }
+    style
 }
 
 /// The API version.
-fn version_style() -> Style {
-    Style::default().fg(Color::DarkGray)
+fn version_style(theme: &ResolvedTheme) -> Style {
+    placeholder_style(theme)
 }
 
 /// The zoom marker.
-fn zoom_style() -> Style {
-    Style::default()
-        .fg(Color::Black)
-        .bg(Color::Magenta)
-        .add_modifier(Modifier::BOLD)
+fn zoom_style(theme: &ResolvedTheme) -> Style {
+    let surfaces = theme.surfaces();
+    theme.badge_style(surfaces.accent_fg, theme.theme().get(ColorRole::Focus))
 }
 
 /// The not-yet-populated placeholders.
-fn placeholder_style() -> Style {
-    Style::default().fg(Color::DarkGray)
+fn placeholder_style(theme: &ResolvedTheme) -> Style {
+    let mut style = theme.style(ColorRole::Muted);
+    if let Some(bg) = theme.surface_alt_color() {
+        style = style.bg(bg);
+    }
+    style
 }
 
 /// The free-text status message.
-fn message_style() -> Style {
-    Style::default().fg(Color::DarkGray)
+fn message_style(theme: &ResolvedTheme) -> Style {
+    placeholder_style(theme)
 }
 
 /// The UTC clock.
-fn clock_style() -> Style {
-    Style::default().fg(Color::Gray)
+fn clock_style(theme: &ResolvedTheme) -> Style {
+    workspace_style(theme)
 }
 
 #[cfg(test)]

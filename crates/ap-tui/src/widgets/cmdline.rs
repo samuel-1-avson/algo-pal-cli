@@ -8,43 +8,52 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::state::AppState;
+use crate::theme::{ColorRole, ResolvedTheme, active as active_theme};
 
-/// Paints the command line in the footer row when it is open.
+/// Paints the command line in the footer row when it is open using the process theme.
 pub fn render(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    render_with_theme(frame, area, state, active_theme());
+}
+
+/// Paints the command line in the footer row using an explicit [`ResolvedTheme`].
+pub fn render_with_theme(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AppState,
+    theme: &ResolvedTheme,
+) {
     if !state.command_line_visible() || area.height == 0 {
         return;
     }
 
     let line = state.command_line();
+    let surfaces = theme.surfaces();
     let mut spans = vec![
         Span::styled(
             " : ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            theme.badge_style(surfaces.accent_fg, theme.theme().get(ColorRole::Focus)),
         ),
-        Span::raw(line.input().to_owned()),
+        Span::styled(line.input().to_owned(), theme.bright_style()),
+        Span::styled("█", theme.style(ColorRole::Focus)),
     ];
     if let Some(error) = line.error() {
         spans.push(Span::raw("  "));
         spans.push(Span::styled(
             error.to_owned(),
-            Style::default().fg(Color::Red),
+            theme.style(ColorRole::Danger),
         ));
     } else {
         spans.push(Span::styled(
-            "  Enter run · Esc close",
-            Style::default().fg(Color::DarkGray),
+            "  ↵ run · Esc close",
+            theme.style(ColorRole::Muted),
         ));
     }
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().fg(Color::White)),
+        Paragraph::new(Line::from(spans)).style(theme.surface_alt_style()),
         area,
     );
 }

@@ -30,9 +30,16 @@ fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
     KeyEvent::new(code, modifiers)
 }
 
+/// State using the generic `three_pane_default` tree (Execution workspace).
+fn three_pane_state() -> AppState {
+    let mut state = AppState::new();
+    apply(&mut state, Action::SelectWorkspace(Workspace::Execution));
+    state
+}
+
 #[test]
 fn the_default_tree_is_exact_at_eighty_by_twenty_four() {
-    let state = AppState::new();
+    let state = three_pane_state();
 
     assert_eq!(pane_area(&state, 0), Some(Rect::new(5, 1, 46, 22)));
     assert_eq!(pane_area(&state, 1), Some(Rect::new(51, 1, 29, 11)));
@@ -44,7 +51,7 @@ fn the_default_tree_is_exact_at_eighty_by_twenty_four() {
 
 #[test]
 fn resizing_the_terminal_resolves_geometry_deterministically() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     apply(
         &mut state,
         Action::ResizeTo {
@@ -66,7 +73,7 @@ fn resizing_the_terminal_resolves_geometry_deterministically() {
 
 #[test]
 fn vim_keys_walk_the_layout_geometrically() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     assert_eq!(state.focus(), PaneId::new(0));
 
     apply(&mut state, Action::FocusRight);
@@ -111,11 +118,11 @@ fn zoom_shows_only_the_focused_pane_and_keeps_focus_navigation() {
     apply(&mut state, Action::ResizePane(Direction::Right));
     assert_eq!(state.layout().ratio_of(SplitId::new(0)), ratio);
 
-    // Focus moves through the tree and the new pane is shown full-area.
+    // Focus moves through the hero tree and the new pane is shown full-area.
     apply(&mut state, Action::FocusRight);
-    assert_eq!(state.focus(), PaneId::new(1));
+    assert_eq!(state.focus(), PaneId::new(2));
     assert!(state.zoomed());
-    assert_eq!(state.geometry().panes[0].pane, PaneId::new(1));
+    assert_eq!(state.geometry().panes[0].pane, PaneId::new(2));
     assert_eq!(state.geometry().panes[0].area, state.frame_regions().body);
 
     apply(&mut state, Action::ToggleZoom);
@@ -136,14 +143,18 @@ fn zoom_is_per_tab_and_workspace() {
 
 #[test]
 fn swap_moves_content_between_leaves_and_keeps_identity() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     apply(&mut state, Action::SwapPaneNext);
 
     assert_eq!(state.layout().pane_ids()[0], PaneId::new(1));
     assert_eq!(pane_area(&state, 1), Some(Rect::new(5, 1, 46, 22)));
     assert_eq!(pane_area(&state, 0), Some(Rect::new(51, 1, 29, 11)));
     assert_eq!(state.focus(), PaneId::new(0), "focus follows the pane");
-    assert_eq!(state.panes()[0].title, "Backtest", "titles stay with ids");
+    assert_eq!(
+        state.panes()[0].title,
+        "Order Ticket",
+        "titles stay with ids"
+    );
 
     apply(&mut state, Action::SwapPaneNext);
     assert_eq!(state.layout().pane_ids()[0], PaneId::new(0));
@@ -151,7 +162,7 @@ fn swap_moves_content_between_leaves_and_keeps_identity() {
 
 #[test]
 fn move_pane_swaps_with_the_geometric_neighbour() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     apply(&mut state, Action::FocusRight);
     assert_eq!(state.focus(), PaneId::new(1));
 
@@ -171,7 +182,7 @@ fn move_pane_swaps_with_the_geometric_neighbour() {
 
 #[test]
 fn keyboard_resize_moves_the_nearest_matching_split_and_clamps() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     let horizontal = SplitId::new(0);
 
     apply(&mut state, Action::ResizePane(Direction::Right));
@@ -204,7 +215,7 @@ fn keyboard_resize_moves_the_nearest_matching_split_and_clamps() {
 
 #[test]
 fn tabs_clone_the_layout_and_shift_the_body_down() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     let one_tab_body = state.frame_regions().body;
     assert_eq!(one_tab_body, Rect::new(5, 1, 75, 22));
 
@@ -235,14 +246,14 @@ fn tabs_clone_the_layout_and_shift_the_body_down() {
     // Tabs belong to one workspace.
     apply(&mut state, Action::SelectWorkspace(Workspace::Markets));
     assert_eq!(state.tab_count(), 1);
-    apply(&mut state, Action::SelectWorkspace(Workspace::Research));
+    apply(&mut state, Action::SelectWorkspace(Workspace::Execution));
     assert_eq!(state.tab_count(), 2);
     assert_eq!(state.active_tab(), 1);
 }
 
 #[test]
 fn a_new_tab_clones_the_current_layout_ratios() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     apply(&mut state, Action::ResizePane(Direction::Right));
     let ratio = state.layout().ratio_of(SplitId::new(0));
 
@@ -258,7 +269,7 @@ fn a_new_tab_clones_the_current_layout_ratios() {
 
 #[test]
 fn clicking_a_pane_focuses_it_and_selects_the_clicked_row() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
 
     apply(&mut state, Action::MouseDown { column: 60, row: 5 });
     assert_eq!(state.focus(), PaneId::new(1));
@@ -277,7 +288,7 @@ fn clicking_a_pane_focuses_it_and_selects_the_clicked_row() {
 
 #[test]
 fn arrow_keys_select_rows_so_the_click_is_keyboard_reachable() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
 
     apply(&mut state, Action::SelectRow(1));
     apply(&mut state, Action::SelectRow(1));
@@ -290,7 +301,7 @@ fn arrow_keys_select_rows_so_the_click_is_keyboard_reachable() {
 
 #[test]
 fn the_wheel_scrolls_the_pane_under_the_cursor_without_moving_focus() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     apply(&mut state, Action::FocusPane(PaneId::new(1)));
 
     apply(
@@ -329,7 +340,7 @@ fn the_wheel_scrolls_the_pane_under_the_cursor_without_moving_focus() {
 
 #[test]
 fn page_keys_scroll_the_focused_pane() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     apply(&mut state, Action::ScrollFocused(3));
     assert_eq!(state.panes()[0].scroll, 3);
     apply(&mut state, Action::ScrollFocused(-3));
@@ -338,7 +349,7 @@ fn page_keys_scroll_the_focused_pane() {
 
 #[test]
 fn dragging_a_divider_resizes_the_split_and_clamps() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
 
     apply(&mut state, Action::MouseDown { column: 50, row: 5 });
     assert_eq!(state.drag(), Some(SplitId::new(0)));
@@ -368,7 +379,7 @@ fn dragging_a_divider_resizes_the_split_and_clamps() {
 
 #[test]
 fn dragging_the_vertical_divider_resizes_the_side_column() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
 
     apply(
         &mut state,
@@ -392,7 +403,7 @@ fn dragging_the_vertical_divider_resizes_the_side_column() {
 
 #[test]
 fn a_terminal_resize_cancels_an_in_flight_drag() {
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     apply(&mut state, Action::MouseDown { column: 50, row: 5 });
     assert!(state.drag().is_some());
 
@@ -615,9 +626,77 @@ fn mouse_events_translate_to_positioned_actions_and_reduce() {
     );
 
     // The translated click drives the real reducer end to end.
-    let mut state = AppState::new();
+    let mut state = three_pane_state();
     let action = action_for_input_event(&mouse(MouseEventKind::Down(MouseButton::Left)), &keymap)
         .expect("click translates");
     let _ = reduce(&mut state, action);
     assert_eq!(state.focus(), PaneId::new(1));
+}
+
+#[test]
+fn hero_layouts_prioritize_chart_and_report_with_zero_gaps() {
+    for (workspace, sizes) in [
+        (Workspace::Research, [(80_u16, 24_u16), (200, 60)]),
+        (Workspace::Markets, [(80_u16, 24_u16), (200, 60)]),
+    ] {
+        for (width, height) in sizes {
+            let mut state = AppState::new();
+            apply(&mut state, Action::SelectWorkspace(workspace));
+            apply(&mut state, Action::ResizeTo { width, height });
+
+            let body = state.frame_regions().body;
+            let geometry = state.geometry();
+            let mut covered = 0_u32;
+            for (index, rect) in geometry.panes.iter().enumerate() {
+                assert!(
+                    rect.area.left() >= body.left()
+                        && rect.area.right() <= body.right()
+                        && rect.area.top() >= body.top()
+                        && rect.area.bottom() <= body.bottom(),
+                    "pane {index} escaped body in {workspace:?} at {width}x{height}: {:?}",
+                    rect.area
+                );
+                covered += u32::from(rect.area.width) * u32::from(rect.area.height);
+                for other in &geometry.panes[index + 1..] {
+                    assert!(rect.area.intersection(other.area).is_empty());
+                }
+            }
+            assert_eq!(
+                covered,
+                u32::from(body.width) * u32::from(body.height),
+                "hero layout {workspace:?} must cover body at {width}x{height}"
+            );
+        }
+    }
+
+    let mut markets = AppState::new();
+    apply(&mut markets, Action::SelectWorkspace(Workspace::Markets));
+    apply(
+        &mut markets,
+        Action::ResizeTo {
+            width: 200,
+            height: 60,
+        },
+    );
+    let chart = pane_area(&markets, 1).expect("chart area");
+    let watchlist = pane_area(&markets, 0).expect("watchlist area");
+    let book = pane_area(&markets, 2).expect("book area");
+    let news = pane_area(&markets, 3).expect("news area");
+    let calendar = pane_area(&markets, 4).expect("calendar area");
+    let area_of = |r: Rect| u32::from(r.width) * u32::from(r.height);
+    assert!(area_of(chart) > area_of(watchlist));
+    assert!(area_of(chart) > area_of(book));
+    assert!(area_of(chart) > area_of(news));
+    assert!(area_of(chart) > area_of(calendar));
+
+    let mut research = AppState::new();
+    apply(
+        &mut research,
+        Action::ResizeTo {
+            width: 200,
+            height: 60,
+        },
+    );
+    let report = pane_area(&research, 2).expect("report area");
+    assert!(report.width >= 130 && report.height == 58, "{report:?}");
 }

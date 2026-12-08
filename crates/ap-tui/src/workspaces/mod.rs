@@ -5,5 +5,8 @@
 //! borders, focus, zoom, and mouse geometry; a workspace module only fills the
 //! pane bodies.
 
+pub mod execution;
+pub mod governance;
+pub mod intelligence;
 pub mod markets;
 pub mod research;

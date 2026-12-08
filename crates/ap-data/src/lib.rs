@@ -34,7 +34,10 @@ pub mod yahoo;
 pub use bar_builder::{BarBuilder, BarBuilderConfig, build_bars};
 pub use coinbase::{COINBASE_EXCHANGE, COINBASE_PRODUCTS, CoinbaseRest, MAX_COINBASE_PAGES};
 pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, convert};
-pub use history::{HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, backfill_paged};
+pub use history::{
+    DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES,
+    MAX_SQL_ROWS, SqlTable, backfill_paged, validate_read_only_sql,
+};
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use kraken::{KRAKEN_PUBLIC, KrakenRest};
 pub use macro_calendar::{
