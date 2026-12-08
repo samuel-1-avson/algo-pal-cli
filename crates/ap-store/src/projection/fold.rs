@@ -130,6 +130,43 @@ const fn is_account_level(event: &LedgerEvent) -> bool {
     )
 }
 
+/// Events only the operator or the system may write, whatever the book: the
+/// account-level events, cash movements and approvals (B-47, D-059).
+const fn is_operator_only(event: &LedgerEvent) -> bool {
+    is_account_level(event)
+        || matches!(
+            event,
+            LedgerEvent::CashDeposited { .. }
+                | LedgerEvent::CashWithdrawn { .. }
+                | LedgerEvent::IntentApproved { .. }
+        )
+}
+
+/// The only events an agent, MCP client or plugin may write: its own proposal
+/// and the refusal of it (D-056). Everything else is operator or system work.
+const fn is_proposal(event: &LedgerEvent) -> bool {
+    matches!(
+        event,
+        LedgerEvent::IntentCreated { .. } | LedgerEvent::IntentRejected { .. }
+    )
+}
+
+/// Whether `actor` may not write `event` at all, whatever the book (B-47,
+/// D-059). The operator and the system write anything. A bot writes no
+/// operator-only event. An agent, MCP client or plugin writes only a proposal,
+/// and no operator-only event. An actor this build does not know writes
+/// nothing: the match fails closed.
+const fn refused_for(actor: Actor, event: &LedgerEvent) -> bool {
+    match actor {
+        Actor::Operator | Actor::System => false,
+        Actor::Bot(_) => is_operator_only(event),
+        Actor::Agent(_) | Actor::Mcp(_) | Actor::Plugin(_) => {
+            is_operator_only(event) || !is_proposal(event)
+        }
+        _ => true,
+    }
+}
+
 /// Validates `entry` at `seq` and returns the changes it makes.
 pub(crate) fn plan(
     seq: u64,
@@ -137,12 +174,18 @@ pub(crate) fn plan(
     specs: &BTreeMap<String, InstrumentSpec>,
     accounts: &BTreeMap<AccountId, AccountState>,
 ) -> Result<Vec<Change>, ProjectionError> {
-    if matches!(entry.actor, Actor::Bot(_)) && is_account_level(&entry.event) {
+    if refused_for(entry.actor, &entry.event) {
+        // Account-level events name no book in the error, as before.
+        let book = if is_account_level(&entry.event) {
+            None
+        } else {
+            entry.event.book()
+        };
         return Err(ProjectionError::ActorNotAllowed {
             seq,
             actor: entry.actor,
             kind: entry.event.kind(),
-            book: None,
+            book,
         });
     }
     let existing = accounts.get(&entry.account);

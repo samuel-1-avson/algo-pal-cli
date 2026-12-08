@@ -613,6 +613,82 @@ fn r4_a_reset_clears_the_epoch_and_keeps_marks_policy_kill_switch_and_budgets() 
 
 // --- requirement 5: actors ---------------------------------------------------
 
+/// An agent, the first proposer id used in the OMS tests.
+fn agent() -> Actor {
+    Actor::Agent("00000000000000000000000001".parse().expect("agent id"))
+}
+
+#[test]
+fn b47_a_proposer_may_not_move_cash_or_change_the_account() {
+    // B-47 (D-059): an agent, an MCP client or a plugin cannot deposit, withdraw,
+    // clear the kill switch, or approve. It may propose, and nothing more.
+    let mut h = Harness::opened("100");
+    let mcp = Actor::Mcp("00000000000000000000000002".parse().expect("client id"));
+    let plugin = Actor::Plugin("00000000000000000000000003".parse().expect("plugin id"));
+    assert_rejects!(
+        h.reject(agent(), deposit(BookId::Manual, "1")),
+        ProjectionError::ActorNotAllowed { .. }
+    );
+    let withdraw = LedgerEvent::CashWithdrawn {
+        book: BookId::Manual,
+        amount: usd("1"),
+    };
+    assert_rejects!(
+        h.reject(mcp, withdraw),
+        ProjectionError::ActorNotAllowed { .. }
+    );
+    let kill = LedgerEvent::KillSwitchSet {
+        level: Some(ap_core::KillSwitchLevel::HaltNew),
+        reason: "agent".to_owned(),
+    };
+    assert_rejects!(
+        h.reject(plugin, kill),
+        ProjectionError::ActorNotAllowed { .. }
+    );
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    let approve = LedgerEvent::IntentApproved {
+        intent_id: ticket.intent().id,
+    };
+    assert_rejects!(
+        h.reject(agent(), approve),
+        ProjectionError::ActorNotAllowed { .. }
+    );
+}
+
+#[test]
+fn b47_a_proposer_writes_its_own_proposal_and_no_order() {
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    h.apply(
+        agent(),
+        LedgerEvent::IntentCreated {
+            book: BookId::Manual,
+            intent: Box::new(ticket.intent()),
+        },
+    );
+    // An order is the operator's or the system's to create, cancel or fill.
+    let placed = h.place(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    let cancel = LedgerEvent::OrderCancelRequested {
+        order_id: placed.order_id,
+        reason: "agent".to_owned(),
+    };
+    assert_rejects!(
+        h.reject(agent(), cancel),
+        ProjectionError::ActorNotAllowed { .. }
+    );
+}
+
+#[test]
+fn b47_a_bot_may_not_deposit_into_its_own_book() {
+    // The operator funds a bot's book; the bot may not fund itself.
+    let mut h = Harness::opened("100");
+    assert_rejects!(
+        h.reject(Actor::Bot(bot()), deposit(BookId::Bot(bot()), "1")),
+        ProjectionError::ActorNotAllowed { book: Some(_), .. }
+    );
+    h.deposit(BookId::Bot(bot()), "1");
+}
+
 #[test]
 fn r5_a_bot_may_not_touch_the_manual_book() {
     let mut h = Harness::opened("100");
@@ -702,9 +778,13 @@ fn r5_a_bot_may_not_emit_account_level_events() {
             ProjectionError::ActorNotAllowed { book: None, .. }
         );
     }
-    // Other actors are unrestricted here.
+    // Other actors are unrestricted here. A bot may not fund its own book either:
+    // cash moves are the operator's or the system's (B-47, D-059).
     h.apply(Actor::System, deposit(bot_book(), "1"));
-    h.apply(Actor::Bot(bot()), deposit(bot_book(), "1"));
+    assert_rejects!(
+        h.reject(Actor::Bot(bot()), deposit(bot_book(), "1")),
+        ProjectionError::ActorNotAllowed { .. }
+    );
 }
 
 // --- requirement 6: intents ------------------------------------------------------

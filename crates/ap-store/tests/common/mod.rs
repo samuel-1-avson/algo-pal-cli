@@ -613,9 +613,10 @@ pub mod kit {
             });
         }
 
+        /// Funds a book. Only the operator moves cash, for any book (B-47).
         pub fn deposit(&mut self, book: BookId, amount: &str) {
             self.apply(
-                actor_for(book),
+                Actor::Operator,
                 LedgerEvent::CashDeposited {
                     book,
                     amount: usd(amount),

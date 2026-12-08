@@ -711,7 +711,8 @@ impl Run {
         } else {
             LedgerEvent::CashWithdrawn { book, amount }
         };
-        self.submit(actor_for(book), event, true);
+        // Only the operator moves cash, for any book (B-47, D-059).
+        self.submit(Actor::Operator, event, true);
     }
 
     fn mark(&mut self, symbol: &str, px: Decimal) {
