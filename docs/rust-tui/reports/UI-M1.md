@@ -65,10 +65,20 @@ Verification evidence (real runs, scratch repo `ui-m1/repo`):
 
 ## Not done / open
 
-- **No render-time numbers.** `examples/render_budget` compiles (clippy `--all-targets`
-  clean) but the release example rebuilds DuckDB from scratch in this sandbox and
-  fails in `cl.exe` (0xc0000142) after 397 s; the debug path was not run. The
-  `< 4 ms p99` claim is therefore unmeasured, not verified.
+- **Render budget measured (release).** `cargo run --release --example render_budget` in a
+  private `CARGO_TARGET_DIR` (`algopal-perf`, `init_ms=0.090`):
+
+  | frame | panes | p50 | p99 | max |
+  | --- | --- | --- | --- | --- |
+  | default | 3 | 0.492 ms | **0.781 ms** | 1.786 ms |
+  | markets_loaded | 5 | 1.738 ms | **2.076 ms** | 3.245 ms |
+  | research_loaded | 3 | 0.998 ms | **1.307 ms** | 2.541 ms |
+  | chrome_full | 5 | 1.707 ms | **2.096 ms** | 2.759 ms |
+
+  The `< 4 ms p99` budget holds with ~48% headroom (worst p99 2.096 ms on both five-pane
+  frames, including the block-clock header, telemetry strip and expanded rail). Earlier
+  attempts failed for environmental reasons only: the shared target dir had no
+  `libduckdb_sys` rlib, and four parallel jobs mmap'ing it died on Windows `os error 1455`.
 - The ap-cli `--ascii` flag and `quant@os:` identity are implemented in the scratch
   ap-cli only; `crates/ap-cli` was left untouched because the other session is
   actively editing it (`commands/audit.rs`, `kill.rs`, `order.rs` are in flight).
