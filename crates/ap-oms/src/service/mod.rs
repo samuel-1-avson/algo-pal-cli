@@ -225,6 +225,10 @@ pub struct OmsService {
     trailing: BTreeMap<IntentId, TrailingStop>,
     /// The expiry of every pending `GTD` intent.
     gtd_expiry: BTreeMap<IntentId, Timestamp>,
+    /// The working flatten order of each `(book, symbol)`: a close submitted by
+    /// [`flatten`](Self::flatten) that has not reached a terminal phase (B-53).
+    /// In memory only; a restart forgets it, as it forgets the paper venue.
+    flattening: BTreeMap<(BookId, String), OrderId>,
     /// Last funding instant per `(book, symbol)`.
     last_funding: BTreeMap<(BookId, String), Timestamp>,
     /// Last borrow instant per `(book, symbol)`.
@@ -297,6 +301,7 @@ impl OmsService {
             orders: BTreeMap::new(),
             trailing: BTreeMap::new(),
             gtd_expiry: BTreeMap::new(),
+            flattening: BTreeMap::new(),
             last_funding: BTreeMap::new(),
             last_borrow: BTreeMap::new(),
             funding_model: FundingModel {
@@ -935,6 +940,7 @@ impl OmsService {
             self.apply_venue_event(event)?;
         }
         self.buffered.extend(events.iter().cloned());
+        self.release_finished_flattens();
         Ok(events)
     }
 
@@ -1021,7 +1027,9 @@ impl OmsService {
     ///
     /// The quantity is the absolute position, the side is opposite, and a
     /// position whose mark is missing is an error, never a zero price. The
-    /// returned ids are the flatten orders, in book and symbol order.
+    /// returned ids are the flatten orders, in book and symbol order. A position
+    /// that already has a working flatten order gets that order back, and no
+    /// second close is submitted (B-53).
     ///
     /// # Errors
     ///
@@ -1037,11 +1045,21 @@ impl OmsService {
     ) -> Result<Vec<OrderId>, OmsError> {
         let now = truncate(now);
         check_actor_book(actor, book, "flatten")?;
+        self.release_finished_flattens();
         for order_id in self.open_orders_on(book)? {
-            self.cancel(actor, order_id, now)?;
+            // A working close is kept, not canceled: the venue may still fill it
+            // before a cancel lands (B-53).
+            if !self.flattening.values().any(|working| *working == order_id) {
+                self.cancel(actor, order_id, now)?;
+            }
         }
         let mut orders = Vec::new();
         for (symbol, qty) in self.open_positions_on(book)? {
+            if let Some(working) = self.flattening.get(&(book, symbol.clone())) {
+                // A second flatten before pump reuses the working close (B-53).
+                orders.push(*working);
+                continue;
+            }
             self.mark_price(&symbol)?;
             let side = if qty.is_positive() {
                 OrderSide::Sell
@@ -1068,6 +1086,7 @@ impl OmsService {
             let intent = self.preview(actor, request, now)?;
             match self.confirm(actor, intent.id, now)? {
                 ConfirmOutcome::Order(order_id) | ConfirmOutcome::AlreadyConfirmed(order_id) => {
+                    self.flattening.insert((book, symbol), order_id);
                     orders.push(order_id);
                 }
                 ConfirmOutcome::Rejected { reasons } => {
@@ -1082,6 +1101,24 @@ impl OmsService {
     }
 
     // --- internals ---------------------------------------------------------
+
+    /// Drops every working flatten whose order has reached a terminal phase, so
+    /// a later flatten of the same position submits a fresh close (B-53).
+    fn release_finished_flattens(&mut self) {
+        let finished: Vec<(BookId, String)> = self
+            .flattening
+            .iter()
+            .filter(|(_, order_id)| {
+                !self
+                    .order_state(**order_id)
+                    .is_ok_and(|state| state.phase.is_open())
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in finished {
+            self.flattening.remove(&key);
+        }
+    }
 
     /// Wraps `event` in an entry for the current epoch, truncates `at` and
     /// enforces the actor and book rules.

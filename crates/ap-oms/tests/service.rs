@@ -785,6 +785,57 @@ fn o_a_reduce_only_flatten_passes_a_bot_budget_that_blocks_new_orders() {
 }
 
 #[test]
+fn p_a_double_flatten_before_pump_submits_one_close() {
+    // B-53: the venue applies a cancel only after acceptance, and a market close
+    // fills at acceptance. A second flatten that cancels the first close and
+    // submits another one used to leave two closes that both fill.
+    let setup = Setup::new("p", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "p-1"),
+            ts(0),
+        )
+        .expect("preview");
+    confirmed_order(&mut service, Actor::Operator, intent.id, ts(0));
+    service.pump(ts(50)).expect("pump");
+    service
+        .update_mark(Actor::System, BTC, price("60000"), ts(50), ts(50))
+        .expect("mark");
+
+    let first = service
+        .flatten(Actor::Operator, manual(), ts(100))
+        .expect("first flatten");
+    let second = service
+        .flatten(Actor::Operator, manual(), ts(100))
+        .expect("second flatten, before pump");
+    assert_eq!(first.len(), 1, "one position, one close order");
+    assert_eq!(second, first, "the second flatten reuses the working close");
+
+    service.pump(ts(60_000)).expect("pump");
+    let account = service
+        .projection()
+        .account(&setup.account)
+        .expect("account");
+    let orders_on_manual = account
+        .ledger
+        .orders
+        .values()
+        .filter(|order| order.book == manual())
+        .count();
+    assert_eq!(
+        orders_on_manual, 2,
+        "the opening order and one close, never two closes"
+    );
+    let book_state = account.ledger.books.get(&manual()).expect("book");
+    assert!(
+        !book_state.positions.contains_key(BTC),
+        "flat after one close"
+    );
+}
+
+#[test]
 fn h_the_three_kill_switch_levels() {
     let setup = Setup::new("h", &[BTC], permissive());
     let mut service = setup.open(None);
