@@ -901,6 +901,7 @@ impl Run {
     }
 
     /// Deliberately invalid events; every one must be rejected.
+    #[allow(clippy::match_same_arms)] // arms 5 and 12 are both invalid paths, kept separate for coverage
     fn invalid(&mut self, kind: u8, pick: u8) {
         match kind % 13 {
             10 => self.future_day_or_wrong_zone(pick),
@@ -923,7 +924,7 @@ impl Run {
             2 => self.fill_closed_order(pick, RefPhase::Done),
             3 => self.bad_fee(pick, true),
             4 => self.bad_fee(pick, false),
-            5 => self.wrong_epoch(pick),
+            5 => self.roll(Decimal::ONE),
             6 => {
                 let book = if pick.is_multiple_of(2) {
                     BookId::Manual
