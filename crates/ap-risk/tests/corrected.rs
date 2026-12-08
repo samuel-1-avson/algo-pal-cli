@@ -251,6 +251,40 @@ fn level_policy(level: KillSwitchLevel) -> RiskPolicy {
 }
 
 #[test]
+fn an_unknown_spread_blocks_a_new_position() {
+    // B-58 (d), D-057: no bid or ask (or a crossed book) gives no spread, and a
+    // new position needs one.
+    let scenario = Scenario {
+        spread_bps: None,
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    assert!(!evaluation.approved, "{evaluation:#?}");
+    assert!(
+        evaluation
+            .blocked_reasons
+            .iter()
+            .any(|reason| reason.starts_with("SPREAD_THRESHOLD:")),
+        "{evaluation:#?}"
+    );
+}
+
+#[test]
+fn a_reducing_order_with_an_unknown_spread_is_not_trapped() {
+    // B-58 (d), D-057: a close is not blocked by a missing spread.
+    let scenario = Scenario {
+        spread_bps: None,
+        ..reducing_close(RiskPolicy::default(), true)
+    };
+    let evaluation = scenario.evaluate();
+    assert!(evaluation.approved, "{evaluation:#?}");
+    assert!(
+        !rules(&evaluation).contains(&"SPREAD_THRESHOLD"),
+        "a reducing order has no spread row when none is known"
+    );
+}
+
+#[test]
 fn baseline_perpetual_buy_approved_with_the_corrected_rule_set() {
     let evaluation = Scenario::btc_buy().evaluate();
     assert!(evaluation.approved, "{evaluation:#?}");

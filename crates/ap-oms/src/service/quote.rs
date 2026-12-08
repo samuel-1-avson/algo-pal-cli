@@ -65,9 +65,9 @@ pub enum BlackoutError {
 
 /// The economic calendar the risk evaluator consults for a blackout window.
 ///
-/// The default is [`NoBlackout`], which reports a clear calendar: an account
-/// whose policy disables the blackout window (the default policy) is
-/// unaffected either way.
+/// The default is [`NoCalendar`]: it refuses while the policy enables the
+/// blackout window, because no calendar can show that the window is clear. A
+/// caller that has a calendar sets one, and [`NoBlackout`] reports a clear one.
 pub trait BlackoutSource: std::fmt::Debug + Send + Sync {
     /// The events the caller holds at `now`.
     ///
@@ -89,5 +89,20 @@ pub struct NoBlackout;
 impl BlackoutSource for NoBlackout {
     fn events(&self, _now: Timestamp) -> Result<Vec<EconomicEvent>, BlackoutError> {
         Ok(Vec::new())
+    }
+}
+
+/// The default [`BlackoutSource`] of a service: no economic calendar is
+/// configured. It is never consulted while the policy's blackout window is off.
+/// While the window is on it refuses every evaluation, because an unknown
+/// calendar cannot show that the window is clear (B-58 (b), D-057).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoCalendar;
+
+impl BlackoutSource for NoCalendar {
+    fn events(&self, _now: Timestamp) -> Result<Vec<EconomicEvent>, BlackoutError> {
+        Err(BlackoutError::Unavailable {
+            reason: "no economic calendar is configured".to_owned(),
+        })
     }
 }

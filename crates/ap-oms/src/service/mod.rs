@@ -100,7 +100,7 @@ use crate::venue::{
 };
 
 use self::error::OmsError;
-use self::quote::{BlackoutSource, NoBlackout, QuoteSource};
+use self::quote::{BlackoutSource, NoCalendar, QuoteSource};
 
 /// The paper account's starting cash, in USD.
 ///
@@ -262,6 +262,12 @@ impl OmsService {
     /// with [`DEFAULT_STARTING_CASH_USD`], the account currency USD and the
     /// configured time zone, and never re-opened afterwards.
     ///
+    /// Opening does not verify the hash chain. A restore through a snapshot
+    /// trusts the snapshot body once it is bound to the chain head, and reads
+    /// only the tail after it, so tamper detection is an explicit step: run
+    /// `algopal audit verify` after an unclean stop, and before a restored
+    /// account is trusted (B-58 (e)).
+    ///
     /// # Errors
     ///
     /// - [`OmsError::Ledger`] when a stored event, or the opening event, is
@@ -301,7 +307,7 @@ impl OmsService {
             policy,
             venue,
             quotes,
-            blackout: Arc::new(NoBlackout),
+            blackout: Arc::new(NoCalendar),
             config,
             client_order_ids: ClientOrderIds::default(),
             intents: BTreeMap::new(),
@@ -381,8 +387,8 @@ impl OmsService {
         std::mem::take(&mut self.buffered)
     }
 
-    /// Replaces the economic-calendar source. The default is
-    /// [`NoBlackout`].
+    /// Replaces the economic-calendar source. The default is [`NoCalendar`],
+    /// which refuses while the policy's blackout window is on.
     pub fn set_blackout_source(&mut self, source: Arc<dyn BlackoutSource>) {
         self.blackout = source;
     }
@@ -1577,10 +1583,15 @@ impl OmsService {
 
     /// The blackout-aware evaluation context for `policy` at `now`.
     fn eval_context(&self, policy: &RiskPolicy, now: Timestamp) -> Result<EvalContext, OmsError> {
-        let events = self
-            .blackout
-            .events(now)
-            .map_err(|source| OmsError::Blackout { source })?;
+        // The calendar is consulted only while the window is on: an unset
+        // calendar must not refuse orders the policy does not blackout-check.
+        let events = if policy.blackout_window_enabled {
+            self.blackout
+                .events(now)
+                .map_err(|source| OmsError::Blackout { source })?
+        } else {
+            Vec::new()
+        };
         Ok(EvalContext::for_policy(policy, now, events.iter()))
     }
 

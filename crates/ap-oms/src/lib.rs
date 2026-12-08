@@ -100,7 +100,7 @@ pub use paper::{BookStore, FEE_SCALE, FeeSchedule, LatencyModel, PaperVenue, SET
 pub use service::{
     ConfirmOutcome, DEFAULT_STARTING_CASH_USD, OmsConfig, OmsService, PreviewRequest,
     error::OmsError,
-    quote::{BlackoutError, BlackoutSource, NoBlackout, QuoteError, QuoteSource},
+    quote::{BlackoutError, BlackoutSource, NoBlackout, NoCalendar, QuoteError, QuoteSource},
 };
 pub use state::{OrderInput, OrderInputKind, OrderLifecycle, order_status, order_transition};
 pub use venue::{

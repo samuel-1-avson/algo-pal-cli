@@ -143,7 +143,8 @@ pub const LIQUIDATION_BUFFER_PCT: f64 = 5.0;
 /// 6. `INSTRUMENT_ELIGIBILITY`
 /// 7. `ORDER_PARAMETERS`
 /// 8. `DATA_FRESHNESS`
-/// 9. `SPREAD_THRESHOLD` when a spread is known
+/// 9. `SPREAD_THRESHOLD` when a spread is known; with no spread, a new position
+///    fails (D-057)
 /// 10. `MAX_ORDER_NOTIONAL`
 /// 11. when the order is not risk-reducing: `AVAILABLE_CAPITAL`,
 ///     `LEVERAGE_AND_SHORT_POLICY`, `GROSS_LEVERAGE_CAP`, `NET_LEVERAGE_CAP`,
@@ -243,6 +244,17 @@ fn evaluate(
             if let Some(outcome) = liquidation_distance(request, &facts) {
                 checks.push(check_item(RiskRule::LiquidationDistance, outcome));
             }
+        } else if item.rule == RiskRule::MaxOrderNotional.as_str() {
+            // The compat sequence emits no spread row when no spread is known. A
+            // new position needs one, so an unknown or crossed book fails closed
+            // (B-58 (d), D-057). A risk-reducing order is not trapped by it.
+            if request.spread_bps.is_none() && !facts.risk_reducing {
+                checks.push(check_item(
+                    RiskRule::SpreadThreshold,
+                    Outcome::new(false, UNKNOWN_SPREAD),
+                ));
+            }
+            checks.push(item);
         } else {
             checks.push(item);
         }
@@ -265,6 +277,10 @@ fn evaluate(
     evaluation.checks = checks;
     evaluation
 }
+
+/// The detail of a `SPREAD_THRESHOLD` row for an order that adds risk when no
+/// spread is known (B-58 (d)).
+const UNKNOWN_SPREAD: &str = "the spread is unknown: the bid or ask is missing, or the book is crossed; a new position fails closed";
 
 /// Builds one check row from a rule and its outcome.
 fn check_item(rule: RiskRule, outcome: Outcome) -> RiskCheckItem {

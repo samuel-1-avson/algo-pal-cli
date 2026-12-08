@@ -46,8 +46,8 @@ use ap_core::money::{Currency, Money, Price, Qty};
 use ap_core::types::{MarketQuote, RiskPolicy};
 use ap_core::{AccountId, BotId, IntentId, LedgerEntry, OrderId};
 use ap_oms::{
-    ConfirmOutcome, L2Book, Level, OmsConfig, OmsError, OmsService, PaperVenue, PreviewRequest,
-    QuoteError, QuoteSource, TradePrint, TrailingStop,
+    ConfirmOutcome, L2Book, Level, NoBlackout, OmsConfig, OmsError, OmsService, PaperVenue,
+    PreviewRequest, QuoteError, QuoteSource, TradePrint, TrailingStop,
 };
 use ap_store::projection::InstrumentSpec;
 use ap_store::{EventStore, RestorePath};
@@ -1111,6 +1111,68 @@ fn s_e_an_agent_proposal_is_checked_against_the_agents_own_budget() {
         "a zero-order agent budget must refuse the proposal"
     );
     assert_eq!(proposal.status, IntentStatus::Rejected);
+}
+
+#[test]
+fn t_a_an_enabled_blackout_window_without_a_calendar_refuses_new_risk() {
+    // B-58 (b), D-057: the window is on and no calendar is set, so the service
+    // cannot show that the window is clear, and it refuses rather than passing.
+    let policy = RiskPolicy {
+        blackout_window_enabled: true,
+        ..permissive()
+    };
+    let setup = Setup::new("t", &[BTC], policy);
+    let mut service = setup.open(None);
+    let refused = service.preview(
+        Actor::Operator,
+        market_request(manual(), BTC, OrderSide::Buy, "0.1", "t-uncalendared"),
+        ts(0),
+    );
+    assert!(
+        matches!(refused, Err(OmsError::Blackout { .. })),
+        "{refused:?}"
+    );
+    // A calendar that reports a clear window admits the same order.
+    service.set_blackout_source(std::sync::Arc::new(NoBlackout));
+    service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "t-clear"),
+            ts(0),
+        )
+        .expect("a clear calendar admits the order");
+}
+
+#[test]
+fn t_b_a_crossed_quote_refuses_a_new_position() {
+    // B-58 (d), D-057: an ask below the bid gives no usable spread, so the
+    // preview's SPREAD_THRESHOLD row fails and the intent is rejected.
+    let setup = Setup::new("t2", &[BTC], permissive());
+    let mut crossed = quote(BTC, "PERPETUAL", 60_000, ts(0));
+    crossed.ask = Some(price("59998"));
+    setup.quotes.set_quote(crossed);
+    let mut service = setup.open(None);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "t-crossed"),
+            ts(0),
+        )
+        .expect("the preview returns the refusal in the intent");
+    assert!(
+        !intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    assert!(
+        intent
+            .risk_evaluation
+            .blocked_reasons
+            .iter()
+            .any(|reason| reason.starts_with("SPREAD_THRESHOLD:")),
+        "{:?}",
+        intent.risk_evaluation
+    );
 }
 
 #[test]
