@@ -258,7 +258,8 @@ impl OmsService {
     /// - [`OmsError::Store`] when the store cannot be read or written;
     /// - [`OmsError::AccountNotOpen`] when the log is not empty but has no
     ///   account with the configured id;
-    /// - [`OmsError::InvalidOrder`] when `snapshot_every` is zero;
+    /// - [`OmsError::InvalidOrder`] when `snapshot_every` is zero or the
+    ///   policy fails [`RiskPolicy::validate`];
     /// - [`OmsError::Transition`] when the stored client-order-id index
     ///   conflicts;
     /// - [`OmsError::Overflow`] when a counter or an instant is out of range.
@@ -276,6 +277,11 @@ impl OmsService {
                 reason: "the snapshot cadence must be positive".to_owned(),
             });
         }
+        // A policy with an unenforceable limit would disable that breaker
+        // silently, so the service refuses to open with one (B-27, reviewer).
+        policy.validate().map_err(|error| OmsError::InvalidOrder {
+            reason: format!("the risk policy is not valid: {error}"),
+        })?;
         let restored = store.restore(specs)?;
         let mut service = Self {
             store,
@@ -1467,6 +1473,14 @@ impl OmsService {
             reduce_only: request.reduce_only,
             requested_mode: RequestedMode::Paper,
         };
+        // A reduce-only order only closes exposure, so budgets do not gate it.
+        // A budget that refused a close (a bot that spent its daily loss, or an
+        // expired bot) would leave the position open exactly when the kill
+        // switch or the flatten must close it (reviewer finding 2; budget.rs
+        // leaves closing to the engine's FLATTEN action).
+        if request.reduce_only {
+            return Ok(evaluate_corrected(&pre_trade, context));
+        }
         // A bot's book spends the bot's budget even when the operator confirms
         // its order; an agent's budget follows the agent actor.
         let subject = match actor {

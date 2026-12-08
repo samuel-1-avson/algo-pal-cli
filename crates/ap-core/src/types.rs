@@ -342,7 +342,9 @@ impl RiskPolicy {
     /// Checks every numeric limit, failing closed on NaN, infinity and values
     /// the evaluator cannot use as a limit (B-27).
     ///
-    /// Percentages must be finite and within `0..=100`. The gross and net
+    /// Loss and drawdown percentages must be finite and within `0..=100`. The
+    /// concentration limit must be finite and not negative, because margined
+    /// exposure can exceed equity. The gross and net
     /// leverage caps must be finite and positive, because corrected mode blocks
     /// any other cap. `max_leverage` and `max_spread_bps` must be finite and not
     /// negative. The order notional must not be negative. The live lock must
@@ -352,9 +354,12 @@ impl RiskPolicy {
     ///
     /// The first field that breaks its rule, as a [`RiskPolicyError`].
     pub fn validate(&self) -> Result<(), RiskPolicyError> {
-        check_bounded(
+        // Concentration is exposure over equity, which margined positions can take
+        // past 100%, so it is bounded only below and must be finite.
+        check_finite(
             "max_position_concentration_pct",
             self.max_position_concentration_pct,
+            0.0,
         )?;
         check_bounded("max_daily_loss_pct", self.max_daily_loss_pct)?;
         check_bounded("max_account_drawdown_pct", self.max_account_drawdown_pct)?;
@@ -1249,6 +1254,9 @@ mod tests {
     fn risk_policy_bounds_percentages_and_positive_caps() {
         let mut policy = RiskPolicy {
             max_daily_loss_pct: 100.0,
+            // Above 100% is a valid concentration limit: margined exposure can
+            // exceed equity, and the test books use 1 000% to switch the rule off.
+            max_position_concentration_pct: 1_000.0,
             ..RiskPolicy::default()
         };
         policy.validate().unwrap();

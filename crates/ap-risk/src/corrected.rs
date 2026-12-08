@@ -655,12 +655,7 @@ fn post_trade_entry(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Decima
     if facts.current_qty.is_zero() || facts.resulting_qty.is_zero() {
         return order_price;
     }
-    let Some(position) = request
-        .portfolio
-        .positions
-        .iter()
-        .find(|position| position.symbol == request.instrument.symbol)
-    else {
+    let Some(average) = account_average_entry(request, facts) else {
         return order_price;
     };
     if sign(facts.resulting_qty) != sign(facts.current_qty) {
@@ -670,16 +665,40 @@ fn post_trade_entry(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Decima
     let delta = facts.resulting_qty.saturating_sub(facts.current_qty);
     if sign(delta) != sign(facts.current_qty) {
         // Reducing: the average entry does not move.
-        return position.avg_entry_price.amount();
+        return average;
     }
-    let held = facts
-        .current_qty
-        .abs()
-        .saturating_mul(position.avg_entry_price.amount());
+    let held = facts.current_qty.abs().saturating_mul(average);
     let added = delta.abs().saturating_mul(order_price);
     held.saturating_add(added)
         .checked_div(facts.resulting_qty.abs())
         .unwrap_or(order_price)
+}
+
+/// The account's average entry in the instrument: the signed cost basis of every
+/// book's row over the aggregate signed quantity. For one row this is that
+/// row's average exactly. `None` when the account holds no row for the
+/// instrument, or when the aggregate quantity is zero.
+fn account_average_entry(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Option<Decimal> {
+    let mut found = false;
+    let mut cost = Decimal::ZERO;
+    for position in request
+        .portfolio
+        .positions
+        .iter()
+        .filter(|position| position.symbol == request.instrument.symbol)
+    {
+        found = true;
+        cost = cost.saturating_add(
+            position
+                .qty
+                .amount()
+                .saturating_mul(position.avg_entry_price.amount()),
+        );
+    }
+    if !found {
+        return None;
+    }
+    cost.checked_div(facts.current_qty)
 }
 
 /// Whether an instrument is a margined contract: a perpetual or a dated

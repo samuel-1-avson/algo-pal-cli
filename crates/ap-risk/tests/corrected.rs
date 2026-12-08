@@ -604,6 +604,53 @@ fn gross_cap_passes_exactly_at_the_limit_and_blocks_one_cent_over() {
 }
 
 #[test]
+fn a_symbol_held_in_two_books_is_one_exposure_for_the_concentration_cap() {
+    // The projection emits one row per (book, symbol). Manual holds 2 BTC and
+    // BOT:B holds 8, both marked at 100, on $2 100 equity. Buying 1 more takes
+    // the account to 11 BTC, which is 1 100 / 2 100 = 52.4% and above the 35%
+    // limit. Reading only the first row saw 3 BTC, 14.3%, and approved.
+    let rows = vec![
+        position("BTC/USD", "2", 100, 100),
+        position("BTC/USD", "8", 100, 100),
+    ];
+    let scenario = Scenario {
+        portfolio: PortfolioState {
+            equity_usd: dec("2100"),
+            positions: rows,
+            ..flat_portfolio()
+        },
+        order_price: price("100"),
+        qty: qty("1"),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::PositionConcentration);
+    assert!(!item.passed, "{evaluation:#?}");
+    assert_eq!(item.detail, "Projected concentration 52.4% (max 35%)");
+}
+
+#[test]
+fn a_reduce_against_two_book_rows_is_seen_as_a_reduction() {
+    // Manual holds 2 BTC and BOT:B holds 8, both long. BOT:B sells 3, which takes
+    // the account from 10 to 7: a reduction. Reading only the first row saw 2,
+    // which is not enough to cover 3, so REDUCE_ONLY_FLAG blocked a valid close.
+    let rows = vec![
+        position("BTC/USD", "2", 60_000, 60_000),
+        position("BTC/USD", "8", 60_000, 60_000),
+    ];
+    let scenario = Scenario {
+        portfolio: holding(rows),
+        side: OrderSide::Sell,
+        qty: qty("3"),
+        reduce_only: true,
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::ReduceOnlyFlag);
+    assert!(item.passed, "{evaluation:#?}");
+}
+
+#[test]
 fn a_buy_below_the_mark_is_counted_at_the_mark() {
     // B-34: flat $100k account, 1x cap, buy 1.8 BTC with a $54 000 limit while
     // the quote is $60 000. The fill is worth $108 000 at the mark, so gross is

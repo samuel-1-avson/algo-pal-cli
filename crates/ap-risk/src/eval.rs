@@ -242,12 +242,16 @@ impl OrderFacts {
     #[must_use]
     pub fn new(request: &PreTradeRequest<'_>) -> Self {
         let qty = request.qty.amount();
+        // The projection emits one row per (book, symbol). The account's position
+        // is the sum of those rows, so a symbol held in two books is one exposure.
         let current_qty = request
             .portfolio
             .positions
             .iter()
-            .find(|position| position.symbol == request.instrument.symbol)
-            .map_or(Decimal::ZERO, |position| position.qty.amount());
+            .filter(|position| position.symbol == request.instrument.symbol)
+            .fold(Decimal::ZERO, |total, position| {
+                total.saturating_add(position.qty.amount())
+            });
         let signed_delta = if request.side == OrderSide::Buy {
             qty
         } else {
@@ -512,11 +516,15 @@ fn position_concentration(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> 
 fn max_open_positions(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outcome {
     let limit = request.policy.max_open_positions;
     let opens_new_position = facts.current_qty.is_zero() && !facts.resulting_qty.is_zero();
-    let projected = request
+    // Count symbols, not rows: a symbol held in two books is one open position.
+    let open_symbols = request
         .portfolio
         .positions
-        .len()
-        .saturating_add(usize::from(opens_new_position));
+        .iter()
+        .map(|position| position.symbol.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let projected = open_symbols.saturating_add(usize::from(opens_new_position));
     let within = projected <= usize::try_from(limit).unwrap_or(usize::MAX);
     Outcome::new(within, format!("Open positions {projected}/{limit}"))
 }
