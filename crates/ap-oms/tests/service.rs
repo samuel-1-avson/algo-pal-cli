@@ -41,8 +41,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
 use ap_core::instruments::InstrumentRegistry;
-use ap_core::ledger::{BookId, KillSwitchLevel, LedgerEvent};
-use ap_core::money::{Price, Qty};
+use ap_core::ledger::{BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel, LedgerEvent};
+use ap_core::money::{Currency, Money, Price, Qty};
 use ap_core::types::{MarketQuote, RiskPolicy};
 use ap_core::{AccountId, BotId, IntentId, LedgerEntry, OrderId};
 use ap_oms::{
@@ -713,6 +713,75 @@ fn g_a_reduce_only_flatten_survives_a_negative_equity() {
         ts(120_000),
     );
     assert!(refused.is_err(), "new risk must be refused: {refused:?}");
+}
+
+#[test]
+fn o_a_reduce_only_flatten_passes_a_bot_budget_that_blocks_new_orders() {
+    // Reviewer finding 2: a bot whose orders-per-day budget is spent must still
+    // be able to close its position. The flatten order used to be checked against
+    // that budget, so the kill switch could leave the position open.
+    let setup = Setup::new("o", &[BTC], permissive());
+    let owner = bot(21);
+    let owned = BookId::Bot(owner);
+    let mut service = setup.open(None);
+    let intent = service
+        .preview(
+            Actor::Bot(owner),
+            market_request(owned, BTC, OrderSide::Buy, "0.1", "o-1"),
+            ts(0),
+        )
+        .expect("preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    confirmed_order(&mut service, Actor::Bot(owner), intent.id, ts(0));
+    service.pump(ts(50)).expect("pump");
+    // A close needs the position's mark, as in case G.
+    service
+        .update_mark(Actor::System, BTC, price("60000"), ts(50), ts(50))
+        .expect("mark");
+    drop(service);
+
+    // The opening order is the bot's one order today, so a budget of one spends it.
+    let mut store = setup.db.open();
+    let budget = LedgerEntry {
+        at: ts(100),
+        actor: Actor::Operator,
+        account: setup.account,
+        epoch: Epoch::FIRST,
+        correlation: None,
+        causation_seq: None,
+        event: LedgerEvent::BudgetSet {
+            subject: BudgetSubject::Bot(owner),
+            budget: Some(Budget {
+                max_order_notional: Money::parse("1000000", Currency::Usd).expect("money"),
+                max_orders_per_day: 1,
+                max_loss_per_day: Money::parse("1000000", Currency::Usd).expect("money"),
+                expires_at: None,
+            }),
+        },
+    };
+    store.append(&budget).expect("append the budget");
+    drop(store);
+
+    let mut service = setup.open(None);
+    let blocked = service.preview(
+        Actor::Bot(owner),
+        market_request(owned, BTC, OrderSide::Buy, "0.1", "o-2"),
+        ts(200),
+    );
+    let refused = match blocked {
+        Ok(intent) => !intent.risk_evaluation.approved,
+        Err(_) => true,
+    };
+    assert!(refused, "a new order must be refused by the spent budget");
+
+    let orders = service
+        .flatten(Actor::Operator, owned, ts(300))
+        .expect("the flatten must pass the spent budget");
+    assert_eq!(orders.len(), 1, "one open position, one close order");
 }
 
 #[test]
