@@ -201,6 +201,10 @@ pub struct IntentState {
     pub order_id: Option<OrderId>,
     /// When the intent was created.
     pub created_at: Timestamp,
+    /// When the confirmation TTL elapses (D-039). The projection rejects any
+    /// `INTENT_CREATED` whose `expires_at - created_at` is not
+    /// `INTENT_TTL_MS`.
+    pub expires_at: Timestamp,
     /// When the intent last changed.
     pub updated_at: Timestamp,
 }

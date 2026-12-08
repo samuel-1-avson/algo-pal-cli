@@ -801,8 +801,16 @@ fn r6_intents_follow_their_state_machine() {
         h.state().ledger.intents[&id].order_id,
         Some(ticket.order_id)
     );
+    // D-039 checks the TTL before the phase table, so an expiry asked for
+    // before the TTL elapsed is IntentNotExpired even on a confirmed intent.
+    assert_rejects!(
+        h.reject(
+            Actor::Operator,
+            LedgerEvent::IntentExpired { intent_id: id }
+        ),
+        ProjectionError::IntentNotExpired { .. }
+    );
     for event in [
-        LedgerEvent::IntentExpired { intent_id: id },
         LedgerEvent::IntentRejected {
             intent_id: id,
             reason: "late".to_owned(),
@@ -820,9 +828,15 @@ fn r6_intents_follow_their_state_machine() {
 
     let expired = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
     h.create(&expired);
+    let expires_at = h.state().ledger.intents[&expired.intent_id].expires_at;
+    h.next_entry_at(expires_at.as_millisecond() - common::OPEN_MS);
     h.ok(LedgerEvent::IntentExpired {
         intent_id: expired.intent_id,
     });
+    assert_eq!(
+        h.state().ledger.intents[&expired.intent_id].phase,
+        IntentPhase::Expired
+    );
     assert_rejects!(
         h.reject(
             Actor::Operator,
@@ -831,10 +845,7 @@ fn r6_intents_follow_their_state_machine() {
                 order_id: expired.order_id,
             }
         ),
-        ProjectionError::InvalidIntentTransition {
-            from: IntentPhase::Expired,
-            ..
-        }
+        ProjectionError::IntentTtlElapsed { .. }
     );
     let rejected = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
     h.create(&rejected);
@@ -846,6 +857,190 @@ fn r6_intents_follow_their_state_machine() {
         h.state().ledger.intents[&rejected.intent_id].phase,
         IntentPhase::Rejected
     );
+}
+
+// --- D-039: the intent TTL is exact and exclusive ------------------------------
+
+#[test]
+fn r6_a_confirmation_is_accepted_one_millisecond_before_expiry_and_rejected_at_it() {
+    assert_eq!(ap_core::ledger::INTENT_TTL_MS, 120_000);
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    // Created at ts(2_000), so the intent's TTL is ts(2_000)..ts(122_000).
+    h.create(&ticket);
+    assert_eq!(
+        h.state().ledger.intents[&ticket.intent_id].expires_at,
+        common::ts(122_000)
+    );
+
+    h.next_entry_at(121_999);
+    let entry = h.entry(
+        Actor::Operator,
+        LedgerEvent::IntentConfirmed {
+            intent_id: ticket.intent_id,
+            order_id: ticket.order_id,
+        },
+    );
+    h.try_entry(entry).unwrap();
+    let confirmed = &h.state().ledger.intents[&ticket.intent_id];
+    assert_eq!(confirmed.phase, IntentPhase::Confirmed);
+    assert_eq!(confirmed.order_id, Some(ticket.order_id));
+
+    let mut late = Harness::opened("100");
+    let ticket = late.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    late.create(&ticket);
+    late.next_entry_at(122_000);
+    let seq = late.next_seq();
+    let entry = late.entry(
+        Actor::Operator,
+        LedgerEvent::IntentConfirmed {
+            intent_id: ticket.intent_id,
+            order_id: ticket.order_id,
+        },
+    );
+    match late.reject_entry(&entry) {
+        ProjectionError::IntentTtlElapsed {
+            seq: rejected,
+            intent_id,
+            expires_at,
+            at,
+        } => {
+            assert_eq!(rejected, seq);
+            assert_eq!(intent_id, ticket.intent_id);
+            assert_eq!(expires_at, common::ts(122_000));
+            assert_eq!(at, common::ts(122_000));
+        }
+        other => panic!("expected IntentTtlElapsed, got {other:?}"),
+    }
+}
+
+#[test]
+fn r6_approval_and_approve_are_rejected_at_the_expiry_instant() {
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    h.create(&ticket);
+    h.next_entry_at(122_000);
+    let seq = h.next_seq();
+    let entry = h.entry(
+        Actor::Operator,
+        LedgerEvent::IntentApprovalRequested {
+            intent_id: ticket.intent_id,
+        },
+    );
+    match h.reject_entry(&entry) {
+        ProjectionError::IntentTtlElapsed {
+            seq: rejected,
+            expires_at,
+            at,
+            ..
+        } => {
+            assert_eq!(rejected, seq);
+            assert_eq!(expires_at, common::ts(122_000));
+            assert_eq!(at, common::ts(122_000));
+        }
+        other => panic!("expected IntentTtlElapsed, got {other:?}"),
+    }
+
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    h.create(&ticket);
+    h.ok(LedgerEvent::IntentApprovalRequested {
+        intent_id: ticket.intent_id,
+    });
+    h.next_entry_at(122_000);
+    let seq = h.next_seq();
+    let entry = h.entry(
+        Actor::Operator,
+        LedgerEvent::IntentApproved {
+            intent_id: ticket.intent_id,
+        },
+    );
+    match h.reject_entry(&entry) {
+        ProjectionError::IntentTtlElapsed {
+            seq: rejected,
+            expires_at,
+            at,
+            ..
+        } => {
+            assert_eq!(rejected, seq);
+            assert_eq!(expires_at, common::ts(122_000));
+            assert_eq!(at, common::ts(122_000));
+        }
+        other => panic!("expected IntentTtlElapsed, got {other:?}"),
+    }
+}
+
+#[test]
+fn r6_an_expiry_is_accepted_at_the_expiry_instant_and_rejected_before_it() {
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    h.create(&ticket);
+
+    h.next_entry_at(121_999);
+    let seq = h.next_seq();
+    let entry = h.entry(
+        Actor::Operator,
+        LedgerEvent::IntentExpired {
+            intent_id: ticket.intent_id,
+        },
+    );
+    match h.reject_entry(&entry) {
+        ProjectionError::IntentNotExpired {
+            seq: rejected,
+            intent_id,
+            expires_at,
+            at,
+        } => {
+            assert_eq!(rejected, seq);
+            assert_eq!(intent_id, ticket.intent_id);
+            assert_eq!(expires_at, common::ts(122_000));
+            assert_eq!(at, common::ts(121_999));
+        }
+        other => panic!("expected IntentNotExpired, got {other:?}"),
+    }
+    assert_eq!(
+        h.state().ledger.intents[&ticket.intent_id].phase,
+        IntentPhase::Pending
+    );
+
+    h.next_entry_at(122_000);
+    h.ok(LedgerEvent::IntentExpired {
+        intent_id: ticket.intent_id,
+    });
+    assert_eq!(
+        h.state().ledger.intents[&ticket.intent_id].phase,
+        IntentPhase::Expired
+    );
+}
+
+#[test]
+fn r6_a_ttl_other_than_120_seconds_is_rejected() {
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    for expires in [119_999, 120_001] {
+        let seq = h.next_seq();
+        let mut intent = ticket.intent();
+        intent.expires_at = common::ts(expires);
+        match h.reject(
+            Actor::Operator,
+            LedgerEvent::IntentCreated {
+                book: BookId::Manual,
+                intent: Box::new(intent),
+            },
+        ) {
+            ProjectionError::InvalidIntentTtl {
+                seq: rejected,
+                created_at,
+                expires_at,
+            } => {
+                assert_eq!(rejected, seq);
+                assert_eq!(created_at, common::ts(0));
+                assert_eq!(expires_at, common::ts(expires));
+            }
+            other => panic!("expected InvalidIntentTtl, got {other:?}"),
+        }
+    }
+    assert!(h.state().ledger.intents.is_empty());
 }
 
 // --- requirement 7: orders -------------------------------------------------------

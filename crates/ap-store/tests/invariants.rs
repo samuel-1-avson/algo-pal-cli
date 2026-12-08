@@ -735,7 +735,7 @@ impl Run {
         let side = if buy { OrderSide::Buy } else { OrderSide::Sell };
         let ticket = self.h.ticket(book, symbol, side, &amount.to_string());
         let actor = actor_for(book);
-        let intent = Box::new(ticket.intent());
+        let intent = Box::new(ticket.intent_at(self.h.next_at()));
         self.submit(actor, LedgerEvent::IntentCreated { book, intent }, true);
         let confirm = LedgerEvent::IntentConfirmed {
             intent_id: ticket.intent_id,

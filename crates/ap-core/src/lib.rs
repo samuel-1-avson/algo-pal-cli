@@ -18,5 +18,7 @@ pub use ids::{
     AccountId, AgentId, AlertRuleId, AuditId, BotId, ClientId, CorrelationId, FillId, IntentId,
     OrderId, PluginId, PositionId,
 };
-pub use ledger::{BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel, LedgerEntry, LedgerEvent};
+pub use ledger::{
+    BookId, Budget, BudgetSubject, Epoch, INTENT_TTL_MS, KillSwitchLevel, LedgerEntry, LedgerEvent,
+};
 pub use money::{Currency, Money, Price, Qty};

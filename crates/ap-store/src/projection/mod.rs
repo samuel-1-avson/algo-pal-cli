@@ -16,6 +16,9 @@
 //!   `PAPER_ACCOUNT_RESET` must start exactly the next one;
 //! - money in a currency other than the account's;
 //! - an intent or order in any mode but paper (testnet waits for P8);
+//! - an intent whose lifetime is not exactly `INTENT_TTL_MS`, an approval
+//!   request, approval or confirmation at or after its expiry, and an expiry
+//!   before it (D-039, exclusive);
 //! - an intent confirmed for an order id that another intent or an order
 //!   already holds;
 //! - an order whose intent is not `Confirmed` for that order id, or that
@@ -295,6 +298,23 @@ impl Projection {
     #[must_use]
     pub const fn specs(&self) -> &BTreeMap<String, InstrumentSpec> {
         &self.specs
+    }
+
+    /// Re-checks every instrument spec, for a projection that did not come
+    /// from [`Projection::new`].
+    ///
+    /// `Projection` and `InstrumentSpec` deserialize without validation, so a
+    /// snapshot is never trusted until this passes (B-48): a spec with a zero
+    /// multiplier would make fills move no cash.
+    ///
+    /// # Errors
+    ///
+    /// The first [`SpecError`] of [`InstrumentSpec::validate`].
+    pub fn validate(&self) -> Result<(), SpecError> {
+        for spec in self.specs.values() {
+            spec.validate()?;
+        }
+        Ok(())
     }
 
     /// Values every book of an account at its marks, and their sum.

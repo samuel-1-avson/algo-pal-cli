@@ -218,6 +218,16 @@ impl fmt::Display for Epoch {
     }
 }
 
+/// How long an [`OrderIntent`] may be confirmed after it was created, in
+/// milliseconds (D-039).
+///
+/// The window is exclusive: approval requests, approvals and confirmations are
+/// only allowed while `now < expires_at`, and the intent expires at
+/// `now >= expires_at`. `expires_at` must be exactly `created_at + 120_000 ms`;
+/// the projection rejects any other TTL, so the constant is the single source
+/// of truth for the ledger gate and the OMS.
+pub const INTENT_TTL_MS: i64 = 120_000;
+
 /// Kill-switch level (`TARGET_ARCHITECTURE.md` §6.6).
 ///
 /// [`HaltNew`](Self::HaltNew) and [`Flatten`](Self::Flatten) let an order that

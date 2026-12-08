@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use ap_core::enums::{Actor, OperationalMode, OrderSide};
 use ap_core::ledger::{
-    BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel, LedgerEntry, LedgerEvent,
+    BookId, Budget, BudgetSubject, Epoch, INTENT_TTL_MS, KillSwitchLevel, LedgerEntry, LedgerEvent,
 };
 use ap_core::money::{Currency, MAX_PRICE_SCALE, Money, Price, Qty};
 use ap_core::types::{Fill, Order, OrderIntent, RiskPolicy};
@@ -737,6 +737,19 @@ impl<'a> Planner<'a> {
             });
         }
         self.bot_matches("intent.bot_id", book, intent.bot_id)?;
+        // The TTL is exact (D-039): any other window is a bug, not a policy
+        // choice, and the OMS assumes the same 120 s.
+        let ttl_ms = intent
+            .expires_at
+            .as_millisecond()
+            .checked_sub(intent.created_at.as_millisecond());
+        if ttl_ms != Some(INTENT_TTL_MS) {
+            return Err(ProjectionError::InvalidIntentTtl {
+                seq: self.seq(),
+                created_at: intent.created_at,
+                expires_at: intent.expires_at,
+            });
+        }
         self.positive_qty("intent.qty", intent.qty)?;
         self.spec(&intent.symbol)?;
         self.paper_only("intent.mode", intent.mode)?;
@@ -749,6 +762,7 @@ impl<'a> Planner<'a> {
             phase: IntentPhase::Pending,
             order_id: None,
             created_at: self.entry.at,
+            expires_at: intent.expires_at,
             updated_at: self.entry.at,
         };
         Ok(vec![Change::Intent(intent.id, Box::new(state))])
@@ -769,6 +783,33 @@ impl<'a> Planner<'a> {
                 intent_id,
             })?;
         self.may_touch(intent.book)?;
+        // D-039: the window is exclusive. Approval requests, approvals and
+        // confirmations need `at < expires_at`; expiry needs
+        // `at >= expires_at`. The check precedes the phase table so the ledger
+        // and the OMS always agree on why an event is refused.
+        match step {
+            IntentStep::RequestApproval | IntentStep::Approve | IntentStep::Confirm(_) => {
+                if self.entry.at >= intent.expires_at {
+                    return Err(ProjectionError::IntentTtlElapsed {
+                        seq: self.seq(),
+                        intent_id,
+                        expires_at: intent.expires_at,
+                        at: self.entry.at,
+                    });
+                }
+            }
+            IntentStep::Expire => {
+                if self.entry.at < intent.expires_at {
+                    return Err(ProjectionError::IntentNotExpired {
+                        seq: self.seq(),
+                        intent_id,
+                        expires_at: intent.expires_at,
+                        at: self.entry.at,
+                    });
+                }
+            }
+            IntentStep::Reject => {}
+        }
         let from = intent.phase;
         let to = match (step, from) {
             (IntentStep::RequestApproval, IntentPhase::Pending) => IntentPhase::ApprovalRequested,

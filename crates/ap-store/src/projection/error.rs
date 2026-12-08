@@ -272,6 +272,45 @@ pub enum ProjectionError {
         kind: &'static str,
     },
 
+    /// An `INTENT_CREATED` whose lifetime is not exactly
+    /// `INTENT_TTL_MS` (D-039).
+    #[error("seq {seq}: the intent TTL from {created_at} to {expires_at} is not exactly 120000 ms")]
+    InvalidIntentTtl {
+        /// The rejected `seq`.
+        seq: u64,
+        /// The intent's creation time.
+        created_at: Timestamp,
+        /// The intent's expiry time.
+        expires_at: Timestamp,
+    },
+
+    /// An approval request, approval or confirmation at or after the
+    /// intent's expiry (D-039, exclusive).
+    #[error("seq {seq}: intent {intent_id} expired at {expires_at}, so it cannot change at {at}")]
+    IntentTtlElapsed {
+        /// The rejected `seq`.
+        seq: u64,
+        /// The intent.
+        intent_id: IntentId,
+        /// When the intent's TTL elapsed.
+        expires_at: Timestamp,
+        /// When the rejected event arrived.
+        at: Timestamp,
+    },
+
+    /// An `INTENT_EXPIRED` before the intent's expiry (D-039, exclusive).
+    #[error("seq {seq}: intent {intent_id} expires at {expires_at}, so it cannot expire at {at}")]
+    IntentNotExpired {
+        /// The rejected `seq`.
+        seq: u64,
+        /// The intent.
+        intent_id: IntentId,
+        /// When the intent's TTL elapses.
+        expires_at: Timestamp,
+        /// When the rejected event arrived.
+        at: Timestamp,
+    },
+
     /// An order whose intent is not `Confirmed` for that order id.
     #[error(
         "seq {seq}: order {order_id} needs intent {intent_id} confirmed for it, \
@@ -636,6 +675,9 @@ impl ProjectionError {
             | Self::DuplicateIntent { seq, .. }
             | Self::UnknownIntent { seq, .. }
             | Self::InvalidIntentTransition { seq, .. }
+            | Self::InvalidIntentTtl { seq, .. }
+            | Self::IntentTtlElapsed { seq, .. }
+            | Self::IntentNotExpired { seq, .. }
             | Self::IntentNotConfirmed { seq, .. }
             | Self::OrderIdInUse { seq, .. }
             | Self::ModeNotAllowed { seq, .. }

@@ -248,13 +248,13 @@ pub mod kit {
         Actor, IntentStatus, OperationalMode, OrderSide, OrderStatus, OrderType, ProviderId,
     };
     use ap_core::ids::{AccountId, BotId, FillId, IntentId, OrderId};
-    use ap_core::ledger::{BookId, Epoch, LedgerEntry, LedgerEvent};
+    use ap_core::ledger::{BookId, Epoch, INTENT_TTL_MS, LedgerEntry, LedgerEvent};
     use ap_core::money::{Currency, Money, Price, Qty};
     use ap_core::types::{Fill, Order, OrderIntent, RiskEvaluation};
     use ap_store::projection::{
         AccountState, AccountValuation, InstrumentSpec, Projection, ProjectionError, ValuationKind,
     };
-    use jiff::Timestamp;
+    use jiff::{SignedDuration, Timestamp};
     use rust_decimal::Decimal;
 
     use super::{account, bot, ts, usd};
@@ -397,6 +397,18 @@ pub mod kit {
             }
         }
 
+        /// The intent with its creation time anchored at `created_at`, so its
+        /// TTL is exactly [`INTENT_TTL_MS`] (D-039). Tests that create an
+        /// intent after the harness clock has moved a day must use this.
+        pub fn intent_at(&self, created_at: Timestamp) -> OrderIntent {
+            let mut intent = self.intent();
+            intent.created_at = created_at;
+            intent.expires_at = created_at
+                .checked_add(SignedDuration::from_millis(INTENT_TTL_MS))
+                .expect("test instant is representable");
+            intent
+        }
+
         pub fn order(&self) -> Order {
             Order {
                 id: self.order_id,
@@ -483,6 +495,11 @@ pub mod kit {
 
         pub fn now(&self) -> Timestamp {
             ts(self.clock)
+        }
+
+        /// The `at` the next [`Harness::entry`] will carry.
+        pub fn next_at(&self) -> Timestamp {
+            ts(self.clock + 1_000)
         }
 
         /// Moves the clock forward by `ms` milliseconds.
@@ -624,11 +641,12 @@ pub mod kit {
         }
 
         pub fn create(&mut self, ticket: &Ticket) {
+            let intent = ticket.intent_at(self.next_at());
             self.apply(
                 actor_for(ticket.book),
                 LedgerEvent::IntentCreated {
                     book: ticket.book,
-                    intent: Box::new(ticket.intent()),
+                    intent: Box::new(intent),
                 },
             );
         }
