@@ -299,6 +299,9 @@ pub enum BotLogLevel {
 pub enum IntentStatus {
     /// Awaiting the operator's confirmation within its TTL.
     PendingConfirmation,
+    /// Proposed by an agent, MCP client or plugin, and awaiting an operator's
+    /// approval within its TTL before it can be confirmed (D-056).
+    PendingApproval,
     /// Confirmed; eligible to become an order after a fresh risk check.
     Confirmed,
     /// Rejected by risk or the operator.
@@ -601,6 +604,7 @@ mod tests {
         assert_wire(OrderStatus::Unknown, "UNKNOWN");
 
         assert_wire(IntentStatus::PendingConfirmation, "PENDING_CONFIRMATION");
+        assert_wire(IntentStatus::PendingApproval, "PENDING_APPROVAL");
         assert_wire(IntentStatus::Confirmed, "CONFIRMED");
         assert_wire(IntentStatus::Rejected, "REJECTED");
         assert_wire(IntentStatus::Expired, "EXPIRED");

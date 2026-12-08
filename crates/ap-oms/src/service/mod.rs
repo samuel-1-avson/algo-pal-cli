@@ -542,10 +542,10 @@ impl OmsService {
             &context,
             actor,
         )?;
-        let status = if evaluation.approved {
-            IntentStatus::PendingConfirmation
-        } else {
-            IntentStatus::Rejected
+        let status = match (evaluation.approved, needs_approval(actor)) {
+            (false, _) => IntentStatus::Rejected,
+            (true, true) => IntentStatus::PendingApproval,
+            (true, false) => IntentStatus::PendingConfirmation,
         };
         let intent = OrderIntent {
             id: intent_id,
@@ -607,8 +607,101 @@ impl OmsService {
             )?;
             self.commit(&entry)?;
         }
+        if intent.status == IntentStatus::PendingApproval {
+            // The proposer cannot ask for its own approval; the service records
+            // the request, and an operator decides (D-056).
+            self.append(
+                Actor::System,
+                request.book,
+                LedgerEvent::IntentApprovalRequested { intent_id },
+                now,
+            )?;
+        }
         self.intents.insert(intent_id, intent.clone());
         Ok(intent)
+    }
+
+    /// Approves an intent that an agent, MCP client or plugin proposed, so that it
+    /// can be confirmed (D-056). Only the operator or the system approves, and
+    /// the approval must fall inside the intent's TTL, as the confirmation does.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::UnknownIntent`]; [`OmsError::ActorNotAllowed`] for any other
+    /// actor; [`OmsError::Expired`] when the TTL has elapsed (the intent is
+    /// expired and `INTENT_EXPIRED` is appended); [`OmsError::Transition`] when
+    /// the intent is not awaiting approval; and the append errors.
+    pub fn approve(
+        &mut self,
+        actor: Actor,
+        intent_id: IntentId,
+        now: Timestamp,
+    ) -> Result<(), OmsError> {
+        let now = truncate(now);
+        let book = self.intent_book(intent_id)?;
+        check_actor_book(actor, book, "approve")?;
+        if !matches!(actor, Actor::Operator | Actor::System) {
+            return Err(OmsError::actor_not_allowed(
+                actor,
+                book,
+                "approve",
+                "only the operator or the system approves an intent",
+            ));
+        }
+        let lifecycle = self.intent_lifecycle(intent_id)?;
+        match intent_transition(&lifecycle, &IntentInput::Approve { now }) {
+            Ok(_) => {}
+            Err(TransitionError::TtlElapsed { expires_at, .. }) => {
+                self.append(actor, book, LedgerEvent::IntentExpired { intent_id }, now)?;
+                return Err(OmsError::Expired {
+                    intent: intent_id,
+                    expires_at,
+                });
+            }
+            Err(source) => return Err(OmsError::from(source)),
+        }
+        self.append(actor, book, LedgerEvent::IntentApproved { intent_id }, now)?;
+        Ok(())
+    }
+
+    /// Denies an intent that is awaiting approval: it is rejected with `reason`
+    /// and can no longer be approved or confirmed (D-056).
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::UnknownIntent`]; [`OmsError::ActorNotAllowed`] for any other
+    /// actor; [`OmsError::Transition`] when the intent is not awaiting approval;
+    /// and the append errors.
+    pub fn deny(
+        &mut self,
+        actor: Actor,
+        intent_id: IntentId,
+        reason: impl Into<String>,
+        now: Timestamp,
+    ) -> Result<(), OmsError> {
+        let now = truncate(now);
+        let book = self.intent_book(intent_id)?;
+        check_actor_book(actor, book, "deny")?;
+        if !matches!(actor, Actor::Operator | Actor::System) {
+            return Err(OmsError::actor_not_allowed(
+                actor,
+                book,
+                "deny",
+                "only the operator or the system denies an intent",
+            ));
+        }
+        let lifecycle = self.intent_lifecycle(intent_id)?;
+        intent_transition(&lifecycle, &IntentInput::Reject)?;
+        self.append(
+            actor,
+            book,
+            LedgerEvent::IntentRejected {
+                intent_id,
+                reason: reason.into(),
+            },
+            now,
+        )?;
+        Ok(())
     }
 
     /// Confirms a pending intent: TTL, fresh market data, fresh risk, submit.
@@ -2046,6 +2139,25 @@ impl OmsService {
             .ok_or(OmsError::UnknownIntent { intent })
     }
 
+    /// The book an intent trades for, from its payload.
+    fn intent_book(&self, intent: IntentId) -> Result<BookId, OmsError> {
+        self.intents
+            .get(&intent)
+            .map(|payload| book_of(payload.bot_id))
+            .ok_or(OmsError::UnknownIntent { intent })
+    }
+
+    /// The lifecycle of an intent, as the projection holds it.
+    fn intent_lifecycle(&self, intent: IntentId) -> Result<IntentLifecycle, OmsError> {
+        let state = self.intent_state(intent)?;
+        Ok(IntentLifecycle {
+            phase: state.phase,
+            order_id: state.order_id,
+            created_at: state.created_at,
+            expires_at: state.expires_at,
+        })
+    }
+
     /// The projection's order state.
     fn order_state(&self, order: OrderId) -> Result<ap_store::projection::OrderState, OmsError> {
         self.account_state()?
@@ -2253,19 +2365,24 @@ fn enforce_actor(
             ));
         }
     }
-    if owns_no_book(actor) {
+    if needs_approval(actor)
+        && !matches!(
+            event,
+            LedgerEvent::IntentCreated { .. } | LedgerEvent::IntentRejected { .. }
+        )
+    {
         return Err(OmsError::actor_not_allowed(
             actor,
             book,
             operation,
-            NO_BOOK_REASON,
+            PROPOSE_ONLY_REASON,
         ));
     }
     Ok(())
 }
 
 /// Refuses a bot acting on a book it does not own, and an agent, MCP client or
-/// plugin acting on any book (B-57).
+/// plugin acting on anything but a proposal (B-57, D-056).
 fn check_actor_book(actor: Actor, book: BookId, operation: &'static str) -> Result<(), OmsError> {
     if let Actor::Bot(bot) = actor
         && book != BookId::Bot(bot)
@@ -2277,24 +2394,24 @@ fn check_actor_book(actor: Actor, book: BookId, operation: &'static str) -> Resu
             "a bot may act only on its own book",
         ));
     }
-    if owns_no_book(actor) {
+    if needs_approval(actor) && operation != "preview" {
         return Err(OmsError::actor_not_allowed(
             actor,
             book,
             operation,
-            NO_BOOK_REASON,
+            PROPOSE_ONLY_REASON,
         ));
     }
     Ok(())
 }
 
-/// Why an agent, MCP client or plugin may not write a book (B-57, D-055).
-const NO_BOOK_REASON: &str =
-    "an agent, MCP client or plugin owns no book and may not write one (D-055)";
+/// Why an agent, MCP client or plugin may only propose (B-57, D-056).
+const PROPOSE_ONLY_REASON: &str =
+    "an agent, MCP client or plugin may only propose an intent; an operator approves it (D-056)";
 
-/// True for the actors that own no book: agents, MCP clients and plugins.
-/// Only the operator, the system and a bot on its own book may write a book.
-const fn owns_no_book(actor: Actor) -> bool {
+/// True for the actors that may propose an intent but not write a book: agents,
+/// MCP clients and plugins. Their intents wait for an operator's approval (D-056).
+const fn needs_approval(actor: Actor) -> bool {
     matches!(actor, Actor::Agent(_) | Actor::Mcp(_) | Actor::Plugin(_))
 }
 

@@ -39,7 +39,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
+use ap_core::enums::{Actor, IntentStatus, OrderSide, OrderType, TimeInForce};
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::ledger::{BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel, LedgerEvent};
 use ap_core::money::{Currency, Money, Price, Qty};
@@ -928,29 +928,43 @@ fn r_a_account_opened_takes_the_configured_instant() {
     assert_eq!(opening.event.kind(), "ACCOUNT_OPENED");
 }
 
+/// An agent, an MCP client and a plugin, each with a fixed id.
+fn proposers() -> [Actor; 3] {
+    [
+        Actor::Agent("00000000000000000000000001".parse().expect("agent id")),
+        Actor::Mcp("00000000000000000000000002".parse().expect("client id")),
+        Actor::Plugin("00000000000000000000000003".parse().expect("plugin id")),
+    ]
+}
+
 #[test]
-fn s_a_agents_mcp_clients_and_plugins_may_not_write_any_book() {
-    // B-57 (D-055): an agent, an MCP client or a plugin owns no book, so it may
-    // not preview in any book, a bot's included. The operator still may.
+fn s_a_agents_mcp_clients_and_plugins_propose_into_approval() {
+    // D-056: an agent, an MCP client or a plugin may propose, but its intent waits
+    // for an operator. It can neither confirm nor approve a proposal of its own.
     let setup = Setup::new("s", &[BTC], permissive());
-    let owner = bot(31);
     let mut service = setup.open(None);
-    let agent = Actor::Agent("00000000000000000000000001".parse().expect("agent id"));
-    let mcp = Actor::Mcp("00000000000000000000000002".parse().expect("client id"));
-    let plugin = Actor::Plugin("00000000000000000000000003".parse().expect("plugin id"));
-    for actor in [agent, mcp, plugin] {
-        for book in [manual(), BookId::Bot(owner)] {
-            let attempt = service.preview(
+    for (index, actor) in proposers().into_iter().enumerate() {
+        let client = format!("s-proposal-{index}");
+        let proposal = service
+            .preview(
                 actor,
-                market_request(book, BTC, OrderSide::Buy, "0.1", "s-refused"),
+                market_request(manual(), BTC, OrderSide::Buy, "0.1", &client),
                 ts(0),
-            );
-            assert!(
-                matches!(attempt, Err(OmsError::ActorNotAllowed { .. })),
-                "{actor} on {book} must be refused: {attempt:?}"
-            );
-        }
+            )
+            .expect("the proposal is accepted");
+        assert_eq!(proposal.status, IntentStatus::PendingApproval, "{actor}");
+        let confirm = service.confirm(actor, proposal.id, ts(10));
+        assert!(
+            matches!(confirm, Err(OmsError::ActorNotAllowed { .. })),
+            "{actor} may not confirm: {confirm:?}"
+        );
+        let approve = service.approve(actor, proposal.id, ts(10));
+        assert!(
+            matches!(approve, Err(OmsError::ActorNotAllowed { .. })),
+            "{actor} may not approve: {approve:?}"
+        );
     }
+    // The operator may still trade the manual book directly.
     service
         .preview(
             Actor::Operator,
@@ -958,6 +972,145 @@ fn s_a_agents_mcp_clients_and_plugins_may_not_write_any_book() {
             ts(0),
         )
         .expect("the operator may still trade the manual book");
+}
+
+#[test]
+fn s_b_an_operator_approval_releases_a_proposal_to_confirmation() {
+    let setup = Setup::new("s2", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let [agent, _, _] = proposers();
+    let proposal = service
+        .preview(
+            agent,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "s-approve"),
+            ts(0),
+        )
+        .expect("the proposal is accepted");
+    assert!(
+        service
+            .confirm(Actor::Operator, proposal.id, ts(10))
+            .is_err(),
+        "an unapproved proposal must not confirm"
+    );
+    service
+        .approve(Actor::Operator, proposal.id, ts(20))
+        .expect("the operator approves");
+    let order = confirmed_order(&mut service, Actor::Operator, proposal.id, ts(30));
+    service.pump(ts(60)).expect("pump");
+    let account = service
+        .projection()
+        .account(&setup.account)
+        .expect("account");
+    assert!(
+        account.ledger.orders.contains_key(&order),
+        "the approved proposal became an order"
+    );
+}
+
+#[test]
+fn s_c_a_denied_proposal_can_neither_be_approved_nor_confirmed() {
+    let setup = Setup::new("s3", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let [_, mcp, _] = proposers();
+    let proposal = service
+        .preview(
+            mcp,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "s-deny"),
+            ts(0),
+        )
+        .expect("the proposal is accepted");
+    let attempt = service.deny(mcp, proposal.id, "not mine to deny", ts(10));
+    assert!(
+        matches!(attempt, Err(OmsError::ActorNotAllowed { .. })),
+        "a proposer may not deny: {attempt:?}"
+    );
+    service
+        .deny(Actor::Operator, proposal.id, "too large", ts(10))
+        .expect("the operator denies");
+    assert!(
+        service
+            .approve(Actor::Operator, proposal.id, ts(20))
+            .is_err(),
+        "a denied proposal cannot be approved"
+    );
+    assert!(
+        service
+            .confirm(Actor::Operator, proposal.id, ts(30))
+            .is_err(),
+        "a denied proposal cannot be confirmed"
+    );
+}
+
+#[test]
+fn s_d_an_approval_after_the_ttl_expires_the_proposal() {
+    let setup = Setup::new("s4", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let [agent, _, _] = proposers();
+    let proposal = service
+        .preview(
+            agent,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "s-late"),
+            ts(0),
+        )
+        .expect("the proposal is accepted");
+    // The confirmation TTL is 120 s; the approval falls at its exact expiry.
+    let late = service.approve(Actor::Operator, proposal.id, ts(120_000));
+    assert!(
+        matches!(late, Err(OmsError::Expired { .. })),
+        "a late approval must expire the proposal: {late:?}"
+    );
+    assert!(
+        service
+            .confirm(Actor::Operator, proposal.id, ts(121_000))
+            .is_err(),
+        "an expired proposal cannot be confirmed"
+    );
+}
+
+#[test]
+fn s_e_an_agent_proposal_is_checked_against_the_agents_own_budget() {
+    // D-055 left the agent budget unreachable; with proposals it applies again.
+    let setup = Setup::new("s5", &[BTC], permissive());
+    let [agent, _, _] = proposers();
+    let Actor::Agent(agent_id) = agent else {
+        panic!("the first proposer is an agent");
+    };
+    // Open once so ACCOUNT_OPENED exists, then write the budget into the log.
+    drop(setup.open(None));
+    let mut store = setup.db.open();
+    let budget = LedgerEntry {
+        at: ts(0),
+        actor: Actor::Operator,
+        account: setup.account,
+        epoch: Epoch::FIRST,
+        correlation: None,
+        causation_seq: None,
+        event: LedgerEvent::BudgetSet {
+            subject: BudgetSubject::Agent(agent_id),
+            budget: Some(Budget {
+                max_order_notional: Money::parse("1000000", Currency::Usd).expect("money"),
+                max_orders_per_day: 0,
+                max_loss_per_day: Money::parse("1000000", Currency::Usd).expect("money"),
+                expires_at: None,
+            }),
+        },
+    };
+    store.append(&budget).expect("append the budget");
+    drop(store);
+
+    let mut service = setup.open(None);
+    let proposal = service
+        .preview(
+            agent,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "s-budget"),
+            ts(10),
+        )
+        .expect("the refusal is recorded in the returned intent");
+    assert!(
+        !proposal.risk_evaluation.approved,
+        "a zero-order agent budget must refuse the proposal"
+    );
+    assert_eq!(proposal.status, IntentStatus::Rejected);
 }
 
 #[test]
