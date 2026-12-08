@@ -9,6 +9,13 @@
 //! - a resting limit order joins its price level with a `queue_ahead` estimate
 //!   and fills **only from trades**: a print through the limit fills it, a print
 //!   at the limit first consumes the queue ahead of it (D-041 (3));
+//! - a `STOP` or `STOP_LIMIT` order is armed instead of matched, and is
+//!   evaluated inside [`on_trade`](PaperVenue::on_trade) — the price path, never
+//!   a poll or a book update (audit H1, D-042 (1)); a trailing stop keeps its
+//!   extreme in the resting order;
+//! - `IOC`, `FOK`, `POST_ONLY` and `GTD` are enforced at acceptance; a `GTD`
+//!   order is the only one that can expire on [`advance`](PaperVenue::advance)
+//!   (D-042 (2));
 //! - every fill carries its own maker or taker [`FeeDraft`], computed exactly
 //!   ([`FeeSchedule`]);
 //! - submissions, replacements and cancels become visible only after the
@@ -21,16 +28,21 @@
 //!    [`open_orders`](ExecutionVenue::open_orders) and cannot fill.
 //! 2. [`advance`](PaperVenue::advance) applies every queued action whose
 //!    effective instant is at or before `now`, in effective order, ties broken
-//!    by order id. Acceptance emits [`VenueEvent::Accepted`] *before* any fill.
+//!    by order id and then by action kind (accept, expire, amend, cancel).
+//!    Acceptance emits [`VenueEvent::Accepted`] *before* any fill.
 //! 3. A market order matches immediately and its unfilled remainder becomes
 //!    [`VenueEvent::Expired`]; a limit order that crosses takes the book's
 //!    prices and rests its remainder at its limit; a limit order that does not
-//!    cross rests behind the quantity already at its price.
+//!    cross rests behind the quantity already at its price. A stop is armed.
 //! 4. A resting order fills only through [`on_trade`](PaperVenue::on_trade).
+//!    The print is first allocated to the T10 resting limits and then offered
+//!    to the armed stops, so a stop-limit that triggers cannot be filled by the
+//!    print that triggered it.
 //! 5. [`cancel`](ExecutionVenue::cancel) takes effect after the cancel latency;
 //!    a cancel that is due before a pending order's acceptance removes it and
 //!    emits [`VenueEvent::Canceled`] (never `Accepted`), so the order can never
-//!    fill.
+//!    fill. A `GTD` order expires on the first `advance` at or after its
+//!    `expires_at`.
 //!
 //! # What the venue does not do
 //!
@@ -49,6 +61,8 @@ mod book;
 mod fees;
 mod latency;
 mod matcher;
+mod stops;
+mod tif;
 
 pub use book::BookStore;
 pub use fees::{FEE_SCALE, FeeSchedule, SETTLEMENT_CURRENCY};
@@ -62,8 +76,9 @@ use ap_core::money::{Money, Price, Qty};
 use jiff::Timestamp;
 
 use crate::venue::{
-    Ack, ExecutionVenue, FeeDraft, FillDraft, L2Book, Level, Liquidity, OpenOrder, SubmitRequest,
-    TradePrint, VenueError, VenueEvent,
+    Ack, ExecutionVenue, ExpiryReason, FeeDraft, FillDraft, L2Book, Level, Liquidity, OpenOrder,
+    REASON_FOK_UNFILLABLE, REASON_NO_BOOK, REASON_WOULD_TAKE_LIQUIDITY, SubmitRequest, TradePrint,
+    VenueError, VenueEvent,
 };
 
 /// A submitted order that has not been accepted yet.
@@ -107,6 +122,9 @@ struct RestingOrder {
     remaining: Qty,
     /// The estimated quantity ahead of the order at its price level.
     queue_ahead: Qty,
+    /// The trigger and trailing extreme of an armed stop; `None` for every
+    /// other order and after the stop triggers.
+    stop: Option<stops::StopState>,
     /// When a requested cancel becomes effective, if any.
     cancel_at: Option<Timestamp>,
     /// A replacement waiting for its effective instant, if any.
@@ -115,11 +133,13 @@ struct RestingOrder {
 
 /// The kinds of queued action, in the order applied when their instants tie.
 ///
-/// Acceptance comes first (an order must exist before it can be amended or
-/// canceled), then an amendment, then a cancel.
+/// Acceptance comes first (an order must exist before it can be amended,
+/// expired or canceled), then expiry, then an amendment, then a cancel. An
+/// order whose `GTD` expiry and cancel share an instant therefore expires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ActionKind {
     Accept,
+    Expire,
     Amend,
     Cancel,
 }
@@ -182,12 +202,15 @@ impl PaperVenue {
 
     /// Applies one trade print to the resting orders of its instrument.
     ///
-    /// Only accepted, resting limit orders on the same symbol react, and only
-    /// when the order was already accepted at the print's instant: a print
-    /// stamped before an order existed cannot fill it. Each eligible order
-    /// fills at its own limit as a maker; the print's quantity is allocated
-    /// across them in price priority (the most aggressive limit first, then
-    /// order id), so one print never over-fills the tape.
+    /// Only accepted orders on the same symbol react, and only when the order
+    /// was already accepted at the print's instant: a print stamped before an
+    /// order existed cannot fill or move it. The print is offered to the T10
+    /// resting limits first (maker fills, price priority, queue ahead) and then
+    /// to every armed stop in order id order. A sell stop triggers at or below
+    /// its trigger, a buy stop at or above it; a triggered `STOP` walks the
+    /// opposite book as a taker market order and a triggered `STOP_LIMIT`
+    /// either takes liquidity or rests at its limit. Nothing reacts to a book
+    /// update or a poll (audit H1).
     ///
     /// # Errors
     ///
@@ -212,6 +235,11 @@ impl PaperVenue {
         let mut sells: Vec<(Price, OrderId)> = Vec::new();
         for order in self.open.values() {
             if order.request.symbol != print.symbol || order.accepted_at > print.at {
+                continue;
+            }
+            if order.stop.is_some() {
+                // An armed stop has no resting limit; the stop phase below
+                // owns it.
                 continue;
             }
             let Some(price) = order.request.limit_price else {
@@ -254,17 +282,45 @@ impl PaperVenue {
                 self.open.remove(&order_id);
             }
         }
+
+        // Stops are evaluated **after** the T10 resting limits, so a print
+        // fills the makers it already touched before it can trigger a stop,
+        // and a stop-limit that triggers here cannot be filled by the same
+        // print. The extremes move on every print at or after acceptance, in
+        // order id order, which is the `BTreeMap` order.
+        let mut triggered: Vec<OrderId> = Vec::new();
+        for order in self.open.values_mut() {
+            if order.request.symbol != print.symbol || order.accepted_at > print.at {
+                continue;
+            }
+            let RestingOrder {
+                order_id,
+                request,
+                stop,
+                ..
+            } = order;
+            let Some(state) = stop.as_mut() else {
+                continue;
+            };
+            if stops::observe(state, request, print.price)? {
+                triggered.push(*order_id);
+            }
+        }
+        for order_id in triggered {
+            self.execute_stop(order_id, print.at)?;
+        }
         Ok(())
     }
 
     /// Applies every queued action whose effective instant is at or before
     /// `now`, in effective order.
     ///
-    /// Ties are broken by order id and then by action kind (accept, amend,
-    /// cancel), so the order is total and deterministic. Events carry the
-    /// instant the action became effective, not `now`: an action that was due
-    /// earlier is stamped with its own instant even when a later `advance`
-    /// applies it.
+    /// Ties are broken by order id and then by action kind (accept, expire,
+    /// amend, cancel), so the order is total and deterministic. Events carry
+    /// the instant the action became effective, not `now`: an action that was
+    /// due earlier is stamped with its own instant even when a later `advance`
+    /// applies it. A `GTD` order expires here on the first call with
+    /// `now >= expires_at`; nothing expires by a poll.
     ///
     /// This is the only way pending actions become visible. Calling it with an
     /// instant earlier than a queued action's leaves that action queued.
@@ -279,6 +335,7 @@ impl PaperVenue {
         while let Some((due_at, order_id, kind)) = self.next_action(now) {
             match kind {
                 ActionKind::Accept => self.apply_accept(order_id, due_at)?,
+                ActionKind::Expire => self.apply_expire(order_id, due_at),
                 ActionKind::Amend => self.apply_amend(order_id, due_at)?,
                 ActionKind::Cancel => self.apply_cancel(order_id, due_at),
             }
@@ -306,6 +363,11 @@ impl PaperVenue {
             if let Some(amend) = &pending.amend {
                 consider(amend.at, *order_id, ActionKind::Amend);
             }
+            if tif::gtd_due(pending.request.expires_at, now)
+                && let Some(expires_at) = pending.request.expires_at
+            {
+                consider(expires_at, *order_id, ActionKind::Expire);
+            }
         }
         for (order_id, order) in &self.open {
             if let Some(cancel_at) = order.cancel_at {
@@ -313,6 +375,11 @@ impl PaperVenue {
             }
             if let Some(amend) = &order.amend {
                 consider(amend.at, *order_id, ActionKind::Amend);
+            }
+            if tif::gtd_due(order.request.expires_at, now)
+                && let Some(expires_at) = order.request.expires_at
+            {
+                consider(expires_at, *order_id, ActionKind::Expire);
             }
         }
         best
@@ -336,6 +403,7 @@ impl PaperVenue {
             accepted_at: at,
             filled_qty: Qty::ZERO,
             queue_ahead: Qty::ZERO,
+            stop: None,
             cancel_at: pending.cancel_at,
             amend: pending.amend,
         };
@@ -369,6 +437,7 @@ impl PaperVenue {
         order.request = amend.request;
         order.remaining = remaining;
         order.queue_ahead = Qty::ZERO;
+        order.stop = None;
         self.activate(&mut order, at)
     }
 
@@ -381,7 +450,24 @@ impl PaperVenue {
         }
     }
 
-    /// Matches a freshly accepted or amended order and rests what is left.
+    /// Applies a due `GTD` expiry. An order that is already gone emits nothing.
+    fn apply_expire(&mut self, order_id: OrderId, at: Timestamp) {
+        let was_pending = self.pending.remove(&order_id).is_some();
+        let was_open = self.open.remove(&order_id).is_some();
+        if was_pending || was_open {
+            self.events.push(VenueEvent::Expired {
+                order_id,
+                at,
+                reason: ExpiryReason::GtdElapsed,
+            });
+        }
+    }
+
+    /// Activates a freshly accepted or amended order.
+    ///
+    /// A stop is armed here and never matched: it waits for a print. Every
+    /// other order follows its [`tif::Plan`]. The book is cloned once so that
+    /// the matching helpers can borrow `self` mutably while they walk it.
     fn activate(&mut self, order: &mut RestingOrder, at: Timestamp) -> Result<(), VenueError> {
         let symbol = order.request.symbol.clone();
         let Some(book) = self.book.latest(&symbol).cloned() else {
@@ -389,57 +475,212 @@ impl PaperVenue {
                 symbol: symbol.clone(),
             });
         };
+        if stops::is_stop(order.request.order_type) {
+            order.stop = Some(stops::arm(&order.request)?);
+            self.open.insert(order.order_id, order.clone());
+            return Ok(());
+        }
         let side = order.request.side;
         let limit = order.request.limit_price;
-        let market = matches!(order.request.order_type, OrderType::Market);
         let levels: &[Level] = match side {
             OrderSide::Buy => &book.asks,
             _ => &book.bids,
         };
-        let crosses = limit.is_some_and(|price| {
-            levels.first().is_some_and(|best| match side {
-                OrderSide::Buy => best.price <= price,
-                _ => best.price >= price,
-            })
-        });
-        if market || crosses {
-            let fills = matcher::walk(levels, side, limit, order.remaining)?;
-            for fill in fills {
-                order.remaining = matcher::qty_sub(order.remaining, fill.qty, "order remaining")?;
-                order.filled_qty = matcher::qty_add(order.filled_qty, fill.qty, "order filled")?;
-                self.push_fill(order.order_id, fill.qty, fill.price, Liquidity::Taker, at)?;
+        match tif::plan(order.request.order_type, order.request.time_in_force)? {
+            tif::Plan::Rest => {
+                // Only a stop reaches `Rest`, and stops were armed above. A
+                // non-stop that claims to rest without a limit is malformed.
+                self.rest(order, &symbol, side)?;
             }
-            if order.remaining.is_zero() {
-                return Ok(());
+            tif::Plan::PostOnly => {
+                let Some(price) = limit else {
+                    return Err(VenueError::InvalidPrice {
+                        what: "post-only order",
+                        price: None,
+                    });
+                };
+                if levels
+                    .first()
+                    .is_some_and(|best| tif::crosses(side, price, *best))
+                {
+                    self.events.push(VenueEvent::Rejected {
+                        order_id: order.order_id,
+                        reason: REASON_WOULD_TAKE_LIQUIDITY.to_owned(),
+                        at,
+                    });
+                    return Ok(());
+                }
+                self.rest(order, &symbol, side)?;
             }
-            if market || matches!(order.request.time_in_force, TimeInForce::Ioc) {
-                self.events.push(VenueEvent::Expired {
-                    order_id: order.order_id,
-                    at,
+            tif::Plan::AllOrNone => {
+                let fills = matcher::walk(levels, side, limit, order.remaining)?;
+                let mut available = Qty::ZERO;
+                for fill in &fills {
+                    available = matcher::qty_add(available, fill.qty, "FOK quantity")?;
+                }
+                if available < order.remaining {
+                    self.events.push(VenueEvent::Rejected {
+                        order_id: order.order_id,
+                        reason: REASON_FOK_UNFILLABLE.to_owned(),
+                        at,
+                    });
+                    return Ok(());
+                }
+                self.apply_walk(order, &fills, at)?;
+            }
+            tif::Plan::Walk { expire_remainder } => {
+                let market = matches!(order.request.order_type, OrderType::Market);
+                let crosses = limit.is_some_and(|price| {
+                    levels
+                        .first()
+                        .is_some_and(|best| tif::crosses(side, price, *best))
                 });
-                return Ok(());
+                if market || crosses {
+                    let fills = matcher::walk(levels, side, limit, order.remaining)?;
+                    self.apply_walk(order, &fills, at)?;
+                    if order.remaining.is_zero() {
+                        return Ok(());
+                    }
+                    if market || expire_remainder {
+                        let reason = if market {
+                            ExpiryReason::NoLiquidity
+                        } else {
+                            ExpiryReason::IocRemainder
+                        };
+                        self.events.push(VenueEvent::Expired {
+                            order_id: order.order_id,
+                            at,
+                            reason,
+                        });
+                        return Ok(());
+                    }
+                    // The walk consumed every level at or through the limit,
+                    // so the remainder sits at the front of a level the book
+                    // no longer shows.
+                    order.queue_ahead = Qty::ZERO;
+                    self.open.insert(order.order_id, order.clone());
+                    return Ok(());
+                }
+                if expire_remainder {
+                    self.events.push(VenueEvent::Expired {
+                        order_id: order.order_id,
+                        at,
+                        reason: ExpiryReason::IocRemainder,
+                    });
+                    return Ok(());
+                }
+                self.rest(order, &symbol, side)?;
             }
-            // The walk consumed every level at or through the limit, so the
-            // remainder sits at the front of a level the book no longer shows.
-            order.queue_ahead = Qty::ZERO;
-            self.open.insert(order.order_id, order.clone());
-            return Ok(());
         }
-        if matches!(order.request.time_in_force, TimeInForce::Ioc) {
-            self.events.push(VenueEvent::Expired {
-                order_id: order.order_id,
-                at,
-            });
-            return Ok(());
+        Ok(())
+    }
+
+    /// Applies the taker fills of one book walk to `order`.
+    fn apply_walk(
+        &mut self,
+        order: &mut RestingOrder,
+        fills: &[matcher::TakerFill],
+        at: Timestamp,
+    ) -> Result<(), VenueError> {
+        for fill in fills {
+            order.remaining = matcher::qty_sub(order.remaining, fill.qty, "order remaining")?;
+            order.filled_qty = matcher::qty_add(order.filled_qty, fill.qty, "order filled")?;
+            self.push_fill(order.order_id, fill.qty, fill.price, Liquidity::Taker, at)?;
         }
-        let Some(price) = limit else {
+        Ok(())
+    }
+
+    /// Rests `order` at its limit with the queue ahead of it.
+    fn rest(
+        &mut self,
+        order: &mut RestingOrder,
+        symbol: &str,
+        side: OrderSide,
+    ) -> Result<(), VenueError> {
+        let Some(price) = order.request.limit_price else {
             return Err(VenueError::InvalidPrice {
                 what: "limit order",
                 price: None,
             });
         };
-        order.queue_ahead = self.book.level_qty(&symbol, side, price);
+        order.queue_ahead = self.book.level_qty(symbol, side, price);
         self.open.insert(order.order_id, order.clone());
+        Ok(())
+    }
+
+    /// Executes one stop whose trigger the last print satisfied.
+    ///
+    /// A `StopLoss` becomes a market order and walks the opposite book now; a
+    /// `StopLimit` becomes a limit order at its own price and either takes
+    /// liquidity or rests its remainder. Either way the fills are taker fills
+    /// at book prices with the usual fee schedule. A market stop that finds an
+    /// empty opposite side is rejected with [`REASON_NO_BOOK`] and leaves
+    /// nothing resting.
+    fn execute_stop(&mut self, order_id: OrderId, at: Timestamp) -> Result<(), VenueError> {
+        let Some(mut order) = self.open.remove(&order_id) else {
+            return Ok(());
+        };
+        let was_stop_limit = matches!(order.request.order_type, OrderType::StopLimit);
+        order.stop = None;
+        order.request.stop_price = None;
+        order.request.trailing = None;
+        let symbol = order.request.symbol.clone();
+        let Some(book) = self.book.latest(&symbol).cloned() else {
+            self.events.push(VenueEvent::Rejected {
+                order_id,
+                reason: REASON_NO_BOOK.to_owned(),
+                at,
+            });
+            return Ok(());
+        };
+        let side = order.request.side;
+        let levels: &[Level] = match side {
+            OrderSide::Buy => &book.asks,
+            _ => &book.bids,
+        };
+        if was_stop_limit {
+            order.request.order_type = OrderType::Limit;
+            let Some(limit) = order.request.limit_price else {
+                return Err(VenueError::InvalidOrder {
+                    reason: "a stop-limit order lost its limit price",
+                });
+            };
+            let crosses = levels
+                .first()
+                .is_some_and(|best| tif::crosses(side, limit, *best));
+            if crosses {
+                let fills = matcher::walk(levels, side, Some(limit), order.remaining)?;
+                self.apply_walk(&mut order, &fills, at)?;
+                if order.remaining.is_zero() {
+                    return Ok(());
+                }
+                order.queue_ahead = Qty::ZERO;
+                self.open.insert(order_id, order);
+                return Ok(());
+            }
+            order.queue_ahead = self.book.level_qty(&symbol, side, limit);
+            self.open.insert(order_id, order);
+            return Ok(());
+        }
+
+        order.request.order_type = OrderType::Market;
+        if levels.is_empty() {
+            self.events.push(VenueEvent::Rejected {
+                order_id,
+                reason: REASON_NO_BOOK.to_owned(),
+                at,
+            });
+            return Ok(());
+        }
+        let fills = matcher::walk(levels, side, None, order.remaining)?;
+        self.apply_walk(&mut order, &fills, at)?;
+        if order.remaining.is_positive() {
+            self.events.push(VenueEvent::Expired {
+                order_id,
+                at,
+                reason: ExpiryReason::NoLiquidity,
+            });
+        }
         Ok(())
     }
 
@@ -495,7 +736,8 @@ impl ExecutionVenue for PaperVenue {
         order_id: OrderId,
         at: Timestamp,
     ) -> Result<Ack, VenueError> {
-        validate_request(&request)?;
+        let accepts_at = self.latency.accepts_at(at)?;
+        validate_request(&request, accepts_at)?;
         if self.pending.contains_key(&order_id) || self.open.contains_key(&order_id) {
             return Err(VenueError::DuplicateOrderId { order_id });
         }
@@ -517,7 +759,6 @@ impl ExecutionVenue for PaperVenue {
                 symbol: request.symbol,
             });
         }
-        let accepts_at = self.latency.accepts_at(at)?;
         let venue_order_id = self.next_venue_id()?;
         self.pending.insert(
             order_id,
@@ -554,8 +795,8 @@ impl ExecutionVenue for PaperVenue {
         request: SubmitRequest,
         at: Timestamp,
     ) -> Result<Ack, VenueError> {
-        validate_request(&request)?;
         let accepts_at = self.latency.accepts_at(at)?;
+        validate_request(&request, accepts_at)?;
         if let Some(pending) = self.pending.get_mut(&order_id) {
             check_identity(&pending.request, &request, order_id)?;
             pending.amend = Some(Amendment {
@@ -602,6 +843,9 @@ impl ExecutionVenue for PaperVenue {
                 filled_qty: order.filled_qty,
                 remaining: order.remaining,
                 limit_price: order.request.limit_price,
+                stop_price: order.stop.and_then(|stop| stop.trigger),
+                trailing_extreme: order.stop.and_then(|stop| stop.extreme),
+                expires_at: order.request.expires_at,
                 time_in_force: order.request.time_in_force,
                 accepted_at: order.accepted_at,
                 queue_ahead: order.queue_ahead,
@@ -614,21 +858,71 @@ impl ExecutionVenue for PaperVenue {
     }
 }
 
-/// Validates the request shape a venue can execute in T10.
-fn validate_request(request: &SubmitRequest) -> Result<(), VenueError> {
+/// Validates the request shape the paper venue can execute.
+///
+/// `accepts_at` is the instant the order becomes visible; a `GTD` expiry may
+/// equal it (the order is accepted and then expires) but never precede it.
+fn validate_request(request: &SubmitRequest, accepts_at: Timestamp) -> Result<(), VenueError> {
     if !request.qty.is_positive() {
         return Err(VenueError::InvalidQuantity {
             what: "order",
             qty: request.qty,
         });
     }
+    // Rejects unsupported order types and contradictory type × TIF pairs.
+    let _plan = tif::plan(request.order_type, request.time_in_force)?;
     match request.order_type {
-        OrderType::Market => {}
+        OrderType::Market => {
+            if request.stop_price.is_some() || request.trailing.is_some() {
+                return Err(VenueError::InvalidOrder {
+                    reason: "a market order cannot carry a stop",
+                });
+            }
+        }
         OrderType::Limit => {
             if !request.limit_price.is_some_and(|price| price.is_positive()) {
                 return Err(VenueError::InvalidPrice {
                     what: "limit order",
                     price: request.limit_price,
+                });
+            }
+            if request.stop_price.is_some() || request.trailing.is_some() {
+                return Err(VenueError::InvalidOrder {
+                    reason: "a limit order cannot carry a stop; use a stop order",
+                });
+            }
+        }
+        OrderType::StopLoss => {
+            if request.limit_price.is_some() {
+                return Err(VenueError::InvalidOrder {
+                    reason: "a stop-loss order has no limit price; use a stop-limit",
+                });
+            }
+            match (request.stop_price, request.trailing) {
+                (Some(price), None) if price.is_positive() => {}
+                (None, Some(trailing)) if (1..10_000).contains(&trailing.distance_bps) => {}
+                _ => {
+                    return Err(VenueError::InvalidOrder {
+                        reason: "a stop-loss order needs one positive stop price or one trailing distance",
+                    });
+                }
+            }
+        }
+        OrderType::StopLimit => {
+            if !request.stop_price.is_some_and(|price| price.is_positive()) {
+                return Err(VenueError::InvalidOrder {
+                    reason: "a stop-limit order needs a positive stop price",
+                });
+            }
+            if !request.limit_price.is_some_and(|price| price.is_positive()) {
+                return Err(VenueError::InvalidPrice {
+                    what: "stop-limit order",
+                    price: request.limit_price,
+                });
+            }
+            if request.trailing.is_some() {
+                return Err(VenueError::InvalidOrder {
+                    reason: "a stop-limit order cannot trail",
                 });
             }
         }
@@ -637,11 +931,24 @@ fn validate_request(request: &SubmitRequest) -> Result<(), VenueError> {
         }
     }
     match request.time_in_force {
-        TimeInForce::Gtc | TimeInForce::Ioc => {}
-        other => {
-            return Err(VenueError::UnsupportedTimeInForce {
-                time_in_force: other,
-            });
+        TimeInForce::Gtd => {
+            let Some(expires_at) = request.expires_at else {
+                return Err(VenueError::InvalidOrder {
+                    reason: "a GTD order needs an expires_at instant",
+                });
+            };
+            if expires_at < accepts_at {
+                return Err(VenueError::InvalidOrder {
+                    reason: "a GTD expiry cannot precede acceptance",
+                });
+            }
+        }
+        _ => {
+            if request.expires_at.is_some() {
+                return Err(VenueError::InvalidOrder {
+                    reason: "expires_at belongs to a GTD order only",
+                });
+            }
         }
     }
     Ok(())

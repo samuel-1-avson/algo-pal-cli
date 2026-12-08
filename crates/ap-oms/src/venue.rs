@@ -84,6 +84,24 @@ pub struct TradePrint {
     pub at: Timestamp,
 }
 
+/// How far a trailing stop trails the most favourable print.
+///
+/// The distance is a whole number of basis points of the extreme print, not an
+/// absolute price offset: a distance travels unchanged across instruments and
+/// price levels. `distance_bps` must be strictly between zero and `10_000`; a
+/// zero distance would trigger on the print that set the extreme, and a
+/// distance of `10_000` would put a sell trigger at zero.
+///
+/// A trailing stop is a [`OrderType::StopLoss`] with this field set and no
+/// [`SubmitRequest::stop_price`]. The trigger is recomputed from the extreme
+/// print only when a new extreme appears, so it moves in the favourable
+/// direction only (D-042 (1)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TrailingStop {
+    /// Distance from the extreme print, in basis points of that print.
+    pub distance_bps: u32,
+}
+
 /// Which side of the spread a fill provided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -131,6 +149,23 @@ pub struct FillDraft {
     pub at: Timestamp,
 }
 
+/// Why a venue expired an order that still had quantity working.
+///
+/// The venue emits one [`VenueEvent::Expired`] per terminal expiry and the
+/// reason says which rule ended the order. The ledger's own `ORDER_EXPIRED`
+/// event carries no reason (D-042 (4)); this is the venue-side detail T13 may
+/// log or drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ExpiryReason {
+    /// A market order (or a triggered market stop) exhausted the book.
+    NoLiquidity,
+    /// An `IOC` order filled what the book offered and expired the remainder.
+    IocRemainder,
+    /// A `GTD` order reached its `expires_at` instant.
+    GtdElapsed,
+}
+
 /// Something a venue did to an order.
 ///
 /// The variants are the whole venue-side vocabulary. There is no `Filled`
@@ -150,13 +185,16 @@ pub enum VenueEvent {
     },
     /// The venue refused the order after accepting it for processing.
     ///
-    /// The T10 paper venue validates synchronously and returns a
-    /// [`VenueError`] instead, so it never emits this variant; it exists for
-    /// venues that acknowledge first and reject later.
+    /// The paper venue decides the order's shape synchronously and returns a
+    /// [`VenueError`] instead. It uses this variant for outcomes that need the
+    /// book at acceptance: a `FOK` order whose whole quantity is unavailable
+    /// ([`REASON_FOK_UNFILLABLE`]), a `POST_ONLY` order that would cross
+    /// ([`REASON_WOULD_TAKE_LIQUIDITY`]), and a triggered stop that finds no
+    /// book ([`REASON_NO_BOOK`]).
     Rejected {
         /// The order the caller submitted.
         order_id: OrderId,
-        /// Why the venue refused it.
+        /// Why the venue refused it, one of the `REASON_*` constants.
         reason: String,
         /// The instant of the rejection.
         at: Timestamp,
@@ -177,8 +215,21 @@ pub enum VenueEvent {
         order_id: OrderId,
         /// The instant the expiry became effective.
         at: Timestamp,
+        /// Which rule ended the order.
+        reason: ExpiryReason,
     },
 }
+
+/// The rejection reason for a `FOK` order whose whole quantity was not
+/// available at acceptance.
+pub const REASON_FOK_UNFILLABLE: &str = "FokUnfillable";
+
+/// The rejection reason for a `POST_ONLY` order that would have taken
+/// liquidity at acceptance.
+pub const REASON_WOULD_TAKE_LIQUIDITY: &str = "WouldTakeLiquidity";
+
+/// The rejection reason for a triggered stop with no book to execute against.
+pub const REASON_NO_BOOK: &str = "NoBook";
 
 /// An order that is live at the venue, as returned by
 /// [`ExecutionVenue::open_orders`].
@@ -209,6 +260,17 @@ pub struct OpenOrder {
     pub remaining: Qty,
     /// The limit price of a resting order; `None` for a market order.
     pub limit_price: Option<Price>,
+    /// The current trigger of an armed stop order, `None` otherwise.
+    ///
+    /// A fixed stop reports its submitted `stop_price` unchanged. A trailing
+    /// stop reports the trigger derived from the extreme print seen since
+    /// arming, and `None` until the first print establishes that extreme.
+    pub stop_price: Option<Price>,
+    /// The highest (sell) or lowest (buy) print seen since a trailing stop was
+    /// armed; `None` for a fixed stop and for every non-stop order.
+    pub trailing_extreme: Option<Price>,
+    /// When a `GTD` order expires; `None` for every other time in force.
+    pub expires_at: Option<Timestamp>,
     /// The time in force the order rests under.
     pub time_in_force: TimeInForce,
     /// When the venue accepted the order.
@@ -221,10 +283,22 @@ pub struct OpenOrder {
 
 /// An order as submitted to a venue.
 ///
-/// `qty` is the total quantity, not the remaining quantity. `limit_price` is
-/// required for [`OrderType::Limit`] and ignored for [`OrderType::Market`].
-/// T10 executes market and limit orders only; the stop, bracket and TWAP types
-/// arrive in T11 and T12.
+/// `qty` is the total quantity, not the remaining quantity.
+///
+/// The request vocabulary carries the three T11 additions (D-042):
+///
+/// - [`limit_price`](Self::limit_price) is required for
+///   [`OrderType::Limit`] and [`OrderType::StopLimit`] and ignored for
+///   [`OrderType::Market`];
+/// - [`stop_price`](Self::stop_price) arms a [`OrderType::StopLoss`] or
+///   [`OrderType::StopLimit`]; a trailing stop sets
+///   [`trailing`](Self::trailing) instead and leaves `stop_price` empty;
+/// - [`expires_at`](Self::expires_at) is required by [`TimeInForce::Gtd`] and
+///   forbidden for every other time in force.
+///
+/// A request whose fields contradict its order type or time in force is
+/// refused with [`VenueError::InvalidOrder`]. [`OrderType::Bracket`] and
+/// [`OrderType::Twap`] stay [`VenueError::UnsupportedOrderType`] until T12.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmitRequest {
     /// The client-supplied idempotency key.
@@ -239,10 +313,17 @@ pub struct SubmitRequest {
     pub order_type: OrderType,
     /// Total quantity, strictly positive.
     pub qty: Qty,
-    /// The limit price for a limit order.
+    /// The limit price for a limit or stop-limit order.
     pub limit_price: Option<Price>,
+    /// The trigger price of a stop or stop-limit order.
+    pub stop_price: Option<Price>,
+    /// The trailing distance of a trailing stop (a `StopLoss` with no
+    /// `stop_price`), `None` for every other order.
+    pub trailing: Option<TrailingStop>,
     /// How long the order remains executable.
     pub time_in_force: TimeInForce,
+    /// When a `GTD` order expires; `None` for every other time in force.
+    pub expires_at: Option<Timestamp>,
 }
 
 /// The venue's answer to a submission.
@@ -266,22 +347,36 @@ pub struct Ack {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VenueError {
-    /// T10 executes market and limit orders only.
+    /// The venue does not execute this order type.
+    ///
+    /// T11 executes market, limit, stop-loss and stop-limit orders;
+    /// [`OrderType::Bracket`] and [`OrderType::Twap`] wait for T12.
     #[error("the venue does not execute {order_type:?} orders yet")]
     UnsupportedOrderType {
         /// The refused order type.
         order_type: OrderType,
     },
 
-    /// T10 honours `GTC` and `IOC` only.
+    /// The venue does not recognise this time in force.
     ///
-    /// `FOK` and `POST_ONLY` need behaviour this task does not implement, and
-    /// silently treating them as `GTC` would break their contracts, so they are
-    /// refused instead.
+    /// T11 implements every known [`TimeInForce`]; this variant remains for a
+    /// future variant that the paper venue cannot honour. A known time in
+    /// force that contradicts the order type is [`VenueError::InvalidOrder`].
     #[error("the venue does not honour {time_in_force:?} yet")]
     UnsupportedTimeInForce {
         /// The refused time in force.
         time_in_force: TimeInForce,
+    },
+
+    /// The request's fields contradict its order type or time in force.
+    ///
+    /// Examples: a `StopLoss` without a trigger, a trailing stop that also
+    /// carries a `stop_price`, a `GTD` order without `expires_at`, or an
+    /// `expires_at` on a `GTC` order. The reason names the broken rule.
+    #[error("invalid order: {reason}")]
+    InvalidOrder {
+        /// Which rule the request broke.
+        reason: &'static str,
     },
 
     /// A book's levels are not positive, not ordered best first, or crossed.
@@ -399,20 +494,22 @@ pub enum VenueError {
 pub trait ExecutionVenue {
     /// Submits one order.
     ///
-    /// Validation is synchronous: an unsupported order type, a non-positive
-    /// quantity, a missing limit price, a duplicate client order id or a
-    /// missing book returns an error and queues nothing. A valid request is
-    /// queued for acceptance at the venue's accept latency and returned in
-    /// [`Ack::accepts_at`]. A client order id is live while its order is
-    /// pending or open; a finished order releases it.
+    /// Validation is synchronous: an unsupported or contradictory order shape,
+    /// a non-positive quantity, a missing limit or stop price, a duplicate
+    /// client order id or a missing book returns an error and queues nothing.
+    /// A valid request is queued for acceptance at the venue's accept latency
+    /// and returned in [`Ack::accepts_at`]. A client order id is live while its
+    /// order is pending or open; a finished order releases it.
     ///
     /// # Errors
     ///
-    /// [`VenueError::UnsupportedOrderType`],
-    /// [`VenueError::UnsupportedTimeInForce`], [`VenueError::InvalidQuantity`],
-    /// [`VenueError::InvalidPrice`], [`VenueError::DuplicateOrderId`],
+    /// [`VenueError::UnsupportedOrderType`], [`VenueError::InvalidOrder`],
+    /// [`VenueError::InvalidQuantity`], [`VenueError::InvalidPrice`],
+    /// [`VenueError::DuplicateOrderId`],
     /// [`VenueError::DuplicateClientOrderId`], [`VenueError::NoBook`], and
     /// [`VenueError::Overflow`] when the accept instant is not representable.
+    /// [`VenueError::UnsupportedTimeInForce`] remains for an unknown future
+    /// time in force.
     fn submit(
         &mut self,
         request: SubmitRequest,

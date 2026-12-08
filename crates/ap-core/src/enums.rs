@@ -208,6 +208,8 @@ pub enum TimeInForce {
     Fok,
     /// Post only; the order must rest as a maker.
     PostOnly,
+    /// Good until a date; rests until `expires_at`, then expires.
+    Gtd,
 }
 
 /// Lifecycle state of an order.
@@ -584,6 +586,7 @@ mod tests {
         assert_wire(TimeInForce::Ioc, "IOC");
         assert_wire(TimeInForce::Fok, "FOK");
         assert_wire(TimeInForce::PostOnly, "POST_ONLY");
+        assert_wire(TimeInForce::Gtd, "GTD");
 
         assert_wire(OrderStatus::Created, "CREATED");
         assert_wire(OrderStatus::Validated, "VALIDATED");

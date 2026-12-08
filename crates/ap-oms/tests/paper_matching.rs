@@ -106,7 +106,10 @@ fn request(
         order_type,
         qty: qty(qty_text),
         limit_price: limit_text.map(price),
+        stop_price: None,
+        trailing: None,
         time_in_force: TimeInForce::Gtc,
+        expires_at: None,
     }
 }
 
@@ -220,17 +223,11 @@ fn a_rejects_malformed_books_and_unsupported_requests() {
         ))
         .expect("a well-formed book is accepted");
 
-    let stop = request(
-        "c-a1",
-        OrderSide::Buy,
-        OrderType::StopLoss,
-        "1",
-        Some("100"),
-    );
+    let bracket = request("c-a1", OrderSide::Buy, OrderType::Bracket, "1", Some("100"));
     assert_eq!(
-        venue.submit(stop, order_id(1), ts(1)),
+        venue.submit(bracket, order_id(1), ts(1)),
         Err(VenueError::UnsupportedOrderType {
-            order_type: OrderType::StopLoss,
+            order_type: OrderType::Bracket,
         })
     );
 
@@ -252,12 +249,17 @@ fn a_rejects_malformed_books_and_unsupported_requests() {
         })
     );
 
-    let mut fok = limit("c-a4", OrderSide::Buy, "1", "100");
-    fok.time_in_force = TimeInForce::Fok;
+    let no_stop = request(
+        "c-a4",
+        OrderSide::Buy,
+        OrderType::StopLimit,
+        "1",
+        Some("100"),
+    );
     assert_eq!(
-        venue.submit(fok, order_id(4), ts(4)),
-        Err(VenueError::UnsupportedTimeInForce {
-            time_in_force: TimeInForce::Fok,
+        venue.submit(no_stop, order_id(4), ts(4)),
+        Err(VenueError::InvalidOrder {
+            reason: "a stop-limit order needs a positive stop price",
         })
     );
 
@@ -406,6 +408,7 @@ fn c_market_with_insufficient_depth_expires_its_remainder() {
             VenueEvent::Expired {
                 order_id: order_id(20),
                 at: ts(50),
+                reason: ap_oms::ExpiryReason::NoLiquidity,
             },
         ]
     );

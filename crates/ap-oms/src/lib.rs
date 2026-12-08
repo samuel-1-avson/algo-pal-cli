@@ -20,7 +20,15 @@
 //!   ([`SubmitRequest`], [`Ack`], [`VenueEvent`], [`FillDraft`], [`VenueError`]),
 //!   and [`PaperVenue`]: the v2 paper matcher over a level-2 book and a trade
 //!   tape, with queue-position approximation, partial fills, exact maker/taker
-//!   fees and deterministic latency.
+//!   fees and deterministic latency. Stops (`STOP`, `STOP_LIMIT` and trailing
+//!   stops) react to the **trade path** — never to a poll or a book update
+//!   (audit H1, D-042 (1)) — and `IOC`, `FOK`, `POST_ONLY` and `GTD` are
+//!   enforced at acceptance (D-042 (2)).
+//! - [`mod@funding`] and [`mod@borrow`]: pure, exact models for one perpetual funding
+//!   interval and one short-borrow interval. They take a signed position and a
+//!   mark and return a signed [`Money`](ap_core::Money) draft; T13 owns the
+//!   clock and the ledger's positions and applies them on interval boundaries
+//!   (D-042 (3)).
 //!
 //! # One vocabulary, one set of rules
 //!
@@ -44,6 +52,8 @@
 //! [`Fill`](ap_core::types::Fill)s, because the ledger owns
 //! [`FillId`](ap_core::FillId)s: T13 takes each draft, assigns identifiers, and
 //! appends the `FILLED` and `FEE_CHARGED` events that the projection folds.
+//! Funding and borrow are pure functions for the same reason: positions stay in
+//! the ledger, so the venue cannot accrue them.
 //! Nothing in this crate writes the event store.
 //!
 //! # Determinism
@@ -56,13 +66,17 @@
 //! caller, keeps all state in [`BTreeMap`](std::collections::BTreeMap)s, and
 //! emits the same events for the same call sequence.
 
+pub mod borrow;
 pub mod error;
+pub mod funding;
 pub mod intent;
 pub mod paper;
 pub mod state;
 pub mod venue;
 
+pub use borrow::{BorrowDraft, BorrowModel, borrow};
 pub use error::TransitionError;
+pub use funding::{FundingDraft, FundingModel, funding};
 pub use intent::{
     ClientOrderIds, IntentFingerprint, IntentInput, IntentInputKind, IntentLifecycle,
     IntentOutcome, Registration, intent_transition,
@@ -70,6 +84,7 @@ pub use intent::{
 pub use paper::{BookStore, FEE_SCALE, FeeSchedule, LatencyModel, PaperVenue, SETTLEMENT_CURRENCY};
 pub use state::{OrderInput, OrderInputKind, OrderLifecycle, order_status, order_transition};
 pub use venue::{
-    Ack, ExecutionVenue, FeeDraft, FillDraft, L2Book, Level, Liquidity, OpenOrder, SubmitRequest,
-    TradePrint, VenueError, VenueEvent,
+    Ack, ExecutionVenue, ExpiryReason, FeeDraft, FillDraft, L2Book, Level, Liquidity, OpenOrder,
+    REASON_FOK_UNFILLABLE, REASON_NO_BOOK, REASON_WOULD_TAKE_LIQUIDITY, SubmitRequest, TradePrint,
+    TrailingStop, VenueError, VenueEvent,
 };
