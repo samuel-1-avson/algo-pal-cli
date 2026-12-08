@@ -122,8 +122,7 @@ fn content_lines(
         TelemetryMode::On => "forced on · shows at 12+ rows",
         TelemetryMode::Off => "forced off",
     };
-    let header_fits =
-        viewport.width >= HEADER_CLOCK_MIN.0 && viewport.height >= HEADER_CLOCK_MIN.1;
+    let header_fits = viewport.width >= HEADER_CLOCK_MIN.0 && viewport.height >= HEADER_CLOCK_MIN.1;
     let header_note = match (chrome.header_clock, header_fits) {
         (false, _) => "hidden",
         (true, true) => "block clock",

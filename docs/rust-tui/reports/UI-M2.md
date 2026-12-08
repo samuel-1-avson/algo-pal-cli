@@ -7,8 +7,8 @@ Status at the end of the 2026-12-08 UI-T06/UI-T07 session:
 
 - UI-T05: done and committed.
 - UI-T06: depth model committed (`8824047`). The watchlist desk (filter pills, ★, stars-only) is
-  written but **not committed and not gated**.
-- UI-T07: written but **not committed and not gated**.
+  committed in `ba2f9aa` but **not gated**.
+- UI-T07: committed in `ba2f9aa` but **not gated**.
 - UI-T08: open.
 
 See "Verification status" below before relying on any of this.
@@ -99,7 +99,7 @@ contains all eleven UI-T05 files alongside its OMS work.
 - Prevention for later tasks: commit with `git commit -o -- <paths>` so the shared index
   cannot pick up foreign entries.
 
-## UI-T06 desk: watchlist filter, ★ and stars-only (written, not gated)
+## UI-T06 desk: watchlist filter, ★ and stars-only (committed in `ba2f9aa`, not gated)
 
 - Filter pills `[ALL] [CRYPTO] [FX] [CMD] [EQ]` on the Watchlist pane. The cycle key moved from
   `g` to **`Alt+g`** (D-051), so plain `g` opens Governance again.
@@ -109,7 +109,7 @@ contains all eleven UI-T05 files alongside its OMS work.
   and chrome snapshots that show the Watchlist pane will likely change. Review them with
   `cargo insta review`; do not accept them blind.
 
-## UI-T07 display modal on `F4` (written, not gated)
+## UI-T07 display modal on `F4` (committed in `ba2f9aa`, not gated)
 
 - `AppState.theme_modal: Option<ThemeModalState { original, cursor, .. }>`. Opening captures the
   effective theme and the runtime override. Each cursor move writes the runtime override, so the
@@ -136,12 +136,21 @@ contains all eleven UI-T05 files alongside its OMS work.
 
 ## Verification status
 
-**Not run.** The shell tool failed on every call with `EPERM: operation not permitted, mkdir`
-under `C:\Users\samue\AppData\Local\Temp\claude`. Nothing in this session was compiled, formatted,
-linted, tested, or committed. The changes were checked by reading them against the APIs they
-call, so compile errors and snapshot diffs are still possible.
+**Committed before the gate passed.** The work landed as `ba2f9aa` (one commit, both tasks).
+The gate ran only partly afterwards, in a plain PowerShell:
 
-Gate to run before any commit, with a private target directory:
+- `cargo fmt --all --check`: failed on one line in `widgets/display_modal.rs`
+  (`header_fits` should be a single line). Fixed in the working tree after the commit; the fix
+  is not yet committed.
+- `cargo clippy -p ap-tui --all-targets -- -D warnings`: did not build. `link.exe` was not found,
+  because the MSVC environment was not loaded.
+- `cargo nextest run -p ap-tui`: did not build, for the same reason.
+
+So no clippy, nextest, or snapshot result exists yet. The snapshot review for the watchlist pill
+row is also still to do. The MSVC setup is in PROGRESS.md under "Local Rust build environment"
+(bash only), so it needs a PowerShell equivalent before the gate can run.
+
+Gate to run before the follow-up commit, with a private target directory:
 
 ```powershell
 cargo fmt --all --check
@@ -149,15 +158,11 @@ cargo clippy -p ap-tui --all-targets -- -D warnings
 $env:INSTA_UPDATE = "no"; cargo nextest run -p ap-tui
 ```
 
-Commit note: `keymap.rs`, `action.rs`, `reduce.rs`, and `state.rs` carry both the watchlist
-change and the modal change, so a clean two-commit split needs a patch-level split. New files
-(`widgets/display_modal.rs`, `tests/theme_modal.rs`) must be `git add`ed before `git commit -o`.
-
 ## Open in UI-M2
 
 - **UI-T06** — Markets 3-column desk: depth model committed (`8824047`). Watchlist filter pills,
-  ★, and stars-only are written, not gated, and not committed (see above). The chart hotkey
+  ★, and stars-only are committed in `ba2f9aa` but not gated (see above). The chart hotkey
   coverage in the plan (Matrix/Ribbon/HD/Braille/MTF) was not re-checked in this session.
-- **UI-T07** — written, not gated, not committed (see above).
+- **UI-T07** — committed in `ba2f9aa`, not gated (see above).
 - **UI-T08** — OSC-52 copy: `widgets/clipboard.rs` payload formatter, `[y]` in the matrix,
   telemetry card, research report and exec log, with the confirmation toast.
