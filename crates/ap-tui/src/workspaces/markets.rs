@@ -345,6 +345,12 @@ fn watchlist_lines(
         lines.push(muted_line(&format!("{loaded} with candles"), width, theme));
     }
     if width >= 20 && height >= WATCH_PILLS_MIN_HEIGHT {
+        // Brackets cost two cells per pill. Narrow panes drop them so `[EQ]` is not clipped.
+        let bracketed: usize = WatchFilter::ALL
+            .iter()
+            .map(|filter| filter.label().len() + 3)
+            .sum();
+        let brackets = bracketed <= width;
         let mut spans = Vec::with_capacity(WatchFilter::ALL.len() * 2);
         for filter in WatchFilter::ALL {
             let style = if filter == state.watch_filter() {
@@ -352,20 +358,27 @@ fn watchlist_lines(
             } else {
                 theme.style(ColorRole::Muted)
             };
-            spans.push(Span::styled(format!("[{}]", filter.label()), style));
+            let text = if brackets {
+                format!("[{}]", filter.label())
+            } else {
+                filter.label().to_owned()
+            };
+            spans.push(Span::styled(text, style));
             spans.push(Span::styled(" ", theme.style(ColorRole::Muted)));
         }
         lines.push(Line::from(spans));
     }
     if height >= 3 {
+        // Four leading cells match a row's marker, star, glyph, and space, so the
+        // right-aligned columns line up with their values.
         let table = if width >= 40 {
-            format!("   {:<8}{:>12}{:>8}  SPARK", "SYMBOL", "LAST", "CHG")
+            format!("    {:<8}{:>12}{:>8}  SPARK", "SYMBOL", "LAST", "CHG")
         } else if width >= 29 {
-            format!("   {:<8}{:>10}{:>8}", "SYMBOL", "LAST", "CHG")
+            format!("    {:<8}{:>10}{:>7}", "SYMBOL", "LAST", "CHG")
         } else if width >= WATCH_CHANGE_WIDTH {
-            format!("   {:<8}{:>8}", "SYMBOL", "CHG")
+            format!("    {:<8}{:>7}", "SYMBOL", "CHG")
         } else {
-            "   SYMBOL".to_owned()
+            "    SYMBOL".to_owned()
         };
         lines.push(muted_line(&table, width, theme));
     }
@@ -500,11 +513,12 @@ fn watch_row_line(
         ]);
     } else if width >= 29 {
         let last = elide(&last, 10);
-        let change = elide(&change, 8);
-        format!(" {:<8}{last:>10}{change:>8}", row.symbol)
+        // The change column is 7 cells here, because the star slot takes one more.
+        let change = elide(&change, 7);
+        format!(" {:<8}{last:>10}{change:>7}", row.symbol)
     } else if width >= WATCH_CHANGE_WIDTH {
-        let change = elide(&change, 8);
-        format!(" {:<8}{change:>8}", row.symbol)
+        let change = elide(&change, 7);
+        format!(" {:<8}{change:>7}", row.symbol)
     } else {
         format!(" {:<8}", row.symbol)
     };

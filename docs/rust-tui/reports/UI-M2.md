@@ -169,10 +169,21 @@ Fixes after that run:
 - Final gate, `INSTA_UPDATE=no`: fmt clean, clippy `-D warnings` clean, nextest **358 passed,
   1 skipped**.
 
-Open, not fixed:
+Fixed in the next round:
 
-- At 120×36 the pill line clips `[EQ]`.
-- The star slot takes the trailing space in narrow rows, so symbols touch the right border. The snapshot review for the watchlist pill
+- The pill line falls back to plain labels when brackets do not fit, so `[EQ]` shows at 120×36.
+- The change column is 7 cells in the narrow, change-only, and medium tiers. Each row keeps a
+  trailing cell, so symbols no longer touch the right border.
+- The table headers start with four cells, matching a row's marker, star, glyph, and space.
+  `LAST` and `CHG` line up with their values in the wide and medium tiers. The header change
+  alone touched every watchlist snapshot.
+- The same nine snapshot files as the last commit were re-accepted. The header-only changes were
+  checked by comparing the `SYMBOL` lines; the watchlist rows were read at 80×24, 120×36, and
+  160×48.
+
+Final gate, `INSTA_UPDATE=no`: fmt clean, clippy clean, nextest **358 passed, 1 skipped**.
+
+Open from this round: nothing in the watchlist layout. The snapshot review for the watchlist pill
 row is also still to do. The MSVC setup is in PROGRESS.md under "Local Rust build environment"
 (bash only), so it needs a PowerShell equivalent before the gate can run.
 

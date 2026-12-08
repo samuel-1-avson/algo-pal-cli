@@ -9,7 +9,7 @@ expression: terminal.backend()
 "│ 1 Research       │┃WATCHLIST · 5 symbols                    ┃│CHART · no data                                                                             ││ORDER BOOK · -- · L2 placeholder         │"
 "│▌2 Markets        │┃no quote feed                            ┃│No closed candles loaded.                                                                   ││SIDE     PRICE     SIZE  DEPTH           │"
 "│ 3 Execution      │┃[ALL] [CRYPTO] [FX] [CMD] [EQ]           ┃│Enter on a watchlist row, or :candles <symbol>                                              ││ASKS                                     │"
-"│ 4 Intelligence   │┃   SYMBOL          LAST     CHG  SPARK   ┃│Feed: online                                                                                ││a8          --       --  ████████████████│"
+"│ 4 Intelligence   │┃    SYMBOL          LAST     CHG  SPARK  ┃│Feed: online                                                                                ││a8          --       --  ████████████████│"
 "│ 5 Governance     │┃  · BTC/USD           --      --         ┃│                                                                                            ││a7          --       --  ██████████████░░│"
 "│                  │┃  · ETH/USD           --      --         ┃│                                                                                            ││a6          --       --  ████████████░░░░│"
 "│                  │┃  · SOL/USD           --      --         ┃│                                                                                            ││a5          --       --  ██████████░░░░░░│"
