@@ -258,9 +258,10 @@ pub struct RiskPolicy {
     pub max_gross_leverage: f64,
     /// Largest allowed net exposure, as a multiple of equity (Phase 5).
     ///
-    /// Net is the absolute sum of signed position notionals plus the signed
-    /// order notional. Read only by `evaluate_corrected`; compat mode ignores
-    /// it.
+    /// Net is the absolute signed exposure of the post-trade book: every other
+    /// position at its mark, plus the order's instrument at its resulting
+    /// quantity valued at the quote's price (B-56, the same valuation as the
+    /// gross cap). Read only by `evaluate_corrected`; compat mode ignores it.
     #[serde(default = "default_leverage_cap")]
     pub max_net_leverage: f64,
     /// IANA time zone that defines this account's trading-day boundary.

@@ -742,29 +742,30 @@ fn a_quote_without_a_price_blocks_the_gross_cap() {
 
 #[test]
 fn net_cap_passes_exactly_at_the_limit_and_blocks_one_cent_over() {
-    // Book: long 1 BTC at 60 000 ($60 000) and short 20 ETH at 3 000
-    // (-$60 000) is $0 net and $120 000 gross. Buying 1 BTC at 100 000 adds
-    // $100 000, so net is exactly $100 000 = 1.00x equity and gross is
-    // $220 000 = 2.20x, inside the 10x gross cap. At 100 000.01 net is one
-    // cent over the net cap.
-    let build = |order_price: &str| Scenario {
-        portfolio: holding(vec![
-            position("BTC/USD", "1", 60_000, 60_000),
-            position("ETH/USD", "-20", 3_000, 3_000),
-        ]),
-        policy: RiskPolicy {
-            max_gross_leverage: 10.0,
-            max_net_leverage: 1.0,
-            max_order_notional_usd: dec("10000000"),
-            max_position_concentration_pct: 1_000.0,
-            ..RiskPolicy::default()
-        },
-        order_price: price(order_price),
-        qty: qty("1"),
-        ..Scenario::btc_buy()
+    // Book: short 20 ETH at 3 000 (-$60 000). Buying 1 BTC at a quote of
+    // 160 000 values the BTC leg at $160 000, so net is -$60 000 + $160 000 =
+    // $100 000 = 1.00x equity. At a quote of 160 000.01 net is one cent over the
+    // net cap. The net cap values the leg at the quote, not the order price
+    // (B-56), so the order price follows the quote.
+    let build = |mark: &str| {
+        let mut scenario = Scenario {
+            portfolio: holding(vec![position("ETH/USD", "-20", 3_000, 3_000)]),
+            policy: RiskPolicy {
+                max_gross_leverage: 10.0,
+                max_net_leverage: 1.0,
+                max_order_notional_usd: dec("10000000"),
+                max_position_concentration_pct: 1_000.0,
+                ..RiskPolicy::default()
+            },
+            order_price: price(mark),
+            qty: qty("1"),
+            ..Scenario::btc_buy()
+        };
+        scenario.quote.price = Some(price(mark));
+        scenario
     };
-    let exactly = build("100000");
-    let one_cent_over = build("100000.01");
+    let exactly = build("160000");
+    let one_cent_over = build("160000.01");
     assert_boundary(RiskRule::NetLeverageCap, &exactly, &one_cent_over);
     assert_eq!(
         check(&exactly.evaluate(), RiskRule::NetLeverageCap).detail,
@@ -777,6 +778,55 @@ fn net_cap_passes_exactly_at_the_limit_and_blocks_one_cent_over() {
     // The gross cap is wide enough for the same order in both cases.
     assert!(check(&exactly.evaluate(), RiskRule::GrossLeverageCap).passed);
     assert!(check(&one_cent_over.evaluate(), RiskRule::GrossLeverageCap).passed);
+}
+
+#[test]
+fn a_buy_below_the_mark_is_counted_at_the_mark_for_the_net_cap() {
+    // B-56: flat $100k account, 1x net cap, buy 1.8 BTC with a $54 000 limit while
+    // the quote is $60 000. The leg is $108 000 at the mark, so net is 1.08x and
+    // must block. Valuing the leg at the limit gave $97 200 and passed.
+    let scenario = Scenario {
+        policy: RiskPolicy {
+            max_net_leverage: 1.0,
+            max_order_notional_usd: dec("1000000"),
+            ..RiskPolicy::default()
+        },
+        qty: qty("1.8"),
+        order_price: price("54000"),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::NetLeverageCap);
+    assert!(!item.passed, "{evaluation:#?}");
+    assert_eq!(
+        item.detail,
+        "Net exposure $108000.00 is 1.08x equity (max 1x)"
+    );
+}
+
+#[test]
+fn a_sell_above_the_mark_is_counted_at_the_mark_for_the_net_cap() {
+    // B-56, short side: flat account, sell 1.6 BTC with a $66 000 limit against a
+    // $60 000 quote. The short is $96 000 at the mark, 0.96x and inside the 1x cap.
+    // Valuing it at the limit gave $105 600 and blocked.
+    let scenario = Scenario {
+        policy: RiskPolicy {
+            max_net_leverage: 1.0,
+            max_order_notional_usd: dec("1000000"),
+            ..RiskPolicy::default()
+        },
+        side: OrderSide::Sell,
+        qty: qty("1.6"),
+        order_price: price("66000"),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::NetLeverageCap);
+    assert!(item.passed, "{evaluation:#?}");
+    assert_eq!(
+        item.detail,
+        "Net exposure $96000.00 is 0.96x equity (max 1x)"
+    );
 }
 
 #[test]

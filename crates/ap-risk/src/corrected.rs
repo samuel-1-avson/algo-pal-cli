@@ -12,7 +12,7 @@
 //! | `LIVE_EXECUTION_LOCK` | passes a `Live` request when `live_trading_locked` is `false` | blocks `Live` unconditionally (D-033) |
 //! | `LEVERAGE_AND_SHORT_POLICY` | `max_leverage > 1` toggles shorting and caps nothing (M6/M7) | `allow_shorting` decides; `max_leverage` is not read |
 //! | `GROSS_LEVERAGE_CAP` | absent (M7) | `(Σ |qty × mark| over the other positions + |resulting qty| × quote mark) / equity` within `max_gross_leverage` |
-//! | `NET_LEVERAGE_CAP` | absent (M7) | `|Σ signed notional + signed order notional| / equity` within `max_net_leverage` |
+//! | `NET_LEVERAGE_CAP` | absent (M7) | `|Σ signed mark notional over the other positions + resulting qty × quote mark| / equity` within `max_net_leverage` |
 //! | `PERP_MARGIN` | absent | margined (perpetual or future) initial margin against free margin |
 //! | `LIQUIDATION_DISTANCE` | absent | a margined mark must stay clear of the estimated liquidation price |
 //!
@@ -83,7 +83,7 @@
 //! number blocks: `ratio <= +inf` would pass any exposure, and a negative or
 //! zero cap has no meaning.
 
-use ap_core::enums::{InstrumentType, OrderSide};
+use ap_core::enums::InstrumentType;
 use ap_core::money::{Currency, Money};
 use ap_core::types::{PortfolioState, Position, RiskCheckItem, RiskEvaluation};
 use rust_decimal::Decimal;
@@ -393,17 +393,21 @@ fn net_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outcom
             ),
         );
     }
-    let signed_order = if request.side == OrderSide::Buy {
-        facts.notional
-    } else {
-        -facts.notional
+    // B-56: the order's instrument counts at its resulting signed quantity
+    // valued at the quote's price, the same valuation as the gross cap (D-052),
+    // so a limit order cannot understate the net exposure either.
+    let mark = match order_mark(request) {
+        Ok(mark) => mark,
+        Err(detail) => return Outcome::new(false, detail),
     };
-    let net = match signed_position_notional(request.portfolio) {
+    let others = match signed_position_notional(request.portfolio, Some(&request.instrument.symbol))
+    {
         Ok(net) => net,
         Err(detail) => return Outcome::new(false, detail),
-    }
-    .saturating_add(signed_order)
-    .abs();
+    };
+    let net = others
+        .saturating_add(facts.resulting_qty.saturating_mul(mark))
+        .abs();
     let ratio = net.checked_div(equity).unwrap_or(Decimal::MAX);
     let ratio_f64 = decimal_to_f64(ratio);
     Outcome::new(
@@ -637,9 +641,15 @@ fn order_mark(request: &PreTradeRequest<'_>) -> Result<Decimal, String> {
 ///
 /// The detail of the first position whose mark is not positive; see
 /// [`position_notional`].
-fn signed_position_notional(portfolio: &PortfolioState) -> Result<Decimal, String> {
+fn signed_position_notional(
+    portfolio: &PortfolioState,
+    exclude: Option<&str>,
+) -> Result<Decimal, String> {
     let mut total = Decimal::ZERO;
     for position in &portfolio.positions {
+        if exclude == Some(position.symbol.as_str()) {
+            continue;
+        }
         total = total.saturating_add(position_notional(position)?);
     }
     Ok(total)
@@ -817,7 +827,7 @@ mod tests {
             }
             let book = portfolio(legs);
             let gross = gross_position_notional(&book, None).expect("positive marks");
-            let net = signed_position_notional(&book).expect("positive marks");
+            let net = signed_position_notional(&book, None).expect("positive marks");
             assert!(gross >= Decimal::ZERO, "gross {gross} is negative");
             assert!(gross >= net.abs(), "gross {gross} < |net {net}|");
         }
