@@ -24,7 +24,8 @@ use ap_tui::{
 };
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 
-use crate::cli::{Cli, Command, LiveArgs, TuiArgs};
+use crate::cli::{Cli, Command, LiveArgs, ModeChoice, TuiArgs};
+use crate::error::CliError;
 use crate::output::Output;
 
 /// Phase of the roadmap that this build implements (`PROGRESS.md`).
@@ -57,6 +58,22 @@ fn run() -> anyhow::Result<ExitCode> {
     let command_name = command_path(&matches);
     let cli = Cli::from_arg_matches(&matches)?;
 
+    // Paper only: the mode flag exists so an explicit `--mode live` is refused
+    // with an explanation instead of being ignored or rejected as a typo.
+    if cli.mode != ModeChoice::Paper {
+        let stdout = std::io::stdout();
+        let mut out = Output::new(cli.json, Box::new(stdout.lock()));
+        let error = CliError::validation(
+            "mode",
+            format!(
+                "{} is not available; this build is paper only and live trading is a compile-time feature that is off",
+                cli.mode.as_str()
+            ),
+        );
+        out.fail(&command_name, &error)?;
+        return Ok(ExitCode::FAILURE);
+    }
+
     match cli.command {
         None => {
             let startup = build_startup(
@@ -80,9 +97,10 @@ fn run() -> anyhow::Result<ExitCode> {
                 .build()?;
 
             match runtime.block_on(commands::dispatch(Some(&other), &mut out)) {
-                Ok(outcome) => {
-                    out.finish(&command_name, outcome)?;
-                    Ok(ExitCode::SUCCESS)
+                Ok(dispatched) => {
+                    let exit = dispatched.exit;
+                    out.finish(&command_name, dispatched.outcome)?;
+                    Ok(ExitCode::from(exit))
                 }
                 Err(error) => {
                     out.fail(&command_name, &error)?;
@@ -154,6 +172,9 @@ fn build_startup(
         symbol: canonical_symbols.into_iter().next(),
         mtf,
         live: live_config,
+        // `--plain` already bypasses the TUI entirely; the renderer keeps its
+        // default glyph set for the interactive path.
+        ascii: false,
     })
 }
 

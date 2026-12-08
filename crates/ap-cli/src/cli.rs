@@ -34,6 +34,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub plain: bool,
 
+    /// Execution mode. Only `paper` is available: live trading is never
+    /// compiled into a released binary.
+    #[arg(long, global = true, value_enum, default_value = "paper")]
+    pub mode: ModeChoice,
+
     /// Stream live public WebSocket market data directly into Markets on TUI startup.
     #[arg(long = "live", alias = "live-feed")]
     pub live: bool,
@@ -166,6 +171,32 @@ pub struct QuoteArgs {
     /// Provider to use instead of resolving one from the symbol.
     #[arg(long, value_enum, value_name = "PROVIDER")]
     pub provider: Option<ProviderChoice>,
+}
+
+/// Execution mode selected on the command line.
+///
+/// The ledger CLI is paper only. The variants exist so `--mode live` and
+/// `--mode testnet` fail with an explanation instead of a clap typo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModeChoice {
+    /// Simulated trading in the local paper ledger.
+    Paper,
+    /// Venue testnet; not implemented by the ledger CLI yet.
+    Testnet,
+    /// Real-money trading; never compiled into a released binary.
+    Live,
+}
+
+impl ModeChoice {
+    /// The wire spelling used in messages.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Paper => "paper",
+            Self::Testnet => "testnet",
+            Self::Live => "live",
+        }
+    }
 }
 
 /// Market-data provider selection for a single request.
@@ -409,17 +440,19 @@ pub struct OrderPreviewArgs {
     /// Order type; `order preview` supports market and limit only.
     #[arg(long = "type", value_name = "TYPE", default_value = "market")]
     pub order_type: OrderKind,
-    /// Caller-supplied reference price as a decimal string.
+    /// Reference price as an exact decimal string.
     ///
-    /// Required: `order preview` is a local dry run with no market-data feed,
-    /// so the price you give here is the quote the risk checks see.
-    #[arg(long, value_name = "PRICE")]
+    /// Optional: the quote defaults to the symbol's latest mark in the event
+    /// store. `--limit` is accepted as an alias because a limit order names
+    /// its price with the same value. The OMS re-reads the store's mark when
+    /// the intent is confirmed, so the override only applies to the preview.
+    #[arg(long, value_name = "PRICE", alias = "limit")]
     pub price: Option<String>,
     /// Mark the intent reduce-only; a reducing order is exempt from the
     /// exposure checks.
     #[arg(long)]
     pub reduce_only: bool,
-    /// Book the intent trades for: `manual` (the default) or `BOT:<ulid>`.
+    /// Book the intent trades for: `manual` (the default) or `bot:<ulid>`.
     #[arg(long, value_name = "BOOK", default_value = "manual")]
     pub book: String,
     /// Event store to append the intent to; defaults to `<data dir>/ledger.sqlite`.
@@ -433,6 +466,9 @@ pub struct OrderConfirmArgs {
     /// Intent id printed by `order preview`.
     #[arg(value_name = "INTENT-ID")]
     pub intent_id: String,
+    /// Event store holding the intent; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// Side of an order.
@@ -520,10 +556,18 @@ pub struct RiskArgs {
 /// Risk actions.
 #[derive(Debug, Subcommand)]
 pub enum RiskCommand {
-    /// Show the active risk limits.
-    Show,
+    /// Show the account's portfolio, limits, and kill-switch level.
+    Show(RiskShowArgs),
     /// Change one or more risk limits.
     Set(RiskSetArgs),
+}
+
+/// Options of `risk show`.
+#[derive(Debug, Args)]
+pub struct RiskShowArgs {
+    /// Event store to read; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// Arguments of `risk set`.
@@ -558,9 +602,13 @@ pub enum KillCommand {
 /// Options shared by the state-changing kill-switch actions.
 #[derive(Debug, Args)]
 pub struct KillSetArgs {
-    /// Why the level changed; recorded in the ledger.
+    /// Why the level changed; recorded in the command output.
     #[arg(long, value_name = "TEXT", default_value = "cli")]
     pub reason: String,
+    /// Book to report (and to flatten when present): `manual` (the default)
+    /// or `bot:<ulid>`. The level itself is account-wide.
+    #[arg(long, value_name = "BOOK", default_value = "manual")]
+    pub book: String,
     /// Event store to append to; defaults to `<data dir>/ledger.sqlite`.
     #[arg(long, value_name = "PATH")]
     pub store: Option<PathBuf>,
@@ -739,7 +787,7 @@ pub struct AuditTailArgs {
     #[arg(long)]
     pub follow: bool,
     /// Maximum number of events to print; a value above 500 is capped at 500.
-    #[arg(long, value_name = "N", default_value_t = 20)]
+    #[arg(short = 'n', long, value_name = "N", default_value_t = 20)]
     pub limit: usize,
     /// Event store to read; defaults to `<data dir>/ledger.sqlite`.
     #[arg(long, value_name = "PATH")]
@@ -880,7 +928,7 @@ pub struct CompletionsArgs {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use clap::{CommandFactory, Parser};
 
@@ -1119,6 +1167,38 @@ mod tests {
 
         assert!(cli.command.is_none());
         assert!(!cli.json);
+        assert_eq!(cli.mode, super::ModeChoice::Paper);
+    }
+
+    #[test]
+    fn the_mode_flag_defaults_to_paper_and_parses_live() {
+        assert_eq!(parse(&[]).mode, super::ModeChoice::Paper);
+        assert_eq!(
+            parse(&["--mode", "live"]).mode,
+            super::ModeChoice::Live,
+            "the parser accepts the value so the binary can refuse it with a message"
+        );
+        assert_eq!(
+            parse(&["--mode", "testnet"]).mode,
+            super::ModeChoice::Testnet
+        );
+    }
+
+    #[test]
+    fn order_preview_accepts_limit_as_a_price_alias() {
+        let cli = parse(&[
+            "order", "preview", "BTC", "buy", "0.01", "--type", "limit", "--limit", "60000",
+        ]);
+        match cli.command {
+            Some(Command::Order(args)) => match args.command {
+                super::OrderCommand::Preview(preview) => {
+                    assert_eq!(preview.price.as_deref(), Some("60000"));
+                    assert_eq!(preview.order_type, super::OrderKind::Limit);
+                }
+                super::OrderCommand::Confirm(_) => panic!("expected preview"),
+            },
+            _ => panic!("expected order preview"),
+        }
     }
 
     #[test]

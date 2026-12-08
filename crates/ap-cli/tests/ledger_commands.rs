@@ -1,0 +1,620 @@
+//! End-to-end tests of the ledger CLI over temporary event stores (P5-T15).
+//!
+//! Every test runs the real `algopal` binary with `ALGOPAL_*_DIR` pointed at a
+//! private temporary directory and a `--store` path inside it, so the suite
+//! never touches the operator's real ledger and never opens a network socket.
+//!
+//! The stores are seeded with `ap_store` events (`ACCOUNT_OPENED`,
+//! `DAY_ROLLED`, `MARK_UPDATED`) or, for the flatten case, by driving the real
+//! `OmsService` through one preview/confirm/pump so the position is produced by
+//! the same code the CLI uses, not by a hand-built projection.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::float_cmp,
+    clippy::similar_names
+)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
+use ap_core::instruments::InstrumentRegistry;
+use ap_core::money::{Currency, Money, Price, Qty};
+use ap_core::types::{MarketQuote, RiskPolicy};
+use ap_core::{AccountId, BookId, Epoch, LedgerEntry, LedgerEvent};
+use ap_oms::{
+    ConfirmOutcome, L2Book, Level, OmsConfig, OmsService, PaperVenue, PreviewRequest, QuoteError,
+    QuoteSource,
+};
+use ap_store::EventStore;
+use ap_store::projection::InstrumentSpec;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde_json::{Value, json};
+
+/// Path of the binary under test, provided by Cargo for integration tests.
+const BIN: &str = env!("CARGO_BIN_EXE_algopal");
+
+/// The stable manual account id the CLI writes (see `commands/ledger.rs`).
+const MANUAL_ACCOUNT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+/// A temporary directory holding one ledger and a hermetic configuration.
+struct Sandbox {
+    root: PathBuf,
+    store: PathBuf,
+}
+
+impl Sandbox {
+    /// A fresh sandbox with a `data/` directory but no ledger file yet.
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "algopal-ledger-tests/{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        Self {
+            store: root.join("data").join("ledger.sqlite"),
+            root,
+        }
+    }
+
+    /// Run the binary with every inherited `ALGOPAL_*` variable removed.
+    fn run(&self, args: &[&str]) -> Output {
+        let inherited: Vec<OsString> = std::env::vars_os()
+            .map(|(key, _)| key)
+            .filter(|key| key.to_string_lossy().starts_with("ALGOPAL_"))
+            .collect();
+
+        let mut command = Command::new(BIN);
+        for key in inherited {
+            command.env_remove(key);
+        }
+        command
+            .env("ALGOPAL_CONFIG_DIR", self.root.join("config"))
+            .env("ALGOPAL_DATA_DIR", self.root.join("data"))
+            .env("ALGOPAL_CACHE_DIR", self.root.join("cache"))
+            .env("ALGOPAL_LOG_DIR", self.root.join("logs"));
+        command.args(args);
+        command.output().unwrap()
+    }
+
+    /// Run with `--json` first and parse the one envelope.
+    fn json(&self, args: &[&str]) -> (Output, Value) {
+        let mut full = vec!["--json"];
+        full.extend_from_slice(args);
+        let output = self.run(&full);
+        let text = String::from_utf8_lossy(&output.stdout);
+        let value = serde_json::from_str(text.trim()).unwrap_or_else(|error| {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            panic!("stdout is not one JSON object ({error}): {text}\nstderr: {stderr}")
+        });
+        (output, value)
+    }
+
+    /// The ledger path as a CLI argument.
+    fn store_arg(&self) -> &str {
+        self.store.to_str().unwrap()
+    }
+
+    /// Create an empty, schema-initialized ledger.
+    fn empty_store(&self) {
+        EventStore::open(&self.store).unwrap();
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The manual account as a typed id.
+fn account() -> AccountId {
+    MANUAL_ACCOUNT.parse().unwrap()
+}
+
+/// The current instant truncated to whole milliseconds, as `ap-store` requires.
+fn now_ms() -> Timestamp {
+    let now = Timestamp::now();
+    Timestamp::from_millisecond(now.as_millisecond()).unwrap()
+}
+
+/// One entry the CLI-s own account would write.
+fn entry(at: Timestamp, event: LedgerEvent) -> LedgerEntry {
+    LedgerEntry {
+        at,
+        actor: Actor::Operator,
+        account: account(),
+        epoch: Epoch::FIRST,
+        correlation: None,
+        causation_seq: None,
+        event,
+    }
+}
+
+/// An exact USD amount.
+fn usd(text: &str) -> Money {
+    Money::parse(text, Currency::Usd).unwrap()
+}
+
+/// An exact price.
+fn price(text: &str) -> Price {
+    Price::try_from(text).unwrap()
+}
+
+/// An exact quantity.
+fn qty(text: &str) -> Qty {
+    Qty::try_from(text).unwrap()
+}
+
+/// Seed `ACCOUNT_OPENED`, `DAY_ROLLED` and a BTC mark at 60,000.
+///
+/// Returns the instant all three events carry.
+fn seed_market(path: &Path) -> Timestamp {
+    let mut store = EventStore::open(path).unwrap();
+    let at = now_ms();
+    store
+        .append(&entry(
+            at,
+            LedgerEvent::AccountOpened {
+                currency: Currency::Usd,
+                starting_cash: usd("100000"),
+                timezone: "UTC".to_owned(),
+            },
+        ))
+        .unwrap();
+    store
+        .append(&entry(
+            at,
+            LedgerEvent::DayRolled {
+                trading_day: at.to_zoned(TimeZone::UTC).date(),
+                timezone: "UTC".to_owned(),
+                start_of_day_equity: usd("100000"),
+            },
+        ))
+        .unwrap();
+    store
+        .append(&entry(
+            at,
+            LedgerEvent::MarkUpdated {
+                symbol: "BTC/USD".to_owned(),
+                mark: price("60000"),
+                observed_at: at,
+            },
+        ))
+        .unwrap();
+    at
+}
+
+/// A scripted quote and one-level book for the OMS seeding step.
+#[derive(Debug)]
+struct StaticQuotes {
+    quote: MarketQuote,
+    book: L2Book,
+}
+
+impl QuoteSource for StaticQuotes {
+    fn quote(&self, symbol: &str) -> Result<Option<MarketQuote>, QuoteError> {
+        Ok((symbol == self.quote.symbol).then(|| self.quote.clone()))
+    }
+
+    fn book(&self, symbol: &str) -> Result<Option<L2Book>, QuoteError> {
+        Ok((symbol == self.book.symbol).then(|| self.book.clone()))
+    }
+}
+
+/// A healthy BTC quote at `mark`.
+fn btc_quote(mark: &str, at: Timestamp) -> MarketQuote {
+    let mark: u64 = mark.parse().unwrap();
+    serde_json::from_value(json!({
+        "ask": mark,
+        "assetClass": "CRYPTO",
+        "bid": mark - 1,
+        "change24h": 0,
+        "changePct24h": 0.0,
+        "dataQualityScore": 99,
+        "exchange": "Hyperliquid",
+        "instrumentType": "PERPETUAL",
+        "latencyMs": 1,
+        "name": "Bitcoin Perpetual",
+        "prevClose": mark,
+        "price": mark,
+        "provider": "HYPERLIQUID",
+        "receivedAt": at.as_millisecond(),
+        "sessionState": "OPEN_24_7",
+        "status": "LIVE",
+        "symbol": "BTC/USD",
+        "timestamp": at.as_millisecond(),
+        "tradableInPaper": true
+    }))
+    .unwrap()
+}
+
+/// Drive the real OMS through preview/confirm/pump so the store holds a long
+/// BTC position of 0.05, then drop the service (closing its store handle).
+fn seed_position(path: &Path, at: Timestamp) {
+    let registry = InstrumentRegistry::load().unwrap();
+    let instrument = registry.get("BTC/USD").unwrap().clone();
+    let spec = InstrumentSpec::from_instrument(&instrument).unwrap();
+    let quotes = Arc::new(StaticQuotes {
+        quote: btc_quote("60000", at),
+        book: L2Book {
+            symbol: "BTC/USD".to_owned(),
+            bids: vec![Level {
+                price: price("59999"),
+                qty: qty("1000000"),
+            }],
+            asks: vec![Level {
+                price: price("60000"),
+                qty: qty("1000000"),
+            }],
+            at,
+        },
+    });
+    let mut service = OmsService::open(
+        EventStore::open(path).unwrap(),
+        vec![spec],
+        registry,
+        RiskPolicy::default(),
+        PaperVenue::default(),
+        quotes,
+        OmsConfig::new(account(), "UTC", None),
+    )
+    .unwrap();
+    let intent = service
+        .preview(
+            Actor::Operator,
+            PreviewRequest {
+                book: BookId::Manual,
+                symbol: "BTC/USD".to_owned(),
+                side: OrderSide::Buy,
+                order_type: OrderType::Market,
+                qty: qty("0.05"),
+                limit_price: None,
+                stop_price: None,
+                trailing: None,
+                time_force: Some(TimeInForce::Gtc),
+                expires_at: None,
+                reduce_only: false,
+                client_order_id: "seed-fill-1".to_owned(),
+            },
+            at,
+        )
+        .unwrap();
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    match service.confirm(Actor::Operator, intent.id, at).unwrap() {
+        ConfirmOutcome::Order(_) | ConfirmOutcome::AlreadyConfirmed(_) => {}
+        other => panic!("seed confirm did not submit: {other:?}"),
+    }
+    let later = Timestamp::from_millisecond(at.as_millisecond() + 1_000).unwrap();
+    service.pump(later).unwrap();
+    let position = service
+        .projection()
+        .account(&account())
+        .unwrap()
+        .ledger
+        .books
+        .get(&BookId::Manual)
+        .unwrap()
+        .positions
+        .get("BTC/USD")
+        .cloned();
+    assert_eq!(position.unwrap().qty, qty("0.05"));
+}
+
+/// A: an empty store verifies at head 0, tails nothing, and risk show fails
+/// closed instead of panicking.
+#[test]
+fn a_empty_store_verify_tail_and_risk_show() {
+    let sandbox = Sandbox::new("empty");
+    sandbox.empty_store();
+
+    let verify = sandbox.run(&["audit", "verify", "--store", sandbox.store_arg()]);
+    assert!(verify.status.success(), "stderr: {:?}", verify.stderr);
+    let verify_text = String::from_utf8_lossy(&verify.stdout);
+    assert!(verify_text.contains("checked 0 events"), "{verify_text}");
+    assert!(verify_text.contains("head seq 0"), "{verify_text}");
+
+    let (verify_json, verify_value) =
+        sandbox.json(&["audit", "verify", "--store", sandbox.store_arg()]);
+    assert!(verify_json.status.success());
+    assert_eq!(verify_value["status"], "ok");
+    assert_eq!(verify_value["ok"], true);
+    assert_eq!(verify_value["data"]["head"]["seq"], 0);
+    assert_eq!(verify_value["data"]["checked"], 0);
+
+    let tail = sandbox.run(&["audit", "tail", "--store", sandbox.store_arg()]);
+    assert!(tail.status.success(), "stderr: {:?}", tail.stderr);
+    assert!(
+        String::from_utf8_lossy(&tail.stdout).trim().is_empty(),
+        "an empty ledger tails nothing"
+    );
+
+    let risk = sandbox.run(&["risk", "show", "--store", sandbox.store_arg()]);
+    assert_eq!(risk.status.code(), Some(1), "risk show fails closed");
+    let risk_text = String::from_utf8_lossy(&risk.stderr);
+    assert!(risk_text.contains("is not open"), "{risk_text}");
+    assert!(!risk_text.contains("panicked"), "{risk_text}");
+}
+
+/// B: a seeded store verifies the right head and tails exactly the last two
+/// events, in human and JSON form.
+#[test]
+fn b_seeded_store_verify_and_tail() {
+    let sandbox = Sandbox::new("seeded");
+    seed_market(&sandbox.store);
+
+    let verify = sandbox.run(&["audit", "verify", "--store", sandbox.store_arg()]);
+    assert!(verify.status.success(), "stderr: {:?}", verify.stderr);
+    let verify_text = String::from_utf8_lossy(&verify.stdout);
+    assert!(verify_text.contains("checked 3 events"), "{verify_text}");
+    assert!(verify_text.contains("head seq 3"), "{verify_text}");
+
+    let tail = sandbox.run(&["audit", "tail", "-n", "2", "--store", sandbox.store_arg()]);
+    assert!(tail.status.success(), "stderr: {:?}", tail.stderr);
+    let tail_text = String::from_utf8_lossy(&tail.stdout);
+    let lines: Vec<&str> = tail_text.lines().collect();
+    assert_eq!(lines.len(), 2, "exactly two event lines: {tail_text}");
+    assert!(lines[0].contains("DAY_ROLLED"), "{tail_text}");
+    assert!(lines[1].contains("MARK_UPDATED"), "{tail_text}");
+    assert!(lines[1].contains("BTC/USD"), "{tail_text}");
+
+    let (tail_json, value) =
+        sandbox.json(&["audit", "tail", "-n", "2", "--store", sandbox.store_arg()]);
+    assert!(tail_json.status.success());
+    assert_eq!(value["status"], "ok");
+    let events = value["data"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    for event in events {
+        for key in ["seq", "at", "kind", "actor", "account", "entry"] {
+            assert!(event.get(key).is_some(), "missing `{key}` in {event}");
+        }
+        assert_eq!(event["entry"]["account"], MANUAL_ACCOUNT);
+    }
+    assert_eq!(events[0]["kind"], "DAY_ROLLED");
+    assert_eq!(events[1]["kind"], "MARK_UPDATED");
+    assert_eq!(events[1]["entry"]["event"]["mark"], "60000");
+}
+
+/// C: risk show prints the equity and the policy, and JSON carries the same
+/// exact numbers.
+#[test]
+fn c_risk_show_seeded_account() {
+    let sandbox = Sandbox::new("risk");
+    let at = seed_market(&sandbox.store);
+    let today = at.to_zoned(TimeZone::UTC).date().to_string();
+
+    let human = sandbox.run(&["risk", "show", "--store", sandbox.store_arg()]);
+    assert!(human.status.success(), "stderr: {:?}", human.stderr);
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("$100000"), "{text}");
+    assert!(text.contains("max order $5000"), "{text}");
+    assert!(text.contains("kill switch  off"), "{text}");
+    assert!(text.contains(&today), "{text}");
+
+    let (json, value) = sandbox.json(&["risk", "show", "--store", sandbox.store_arg()]);
+    assert!(json.status.success(), "stderr: {:?}", json.stderr);
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["data"]["account"], MANUAL_ACCOUNT);
+    assert_eq!(value["data"]["portfolio"]["equityUsd"], "100000");
+    assert_eq!(value["data"]["portfolio"]["cashBalanceUsd"], "100000");
+    assert_eq!(value["data"]["policy"]["maxOrderNotionalUsd"], "5000");
+    assert_eq!(value["data"]["policy"]["maxDailyLossPct"], 2.0);
+    assert_eq!(value["data"]["killSwitch"]["level"], "off");
+    assert_eq!(value["data"]["day"]["tradingDay"], today);
+    assert_eq!(value["data"]["day"]["startOfDayEquity"], "100000");
+    assert_eq!(value["data"]["policySource"], "config");
+}
+
+/// D: an affordable preview is approved with an intent id; one far beyond the
+/// capital is blocked with reasons and exit 2.
+#[test]
+fn d_order_preview_approved_and_blocked() {
+    let sandbox = Sandbox::new("preview");
+    seed_market(&sandbox.store);
+
+    let (approved, value) = sandbox.json(&[
+        "order",
+        "preview",
+        "BTC",
+        "buy",
+        "0.05",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(approved.status.success(), "stderr: {:?}", approved.stderr);
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["data"]["approved"], true);
+    assert_eq!(value["data"]["symbol"], "BTC/USD");
+    assert_eq!(value["data"]["qty"], "0.05");
+    assert_eq!(value["data"]["referencePrice"], "60000");
+    assert!(value["data"]["intentId"].as_str().unwrap().len() >= 26);
+    assert!(
+        value["data"]["expiresAt"].as_i64().unwrap() > value["data"]["createdAt"].as_i64().unwrap()
+    );
+
+    let (blocked, value) = sandbox.json(&[
+        "order",
+        "preview",
+        "BTC",
+        "buy",
+        "1000",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert_eq!(blocked.status.code(), Some(2), "a risk block exits 2");
+    assert_eq!(value["status"], "blocked");
+    assert_eq!(value["data"]["approved"], false);
+    let reasons = value["data"]["blockedReasons"].as_array().unwrap();
+    assert!(!reasons.is_empty(), "every failed rule is printed: {value}");
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.as_str().unwrap().contains("MAX_ORDER_NOTIONAL")),
+        "the single-order cap is named: {value}"
+    );
+    let human = sandbox.run(&[
+        "order",
+        "preview",
+        "BTC",
+        "buy",
+        "1000",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert_eq!(human.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("BLOCK"), "{text}");
+}
+
+/// E: confirm after preview creates an order; an unknown intent exits 3.
+#[test]
+fn e_order_confirm_and_unknown_intent() {
+    let sandbox = Sandbox::new("confirm");
+    seed_market(&sandbox.store);
+
+    let (preview, value) = sandbox.json(&[
+        "order",
+        "preview",
+        "BTC",
+        "buy",
+        "0.05",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(preview.status.success(), "stderr: {:?}", preview.stderr);
+    let intent_id = value["data"]["intentId"].as_str().unwrap().to_owned();
+
+    let (confirm, value) = sandbox.json(&[
+        "order",
+        "confirm",
+        &intent_id,
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(confirm.status.success(), "stderr: {:?}", confirm.stderr);
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["data"]["outcome"], "submitted");
+    let order_id = value["data"]["orderId"].as_str().unwrap();
+    assert!(!order_id.is_empty());
+    assert_eq!(value["data"]["order"]["symbol"], "BTC/USD");
+    assert_eq!(value["data"]["order"]["phase"], "SUBMITTED");
+
+    let (unknown, value) = sandbox.json(&[
+        "order",
+        "confirm",
+        MANUAL_ACCOUNT,
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert_eq!(unknown.status.code(), Some(3), "a state error exits 3");
+    assert_eq!(value["status"], "error");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown intent"),
+        "{value}"
+    );
+}
+
+/// F: halt blocks a preview (2), off restores it, and flatten returns the
+/// closing order id for a seeded position.
+#[test]
+fn f_kill_switch_round_trip() {
+    let sandbox = Sandbox::new("kill");
+    let at = seed_market(&sandbox.store);
+
+    let (halt, value) = sandbox.json(&["kill", "halt", "--store", sandbox.store_arg()]);
+    assert!(halt.status.success(), "stderr: {:?}", halt.stderr);
+    assert_eq!(value["data"]["level"], "halt");
+
+    let (blocked, value) = sandbox.json(&[
+        "order",
+        "preview",
+        "BTC",
+        "buy",
+        "0.01",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert_eq!(blocked.status.code(), Some(2), "halt blocks new risk");
+    assert_eq!(value["status"], "error");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("kill switch"),
+        "{value}"
+    );
+
+    let (off, value) = sandbox.json(&["kill", "off", "--store", sandbox.store_arg()]);
+    assert!(off.status.success(), "stderr: {:?}", off.stderr);
+    assert_eq!(value["data"]["level"], "off");
+
+    let (allowed, value) = sandbox.json(&[
+        "order",
+        "preview",
+        "BTC",
+        "buy",
+        "0.01",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(allowed.status.success(), "off restores previews: {value}");
+
+    seed_position(&sandbox.store, at);
+    let (flatten, value) = sandbox.json(&["kill", "flatten", "--store", sandbox.store_arg()]);
+    assert!(flatten.status.success(), "stderr: {:?}", flatten.stderr);
+    assert_eq!(value["data"]["level"], "flatten");
+    let order_ids = value["data"]["orderIds"].as_array().unwrap();
+    assert!(
+        !order_ids.is_empty(),
+        "a flatten order id is returned: {value}"
+    );
+    assert_eq!(value["data"]["orders"][0]["symbol"], "BTC/USD");
+    assert_eq!(value["data"]["orders"][0]["book"], "MANUAL");
+    assert_eq!(value["data"]["orders"][0]["side"], "SELL");
+}
+
+/// Manual smoke seeding, ignored by the normal suite.
+///
+/// Set `ALGOPAL_SMOKE_STORE` to the file to create. Set
+/// `ALGOPAL_SMOKE_POSITION=1` to also take a 0.05 BTC long through the real
+/// OMS. Run with:
+/// `cargo test -p ap-cli --test ledger_commands -- --ignored seed_manual_smoke_store`
+#[test]
+#[ignore = "manual smoke: seeds a store named by ALGOPAL_SMOKE_STORE"]
+fn seed_manual_smoke_store() {
+    let Some(raw) = std::env::var_os("ALGOPAL_SMOKE_STORE") else {
+        return;
+    };
+    let path = PathBuf::from(raw);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.clone().into_os_string();
+        file.push(suffix);
+        let _ = std::fs::remove_file(file);
+    }
+    let at = seed_market(&path);
+    if std::env::var_os("ALGOPAL_SMOKE_POSITION").is_some() {
+        seed_position(&path, at);
+    }
+    eprintln!("seeded {} for account {MANUAL_ACCOUNT}", path.display());
+}

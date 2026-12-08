@@ -30,6 +30,7 @@
 //! Yahoo request therefore fails closed with a typed error instead of silently
 //! falling back to another venue.
 
+mod audit;
 mod backtest;
 mod book;
 mod calendar;
@@ -38,7 +39,11 @@ mod completions;
 mod config;
 mod data;
 mod doctor;
+mod kill;
+mod ledger;
+mod order;
 mod quote;
+mod risk;
 mod scan;
 mod sql;
 mod strategy;
@@ -57,6 +62,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use serde_json::Value;
 
 use crate::cli::{Command, ProviderChoice};
 use crate::error::{CliError, ErrorKind};
@@ -104,30 +110,99 @@ mod phase {
     pub const MCP: u8 = 7;
 }
 
+/// A dispatched command's outcome and the process exit status it asks for.
+///
+/// Most commands exit zero and carry [`Outcome::Done`]. The ledger commands
+/// also use non-zero statuses that mean "the command ran correctly and the
+/// answer is no": `2` for a risk block or a broken hash chain, `3` for a TTL
+/// or state error.
+#[derive(Debug)]
+pub struct Dispatched {
+    /// What the command produced.
+    pub outcome: Outcome,
+    /// Process exit status.
+    pub exit: u8,
+}
+
+impl Dispatched {
+    /// A successful result.
+    #[must_use]
+    pub const fn done(data: Value) -> Self {
+        Self {
+            outcome: Outcome::Done { data },
+            exit: 0,
+        }
+    }
+
+    /// A completed command whose requested action was refused; exits `2`.
+    #[must_use]
+    pub const fn blocked(data: Value) -> Self {
+        Self {
+            outcome: Outcome::Blocked { data },
+            exit: 2,
+        }
+    }
+
+    /// A typed failure with an explicit exit status.
+    #[must_use]
+    pub const fn failure(error: CliError, exit: u8) -> Self {
+        Self {
+            outcome: Outcome::Failure { error },
+            exit,
+        }
+    }
+
+    /// A command planned for a later phase.
+    #[must_use]
+    pub const fn stub(phase: u8) -> Self {
+        Self {
+            outcome: Outcome::Stub { phase },
+            exit: 0,
+        }
+    }
+
+    /// Overrides the exit status.
+    #[must_use]
+    pub const fn with_exit(mut self, exit: u8) -> Self {
+        self.exit = exit;
+        self
+    }
+}
+
+impl From<Outcome> for Dispatched {
+    fn from(outcome: Outcome) -> Self {
+        Self { outcome, exit: 0 }
+    }
+}
+
 /// Run the selected command.
 ///
 /// # Errors
 ///
 /// Returns a [`CliError`] when the command fails. Unimplemented commands are
-/// not errors: they return [`Outcome::Stub`] and exit zero.
-pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Outcome, CliError> {
+/// not errors: they return [`Outcome::Stub`] and exit zero. Ledger commands
+/// return non-zero [`Dispatched::exit`] values for a refusal or a state error
+/// without turning the answer into a transport failure.
+pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dispatched, CliError> {
     match command {
-        None | Some(Command::Tui(_) | Command::Live(_)) => Ok(Outcome::Stub { phase: phase::TUI }),
-        Some(Command::Quote(args)) => quote::run(args, out).await,
-        Some(Command::Candles(args)) => candles::run(args, out).await,
-        Some(Command::Book(args)) => book::run(args, out).await,
-        Some(Command::Data(args)) => data::run(args, out).await,
-        Some(Command::Calendar(args)) => calendar::run(args, out),
-        Some(Command::Backtest(args)) => backtest::run(args, out).await,
-        Some(Command::Strategy(args)) => strategy::run(args, out).await,
-        Some(Command::Scan(args)) => scan::run(args, out).await,
-        Some(Command::Sql(args)) => sql::run(args, out).await,
-        Some(Command::Config(args)) => config::run(args, out),
-        Some(Command::Completions(args)) => completions::run(args, out),
-        Some(Command::Doctor) => doctor::run(out),
-        Some(other) => Ok(Outcome::Stub {
-            phase: phase_of(other),
-        }),
+        None | Some(Command::Tui(_) | Command::Live(_)) => Ok(Dispatched::stub(phase::TUI)),
+        Some(Command::Quote(args)) => quote::run(args, out).await.map(Dispatched::from),
+        Some(Command::Candles(args)) => candles::run(args, out).await.map(Dispatched::from),
+        Some(Command::Book(args)) => book::run(args, out).await.map(Dispatched::from),
+        Some(Command::Data(args)) => data::run(args, out).await.map(Dispatched::from),
+        Some(Command::Calendar(args)) => calendar::run(args, out).map(Dispatched::from),
+        Some(Command::Backtest(args)) => backtest::run(args, out).await.map(Dispatched::from),
+        Some(Command::Strategy(args)) => strategy::run(args, out).await.map(Dispatched::from),
+        Some(Command::Scan(args)) => scan::run(args, out).await.map(Dispatched::from),
+        Some(Command::Sql(args)) => sql::run(args, out).await.map(Dispatched::from),
+        Some(Command::Order(args)) => order::run(args, out),
+        Some(Command::Risk(args)) => risk::run(args, out),
+        Some(Command::Kill(args)) => kill::run(args, out),
+        Some(Command::Audit(args)) => audit::run(args, out),
+        Some(Command::Config(args)) => config::run(args, out).map(Dispatched::from),
+        Some(Command::Completions(args)) => completions::run(args, out).map(Dispatched::from),
+        Some(Command::Doctor) => doctor::run(out).map(Dispatched::from),
+        Some(other) => Ok(Dispatched::stub(phase_of(other))),
     }
 }
 

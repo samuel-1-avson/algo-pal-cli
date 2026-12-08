@@ -5,14 +5,17 @@
 //! per invocation with `schema` `algopal.cli.v1`:
 //!
 //! ```json
-//! {"schema":"algopal.cli.v1","command":"config path","status":"ok","data":{...}}
-//! {"schema":"algopal.cli.v1","command":"quote","status":"unimplemented","availableIn":"Phase 2"}
-//! {"schema":"algopal.cli.v1","command":"config validate","status":"error","error":{"kind":"validation","field":"mode","message":"..."}}
+//! {"schema":"algopal.cli.v1","command":"config path","status":"ok","ok":true,"data":{...}}
+//! {"schema":"algopal.cli.v1","command":"order preview","status":"blocked","ok":false,"data":{...}}
+//! {"schema":"algopal.cli.v1","command":"quote","status":"unimplemented","ok":true,"availableIn":"Phase 2"}
+//! {"schema":"algopal.cli.v1","command":"config validate","status":"error","ok":false,"error":{"kind":"validation","field":"mode","message":"..."}}
 //! ```
 //!
-//! `status` is one of `ok`, `unimplemented`, or `error`. Implemented commands
-//! carry `data`; stubs carry `availableIn`; failures carry `error`. The
-//! envelope is versioned so scripts, tests, and coding agents can rely on it.
+//! `status` is one of `ok`, `blocked`, `unimplemented`, or `error`, and `ok` is
+//! `false` for `blocked` and `error`. Implemented commands carry `data`; stubs
+//! carry `availableIn`; refusals and failures carry the evidence or the typed
+//! error. The envelope is versioned so scripts, tests, and coding agents can
+//! rely on it.
 
 #![allow(clippy::print_stdout)]
 
@@ -32,6 +35,18 @@ pub enum Outcome {
     Done {
         /// Object placed under `data` in the JSON envelope.
         data: Value,
+    },
+    /// The command completed but refused the request, for example a risk
+    /// block or a broken audit chain; `data` carries the evidence.
+    Blocked {
+        /// Object placed under `data` in the JSON envelope.
+        data: Value,
+    },
+    /// The command failed with a typed error after dispatch, so the caller
+    /// still chooses the process exit status.
+    Failure {
+        /// The failure to render.
+        error: CliError,
     },
     /// The command is planned for a later phase.
     Stub {
@@ -107,16 +122,26 @@ impl Output {
         match outcome {
             Outcome::Done { data } => {
                 if self.json {
-                    let mut envelope = envelope(command, "ok");
+                    let mut envelope = envelope(command, "ok", true);
                     envelope.insert("data".to_owned(), data);
                     self.emit(&Value::Object(envelope))
                 } else {
                     Ok(())
                 }
             }
+            Outcome::Blocked { data } => {
+                if self.json {
+                    let mut envelope = envelope(command, "blocked", false);
+                    envelope.insert("data".to_owned(), data);
+                    self.emit(&Value::Object(envelope))
+                } else {
+                    Ok(())
+                }
+            }
+            Outcome::Failure { error } => self.fail(command, &error),
             Outcome::Stub { phase } => {
                 if self.json {
-                    let mut envelope = envelope(command, "unimplemented");
+                    let mut envelope = envelope(command, "unimplemented", true);
                     envelope.insert(
                         "availableIn".to_owned(),
                         Value::String(format!("Phase {phase}")),
@@ -142,7 +167,7 @@ impl Output {
     /// Returns the underlying I/O error when stdout cannot be written.
     pub fn fail(&mut self, command: &str, error: &CliError) -> std::io::Result<()> {
         if self.json {
-            let mut envelope = envelope(command, "error");
+            let mut envelope = envelope(command, "error", false);
             envelope.insert("error".to_owned(), error.to_json());
             self.emit(&Value::Object(envelope))
         } else {
@@ -187,12 +212,13 @@ fn closed_pipe_is_ok(result: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
-/// Start an envelope with the three invariant fields.
-fn envelope(command: &str, status: &str) -> Map<String, Value> {
+/// Start an envelope with the invariant fields.
+fn envelope(command: &str, status: &str, ok: bool) -> Map<String, Value> {
     let mut map = Map::new();
     map.insert("schema".to_owned(), Value::String(SCHEMA.to_owned()));
     map.insert("command".to_owned(), Value::String(command.to_owned()));
     map.insert("status".to_owned(), Value::String(status.to_owned()));
+    map.insert("ok".to_owned(), Value::Bool(ok));
     map
 }
 

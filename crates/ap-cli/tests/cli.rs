@@ -173,24 +173,25 @@ fn unimplemented_command_reports_the_phase_and_exits_zero() {
 fn unimplemented_human_message_names_the_phase() {
     let root = temp_root("unimplemented-human");
 
-    let output = algopal(&root, &["risk", "show"]);
+    let output = algopal(&root, &["bots", "list"]);
     assert_eq!(output.status.code(), Some(0));
 
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "risk show is available in Phase 5."
+        "bots list is available in Phase 5."
     );
 }
 
 #[test]
-fn order_confirm_is_a_friendly_stub() {
+fn order_confirm_without_a_known_intent_fails_closed() {
     let root = temp_root("order-confirm");
 
-    let output = algopal(&root, &["order", "confirm", "01J0INTENTID"]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "order confirm is available in Phase 5."
+    let output = algopal(&root, &["order", "confirm", "01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
+    assert_eq!(output.status.code(), Some(3), "a state error exits 3");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("unknown intent"),
+        "stderr: {:?}",
+        output.stderr
     );
 }
 
