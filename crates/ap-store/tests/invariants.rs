@@ -25,10 +25,11 @@ use ap_core::money::{Price, Qty};
 use ap_core::types::Fill;
 use ap_core::{FillId, OrderId};
 use ap_store::projection::{BookState, Projection, ProjectionError, Valuation, ValuationKind};
-use jiff::ToSpan;
-use jiff::civil::{Date, date};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, ToSpan};
 use proptest::prelude::*;
-use proptest::test_runner::TestRunner;
+use proptest::test_runner::{RngSeed, TestRunner};
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use common::kit::{
@@ -50,6 +51,9 @@ fn contract(symbol: &str) -> (Decimal, bool) {
 
 /// Maximum leverage of the margined symbol.
 const PERP_LEVERAGE: i64 = 20;
+
+/// One day in milliseconds.
+const DAY_MS: i64 = 86_400_000;
 
 /// One book of the reference model.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -95,6 +99,17 @@ struct Reference {
     /// Σ signed fill quantity per symbol in the current epoch.
     net_fills: BTreeMap<String, Decimal>,
     last_day: Option<Date>,
+    /// What kinds of fills the model has folded, for coverage.
+    shapes: Shapes,
+}
+
+/// Coverage counters for the fill paths that need exact bookkeeping.
+#[derive(Debug, Clone, Copy, Default)]
+struct Shapes {
+    partial_closes: u64,
+    inexact_removals: u64,
+    long_to_short: u64,
+    short_to_long: u64,
 }
 
 impl Reference {
@@ -222,13 +237,26 @@ impl Reference {
             let removed = if closed == held.abs() {
                 basis
             } else {
-                (basis * closed / held.abs())
-                    .round_dp_with_strategy(18, RoundingStrategy::MidpointNearestEven)
+                let quotient = basis * closed / held.abs();
+                let removed =
+                    quotient.round_dp_with_strategy(18, RoundingStrategy::MidpointNearestEven);
+                self.shapes.partial_closes += 1;
+                if removed != quotient {
+                    self.shapes.inexact_removals += 1;
+                }
+                removed
             };
             realized = direction * closed * px * multiplier - removed;
             basis -= removed;
             held -= direction * closed;
             opening = signed + direction * closed;
+            if !opening.is_zero() {
+                if direction.is_sign_positive() {
+                    self.shapes.long_to_short += 1;
+                } else {
+                    self.shapes.short_to_long += 1;
+                }
+            }
         }
         basis += opening * px * multiplier;
         held += opening;
@@ -429,6 +457,9 @@ struct Stats {
     fills: u64,
     margined_fills: u64,
     partial_closes: u64,
+    inexact_removals: u64,
+    long_to_short: u64,
+    short_to_long: u64,
     short_opens: u64,
     resets: u64,
     day_rolls: u64,
@@ -442,6 +473,9 @@ impl Stats {
         self.fills += other.fills;
         self.margined_fills += other.margined_fills;
         self.partial_closes += other.partial_closes;
+        self.inexact_removals += other.inexact_removals;
+        self.long_to_short += other.long_to_short;
+        self.short_to_long += other.short_to_long;
         self.short_opens += other.short_opens;
         self.resets += other.resets;
         self.day_rolls += other.day_rolls;
@@ -490,6 +524,13 @@ enum Cmd {
         book: u8,
         amount: Decimal,
     },
+    /// Trade against an open position: `tenths` of its size, so 1..=9 is a
+    /// partial close, 10 a full close and 11..=19 a flip.
+    Reduce {
+        pick: u8,
+        tenths: u8,
+        px: Decimal,
+    },
     DayRoll,
     Reset {
         amount: Decimal,
@@ -529,7 +570,6 @@ struct Run {
     baseline: Option<Totals>,
     /// Totals after the last accepted event that had a valuation.
     previous: Option<Totals>,
-    days: i64,
     stats: Stats,
 }
 
@@ -544,7 +584,6 @@ impl Run {
             reference: Reference::default(),
             baseline: None,
             previous: None,
-            days: 0,
             stats: Stats::default(),
         };
         let open = LedgerEvent::AccountOpened {
@@ -623,7 +662,10 @@ impl Run {
                 buy,
                 amount,
                 accept,
-            } => self.place(book_at(book), symbol_at(symbol), buy, amount, accept),
+            } => {
+                self.place(book_at(book), symbol_at(symbol), buy, amount, accept);
+            }
+            Cmd::Reduce { pick, tenths, px } => self.reduce(pick, tenths, px),
             Cmd::Fill {
                 pick,
                 part,
@@ -682,7 +724,14 @@ impl Run {
         self.submit(Actor::Operator, event, true);
     }
 
-    fn place(&mut self, book: BookId, symbol: &str, buy: bool, amount: Decimal, accept: bool) {
+    fn place(
+        &mut self,
+        book: BookId,
+        symbol: &str,
+        buy: bool,
+        amount: Decimal,
+        accept: bool,
+    ) -> Ticket {
         let side = if buy { OrderSide::Buy } else { OrderSide::Sell };
         let ticket = self.h.ticket(book, symbol, side, &amount.to_string());
         let actor = actor_for(book);
@@ -702,6 +751,35 @@ impl Run {
             };
             self.submit(actor, event, true);
         }
+        ticket
+    }
+
+    /// Trades against an open position so that partial closes and flips are
+    /// common, not just possible.
+    fn reduce(&mut self, pick: u8, tenths: u8, px: Decimal) {
+        let positions: Vec<(BookId, String, Decimal)> = self
+            .reference
+            .books
+            .iter()
+            .flat_map(|(book, state)| {
+                state
+                    .positions
+                    .iter()
+                    .map(move |(symbol, (held, _))| (*book, symbol.clone(), *held))
+            })
+            .collect();
+        let Some((book, symbol, held)) = nth(&positions, pick) else {
+            return;
+        };
+        let amount = (held.abs() * Decimal::from(tenths) / Decimal::TEN)
+            .round_dp_with_strategy(4, RoundingStrategy::ToZero);
+        if amount.is_zero() {
+            return;
+        }
+        let ticket = self.place(book, &symbol, held.is_sign_negative(), amount, true);
+        let id = fill_id(self.h.next_id());
+        let event = Self::fill_event(&ticket, id, amount, px, Decimal::ZERO);
+        self.submit(actor_for(book), event, true);
     }
 
     fn working(&self) -> Vec<RefOrder> {
@@ -780,8 +858,9 @@ impl Run {
 
     /// Rolls a new trading day; valid only with a valuation and no offset.
     fn roll(&mut self, offset: Decimal) {
-        self.days += 1;
-        let trading_day = date(2026, 1, 1).checked_add(self.days.days()).unwrap();
+        // A new UTC day: strictly after the last roll and never in the future.
+        self.h.skip(DAY_MS);
+        let trading_day = self.today();
         let (equity, valid) = match self.reference.equity() {
             Some(equity) => (equity + offset, offset.is_zero()),
             None => (Decimal::ZERO, false),
@@ -816,9 +895,29 @@ impl Run {
         }
     }
 
+    /// The UTC date of the clock.
+    fn today(&self) -> Date {
+        self.h.now().to_zoned(TimeZone::UTC).date()
+    }
+
     /// Deliberately invalid events; every one must be rejected.
     fn invalid(&mut self, kind: u8, pick: u8) {
-        match kind % 10 {
+        match kind % 13 {
+            10 => self.future_day_or_wrong_zone(pick),
+            11 => {
+                let observed_at = self
+                    .h
+                    .now()
+                    .checked_add(SignedDuration::from_hours(1))
+                    .unwrap();
+                let event = LedgerEvent::MarkUpdated {
+                    symbol: symbol_at(pick).to_owned(),
+                    mark: Price::new(Decimal::ONE).unwrap(),
+                    observed_at,
+                };
+                self.submit(Actor::Operator, event, false);
+            }
+            12 => self.wrong_epoch(pick),
             0 => self.overfill(pick),
             1 => self.fill_closed_order(pick, RefPhase::Submitted),
             2 => self.fill_closed_order(pick, RefPhase::Done),
@@ -857,6 +956,23 @@ impl Run {
                 }
             }
         }
+    }
+
+    /// A day roll three days ahead, or in a time zone the account does not
+    /// use.
+    fn future_day_or_wrong_zone(&mut self, pick: u8) {
+        let equity = self.reference.equity().unwrap_or_default();
+        let (trading_day, timezone) = if pick.is_multiple_of(2) {
+            (self.today().checked_add(3.days()).unwrap(), "UTC")
+        } else {
+            (self.today(), "America/New_York")
+        };
+        let event = LedgerEvent::DayRolled {
+            trading_day,
+            timezone: timezone.to_owned(),
+            start_of_day_equity: money(equity),
+        };
+        self.submit(Actor::Operator, event, false);
     }
 
     fn overfill(&mut self, pick: u8) {
@@ -1057,14 +1173,6 @@ impl Run {
             context.order_was_fillable,
             "invariant 2: a fill was accepted on an order that was not accepted"
         );
-        let opposes = if context.sell {
-            context.held_before > Decimal::ZERO
-        } else {
-            context.held_before < Decimal::ZERO
-        };
-        if opposes && context.units < context.held_before.abs() {
-            self.stats.partial_closes += 1;
-        }
         let ledger = &self.h.state().ledger;
         let empty = BookState::default();
         let after = ledger.books.get(&context.book).unwrap_or(&empty);
@@ -1164,10 +1272,14 @@ fn cmd() -> impl Strategy<Value = Cmd> {
         1 => (0u8..3, ranged(-50_000, 50_000, 4))
             .prop_map(|(book, delta)| Cmd::Funding { book, delta }),
         1 => (0u8..3, ranged(0, 10_000, 4)).prop_map(|(book, amount)| Cmd::Borrow { book, amount }),
+        4 => (any::<u8>(), (1u8..=19).prop_filter("10 is a full close", |t| *t != 10), positive(100_000, 4))
+            .prop_map(|(pick, tenths, px)| Cmd::Reduce { pick, tenths, px }),
+        1 => (any::<u8>(), Just(10u8), positive(100_000, 4))
+            .prop_map(|(pick, tenths, px)| Cmd::Reduce { pick, tenths, px }),
         1 => Just(Cmd::DayRoll),
         1 => (positive(1_000_000, 2), any::<bool>())
             .prop_map(|(amount, cancel_open)| Cmd::Reset { amount, cancel_open }),
-        3 => (0u8..10, any::<u8>()).prop_map(|(kind, pick)| Cmd::Invalid { kind, pick }),
+        3 => (0u8..13, any::<u8>()).prop_map(|(kind, pick)| Cmd::Invalid { kind, pick }),
     ]
 }
 
@@ -1175,6 +1287,7 @@ fn config() -> ProptestConfig {
     ProptestConfig {
         cases: 256,
         failure_persistence: None,
+        rng_seed: RngSeed::Fixed(0x5EED_0007),
         ..ProptestConfig::default()
     }
 }
@@ -1203,7 +1316,12 @@ fn run_case(cmds: &[Cmd], cash: Decimal) -> Stats {
         serde_json::to_vec(&again).unwrap(),
         serde_json::to_vec(&run.h.projection).unwrap()
     );
-    run.stats
+    let mut stats = run.stats;
+    stats.partial_closes = run.reference.shapes.partial_closes;
+    stats.inexact_removals = run.reference.shapes.inexact_removals;
+    stats.long_to_short = run.reference.shapes.long_to_short;
+    stats.short_to_long = run.reference.shapes.short_to_long;
+    stats
 }
 
 #[test]

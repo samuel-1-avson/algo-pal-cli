@@ -4,7 +4,7 @@
 //! query such as [`Projection::valuation`](super::Projection::valuation),
 //! `seq` is the last applied `seq`: the state the query was asked about.
 
-use ap_core::enums::Actor;
+use ap_core::enums::{Actor, InstrumentType, OperationalMode};
 use ap_core::{AccountId, BookId, BotId, Currency, Epoch, FillId, IntentId, OrderId};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -52,6 +52,16 @@ pub enum SpecError {
         field: &'static str,
         /// The rejected value.
         value: Decimal,
+    },
+
+    /// An instrument type this build does not know how to value. It is never
+    /// assumed to be cash-settled.
+    #[error("{symbol}: instrument type {instrument_type:?} is not supported")]
+    UnsupportedInstrumentType {
+        /// Instrument symbol.
+        symbol: String,
+        /// The registry's instrument type.
+        instrument_type: InstrumentType,
     },
 
     /// Two specs name the same symbol.
@@ -280,7 +290,31 @@ pub enum ProjectionError {
         confirmed_order: Option<OrderId>,
     },
 
-    /// An order that differs from its intent in book, symbol, side or qty.
+    /// An intent confirmed for an order id that another intent already holds.
+    #[error("seq {seq}: order {order_id} is already claimed by intent {intent_id}")]
+    OrderIdInUse {
+        /// The rejected `seq`.
+        seq: u64,
+        /// The order id.
+        order_id: OrderId,
+        /// The intent that already holds it.
+        intent_id: IntentId,
+    },
+
+    /// An intent or order in a mode the ledger does not accept. Only paper is
+    /// accepted until P8 amends D-038.
+    #[error("seq {seq}: {what} is {mode:?}; only paper is accepted")]
+    ModeNotAllowed {
+        /// The rejected `seq`.
+        seq: u64,
+        /// Which record, for example `intent.mode`.
+        what: &'static str,
+        /// The rejected mode.
+        mode: OperationalMode,
+    },
+
+    /// An order that differs from its intent in book, symbol, side, qty or
+    /// one of its execution terms.
     #[error("seq {seq}: order {order_id} differs from intent {intent_id} in {field}")]
     OrderIntentMismatch {
         /// The rejected `seq`.
@@ -445,6 +479,22 @@ pub enum ProjectionError {
         observed_at: Timestamp,
     },
 
+    /// A mark observed more than [`MARK_MAX_FUTURE_MS`](super::MARK_MAX_FUTURE_MS)
+    /// after the entry that records it.
+    #[error(
+        "seq {seq}: the {symbol} mark at {observed_at} is from the future of the entry at {entry_at}"
+    )]
+    MarkFromFuture {
+        /// The rejected `seq`.
+        seq: u64,
+        /// The symbol.
+        symbol: String,
+        /// When the mark claims to have been observed.
+        observed_at: Timestamp,
+        /// When the entry was recorded.
+        entry_at: Timestamp,
+    },
+
     /// A non-flat position has no mark, so there is no valuation.
     #[error("seq {seq}: {symbol} has an open position but no mark")]
     MissingMark {
@@ -463,6 +513,31 @@ pub enum ProjectionError {
         last: Date,
         /// The rejected trading day.
         found: Date,
+    },
+
+    /// A `DAY_ROLLED` for a day that no time zone has reached yet: later than
+    /// the UTC date of the entry plus one day.
+    #[error("seq {seq}: trading day {trading_day} is later than {latest}")]
+    DayFromFuture {
+        /// The rejected `seq`.
+        seq: u64,
+        /// The rejected trading day.
+        trading_day: Date,
+        /// The latest trading day the entry's time allows.
+        latest: Date,
+    },
+
+    /// A `DAY_ROLLED` in a time zone other than the account's.
+    #[error(
+        "seq {seq}: the day was rolled in {found:?}, but the account time zone is {expected:?}"
+    )]
+    TimezoneMismatch {
+        /// The rejected `seq`.
+        seq: u64,
+        /// The account time zone from `ACCOUNT_OPENED`.
+        expected: String,
+        /// The event's time zone.
+        found: String,
     },
 
     /// A `DAY_ROLLED` whose start-of-day equity is not the account equity.
@@ -509,6 +584,16 @@ pub enum ProjectionError {
         denominator: Decimal,
     },
 
+    /// Exact arithmetic would need more than 28 significant digits, so the
+    /// result would be rounded. The ledger refuses rather than round.
+    #[error("seq {seq}: {what} needs more precision than an exact decimal holds")]
+    PrecisionLoss {
+        /// The rejected or queried `seq`.
+        seq: u64,
+        /// Which value.
+        what: &'static str,
+    },
+
     /// Arithmetic left the decimal range, or a value no longer fits its type.
     #[error("seq {seq}: {what} overflowed")]
     Overflow {
@@ -552,6 +637,8 @@ impl ProjectionError {
             | Self::UnknownIntent { seq, .. }
             | Self::InvalidIntentTransition { seq, .. }
             | Self::IntentNotConfirmed { seq, .. }
+            | Self::OrderIdInUse { seq, .. }
+            | Self::ModeNotAllowed { seq, .. }
             | Self::OrderIntentMismatch { seq, .. }
             | Self::DuplicateOrder { seq, .. }
             | Self::UnknownOrder { seq, .. }
@@ -565,12 +652,16 @@ impl ProjectionError {
             | Self::FeeFillMismatch { seq, .. }
             | Self::FeeExceedsFill { seq, .. }
             | Self::StaleMark { seq, .. }
+            | Self::MarkFromFuture { seq, .. }
             | Self::MissingMark { seq, .. }
             | Self::DayNotAdvancing { seq, .. }
+            | Self::DayFromFuture { seq, .. }
+            | Self::TimezoneMismatch { seq, .. }
             | Self::DayStartEquityMismatch { seq, .. }
             | Self::OpenOrdersAtReset { seq, .. }
             | Self::NoTradingDay { seq, .. }
             | Self::UndefinedRatio { seq, .. }
+            | Self::PrecisionLoss { seq, .. }
             | Self::Overflow { seq, .. }
             | Self::Unsupported { seq, .. } => *seq,
         }

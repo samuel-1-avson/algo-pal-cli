@@ -77,24 +77,39 @@ impl InstrumentSpec {
 
     /// Builds the spec of a registry instrument.
     ///
-    /// Perpetuals and dated futures are [`ValuationKind::Margined`]; every
-    /// other instrument type is [`ValuationKind::CashSettled`]. The registry
+    /// Perpetuals and dated futures are [`ValuationKind::Margined`]; spot,
+    /// FX pairs, equities, ETFs and indices are [`ValuationKind::CashSettled`].
+    /// Any other instrument type is refused. The registry
     /// stores the multiplier and the maximum leverage as `f64`; each is
     /// converted through its shortest round-trip decimal spelling, so `0.1`
     /// becomes exactly `0.1`.
     ///
     /// # Errors
     ///
-    /// [`SpecError::NonFinite`] for a `NaN` or infinite value,
+    /// [`SpecError::UnsupportedInstrumentType`] for an instrument type this
+    /// build does not list, [`SpecError::NonFinite`] for a `NaN` or infinite
+    /// value,
     /// [`SpecError::NotRepresentable`] for a value with no exact decimal
     /// within 28 digits, and [`SpecError::NotPositive`] or
     /// [`SpecError::EmptySymbol`] as for [`InstrumentSpec::new`].
     pub fn from_instrument(instrument: &Instrument) -> Result<Self, SpecError> {
-        let kind = match instrument.instrument_type {
-            InstrumentType::Perpetual | InstrumentType::Futures => ValuationKind::Margined,
-            _ => ValuationKind::CashSettled,
-        };
         let symbol = instrument.symbol.as_str();
+        let kind = match instrument.instrument_type {
+            InstrumentType::Spot
+            | InstrumentType::FxPair
+            | InstrumentType::Equity
+            | InstrumentType::Etf
+            | InstrumentType::Index => ValuationKind::CashSettled,
+            InstrumentType::Perpetual | InstrumentType::Futures => ValuationKind::Margined,
+            // A type added to the registry later is refused, never assumed to
+            // be cash-settled.
+            other => {
+                return Err(SpecError::UnsupportedInstrumentType {
+                    symbol: symbol.to_owned(),
+                    instrument_type: other,
+                });
+            }
+        };
         let multiplier = exact_decimal(
             symbol,
             "contract_multiplier",

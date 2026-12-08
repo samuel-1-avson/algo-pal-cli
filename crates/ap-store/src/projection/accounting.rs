@@ -20,6 +20,18 @@
 //! rounding of `B · (−c) / Q` cancels between realized and unrealized `PnL`,
 //! and `equity = contributions + realized + unrealized − fees + funding −
 //! borrow` holds exactly.
+//!
+//! # Exactness
+//!
+//! `rust_decimal` keeps at most 28 significant digits and its `checked_*`
+//! operations round silently past that; they fail only when the integer part
+//! overflows. [`Calc`] therefore checks every sum, difference and product:
+//! an event whose exact arithmetic needs more than 28 significant digits is
+//! rejected with [`ProjectionError::PrecisionLoss`] instead of being rounded.
+//! Two operations are inexact on purpose and always followed by an explicit
+//! rounding: division ([`Calc::div`]) and the product `B · (−c)` that feeds
+//! the removed basis ([`Calc::mul_inexact`]). Both only shape `removed`,
+//! whose rounding cancels in the identity above.
 
 use ap_core::money::{MAX_MONEY_SCALE, Qty};
 use jiff::Timestamp;
@@ -29,8 +41,9 @@ use super::error::ProjectionError;
 use super::spec::{InstrumentSpec, ValuationKind};
 use super::state::PositionState;
 
-/// Checked decimal arithmetic that reports overflow as
-/// [`ProjectionError::Overflow`] for one `seq`.
+/// Exact decimal arithmetic for one `seq`: overflow is
+/// [`ProjectionError::Overflow`], and a result that `rust_decimal` would round
+/// is [`ProjectionError::PrecisionLoss`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Calc {
     seq: u64,
@@ -55,28 +68,81 @@ impl Calc {
         }
     }
 
-    /// `left + right`.
+    /// The precision-loss error for `what`.
+    pub(crate) const fn precision_loss(self, what: &'static str) -> ProjectionError {
+        ProjectionError::PrecisionLoss {
+            seq: self.seq,
+            what,
+        }
+    }
+
+    /// `value` if it kept the exact scale `scale`, else precision loss.
+    ///
+    /// An exact sum of operands without trailing zeros has the larger of
+    /// their scales, and an exact product has the sum of their scales;
+    /// `rust_decimal` lowers the scale only when it had to round, which never
+    /// yields zero.
+    fn kept(
+        self,
+        value: Decimal,
+        scale: u32,
+        what: &'static str,
+    ) -> Result<Decimal, ProjectionError> {
+        if value.is_zero() || value.scale() == scale {
+            Ok(value)
+        } else {
+            Err(self.precision_loss(what))
+        }
+    }
+
+    /// `left + right`, exactly.
     pub(crate) fn add(
         self,
         left: Decimal,
         right: Decimal,
         what: &'static str,
     ) -> Result<Decimal, ProjectionError> {
-        left.checked_add(right).ok_or_else(|| self.overflow(what))
+        let (left, right) = (left.normalize(), right.normalize());
+        let sum = left.checked_add(right).ok_or_else(|| self.overflow(what))?;
+        self.kept(sum, left.scale().max(right.scale()), what)
     }
 
-    /// `left − right`.
+    /// `left − right`, exactly.
     pub(crate) fn sub(
         self,
         left: Decimal,
         right: Decimal,
         what: &'static str,
     ) -> Result<Decimal, ProjectionError> {
-        left.checked_sub(right).ok_or_else(|| self.overflow(what))
+        let (left, right) = (left.normalize(), right.normalize());
+        let difference = left.checked_sub(right).ok_or_else(|| self.overflow(what))?;
+        self.kept(difference, left.scale().max(right.scale()), what)
     }
 
-    /// `left × right`.
+    /// `left × right`, exactly.
     pub(crate) fn mul(
+        self,
+        left: Decimal,
+        right: Decimal,
+        what: &'static str,
+    ) -> Result<Decimal, ProjectionError> {
+        let (left, right) = (left.normalize(), right.normalize());
+        if left.is_zero() || right.is_zero() {
+            return Ok(Decimal::ZERO);
+        }
+        let scale = left.scale() + right.scale();
+        if scale > Decimal::MAX_SCALE {
+            return Err(self.precision_loss(what));
+        }
+        let product = left.checked_mul(right).ok_or_else(|| self.overflow(what))?;
+        self.kept(product, scale, what)
+    }
+
+    /// `left × right`, rounded by `rust_decimal` past 28 significant digits.
+    ///
+    /// Only for `B · (−c)`, whose quotient by `Q` is rounded to 18 decimal
+    /// places anyway and whose rounding cancels in the equity identity.
+    pub(crate) fn mul_inexact(
         self,
         left: Decimal,
         right: Decimal,
@@ -85,7 +151,9 @@ impl Calc {
         left.checked_mul(right).ok_or_else(|| self.overflow(what))
     }
 
-    /// `left ÷ right`; a zero divisor is reported as overflow.
+    /// `left ÷ right`, rounded by `rust_decimal` past 28 significant digits;
+    /// callers round the quotient explicitly. A zero divisor is reported as
+    /// overflow.
     pub(crate) fn div(
         self,
         left: Decimal,
@@ -156,7 +224,7 @@ pub(crate) fn apply_fill(
         let removed = if closing.abs() == held.abs() {
             basis
         } else {
-            let scaled = calc.mul(basis, -closing, "removed cost basis")?;
+            let scaled = calc.mul_inexact(basis, -closing, "removed cost basis")?;
             calc.div(scaled, held, "removed cost basis")?
                 .round_dp_with_strategy(MAX_MONEY_SCALE, RoundingStrategy::MidpointNearestEven)
         };

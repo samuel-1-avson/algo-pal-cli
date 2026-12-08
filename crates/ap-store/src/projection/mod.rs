@@ -15,15 +15,25 @@
 //!   event, in epoch 1, every other event must carry the current epoch, and
 //!   `PAPER_ACCOUNT_RESET` must start exactly the next one;
 //! - money in a currency other than the account's;
+//! - an intent or order in any mode but paper (testnet waits for P8);
+//! - an intent confirmed for an order id that another intent or an order
+//!   already holds;
 //! - an order whose intent is not `Confirmed` for that order id, or that
-//!   differs from it in book, symbol, side or quantity: intent → confirm →
-//!   submit is the only door, with one order per intent;
+//!   differs from it in book, symbol, side, quantity, order type, time in
+//!   force, reduce-only, stop, take-profit or stop-loss price, TWAP slices or
+//!   mode: intent → confirm → submit is the only door, with one order per
+//!   intent;
 //! - an order event its phase does not allow, any event on a terminal order,
 //!   and a fill outside `Accepted` or `PartiallyFilled` (invariant 2);
 //! - an overfill (invariant 2), and fees above the fill's `fee_usd`;
-//! - a mark that is not positive or goes back in time;
-//! - a `DAY_ROLLED` that does not advance, or whose start-of-day equity is not
-//!   the account equity at that moment;
+//! - a mark that is not positive, goes back in time, or is observed more than
+//!   [`MARK_MAX_FUTURE_MS`] after the entry that records it;
+//! - a `DAY_ROLLED` that does not advance, names a day later than the UTC date
+//!   of its entry plus one, uses a time zone other than the account's, or
+//!   whose start-of-day equity is not the account equity at that moment;
+//! - an event whose exact arithmetic needs more than 28 significant digits
+//!   ([`ProjectionError::PrecisionLoss`]): the ledger never rounds a sum,
+//!   difference or product silently;
 //! - a reset while an order is open;
 //! - an `Actor::Bot(x)` event on any book other than `BOT:x`, or on an
 //!   account-level event (audit M3, defence in depth).
@@ -44,7 +54,10 @@
 //! ```
 //!
 //! and `equity = contributions + realized + unrealized − fees + funding −
-//! borrow` holds exactly. Locked margin assumes every margined position runs
+//! borrow` holds exactly. Sums, differences and products are exact or the
+//! event is rejected; the only rounded steps are explicit: the basis a
+//! partial close removes (18 decimal places, its rounding cancels in the
+//! identity), average prices, locked margin and the display ratios. Locked margin assumes every margined position runs
 //! at its instrument's maximum leverage (B-31), until per-position leverage
 //! exists.
 //!
@@ -88,9 +101,14 @@ pub use self::error::{ProjectionError, SpecError};
 pub use self::spec::{InstrumentSpec, ValuationKind};
 pub use self::state::{
     AccountState, BookState, DayState, EpochState, FillState, IntentPhase, IntentState, MarkState,
-    OrderPhase, OrderState, PositionState,
+    OrderPhase, OrderState, OrderTerms, PositionState,
 };
 pub use self::valuation::{AccountValuation, PositionValuation, Valuation};
+
+/// How far, in milliseconds, a mark's `observed_at` may lie after the `at` of
+/// the entry that records it. A mark from further in the future is rejected
+/// with [`ProjectionError::MarkFromFuture`].
+pub const MARK_MAX_FUTURE_MS: i64 = 60_000;
 
 /// The fold of the event log into account state, for any number of accounts.
 ///
@@ -186,7 +204,13 @@ impl Projection {
                 self.apply(event)?;
             }
             if page.len() < Self::REPLAY_PAGE {
-                return Ok(self.last_seq.saturating_sub(start));
+                return self
+                    .last_seq
+                    .checked_sub(start)
+                    .ok_or(ProjectionError::Overflow {
+                        seq: self.last_seq,
+                        what: "applied event count",
+                    });
             }
         }
     }

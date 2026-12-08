@@ -8,23 +8,25 @@
 
 use std::collections::BTreeMap;
 
-use ap_core::enums::{Actor, OrderSide};
+use ap_core::enums::{Actor, OperationalMode, OrderSide};
 use ap_core::ledger::{
     BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel, LedgerEntry, LedgerEvent,
 };
 use ap_core::money::{Currency, MAX_PRICE_SCALE, Money, Price, Qty};
 use ap_core::types::{Fill, Order, OrderIntent, RiskPolicy};
 use ap_core::{AccountId, BotId, FillId, IntentId, OrderId};
-use jiff::Timestamp;
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use rust_decimal::{Decimal, RoundingStrategy};
 
+use super::MARK_MAX_FUTURE_MS;
 use super::accounting::{self, Calc};
 use super::error::ProjectionError;
 use super::spec::{InstrumentSpec, ValuationKind};
 use super::state::{
     AccountState, BookState, DayState, EpochState, FillState, IntentPhase, IntentState, MarkState,
-    OrderPhase, OrderState,
+    OrderPhase, OrderState, OrderTerms,
 };
 use super::valuation::value_account;
 
@@ -461,6 +463,20 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Requires paper mode: testnet stays out of the ledger until P8 amends
+    /// D-038.
+    fn paper_only(&self, what: &'static str, mode: OperationalMode) -> Result<(), ProjectionError> {
+        if mode == OperationalMode::Paper {
+            Ok(())
+        } else {
+            Err(ProjectionError::ModeNotAllowed {
+                seq: self.seq(),
+                what,
+                mode,
+            })
+        }
+    }
+
     /// A copy of `id`'s book to modify, or an empty book.
     fn book(&self, id: BookId) -> BookState {
         self.account
@@ -515,6 +531,13 @@ impl<'a> Planner<'a> {
         start_of_day_equity: Money,
     ) -> Result<Vec<Change>, ProjectionError> {
         let found = self.amount("start_of_day_equity", start_of_day_equity)?;
+        if timezone != self.account.timezone {
+            return Err(ProjectionError::TimezoneMismatch {
+                seq: self.seq(),
+                expected: self.account.timezone.clone(),
+                found: timezone.to_owned(),
+            });
+        }
         if let Some(last) = &self.account.ledger.day
             && trading_day <= last.trading_day
         {
@@ -522,6 +545,22 @@ impl<'a> Planner<'a> {
                 seq: self.seq(),
                 last: last.trading_day,
                 found: trading_day,
+            });
+        }
+        // The latest trading day any time zone can have reached at `at` is
+        // the UTC date plus one (UTC+14 at most).
+        let latest = self
+            .entry
+            .at
+            .to_zoned(TimeZone::UTC)
+            .date()
+            .tomorrow()
+            .map_err(|_| self.calc.overflow("latest trading day"))?;
+        if trading_day > latest {
+            return Err(ProjectionError::DayFromFuture {
+                seq: self.seq(),
+                trading_day,
+                latest,
             });
         }
         let equity = value_account(self.calc, self.specs, self.account)?
@@ -568,6 +607,19 @@ impl<'a> Planner<'a> {
                 seq: self.seq(),
                 what: "mark",
                 price: price.amount(),
+            });
+        }
+        let horizon = self
+            .entry
+            .at
+            .checked_add(SignedDuration::from_millis(MARK_MAX_FUTURE_MS))
+            .map_err(|_| self.calc.overflow("mark horizon"))?;
+        if observed_at > horizon {
+            return Err(ProjectionError::MarkFromFuture {
+                seq: self.seq(),
+                symbol: symbol.to_owned(),
+                observed_at,
+                entry_at: self.entry.at,
             });
         }
         if let Some(stored) = self.account.marks.get(symbol)
@@ -687,11 +739,13 @@ impl<'a> Planner<'a> {
         self.bot_matches("intent.bot_id", book, intent.bot_id)?;
         self.positive_qty("intent.qty", intent.qty)?;
         self.spec(&intent.symbol)?;
+        self.paper_only("intent.mode", intent.mode)?;
         let state = IntentState {
             book,
             symbol: intent.symbol.clone(),
             side: intent.side,
             qty: intent.qty,
+            terms: OrderTerms::of_intent(intent),
             phase: IntentPhase::Pending,
             order_id: None,
             created_at: self.entry.at,
@@ -747,6 +801,19 @@ impl<'a> Planner<'a> {
                     order_id,
                 });
             }
+            // One order per intent and one intent per order id.
+            if let Some(holder) = ledger
+                .intents
+                .iter()
+                .find(|(id, other)| **id != intent_id && other.order_id == Some(order_id))
+                .map(|(id, _)| *id)
+            {
+                return Err(ProjectionError::OrderIdInUse {
+                    seq: self.seq(),
+                    order_id,
+                    intent_id: holder,
+                });
+            }
             next.order_id = Some(order_id);
         }
         next.phase = to;
@@ -796,6 +863,17 @@ impl<'a> Planner<'a> {
             None
         };
         if let Some(field) = differs {
+            return Err(ProjectionError::OrderIntentMismatch {
+                seq: self.seq(),
+                order_id: order.id,
+                intent_id: order.intent_id,
+                field,
+            });
+        }
+        self.paper_only("order.mode", order.mode)?;
+        // Prices (`limit_price`/`reference_price` against `requested_price`)
+        // are compared by the OMS in T13, not here.
+        if let Some(field) = intent.terms.first_difference(&OrderTerms::of_order(order)) {
             return Err(ProjectionError::OrderIntentMismatch {
                 seq: self.seq(),
                 order_id: order.id,

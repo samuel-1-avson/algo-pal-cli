@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use ap_core::enums::OrderSide;
+use ap_core::enums::{OperationalMode, OrderSide, OrderType, TimeInForce};
 use ap_core::ledger::{BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel};
 use ap_core::money::{Currency, Price, Qty};
-use ap_core::types::RiskPolicy;
+use ap_core::types::{Order, OrderIntent, RiskPolicy};
 use ap_core::{FillId, IntentId, OrderId};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -193,6 +193,8 @@ pub struct IntentState {
     pub side: OrderSide,
     /// Requested quantity, positive.
     pub qty: Qty,
+    /// Execution terms its order must copy.
+    pub terms: OrderTerms,
     /// Lifecycle phase.
     pub phase: IntentPhase,
     /// The order it was confirmed for.
@@ -201,6 +203,85 @@ pub struct IntentState {
     pub created_at: Timestamp,
     /// When the intent last changed.
     pub updated_at: Timestamp,
+}
+
+/// The execution terms an order must copy from its intent.
+///
+/// Prices that the OMS may legitimately refine (`limit_price` and
+/// `reference_price` against `requested_price`) are not part of it; T13
+/// compares those.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderTerms {
+    /// Order type.
+    pub order_type: OrderType,
+    /// Time in force.
+    pub time_in_force: Option<TimeInForce>,
+    /// Whether the order may only reduce a position.
+    pub reduce_only: bool,
+    /// Stop trigger price.
+    pub stop_price: Option<Price>,
+    /// Take-profit price.
+    pub take_profit_price: Option<Price>,
+    /// Stop-loss price.
+    pub stop_loss_price: Option<Price>,
+    /// TWAP slice count.
+    pub twap_slices: Option<u32>,
+    /// Operational mode; always paper in the ledger for now.
+    pub mode: OperationalMode,
+}
+
+impl OrderTerms {
+    /// The terms an intent asks for.
+    pub(crate) fn of_intent(intent: &OrderIntent) -> Self {
+        Self {
+            order_type: intent.order_type,
+            time_in_force: intent.time_in_force,
+            reduce_only: intent.reduce_only,
+            stop_price: intent.stop_price,
+            take_profit_price: intent.take_profit_price,
+            stop_loss_price: intent.stop_loss_price,
+            twap_slices: intent.twap_slices,
+            mode: intent.mode,
+        }
+    }
+
+    /// The terms an order carries.
+    pub(crate) fn of_order(order: &Order) -> Self {
+        Self {
+            order_type: order.order_type,
+            time_in_force: order.time_in_force,
+            reduce_only: order.reduce_only,
+            stop_price: order.stop_price,
+            take_profit_price: order.take_profit_price,
+            stop_loss_price: order.stop_loss_price,
+            twap_slices: order.twap_slices,
+            mode: order.mode,
+        }
+    }
+
+    /// The name of the first field in which `other` differs, if any.
+    pub(crate) fn first_difference(&self, other: &Self) -> Option<&'static str> {
+        [
+            ("order_type", self.order_type == other.order_type),
+            ("time_in_force", self.time_in_force == other.time_in_force),
+            ("reduce_only", self.reduce_only == other.reduce_only),
+            ("stop_price", self.stop_price == other.stop_price),
+            (
+                "take_profit_price",
+                self.take_profit_price == other.take_profit_price,
+            ),
+            (
+                "stop_loss_price",
+                self.stop_loss_price == other.stop_loss_price,
+            ),
+            ("twap_slices", self.twap_slices == other.twap_slices),
+            ("mode", self.mode == other.mode),
+        ]
+        .into_iter()
+        .find(|(_, same)| !same)
+        .map(|(field, _)| field)
+    }
 }
 
 /// Where an order is in its lifecycle (`TARGET_ARCHITECTURE.md` §6.7).

@@ -8,12 +8,13 @@
 
 mod common;
 
-use ap_core::enums::{Actor, OrderSide};
+use ap_core::enums::{Actor, OperationalMode, OrderSide};
 use ap_core::ledger::{BookId, Epoch, LedgerEvent};
 use ap_core::money::{Currency, Money};
 use ap_store::projection::{
     IntentPhase, OrderPhase, Projection, ProjectionError, Valuation, ValuationKind,
 };
+use jiff::SignedDuration;
 use jiff::civil::date;
 use rust_decimal::Decimal;
 
@@ -1462,17 +1463,22 @@ fn r9_marks_need_a_spec_a_positive_price_and_never_go_back() {
 #[test]
 fn r11_a_day_roll_must_advance() {
     let mut h = Harness::opened("100");
-    h.ok(day_rolled(5, "100"));
+    h.ok(day_rolled(1, "100"));
     assert_rejects!(
-        h.reject(Actor::Operator, day_rolled(5, "100")),
+        h.reject(Actor::Operator, day_rolled(1, "100")),
         ProjectionError::DayNotAdvancing { .. }
     );
+    let earlier = LedgerEvent::DayRolled {
+        trading_day: date(2025, 12, 31),
+        timezone: "UTC".to_owned(),
+        start_of_day_equity: usd("100"),
+    };
     assert_rejects!(
-        h.reject(Actor::Operator, day_rolled(4, "100")),
+        h.reject(Actor::Operator, earlier),
         ProjectionError::DayNotAdvancing { .. }
     );
-    h.ok(day_rolled(6, "100"));
-    assert_eq!(h.state().ledger.day.as_ref().unwrap().trading_day, day(6));
+    h.ok(day_rolled(2, "100"));
+    assert_eq!(h.state().ledger.day.as_ref().unwrap().trading_day, day(2));
 }
 
 #[test]
@@ -1822,4 +1828,340 @@ fn an_event_on_a_symbol_without_a_spec_is_rejected() {
         h.reject(Actor::Operator, event),
         ProjectionError::UnknownInstrument { .. }
     );
+}
+
+// --- review fixes ----------------------------------------------------------------------
+
+/// One day in milliseconds.
+const DAY_MS: i64 = 86_400_000;
+
+fn mark_at(h: &mut Harness, ahead_ms: i64) -> ap_core::LedgerEntry {
+    let mut entry = h.entry(Actor::Operator, deposit(BookId::Manual, "1"));
+    entry.event = LedgerEvent::MarkUpdated {
+        symbol: SPOT.to_owned(),
+        mark: price("10"),
+        observed_at: entry
+            .at
+            .checked_add(SignedDuration::from_millis(ahead_ms))
+            .unwrap(),
+    };
+    entry
+}
+
+#[test]
+fn a_mark_up_to_a_minute_ahead_of_its_entry_is_accepted_and_later_is_rejected() {
+    assert_eq!(ap_store::MARK_MAX_FUTURE_MS, 60_000);
+    let mut h = Harness::opened("100");
+    let late = mark_at(&mut h, 60_001);
+    assert_rejects!(
+        h.reject_entry(&late),
+        ProjectionError::MarkFromFuture { .. }
+    );
+    let edge = mark_at(&mut h, 60_000);
+    h.try_entry(edge).unwrap();
+    assert_eq!(h.state().marks[SPOT].price, price("10"));
+}
+
+#[test]
+fn a_day_roll_may_not_pass_the_utc_date_plus_one() {
+    let mut h = Harness::opened("100");
+    // Any entry on 2026-01-01 UTC may roll 2026-01-02 ...
+    h.ok(day_rolled(2, "100"));
+    // ... but not 2026-01-03, even in its last millisecond.
+    h.next_entry_at(DAY_MS - 1);
+    assert_rejects!(
+        h.reject(Actor::Operator, day_rolled(3, "100")),
+        ProjectionError::DayFromFuture { .. }
+    );
+    // From midnight UTC on 2026-01-02, 2026-01-03 is allowed.
+    h.next_entry_at(DAY_MS);
+    h.ok(day_rolled(3, "100"));
+    assert_eq!(h.state().ledger.day.as_ref().unwrap().trading_day, day(3));
+}
+
+#[test]
+fn a_day_roll_must_use_the_account_timezone() {
+    let mut h = Harness::opened("100");
+    let london = LedgerEvent::DayRolled {
+        trading_day: day(2),
+        timezone: "Europe/London".to_owned(),
+        start_of_day_equity: usd("100"),
+    };
+    assert_rejects!(
+        h.reject(Actor::Operator, london),
+        ProjectionError::TimezoneMismatch { .. }
+    );
+    h.ok(day_rolled(2, "100"));
+}
+
+#[test]
+fn a_fill_needing_more_than_28_digits_is_rejected_not_rounded() {
+    let mut h = Harness::opened("100");
+    let ticket = h.place(BookId::Manual, SPOT, OrderSide::Buy, "0.000000000001");
+    let record = ticket.fill(
+        fill_id(900),
+        qty("0.000000000001"),
+        price("0.000000000000000001"),
+        Decimal::ZERO,
+    );
+    let event = LedgerEvent::OrderFilled {
+        book: BookId::Manual,
+        fill: Box::new(record),
+    };
+    // 0.000000000001 × 0.000000000000000001 needs 30 decimal places; rounding
+    // would move no cash for a position that exists.
+    assert_rejects!(
+        h.reject(Actor::Operator, event),
+        ProjectionError::PrecisionLoss { .. }
+    );
+}
+
+#[test]
+fn an_order_id_held_by_another_intent_cannot_be_confirmed_again() {
+    let mut h = Harness::opened("100");
+    let first = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    let second = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    h.create(&first);
+    h.create(&second);
+    h.confirm(&first);
+    let reuse = LedgerEvent::IntentConfirmed {
+        intent_id: second.intent_id,
+        order_id: first.order_id,
+    };
+    let err = h.reject(Actor::Operator, reuse);
+    assert_rejects!(
+        &err,
+        ProjectionError::OrderIdInUse { intent_id, .. } if *intent_id == first.intent_id
+    );
+}
+
+#[test]
+fn an_order_must_copy_its_intents_execution_terms() {
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    h.create(&ticket);
+    h.confirm(&ticket);
+    let mut cases = Vec::new();
+    let mut order = ticket.order();
+    order.reduce_only = true;
+    cases.push((order, "reduce_only"));
+    let mut order = ticket.order();
+    order.order_type = ap_core::enums::OrderType::Limit;
+    cases.push((order, "order_type"));
+    let mut order = ticket.order();
+    order.time_in_force = Some(ap_core::enums::TimeInForce::Ioc);
+    cases.push((order, "time_in_force"));
+    let mut order = ticket.order();
+    order.stop_price = Some(price("9"));
+    cases.push((order, "stop_price"));
+    let mut order = ticket.order();
+    order.take_profit_price = Some(price("12"));
+    cases.push((order, "take_profit_price"));
+    let mut order = ticket.order();
+    order.stop_loss_price = Some(price("8"));
+    cases.push((order, "stop_loss_price"));
+    let mut order = ticket.order();
+    order.twap_slices = Some(4);
+    cases.push((order, "twap_slices"));
+    for (order, expected) in cases {
+        let event = LedgerEvent::OrderSubmitted {
+            book: BookId::Manual,
+            order: Box::new(order),
+        };
+        let err = h.reject(Actor::Operator, event);
+        assert_rejects!(
+            &err,
+            ProjectionError::OrderIntentMismatch { field, .. } if *field == expected
+        );
+    }
+    // Prices the OMS refines are not compared here (T13).
+    let mut order = ticket.order();
+    order.requested_price = price("123");
+    h.ok(LedgerEvent::OrderSubmitted {
+        book: BookId::Manual,
+        order: Box::new(order),
+    });
+}
+
+#[test]
+fn testnet_intents_and_orders_are_rejected() {
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    let mut intent = ticket.intent();
+    intent.mode = OperationalMode::Testnet;
+    let event = LedgerEvent::IntentCreated {
+        book: BookId::Manual,
+        intent: Box::new(intent),
+    };
+    assert_rejects!(
+        h.reject(Actor::Operator, event),
+        ProjectionError::ModeNotAllowed {
+            mode: OperationalMode::Testnet,
+            ..
+        }
+    );
+    h.create(&ticket);
+    h.confirm(&ticket);
+    let mut order = ticket.order();
+    order.mode = OperationalMode::Testnet;
+    let event = LedgerEvent::OrderSubmitted {
+        book: BookId::Manual,
+        order: Box::new(order),
+    };
+    assert_rejects!(
+        h.reject(Actor::Operator, event),
+        ProjectionError::ModeNotAllowed { .. }
+    );
+}
+
+#[test]
+fn negative_starting_cash_is_rejected_on_open_and_reset() {
+    let mut fresh = Harness::new(common::kit::specs());
+    let open = LedgerEvent::AccountOpened {
+        currency: Currency::Usd,
+        starting_cash: usd("-1"),
+        timezone: "UTC".to_owned(),
+    };
+    assert_rejects!(
+        fresh.reject(Actor::Operator, open),
+        ProjectionError::NegativeAmount { .. }
+    );
+    let mut h = Harness::opened("100");
+    h.epoch = Epoch::new(2).unwrap();
+    assert_rejects!(
+        h.reject(Actor::Operator, reset(2, "-1")),
+        ProjectionError::NegativeAmount { .. }
+    );
+}
+
+#[test]
+fn money_in_another_currency_is_rejected_on_every_money_event() {
+    let mut h = Harness::opened("100");
+    let ticket = filled_with_fee(&mut h, 901, "1");
+    let events = [
+        LedgerEvent::FeeCharged {
+            book: BookId::Manual,
+            order_id: ticket.order_id,
+            fill_id: fill_id(901),
+            amount: eur("0.5"),
+        },
+        LedgerEvent::FundingAccrued {
+            book: BookId::Manual,
+            symbol: PERP.to_owned(),
+            cash_delta: eur("1"),
+        },
+        LedgerEvent::BorrowCharged {
+            book: BookId::Manual,
+            symbol: SPOT.to_owned(),
+            amount: eur("1"),
+        },
+        LedgerEvent::BudgetSet {
+            subject: ap_core::BudgetSubject::Bot(bot()),
+            budget: Some(ap_core::Budget {
+                max_order_notional: eur("500"),
+                max_orders_per_day: 3,
+                max_loss_per_day: usd("50"),
+                expires_at: None,
+            }),
+        },
+        LedgerEvent::BudgetSet {
+            subject: ap_core::BudgetSubject::Bot(bot()),
+            budget: Some(ap_core::Budget {
+                max_order_notional: usd("500"),
+                max_orders_per_day: 3,
+                max_loss_per_day: eur("50"),
+                expires_at: None,
+            }),
+        },
+    ];
+    for event in events {
+        assert_rejects!(
+            h.reject(Actor::Operator, event),
+            ProjectionError::CurrencyMismatch { .. }
+        );
+    }
+    h.epoch = Epoch::new(2).unwrap();
+    let reset_in_euro = LedgerEvent::PaperAccountReset {
+        epoch: Epoch::new(2).unwrap(),
+        starting_cash: eur("100"),
+    };
+    assert_rejects!(
+        h.reject(Actor::Operator, reset_in_euro),
+        ProjectionError::CurrencyMismatch { .. }
+    );
+}
+
+#[test]
+fn a_bot_may_not_step_submit_fund_or_borrow_in_another_bots_book() {
+    let mut h = Harness::opened("100");
+    let theirs = h.ticket(other_bot_book(), PERP, OrderSide::Buy, "1");
+    h.create(&theirs);
+    let confirm = LedgerEvent::IntentConfirmed {
+        intent_id: theirs.intent_id,
+        order_id: theirs.order_id,
+    };
+    let reject = LedgerEvent::IntentRejected {
+        intent_id: theirs.intent_id,
+        reason: "not mine".to_owned(),
+    };
+    for event in [confirm, reject] {
+        assert_rejects!(
+            h.reject(Actor::Bot(bot()), event),
+            ProjectionError::ActorNotAllowed { .. }
+        );
+    }
+    h.confirm(&theirs);
+    let events = [
+        LedgerEvent::OrderSubmitted {
+            book: other_bot_book(),
+            order: Box::new(theirs.order()),
+        },
+        LedgerEvent::FundingAccrued {
+            book: other_bot_book(),
+            symbol: PERP.to_owned(),
+            cash_delta: usd("1"),
+        },
+        LedgerEvent::BorrowCharged {
+            book: other_bot_book(),
+            symbol: SPOT.to_owned(),
+            amount: usd("1"),
+        },
+    ];
+    for event in events {
+        assert_rejects!(
+            h.reject(Actor::Bot(bot()), event),
+            ProjectionError::ActorNotAllowed { book: Some(_), .. }
+        );
+    }
+}
+
+#[test]
+fn a_bot_may_not_open_an_account() {
+    let mut h = Harness::new(common::kit::specs());
+    let open = LedgerEvent::AccountOpened {
+        currency: Currency::Usd,
+        starting_cash: usd("1"),
+        timezone: "UTC".to_owned(),
+    };
+    assert_rejects!(
+        h.reject(Actor::Bot(bot()), open),
+        ProjectionError::ActorNotAllowed { book: None, .. }
+    );
+}
+
+#[test]
+fn a_negative_or_zero_mark_is_rejected() {
+    let mut h = Harness::opened("100");
+    for mark in ["-1", "0"] {
+        let observed_at = h.now();
+        let event = LedgerEvent::MarkUpdated {
+            symbol: SPOT.to_owned(),
+            mark: price(mark),
+            observed_at,
+        };
+        assert_rejects!(
+            h.reject(Actor::Operator, event),
+            ProjectionError::NonPositivePrice { .. }
+        );
+    }
 }

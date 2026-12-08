@@ -67,7 +67,7 @@ pub use canonical::to_canonical_json;
 pub use error::StoreError;
 pub use log::{ChainHead, EventStore, GENESIS_HASH, StoredEvent, chain_hash};
 pub use projection::{
-    AccountState, AccountValuation, InstrumentSpec, Projection, ProjectionError, SpecError,
-    Valuation, ValuationKind,
+    AccountState, AccountValuation, InstrumentSpec, MARK_MAX_FUTURE_MS, Projection,
+    ProjectionError, SpecError, Valuation, ValuationKind,
 };
 pub use schema::SCHEMA_VERSION;
