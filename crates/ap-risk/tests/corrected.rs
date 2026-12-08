@@ -567,28 +567,30 @@ fn a_cap_that_is_not_positive_and_finite_blocks() {
 
 #[test]
 fn gross_cap_passes_exactly_at_the_limit_and_blocks_one_cent_over() {
-    // Book: long 0.5 BTC at 60 000 ($30 000) plus short 10 ETH at 3 000
-    // ($30 000) is $60 000 gross and $0 net. Buying 0.4 BTC at 100 000 adds
-    // $40 000, so gross is exactly $100 000 = 1.00x the $100 000 equity. At
-    // 100 000.025 the added notional is $40 000.01: one cent over the cap.
-    let build = |order_price: &str| Scenario {
-        portfolio: holding(vec![
-            position("BTC/USD", "0.5", 60_000, 60_000),
-            position("ETH/USD", "-10", 3_000, 3_000),
-        ]),
-        policy: RiskPolicy {
-            max_gross_leverage: 1.0,
-            max_net_leverage: 10.0,
-            max_order_notional_usd: dec("10000000"),
-            max_position_concentration_pct: 1_000.0,
-            ..RiskPolicy::default()
-        },
-        order_price: price(order_price),
-        qty: qty("0.4"),
-        ..Scenario::btc_buy()
+    // Book: short 10 ETH at 3 000 ($30 000) and no BTC. Buying 0.5 BTC at a
+    // quote of 140 000 values the BTC leg at $70 000, so gross is exactly
+    // $100 000 = 1.00x the $100 000 equity. At a quote of 140 000.02 the leg is
+    // $70 000.01: one cent over the cap. The gross cap values the leg at the
+    // quote, not the order price (B-34), so the order price is set to match.
+    let build = |mark: &str| {
+        let mut scenario = Scenario {
+            portfolio: holding(vec![position("ETH/USD", "-10", 3_000, 3_000)]),
+            policy: RiskPolicy {
+                max_gross_leverage: 1.0,
+                max_net_leverage: 10.0,
+                max_order_notional_usd: dec("10000000"),
+                max_position_concentration_pct: 1_000.0,
+                ..RiskPolicy::default()
+            },
+            order_price: price(mark),
+            qty: qty("0.5"),
+            ..Scenario::btc_buy()
+        };
+        scenario.quote.price = Some(price(mark));
+        scenario
     };
-    let exactly = build("100000");
-    let one_cent_over = build("100000.025");
+    let exactly = build("140000");
+    let one_cent_over = build("140000.02");
     assert_boundary(RiskRule::GrossLeverageCap, &exactly, &one_cent_over);
     assert_eq!(
         check(&exactly.evaluate(), RiskRule::GrossLeverageCap).detail,
@@ -598,6 +600,96 @@ fn gross_cap_passes_exactly_at_the_limit_and_blocks_one_cent_over() {
     assert_eq!(
         check(&one_cent_over.evaluate(), RiskRule::GrossLeverageCap).detail,
         "Gross exposure $100000.01 is 1.00x equity (max 1x)"
+    );
+}
+
+#[test]
+fn a_buy_below_the_mark_is_counted_at_the_mark() {
+    // B-34: flat $100k account, 1x cap, buy 1.8 BTC with a $54 000 limit while
+    // the quote is $60 000. The fill is worth $108 000 at the mark, so gross is
+    // 1.08x and must block. Valuing the leg at the limit gave $97 200 and passed.
+    let scenario = Scenario {
+        policy: RiskPolicy {
+            max_gross_leverage: 1.0,
+            max_order_notional_usd: dec("1000000"),
+            ..RiskPolicy::default()
+        },
+        qty: qty("1.8"),
+        order_price: price("54000"),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::GrossLeverageCap);
+    assert!(!item.passed, "{evaluation:#?}");
+    assert_eq!(
+        item.detail,
+        "Gross exposure $108000.00 is 1.08x equity (max 1x)"
+    );
+}
+
+#[test]
+fn a_sell_above_the_mark_is_counted_at_the_mark() {
+    // B-34, short side: flat account, sell 1.6 BTC with a $66 000 limit against
+    // a $60 000 quote. The short is $96 000 at the mark, 0.96x and inside the 1x
+    // cap. Valuing it at the limit gave $105 600 and blocked.
+    let scenario = Scenario {
+        policy: RiskPolicy {
+            max_gross_leverage: 1.0,
+            max_order_notional_usd: dec("1000000"),
+            ..RiskPolicy::default()
+        },
+        side: OrderSide::Sell,
+        qty: qty("1.6"),
+        order_price: price("66000"),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::GrossLeverageCap);
+    assert!(item.passed, "{evaluation:#?}");
+    assert_eq!(
+        item.detail,
+        "Gross exposure $96000.00 is 0.96x equity (max 1x)"
+    );
+}
+
+#[test]
+fn a_flip_to_a_smaller_short_counts_only_the_resulting_leg() {
+    // B-34: long 1 BTC at $60 000, sell 1.5 BTC at the $60 000 quote. The book
+    // ends short 0.5 BTC, which is $30 000 gross, 0.30x. The closed long is not
+    // counted a second time.
+    let scenario = Scenario {
+        portfolio: holding(vec![position("BTC/USD", "1", 60_000, 60_000)]),
+        policy: RiskPolicy {
+            max_gross_leverage: 1.0,
+            max_order_notional_usd: dec("1000000"),
+            max_position_concentration_pct: 1_000.0,
+            ..RiskPolicy::default()
+        },
+        side: OrderSide::Sell,
+        qty: qty("1.5"),
+        ..Scenario::btc_buy()
+    };
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::GrossLeverageCap);
+    assert!(item.passed, "{evaluation:#?}");
+    assert_eq!(
+        item.detail,
+        "Gross exposure $30000.00 is 0.30x equity (max 1x)"
+    );
+}
+
+#[test]
+fn a_quote_without_a_price_blocks_the_gross_cap() {
+    // The post-fill exposure is undefined without a quote price. The cap blocks
+    // rather than valuing the leg at zero.
+    let mut scenario = Scenario::btc_buy();
+    scenario.quote.price = None;
+    let evaluation = scenario.evaluate();
+    let item = check(&evaluation, RiskRule::GrossLeverageCap);
+    assert!(!item.passed, "{evaluation:#?}");
+    assert_eq!(
+        item.detail,
+        "exposure undefined: BTC/USD has no positive quote price"
     );
 }
 

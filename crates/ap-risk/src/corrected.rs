@@ -11,7 +11,7 @@
 //! | --- | --- | --- |
 //! | `LIVE_EXECUTION_LOCK` | passes a `Live` request when `live_trading_locked` is `false` | blocks `Live` unconditionally (D-033) |
 //! | `LEVERAGE_AND_SHORT_POLICY` | `max_leverage > 1` toggles shorting and caps nothing (M6/M7) | `allow_shorting` decides; `max_leverage` is not read |
-//! | `GROSS_LEVERAGE_CAP` | absent (M7) | `(Σ |qty × mark| + order notional) / equity` within `max_gross_leverage` |
+//! | `GROSS_LEVERAGE_CAP` | absent (M7) | `(Σ |qty × mark| over the other positions + |resulting qty| × quote mark) / equity` within `max_gross_leverage` |
 //! | `NET_LEVERAGE_CAP` | absent (M7) | `|Σ signed notional + signed order notional| / equity` within `max_net_leverage` |
 //! | `PERP_MARGIN` | absent | margined (perpetual or future) initial margin against free margin |
 //! | `LIQUIDATION_DISTANCE` | absent | a margined mark must stay clear of the estimated liquidation price |
@@ -66,12 +66,13 @@
 //! `POSITION_CONCENTRATION`, whose policy limit is also `f64` — and the gap is
 //! about `1e-16`, far below any amount the engine can print or book.
 //!
-//! The gross formula is the specified one: every open position valued at its
-//! mark, plus the order's whole notional when the order increases the
-//! instrument's absolute quantity. Valuing the added quantity at the order
-//! price rather than at the mark can move the ratio by the mark/price spread on
-//! that quantity; flipping through zero also counts the leg being closed, so it
-//! can only overstate exposure.
+//! The gross formula values the post-trade exposure at marks (B-34): every other
+//! open position at its mark, plus the order's instrument at the resulting
+//! quantity times the quote's price. A buy filled below the mark therefore
+//! counts at the mark, and a sell above it no longer overstates exposure. The
+//! denominator stays the pre-trade equity, which is conservative for a buy below
+//! the mark, because the unrealized gain it creates is not yet in equity. A
+//! quote without a positive price blocks, so exposure is never valued at zero.
 //!
 //! # Undefined exposure
 //!
@@ -347,13 +348,19 @@ fn gross_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outc
             ),
         );
     }
-    let mut gross = match gross_position_notional(request.portfolio) {
-        Ok(gross) => gross,
+    // B-34: the order's own instrument counts at its resulting quantity valued
+    // at the quote's price, not at the order price, so a limit order cannot
+    // understate exposure and a shrinking flip is not overstated.
+    let mark = match order_mark(request) {
+        Ok(mark) => mark,
         Err(detail) => return Outcome::new(false, detail),
     };
-    if facts.resulting_qty.abs() > facts.current_qty.abs() {
-        gross = gross.saturating_add(facts.notional);
-    }
+    let mut gross =
+        match gross_position_notional(request.portfolio, Some(&request.instrument.symbol)) {
+            Ok(gross) => gross,
+            Err(detail) => return Outcome::new(false, detail),
+        };
+    gross = gross.saturating_add(facts.resulting_qty.abs().saturating_mul(mark));
     let ratio = gross.checked_div(equity).unwrap_or(Decimal::MAX);
     let ratio_f64 = decimal_to_f64(ratio);
     Outcome::new(
@@ -586,18 +593,42 @@ fn position_notional(position: &Position) -> Result<Decimal, String> {
     Ok(position.qty.amount().saturating_mul(mark))
 }
 
-/// `Σ |qty × mark|` over every open position, in USD.
+/// `Σ |qty × mark|` over the open positions, in USD, skipping `exclude` when it
+/// is given (the order's own instrument, which the caller values separately).
 ///
 /// # Errors
 ///
-/// The detail of the first position whose mark is not positive; see
+/// The detail of the first counted position whose mark is not positive; see
 /// [`position_notional`].
-fn gross_position_notional(portfolio: &PortfolioState) -> Result<Decimal, String> {
+fn gross_position_notional(
+    portfolio: &PortfolioState,
+    exclude: Option<&str>,
+) -> Result<Decimal, String> {
     let mut total = Decimal::ZERO;
     for position in &portfolio.positions {
+        if exclude == Some(position.symbol.as_str()) {
+            continue;
+        }
         total = total.saturating_add(position_notional(position)?.abs());
     }
     Ok(total)
+}
+
+/// The quote's price for the order's instrument, which values the instrument's
+/// exposure after the fill (B-34).
+///
+/// # Errors
+///
+/// The detail when the quote carries no positive price: the post-trade exposure
+/// is then undefined, and valuing it at zero would admit any size.
+fn order_mark(request: &PreTradeRequest<'_>) -> Result<Decimal, String> {
+    match request.quote.price {
+        Some(price) if price.is_positive() => Ok(price.amount()),
+        _ => Err(format!(
+            "exposure undefined: {} has no positive quote price",
+            request.instrument.symbol
+        )),
+    }
 }
 
 /// `Σ qty × mark` over every open position, in USD; negative when net short.
@@ -766,7 +797,7 @@ mod tests {
                 legs.push(position("X/USD", qty, mark));
             }
             let book = portfolio(legs);
-            let gross = gross_position_notional(&book).expect("positive marks");
+            let gross = gross_position_notional(&book, None).expect("positive marks");
             let net = signed_position_notional(&book).expect("positive marks");
             assert!(gross >= Decimal::ZERO, "gross {gross} is negative");
             assert!(gross >= net.abs(), "gross {gross} < |net {net}|");

@@ -20,6 +20,7 @@
 use std::net::SocketAddr;
 
 use crate::config::{AiConfig, AppConfig, Currency, McpConfig, Mode, RiskConfig};
+use crate::policy::to_policy;
 
 /// Currencies accepted for reporting and risk limits.
 const SUPPORTED_CURRENCIES: [Currency; 4] =
@@ -66,9 +67,18 @@ pub fn validate(config: &AppConfig) -> Result<(), ValidationError> {
     check_timezone(&config.timezone)?;
     check_currency(config.reporting_currency)?;
     check_risk(&config.risk)?;
+    check_policy(&config.risk)?;
     check_ai(&config.ai)?;
     check_mcp(&config.mcp)?;
     Ok(())
+}
+
+/// The mapped [`ap_core::types::RiskPolicy`] must pass its own validator, so
+/// every limit the evaluator will read is checked at load time (B-27).
+fn check_policy(risk: &RiskConfig) -> Result<(), ValidationError> {
+    to_policy(risk)
+        .validate()
+        .map_err(|error| ValidationError::new(format!("risk.{}", error.field()), error.reason()))
 }
 
 /// `live` is never allowed: it needs the `live` Cargo feature and explicit

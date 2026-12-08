@@ -250,9 +250,10 @@ pub struct RiskPolicy {
     pub allow_shorting: bool,
     /// Largest allowed gross exposure, as a multiple of equity (Phase 5).
     ///
-    /// Gross is the sum of the absolute notional of every open position, plus
-    /// the order's notional when it increases exposure. Read only by
-    /// `evaluate_corrected`; compat mode ignores it.
+    /// Gross is the sum of the absolute notional of every open position, with
+    /// the order's own instrument replaced by its resulting quantity valued at
+    /// the quote's price (B-34). Read only by `evaluate_corrected`; compat mode
+    /// ignores it.
     #[serde(default = "default_leverage_cap")]
     pub max_gross_leverage: f64,
     /// Largest allowed net exposure, as a multiple of equity (Phase 5).
@@ -310,6 +311,100 @@ impl Default for RiskPolicy {
             kill_switch_level: None,
         }
     }
+}
+
+/// A [`RiskPolicy`] limit that cannot be enforced as written (B-27).
+///
+/// Each error names the Rust field and the rule it breaks, so a rejected policy
+/// never reaches the evaluator with a limit that would fail open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("risk policy `{field}` {reason}")]
+pub struct RiskPolicyError {
+    field: &'static str,
+    reason: &'static str,
+}
+
+impl RiskPolicyError {
+    /// The Rust name of the offending [`RiskPolicy`] field.
+    #[must_use]
+    pub const fn field(&self) -> &'static str {
+        self.field
+    }
+
+    /// What is wrong with the value, in words that never echo the value.
+    #[must_use]
+    pub const fn reason(&self) -> &'static str {
+        self.reason
+    }
+}
+
+impl RiskPolicy {
+    /// Checks every numeric limit, failing closed on NaN, infinity and values
+    /// the evaluator cannot use as a limit (B-27).
+    ///
+    /// Percentages must be finite and within `0..=100`. The gross and net
+    /// leverage caps must be finite and positive, because corrected mode blocks
+    /// any other cap. `max_leverage` and `max_spread_bps` must be finite and not
+    /// negative. The order notional must not be negative. The live lock must
+    /// stay on.
+    ///
+    /// # Errors
+    ///
+    /// The first field that breaks its rule, as a [`RiskPolicyError`].
+    pub fn validate(&self) -> Result<(), RiskPolicyError> {
+        check_bounded(
+            "max_position_concentration_pct",
+            self.max_position_concentration_pct,
+        )?;
+        check_bounded("max_daily_loss_pct", self.max_daily_loss_pct)?;
+        check_bounded("max_account_drawdown_pct", self.max_account_drawdown_pct)?;
+        check_finite("max_leverage", self.max_leverage, 0.0)?;
+        check_finite("max_spread_bps", self.max_spread_bps, 0.0)?;
+        check_finite(
+            "max_gross_leverage",
+            self.max_gross_leverage,
+            f64::MIN_POSITIVE,
+        )?;
+        check_finite("max_net_leverage", self.max_net_leverage, f64::MIN_POSITIVE)?;
+        if self.max_order_notional_usd.is_sign_negative() {
+            return Err(RiskPolicyError {
+                field: "max_order_notional_usd",
+                reason: "must not be negative",
+            });
+        }
+        if !self.live_trading_locked {
+            return Err(RiskPolicyError {
+                field: "live_trading_locked",
+                reason: "must stay true: the live lock is not configurable",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// A percentage limit must be finite and within `0..=100`.
+fn check_bounded(field: &'static str, value: f64) -> Result<(), RiskPolicyError> {
+    if value.is_finite() && (0.0..=100.0).contains(&value) {
+        return Ok(());
+    }
+    Err(RiskPolicyError {
+        field,
+        reason: "must be a finite percentage between 0 and 100",
+    })
+}
+
+/// A numeric limit must be finite and at least `minimum`. `f64::MIN_POSITIVE`
+/// as the minimum makes the check "finite and positive".
+fn check_finite(field: &'static str, value: f64, minimum: f64) -> Result<(), RiskPolicyError> {
+    if value.is_finite() && value >= minimum {
+        return Ok(());
+    }
+    let reason = if minimum > 0.0 {
+        "must be a finite number greater than zero"
+    } else {
+        "must be a finite number that is not negative"
+    };
+    Err(RiskPolicyError { field, reason })
 }
 
 /// Serde default of [`RiskPolicy::max_gross_leverage`] and
@@ -656,9 +751,14 @@ pub struct PortfolioAttributionRow {
 /// Snapshot of the paper account.
 ///
 /// Mirrors `PortfolioState` in the reference. Every monetary field is an exact
-/// [`Decimal`]; percentages and leverage stay `f64`. The invariant
-/// `cash_balance_usd + Σ position value = equity_usd` is enforced by the ledger
-/// in `ap-store`, not by this value type.
+/// [`Decimal`]; percentages and leverage stay `f64`.
+///
+/// For cash-settled positions the identity `cash_balance_usd + Σ market_value_usd
+/// = equity_usd` holds, and the ledger in `ap-store` enforces it. A margined
+/// position (perpetual or future) is different: its `market_value_usd` is
+/// exposure (`qty × mark × multiplier`), not equity. Only its unrealized `PnL`
+/// counts towards `equity_usd`, and `locked_margin_usd` is the margin the open
+/// positions lock (B-24, B-30).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PortfolioState {
@@ -1101,6 +1201,94 @@ mod tests {
         assert_eq!(encoded["tradingDayTimeZone"], json!("America/New_York"));
         let back: RiskPolicy = serde_json::from_value(encoded).expect("round-trips");
         assert_eq!(back, explicit);
+    }
+
+    #[test]
+    fn default_risk_policy_is_valid() {
+        RiskPolicy::default().validate().unwrap();
+    }
+
+    #[test]
+    fn risk_policy_rejects_non_finite_and_negative_limits_by_name() {
+        // Every numeric limit fails closed on NaN, infinity and a negative value.
+        type Setter = fn(&mut RiskPolicy, f64);
+        let setters: [(&str, Setter); 7] = [
+            ("max_position_concentration_pct", |p, v| {
+                p.max_position_concentration_pct = v;
+            }),
+            ("max_daily_loss_pct", |p, v| {
+                p.max_daily_loss_pct = v;
+            }),
+            ("max_account_drawdown_pct", |p, v| {
+                p.max_account_drawdown_pct = v;
+            }),
+            ("max_leverage", |p, v| {
+                p.max_leverage = v;
+            }),
+            ("max_spread_bps", |p, v| {
+                p.max_spread_bps = v;
+            }),
+            ("max_gross_leverage", |p, v| {
+                p.max_gross_leverage = v;
+            }),
+            ("max_net_leverage", |p, v| {
+                p.max_net_leverage = v;
+            }),
+        ];
+        for (field, set) in setters {
+            for value in [f64::NAN, f64::INFINITY, -1.0] {
+                let mut policy = RiskPolicy::default();
+                set(&mut policy, value);
+                let error = policy.validate().unwrap_err();
+                assert_eq!(error.field(), field, "value {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn risk_policy_bounds_percentages_and_positive_caps() {
+        let mut policy = RiskPolicy {
+            max_daily_loss_pct: 100.0,
+            ..RiskPolicy::default()
+        };
+        policy.validate().unwrap();
+        policy.max_daily_loss_pct = 100.5;
+        assert_eq!(policy.validate().unwrap_err().field(), "max_daily_loss_pct");
+
+        // A zero cap admits nothing, and corrected mode blocks it, so it is
+        // refused at the boundary rather than at evaluation.
+        for field in ["max_gross_leverage", "max_net_leverage"] {
+            let mut policy = RiskPolicy::default();
+            if field == "max_gross_leverage" {
+                policy.max_gross_leverage = 0.0;
+            } else {
+                policy.max_net_leverage = 0.0;
+            }
+            let error = policy.validate().unwrap_err();
+            assert_eq!(error.field(), field);
+            assert_eq!(error.reason(), "must be a finite number greater than zero");
+        }
+    }
+
+    #[test]
+    fn risk_policy_refuses_a_negative_order_notional_and_an_unlocked_live_switch() {
+        let negative = RiskPolicy {
+            max_order_notional_usd: dec("-1"),
+            ..RiskPolicy::default()
+        };
+        assert_eq!(
+            negative.validate().unwrap_err().field(),
+            "max_order_notional_usd"
+        );
+
+        let unlocked = RiskPolicy {
+            live_trading_locked: false,
+            ..RiskPolicy::default()
+        };
+        assert_eq!(
+            unlocked.validate().unwrap_err().field(),
+            "live_trading_locked"
+        );
     }
 
     #[test]
