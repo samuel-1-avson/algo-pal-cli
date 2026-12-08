@@ -285,6 +285,55 @@ fn a_reducing_order_with_an_unknown_spread_is_not_trapped() {
 }
 
 #[test]
+fn a_quote_stamped_ahead_of_the_clock_is_rejected() {
+    // B-58 (c), D-057: the compat clock clamps a stamp ahead of the clock to age
+    // zero, so a clock stepped backwards would keep an old quote fresh.
+    let mut scenario = Scenario::btc_buy();
+    scenario.quote.received_at = at(FROZEN_NOW_MS + 60_000);
+    let evaluation = scenario.evaluate();
+    assert!(!evaluation.approved, "{evaluation:#?}");
+    assert!(
+        evaluation
+            .blocked_reasons
+            .iter()
+            .any(|reason| reason.starts_with("DATA_FRESHNESS:")),
+        "{evaluation:#?}"
+    );
+    // Compat keeps the reference clamp, so its parity is unchanged.
+    assert!(scenario.evaluate_compat().approved);
+}
+
+#[test]
+fn a_quote_within_the_clock_skew_is_accepted() {
+    let mut scenario = Scenario::btc_buy();
+    scenario.quote.received_at = at(FROZEN_NOW_MS + 1_000);
+    let evaluation = scenario.evaluate();
+    assert!(evaluation.approved, "{evaluation:#?}");
+}
+
+#[test]
+fn a_liquidation_estimate_outside_the_decimal_range_fails_closed() {
+    // B-58 (g), D-057: a new short at this price with 1x leverage has a
+    // liquidation estimate beyond the decimal range. The row must fail, not pass
+    // on a clamped number.
+    let mut scenario = Scenario::btc_buy();
+    scenario.side = OrderSide::Sell;
+    scenario.qty = qty("0.000001");
+    scenario.order_price = price("50000000000000000000000000000");
+    let evaluation = scenario.evaluate();
+    let row = evaluation
+        .checks
+        .iter()
+        .find(|item| item.rule == "LIQUIDATION_DISTANCE")
+        .expect("a new short carries a liquidation row");
+    assert!(!row.passed, "{evaluation:#?}");
+    assert!(
+        row.detail.contains("outside the exact decimal range"),
+        "{row:#?}"
+    );
+}
+
+#[test]
 fn baseline_perpetual_buy_approved_with_the_corrected_rule_set() {
     let evaluation = Scenario::btc_buy().evaluate();
     assert!(evaluation.approved, "{evaluation:#?}");

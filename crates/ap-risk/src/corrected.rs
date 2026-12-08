@@ -255,6 +255,18 @@ fn evaluate(
                 ));
             }
             checks.push(item);
+        } else if item.rule == RiskRule::DataFreshness.as_str() {
+            // The compat clock clamps a stamp ahead of the clock to age zero, so
+            // a clock stepped backwards keeps an old quote fresh (B-58 (c)).
+            match future_stamp(request, context) {
+                Some(detail) => {
+                    checks.push(check_item(
+                        RiskRule::DataFreshness,
+                        Outcome::new(false, detail),
+                    ));
+                }
+                None => checks.push(item),
+            }
         } else {
             checks.push(item);
         }
@@ -277,6 +289,34 @@ fn evaluate(
     evaluation.checks = checks;
     evaluation
 }
+
+/// How far a quote's receipt stamp may run ahead of the clock, in milliseconds.
+/// A small skew is normal between the feed's clock and ours; more means our
+/// clock moved backwards since the quote arrived (B-58 (c)).
+const MAX_FUTURE_STAMP_MS: i64 = 5_000;
+
+/// The detail of a `DATA_FRESHNESS` failure for a quote stamped ahead of the
+/// clock by more than [`MAX_FUTURE_STAMP_MS`], or `None` when the stamp is
+/// acceptable. A stamp whose distance from the clock is not representable is
+/// refused as well.
+fn future_stamp(request: &PreTradeRequest<'_>, context: &EvalContext) -> Option<String> {
+    let received = request.quote.received_at.as_millisecond();
+    let now = context.now.as_millisecond();
+    match received.checked_sub(now) {
+        Some(ahead) if ahead <= MAX_FUTURE_STAMP_MS => None,
+        Some(ahead) => Some(format!(
+            "the quote is stamped {}s after the clock, more than the {}s skew allowed: a clock stepped backwards would keep it fresh",
+            ahead / 1000,
+            MAX_FUTURE_STAMP_MS / 1000
+        )),
+        None => Some("the quote stamp is outside the representable range".to_owned()),
+    }
+}
+
+/// The detail of a `LIQUIDATION_DISTANCE` failure when the estimate leaves the
+/// exact decimal range. The order fails closed rather than use a clamped value
+/// (B-58 (g)).
+const LIQUIDATION_OUT_OF_RANGE: &str = "Liquidation distance undefined: the estimate is outside the exact decimal range; a new position fails closed.";
 
 /// The detail of a `SPREAD_THRESHOLD` row for an order that adds risk when no
 /// spread is known (B-58 (d)).
@@ -536,19 +576,23 @@ fn liquidation_distance(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Op
     let inverse_leverage = Decimal::ONE.checked_div(leverage).unwrap_or(Decimal::ZERO);
     let maintenance = MAINTENANCE_MARGIN;
     let long = facts.resulting_qty > Decimal::ZERO;
+    // Each step is checked: a saturated value would pass or fail on a number
+    // that is not the liquidation estimate (B-58 (g)).
     let factor = if long {
         // Long: liquidation sits below entry by (1/L - mmr).
         Decimal::ONE
-            .saturating_sub(inverse_leverage)
-            .saturating_add(maintenance)
+            .checked_sub(inverse_leverage)
+            .and_then(|value| value.checked_add(maintenance))
     } else {
         // Short: liquidation sits above entry by (1/L - mmr).
         Decimal::ONE
-            .saturating_add(inverse_leverage)
-            .saturating_sub(maintenance)
+            .checked_add(inverse_leverage)
+            .and_then(|value| value.checked_sub(maintenance))
     };
     let entry = post_trade_entry(request, facts);
-    let liquidation = entry.saturating_mul(factor);
+    let Some(liquidation) = factor.and_then(|factor| entry.checked_mul(factor)) else {
+        return Some(Outcome::new(false, LIQUIDATION_OUT_OF_RANGE));
+    };
     // Signed clearance between the mark and the liquidation price, as a
     // percentage of the mark, and always in the direction that hurts: a long
     // must sit above its liquidation price, a short below it. Taking the
@@ -556,15 +600,17 @@ fn liquidation_distance(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Op
     // liquidation far from it, because the mark being far on the wrong side
     // yields a large positive magnitude.
     let clearance = if long {
-        mark.saturating_sub(liquidation)
+        mark.checked_sub(liquidation)
     } else {
-        liquidation.saturating_sub(mark)
+        liquidation.checked_sub(mark)
     };
-    let clearance_pct = clearance
-        .saturating_mul(Decimal::ONE_HUNDRED)
-        // `mark` is positive: checked above.
-        .checked_div(mark)
-        .unwrap_or(Decimal::ZERO);
+    // `mark` is positive: checked above.
+    let Some(clearance_pct) = clearance
+        .and_then(|value| value.checked_mul(Decimal::ONE_HUNDRED))
+        .and_then(|value| value.checked_div(mark))
+    else {
+        return Some(Outcome::new(false, LIQUIDATION_OUT_OF_RANGE));
+    };
     let clearance_f64 = decimal_to_f64(clearance_pct);
     let (side, direction) = if long {
         ("Long", "above")
