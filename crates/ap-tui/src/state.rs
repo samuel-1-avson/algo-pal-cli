@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::widgets::strategy_table::StrategyView;
 use ap_api::{
     CandlesResponse, HealthResponse, HealthStatus, SqlQueryResponse, StrategyDetail,
     StrategySummary,
@@ -874,6 +875,11 @@ pub struct DataState {
     pub candles: Option<CandlesResponse>,
     /// Precomputed indicator snapshot aligned to [`Self::candles`].
     pub indicators: Option<IndicatorSnapshot>,
+    /// Directional accuracy of each built-in strategy over the loaded candles,
+    /// in registry order. Filled when candles load (see `strategy_table`).
+    pub strategy_accuracy: Vec<Option<f64>>,
+    /// The Strategies table's filter, sort and bar settings.
+    pub strategy_view: StrategyView,
     /// Most recently completed backtest report.
     pub backtest: Option<BacktestResult>,
     /// Most recent `DuckDB` `:sql` query table.
@@ -1814,6 +1820,30 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// The Strategies table's filter, sort and bar settings.
+    #[must_use]
+    pub const fn strategy_view(&self) -> StrategyView {
+        self.data.strategy_view
+    }
+
+    /// Advances the Strategies filter: ALL, then ACTIVE, then PAUSED.
+    pub(crate) fn cycle_strategy_filter(&mut self) {
+        self.data.strategy_view.filter = self.data.strategy_view.filter.next();
+        self.dirty = true;
+    }
+
+    /// Advances the Strategies sort key through its five values.
+    pub(crate) fn cycle_strategy_sort(&mut self) {
+        self.data.strategy_view.sort = self.data.strategy_view.sort.next();
+        self.dirty = true;
+    }
+
+    /// Turns the Strategies ASCII bars on or off.
+    pub(crate) fn toggle_strategy_bars(&mut self) {
+        self.data.strategy_view.bars = !self.data.strategy_view.bars;
+        self.dirty = true;
+    }
+
     /// Stores a candle window and precomputes its indicator snapshot once.
     pub(crate) fn store_candles(&mut self, candles: CandlesResponse) {
         let snapshot = if candles.candles.is_empty() {
@@ -1822,6 +1852,8 @@ impl AppState {
             Some(IndicatorSnapshot::from_candles(&candles.candles))
         };
         self.data.indicators = snapshot;
+        self.data.strategy_accuracy =
+            crate::widgets::strategy_table::accuracy_table(&candles.candles);
         self.data.candles = Some(candles);
         self.data.last_error = None;
         self.dirty = true;

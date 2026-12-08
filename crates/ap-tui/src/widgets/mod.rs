@@ -24,6 +24,7 @@ pub mod price;
 pub mod price_matrix;
 pub mod spark;
 pub mod status;
+pub mod strategy_table;
 pub mod telemetry;
 pub mod telemetry_strip;
 pub mod toast;

@@ -1,18 +1,19 @@
 ---
 source: crates/ap-tui/tests/snapshot_test.rs
+assertion_line: 294
 expression: terminal.backend()
 ---
 " ◈ QUANT//OS   PAPER  │ Intelligence │ api 0.1.0 online      14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Bots ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Strategies ───────────────╮"
 "│ R │┃BOT FLEET · GUARDED LIFECYCLE               ┃│BUILT-IN STRATEGIES · 14 R…│"
-"│ M │┃DRAFT → VALIDATED → BACKTESTED → PAPER_TRAD…┃│  STRATEGY                 │"
-"│ E │┃BOT_ID     STRATEGY          SYMBOL    STAT…┃│  ema_crossover            │"
-"│▌I │┃────────────────────────────────────────────┃│  rsi_mean_reversion       │"
-"│ G │┃                                            ┃│  macd_momentum            │"
-"│   │┃No paper bots running.                      ┃│  bollinger_reversion      │"
-"│   │┃Closed-bar bot runners & scheduler arrive i…┃│  donchian_breakout        │"
-"│   │┃                                            ┃│  vwap_reversion           │"
-"│   │┃                                            ┃│  volatility_breakout      │"
+"│ M │┃DRAFT → VALIDATED → BACKTESTED → PAPER_TRAD…┃│  STRATEGY           ACCUR…│"
+"│ E │┃BOT_ID     STRATEGY          SYMBOL    STAT…┃│  EMA 20/50 Trend C…     --│"
+"│▌I │┃────────────────────────────────────────────┃│  RSI(14) Mean Reve…     --│"
+"│ G │┃                                            ┃│  MACD Histogram Mo…     --│"
+"│   │┃No paper bots running.                      ┃│  Bollinger Band Re…     --│"
+"│   │┃Closed-bar bot runners & scheduler arrive i…┃│  Donchian 20-Bar C…     --│"
+"│   │┃                                            ┃│  VWAP Institutiona…     --│"
+"│   │┃                                            ┃│  ATR Volatility Ex…     --│"
 "│   │┃                                            ┃╰───────────────────────────╯"
 "│   │┃                                            ┃╭ Agent Console ────────────╮"
 "│   │┃                                            ┃│AGENT CONSOLE · 8 TIERED R…│"

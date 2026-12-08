@@ -5,6 +5,8 @@
 //! inspect inside Research). `Bots` and `Agent Console` show honest structured
 //! views until Phase 5b (`ap-engine`) and Phase 6 (`ap-ai`) connect.
 
+#![allow(clippy::items_after_test_module)]
+
 use ap_strategy::{StrategyCategory, StrategyRegistry};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -14,6 +16,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::state::{AppState, PaneState};
 use crate::theme::{ColorRole, ResolvedTheme};
+use crate::widgets::strategy_table::{self, StrategyFilter, StrategyRow};
 use crate::widgets::{elide, text_width};
 
 /// Draws one Intelligence pane body inside `area`.
@@ -33,7 +36,7 @@ pub fn render_pane_content(
 
     let lines = match pane.title {
         "Bots" => bots_lines(width, theme),
-        "Strategies" => strategies_lines(pane, width, height, focused, theme),
+        "Strategies" => strategies_lines(pane, state, width, height, focused, theme),
         "Agent Console" => agent_console_lines(width, theme),
         _ => vec![Line::styled(
             elide("Intelligence pane", width),
@@ -84,59 +87,274 @@ fn bots_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
 
 fn strategies_lines(
     pane: &PaneState,
+    state: &AppState,
     width: usize,
     height: usize,
     focused: bool,
     theme: &ResolvedTheme,
 ) -> Vec<Line<'static>> {
-    let defs = StrategyRegistry::definitions();
-    let scroll = usize::from(pane.scroll).min(defs.len().saturating_sub(1));
-    let mut lines = Vec::with_capacity(defs.len() + 5);
+    let view = state.strategy_view();
+    let rows = strategy_table::view_rows(state);
+    let total = StrategyRegistry::definitions().len();
+    let layout = layout_for(width, view.bars);
+    let mut lines = Vec::with_capacity(rows.len() + 4);
 
     lines.push(Line::styled(
         elide(
-            &format!("BUILT-IN STRATEGIES · {} REGISTERED", defs.len()),
+            &format!(
+                "BUILT-IN STRATEGIES · {total} REGISTERED · FILTER {} · SORT {} · BARS {}",
+                view.filter.label(),
+                view.sort.label(),
+                if view.bars { "ON" } else { "OFF" },
+            ),
             width,
         ),
         theme.bright_style(),
     ));
     if height >= 3 {
-        let header = if width >= 54 {
-            format!(
-                "  {:<22}{:<24}{:<11}{:>6}",
-                "ID", "NAME", "CATEGORY", "PARAMS"
-            )
-        } else if width >= 34 {
-            format!("  {:<18}{:<10}{:>4}", "ID", "CATEGORY", "PRM")
-        } else {
-            "  STRATEGY".to_owned()
-        };
+        lines.push(header_line(&layout, width, theme));
+    }
+    if rows.is_empty() {
         lines.push(Line::styled(
-            format!("{:<width$}", elide(&header, width), width = width),
-            theme.surface_alt_style().add_modifier(Modifier::BOLD),
+            elide(empty_message(view.filter), width),
+            theme.style(ColorRole::Muted),
         ));
     }
 
     let footer_rows = usize::from(focused);
-    for (index, def) in defs.iter().enumerate().skip(scroll) {
+    let selected = pane.selected_row.map(usize::from);
+    let scroll = usize::from(pane.scroll).min(rows.len().saturating_sub(1));
+    for (index, row) in rows.iter().enumerate().skip(scroll) {
         if lines.len() >= height.saturating_sub(footer_rows) {
             break;
         }
-        let selected = pane.selected_row == u16::try_from(index).ok();
-        lines.push(strategy_row_line(def, selected, width, theme));
+        lines.push(row_line(
+            row,
+            &layout,
+            selected == Some(index),
+            width,
+            theme,
+        ));
     }
 
     if focused && height > lines.len() {
         lines.push(Line::styled(
-            elide("focused · ↑/↓ select · Enter open in Strategy Lab", width),
+            elide(
+                "focused · ↑/↓ select · Enter open · Alt+f filter · Alt+o sort · Alt+b bars",
+                width,
+            ),
             theme.style(ColorRole::Muted),
         ));
     }
     lines
 }
 
-fn strategy_row_line(
-    def: &ap_strategy::StrategyDefinition,
+/// One Strategies column, in draw order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Column {
+    Name,
+    Category,
+    Status,
+    Accuracy,
+    WinRate,
+    Trades,
+    Pnl,
+}
+
+/// Every column, in the order they are drawn.
+const ALL_COLUMNS: [Column; 7] = [
+    Column::Name,
+    Column::Category,
+    Column::Status,
+    Column::Accuracy,
+    Column::WinRate,
+    Column::Trades,
+    Column::Pnl,
+];
+
+/// Columns dropped first when the pane is too narrow, most expendable first.
+const DROP_ORDER: [Column; 5] = [
+    Column::Category,
+    Column::Pnl,
+    Column::Trades,
+    Column::Status,
+    Column::WinRate,
+];
+
+/// Width of the selection marker that precedes every row.
+const MARKER_WIDTH: usize = 2;
+
+impl Column {
+    fn header(self) -> &'static str {
+        match self {
+            Self::Name => "STRATEGY",
+            Self::Category => "CATEGORY",
+            Self::Status => "STATUS",
+            Self::Accuracy => "ACCURACY",
+            Self::WinRate => "WIN RATE",
+            Self::Trades => "TRD",
+            Self::Pnl => "NET PNL",
+        }
+    }
+
+    /// Cell width. A metric column with bars is a 5-cell bar, a space, and a percentage.
+    fn width(self, bars: bool) -> usize {
+        match self {
+            Self::Name => 22,
+            Self::Category => 10,
+            Self::Status => 6,
+            Self::Accuracy | Self::WinRate => {
+                if bars {
+                    14
+                } else {
+                    6
+                }
+            }
+            Self::Trades => 4,
+            Self::Pnl => 11,
+        }
+    }
+
+    fn right_aligned(self) -> bool {
+        matches!(
+            self,
+            Self::Accuracy | Self::WinRate | Self::Trades | Self::Pnl
+        )
+    }
+}
+
+/// The narrowest the name column is drawn. A shorter name is still readable.
+const NAME_MIN: usize = 14;
+
+/// The Strategies columns for one pane width: which columns are drawn, whether
+/// the metric cells draw bars, and how wide the name column is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Layout {
+    columns: Vec<Column>,
+    bars: bool,
+    name_width: usize,
+}
+
+impl Layout {
+    /// The drawn width of one column under this layout.
+    fn width_of(&self, column: Column) -> usize {
+        if column == Column::Name {
+            self.name_width
+        } else {
+            column.width(self.bars)
+        }
+    }
+
+    /// The total drawn width: the marker, every column, and the gaps between them.
+    fn span(&self) -> usize {
+        MARKER_WIDTH
+            + self
+                .columns
+                .iter()
+                .map(|column| self.width_of(*column))
+                .sum::<usize>()
+            + self.columns.len().saturating_sub(1)
+    }
+}
+
+/// Whether `columns` fit `width` with the name column at its narrowest.
+fn fits(columns: &[Column], width: usize, bars: bool) -> bool {
+    let others: usize = columns
+        .iter()
+        .filter(|column| **column != Column::Name)
+        .map(|column| column.width(bars))
+        .sum();
+    MARKER_WIDTH + NAME_MIN + others + columns.len().saturating_sub(1) <= width
+}
+
+/// The layout for `width`. Columns drop in [`DROP_ORDER`] until the table fits.
+/// With bars, the layout falls back to plain percentages when fewer than four
+/// columns remain or even the narrowest name does not fit.
+fn layout_for(width: usize, bars: bool) -> Layout {
+    let mut columns = ALL_COLUMNS.to_vec();
+    for dropped in DROP_ORDER {
+        if fits(&columns, width, bars) {
+            break;
+        }
+        columns.retain(|column| *column != dropped);
+    }
+    if bars && (columns.len() < 4 || !fits(&columns, width, bars)) {
+        return layout_for(width, false);
+    }
+    let others: usize = columns
+        .iter()
+        .filter(|column| **column != Column::Name)
+        .map(|column| column.width(bars))
+        .sum();
+    let gaps = columns.len().saturating_sub(1);
+    let name_width = width
+        .saturating_sub(MARKER_WIDTH + others + gaps)
+        .clamp(NAME_MIN, Column::Name.width(bars));
+    Layout {
+        columns,
+        bars,
+        name_width,
+    }
+}
+
+/// Clips `text` to `width` and pads it, right-aligned for numbers.
+fn fit(text: &str, width: usize, right: bool) -> String {
+    let clipped = elide(text, width);
+    if right {
+        format!("{clipped:>width$}")
+    } else {
+        format!("{clipped:<width$}")
+    }
+}
+
+fn header_line(layout: &Layout, width: usize, theme: &ResolvedTheme) -> Line<'static> {
+    let mut text = String::from("  ");
+    for (index, column) in layout.columns.iter().enumerate() {
+        if index > 0 {
+            text.push(' ');
+        }
+        text.push_str(&fit(
+            column.header(),
+            layout.width_of(*column),
+            column.right_aligned(),
+        ));
+    }
+    Line::styled(
+        format!("{text:<width$}"),
+        theme.surface_alt_style().add_modifier(Modifier::BOLD),
+    )
+}
+
+/// The text of one cell. An unknown metric reads `--`.
+fn cell(row: &StrategyRow, column: Column, bars: bool) -> String {
+    match column {
+        Column::Name => row.name.to_owned(),
+        Column::Category => row.category.as_str().to_owned(),
+        Column::Status => row.status.label().to_owned(),
+        Column::Accuracy => metric_cell(row.accuracy_pct, bars),
+        Column::WinRate => metric_cell(row.win_rate_pct, bars),
+        Column::Trades => row
+            .trades
+            .map_or_else(|| "--".to_owned(), |count| count.to_string()),
+        Column::Pnl => strategy_table::format_pnl(row.net_pnl),
+    }
+}
+
+fn metric_cell(pct: Option<f64>, bars: bool) -> String {
+    if bars {
+        format!(
+            "{} {}",
+            strategy_table::pct_bar(pct, 5, false),
+            strategy_table::format_pct(pct)
+        )
+    } else {
+        strategy_table::format_pct(pct)
+    }
+}
+
+fn row_line(
+    row: &StrategyRow,
+    layout: &Layout,
     selected: bool,
     width: usize,
     theme: &ResolvedTheme,
@@ -146,70 +364,116 @@ fn strategy_row_line(
     } else {
         Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
     };
-    let surfaces = theme.surfaces();
     let marker = if selected { "▸ " } else { "  " };
     let marker_style = if selected {
-        theme.badge_style(surfaces.accent_fg, theme.theme().get(ColorRole::Focus))
+        theme.badge_style(
+            theme.surfaces().accent_fg,
+            theme.theme().get(ColorRole::Focus),
+        )
     } else {
         theme.style(ColorRole::Muted)
     };
-    let cat_style = if selected {
-        selection
-    } else {
-        category_style(def.category, theme)
-    };
-    let base_style = if selected {
-        selection
-    } else {
-        theme.style(ColorRole::Fg)
-    };
-    let muted_style = if selected {
-        selection
-    } else {
-        theme.style(ColorRole::Muted)
-    };
-    let fill_style = if selected {
+    let mut spans = vec![Span::styled(marker, marker_style)];
+    for (index, column) in layout.columns.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" ", fill_style(selected, selection)));
+        }
+        let style = if selected {
+            selection
+        } else {
+            cell_style(row, *column, theme)
+        };
+        let text = fit(
+            &cell(row, *column, layout.bars),
+            layout.width_of(*column),
+            column.right_aligned(),
+        );
+        spans.push(Span::styled(text, style));
+    }
+    let used = layout.span();
+    spans.push(Span::styled(
+        " ".repeat(width.saturating_sub(used)),
+        fill_style(selected, selection),
+    ));
+    Line::from(spans)
+}
+
+fn fill_style(selected: bool, selection: Style) -> Style {
+    if selected {
         selection
     } else {
         Style::default()
-    };
+    }
+}
 
-    if width >= 54 {
-        let id_col = format!("{:<22}", elide(def.id.as_str(), 21));
-        let name_col = format!("{:<24}", elide(def.name, 23));
-        let cat_col = format!("{:<11}", elide(def.category.as_str(), 10));
-        let prm_col = format!("{:>6}", def.params.len());
-        let used = text_width(marker)
-            + text_width(&id_col)
-            + text_width(&name_col)
-            + text_width(&cat_col)
-            + text_width(&prm_col);
-        Line::from(vec![
-            Span::styled(marker, marker_style),
-            Span::styled(id_col, base_style),
-            Span::styled(name_col, muted_style),
-            Span::styled(cat_col, cat_style),
-            Span::styled(prm_col, muted_style),
-            Span::styled(" ".repeat(width.saturating_sub(used)), fill_style),
-        ])
-    } else if width >= 34 {
-        let id_col = format!("{:<18}", elide(def.id.as_str(), 17));
-        let cat_col = format!("{:<10}", elide(def.category.as_str(), 9));
-        let prm_col = format!("{:>4}", def.params.len());
-        let used =
-            text_width(marker) + text_width(&id_col) + text_width(&cat_col) + text_width(&prm_col);
-        Line::from(vec![
-            Span::styled(marker, marker_style),
-            Span::styled(id_col, base_style),
-            Span::styled(cat_col, cat_style),
-            Span::styled(prm_col, muted_style),
-            Span::styled(" ".repeat(width.saturating_sub(used)), fill_style),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled(marker, marker_style),
-            Span::styled(elide(def.id.as_str(), width.saturating_sub(2)), base_style),
-        ])
+fn cell_style(row: &StrategyRow, column: Column, theme: &ResolvedTheme) -> Style {
+    match column {
+        Column::Name | Column::Accuracy | Column::WinRate => theme.style(ColorRole::Fg),
+        Column::Category => category_style(row.category, theme),
+        Column::Status | Column::Trades => theme.style(ColorRole::Muted),
+        Column::Pnl => match row.net_pnl {
+            Some(value) if value > 0.0 => theme.style(ColorRole::Up),
+            Some(value) if value < 0.0 => theme.style(ColorRole::Warn),
+            _ => theme.style(ColorRole::Muted),
+        },
+    }
+}
+
+/// What the pane says when the filter leaves no rows.
+fn empty_message(filter: StrategyFilter) -> &'static str {
+    match filter {
+        StrategyFilter::All => "No built-in strategies are registered.",
+        StrategyFilter::Active | StrategyFilter::Paused => {
+            "No bots run in this build. Bot runners arrive in Phase 5b (ap-engine). Alt+f shows ALL."
+        }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{Column, NAME_MIN, layout_for};
+
+    #[test]
+    fn a_narrow_pane_keeps_the_name_and_accuracy_and_drops_bars() {
+        let layout = layout_for(25, true);
+        assert!(!layout.bars, "bars need four columns; this pane fits two");
+        assert!(layout.columns.contains(&Column::Name));
+        assert!(layout.columns.contains(&Column::Accuracy));
+        assert!(
+            layout.span() <= 25,
+            "the table fits the pane: {}",
+            layout.span()
+        );
+    }
+
+    #[test]
+    fn a_wide_pane_keeps_every_column_and_the_bars() {
+        let layout = layout_for(200, true);
+        assert!(layout.bars);
+        assert_eq!(layout.columns.len(), 7);
+        assert_eq!(layout.name_width, 22);
+    }
+
+    #[test]
+    fn bars_are_never_drawn_with_fewer_than_four_columns() {
+        for width in 10..=200 {
+            let layout = layout_for(width, true);
+            assert!(
+                !layout.bars || layout.columns.len() >= 4,
+                "width {width}: {} columns with bars",
+                layout.columns.len()
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_column_never_shrinks_below_its_minimum() {
+        for width in 10..=200 {
+            let layout = layout_for(width, false);
+            assert!(layout.name_width >= NAME_MIN, "width {width}");
+        }
     }
 }
 

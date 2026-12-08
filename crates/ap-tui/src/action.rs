@@ -344,6 +344,12 @@ pub enum Action {
     },
     /// Toggle the 2×2 synchronized MTF chart grid (`f`) using loaded context.
     ToggleMtfGrid,
+    /// Advance the Strategies filter (`Alt+f`): ALL, then ACTIVE, then PAUSED.
+    CycleStrategyFilter,
+    /// Advance the Strategies sort key (`Alt+o`).
+    CycleStrategySort,
+    /// Turn the Strategies ASCII bars on or off (`Alt+b`).
+    ToggleStrategyBars,
     /// Explicitly configure and load the 2×2 MTF chart grid (`:mtf` / startup).
     ConfigureMtfGrid {
         /// Target symbol, or `None` to keep current symbol.
@@ -474,6 +480,9 @@ impl Action {
             "layout_quant_lab" => Some(Self::ApplyLayoutPreset(LayoutPreset::QuantLab)),
             "layout_ops_monitor" => Some(Self::ApplyLayoutPreset(LayoutPreset::OpsMonitor)),
             "toggle_mtf_grid" => Some(Self::ToggleMtfGrid),
+            "cycle_strategy_filter" => Some(Self::CycleStrategyFilter),
+            "cycle_strategy_sort" => Some(Self::CycleStrategySort),
+            "toggle_strategy_bars" => Some(Self::ToggleStrategyBars),
             "crosshair_left" => Some(Self::StepCrosshair(-1)),
             "crosshair_right" => Some(Self::StepCrosshair(1)),
             "clear_crosshair" => Some(Self::ClearCrosshair),

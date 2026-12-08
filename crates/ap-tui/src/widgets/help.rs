@@ -29,7 +29,7 @@ const TITLE: &str = " Help · F1 / ? / Esc close ";
 /// Widest the overlay grows, so it stays readable on an ultrawide terminal.
 const MAX_WIDTH: u16 = 96;
 /// Tallest the overlay grows; the full content fits at this height.
-const MAX_HEIGHT: u16 = 49;
+const MAX_HEIGHT: u16 = 50;
 /// Horizontal margin from the viewport edge.
 const MARGIN_X: u16 = 2;
 /// Vertical margin from the viewport edge.
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(small, Rect::new(2, 1, 76, 22));
 
         let large = area(Rect::new(0, 0, 200, 60));
-        assert_eq!(large, Rect::new(52, 5, 96, 49));
+        assert_eq!(large, Rect::new(52, 5, 96, 50));
 
         // Degenerate viewports fall back to the whole area instead of
         // producing a zero-sized popup.
@@ -265,6 +265,11 @@ fn build() -> Vec<Line<'static>> {
         "display modal: theme, toggles, venues",
     );
     entry(&mut lines, ":theme save", "write the theme to tui.toml");
+    entry(
+        &mut lines,
+        "Alt+f/o/b",
+        "strategies: filter / sort / bars (Intelligence)",
+    );
     entry(&mut lines, "q or Ctrl+C", "quit");
 
     section(&mut lines, " Markets");

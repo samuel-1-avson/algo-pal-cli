@@ -626,6 +626,28 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             );
             Vec::new()
         }
+        Action::CycleStrategyFilter => {
+            state.cycle_strategy_filter();
+            let label = state.strategy_view().filter.label();
+            state.notify(ToastSeverity::Info, &format!("Strategy filter: {label}"));
+            Vec::new()
+        }
+        Action::CycleStrategySort => {
+            state.cycle_strategy_sort();
+            let label = state.strategy_view().sort.label();
+            state.notify(ToastSeverity::Info, &format!("Strategy sort: {label}"));
+            Vec::new()
+        }
+        Action::ToggleStrategyBars => {
+            state.toggle_strategy_bars();
+            let word = if state.strategy_view().bars {
+                "ON"
+            } else {
+                "OFF"
+            };
+            state.notify(ToastSeverity::Info, &format!("Strategy bars: {word}"));
+            Vec::new()
+        }
         Action::ToggleMtfGrid => {
             let next_enabled = !state.data().mtf.enabled;
             state.set_mtf_enabled(next_enabled);
@@ -921,8 +943,13 @@ fn activate_selection(state: &mut AppState, now: Timestamp) -> Vec<Effect> {
         return Vec::new();
     };
     if state.workspace() == Workspace::Intelligence && pane.title == "Strategies" {
+        // The selected row is an index into the filtered, sorted table, so Enter
+        // resolves it through the same list the renderer draws.
         let row = usize::from(pane.selected_row.unwrap_or(0));
-        let Some(id) = StrategyId::ALL.get(row).copied() else {
+        let Some(id) = crate::widgets::strategy_table::view_rows(state)
+            .get(row)
+            .map(|shown| shown.id)
+        else {
             return Vec::new();
         };
         return reduce(state, Action::OpenStrategy(id));
