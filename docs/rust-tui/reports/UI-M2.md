@@ -140,13 +140,39 @@ contains all eleven UI-T05 files alongside its OMS work.
 The gate ran only partly afterwards, in a plain PowerShell:
 
 - `cargo fmt --all --check`: failed on one line in `widgets/display_modal.rs`
-  (`header_fits` should be a single line). Fixed in the working tree after the commit; the fix
-  is not yet committed.
-- `cargo clippy -p ap-tui --all-targets -- -D warnings`: did not build. `link.exe` was not found,
-  because the MSVC environment was not loaded.
-- `cargo nextest run -p ap-tui`: did not build, for the same reason.
+  (`header_fits` should be a single line). Fixed in `f29510e`.
+- `cargo clippy -p ap-tui --all-targets -- -D warnings`: **passed**, with the MSVC environment
+  loaded by `.git/algopal-gate.cmd`.
+- `cargo nextest run -p ap-tui --no-fail-fast`: **350 passed, 8 failed, 1 skipped** of 358.
+  - Seven come from the watchlist pill row. The row takes one line of the Watchlist pane, which
+    pushes `PAXG/USD` out at 80×24 and clips `[CMD] [EQ]` on the pill line. The 20×11 test fails
+    on the same missing symbol; its render was not read. Affected: `chrome_renders_at_the_three_acceptance_sizes`,
+    `the_strict_ascii_frame_is_seven_bit_everywhere`, `the_block_clock_header_renders_at_160x48`,
+    `snapshot_test::markets_empty_renders_at_both_reference_sizes`,
+    `snapshot_test::markets_loaded_renders_at_both_reference_sizes`,
+    `markets::the_watchlist_lists_all_five_symbols_at_both_terminal_sizes`,
+    `markets::the_watchlist_keeps_symbols_change_and_both_signs_in_a_twenty_column_pane`.
+  - One is a real bug. `watch_row_line` returns early at widths of 40 and up, and that return
+    leaves out the ★ span. Affected: `markets::the_watchlist_filter_pills_and_stars_work`.
+- The 80×24 snapshot diffs remove a symbol from the Watchlist. They are a regression, not just
+  churn, so do not accept them as they stand.
 
-So no clippy, nextest, or snapshot result exists yet. The snapshot review for the watchlist pill
+Fixes after that run:
+
+- The pill row is hidden when the Watchlist body is under 12 rows (`WATCH_PILLS_MIN_HEIGHT`).
+  At 80×24 all five symbols fit again.
+- The ★ shows in the wide row again. The early return had left it out. The wide row gives up
+  one sparkline column for the star slot.
+- Nine snapshots were accepted after review. Each diff is the pill row where the body is 12 rows
+  or taller, plus the star slot shifting each symbol row one column right. The 80×24 snapshots
+  changed only by the star slot. Chart and Order Book columns did not change.
+- Final gate, `INSTA_UPDATE=no`: fmt clean, clippy `-D warnings` clean, nextest **358 passed,
+  1 skipped**.
+
+Open, not fixed:
+
+- At 120×36 the pill line clips `[EQ]`.
+- The star slot takes the trailing space in narrow rows, so symbols touch the right border. The snapshot review for the watchlist pill
 row is also still to do. The MSVC setup is in PROGRESS.md under "Local Rust build environment"
 (bash only), so it needs a PowerShell equivalent before the gate can run.
 

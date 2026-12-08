@@ -1,5 +1,6 @@
 ---
 source: crates/ap-tui/tests/snapshot_test.rs
+assertion_line: 294
 expression: terminal.backend()
 ---
 " ◈ QUANT//OS   PAPER  │ Markets │ ●◐○◌ │ api 0.1.0 online    14:32:07 UTC [KILL]"
@@ -7,11 +8,11 @@ expression: terminal.backend()
 "│ R │┃WATCHLIST · 5       ┃│CHART · no data                ││ORDER BOOK · -- ·…│"
 "│▌M │┃no quote feed       ┃│No closed candles loaded.      ││ASKS              │"
 "│ E │┃   SYMBOL       CHG ┃│Enter on a watchlist row, or :…││a5  ████████████  │"
-"│ I │┃ · BTC/USD       -- ┃│Feed: online                   ││a4  █████████▓░░  │"
-"│ G │┃ · ETH/USD       -- ┃│                               ││a3  ███████▒░░░░  │"
-"│   │┃ · SOL/USD       -- ┃│                               ││a2  █████░░░░░░░  │"
-"│   │┃ · XAU/USD       -- ┃│                               ││a1  ██▓░░░░░░░░░  │"
-"│   │┃ · PAXG/USD      -- ┃│                               ││--- SPREAD --  · …│"
+"│ I │┃  · BTC/USD       --┃│Feed: online                   ││a4  █████████▓░░  │"
+"│ G │┃  · ETH/USD       --┃│                               ││a3  ███████▒░░░░  │"
+"│   │┃  · SOL/USD       --┃│                               ││a2  █████░░░░░░░  │"
+"│   │┃  · XAU/USD       --┃│                               ││a1  ██▓░░░░░░░░░  │"
+"│   │┃  · PAXG/USD      --┃│                               ││--- SPREAD --  · …│"
 "│   │┃▲ up · ▼ down       ┃│                               ││BIDS              │"
 "│   │┃= flat · · no feed  ┃│                               ││b1  ██▓░░░░░░░░░  │"
 "│   │┃focused · ↑/↓ rows  ┃│                               ││b2  █████░░░░░░░  │"

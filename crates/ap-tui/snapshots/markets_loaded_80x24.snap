@@ -1,5 +1,6 @@
 ---
 source: crates/ap-tui/tests/snapshot_test.rs
+assertion_line: 294
 expression: terminal.backend()
 ---
 " ◈ QUANT//OS   PAPER  │ Markets │ ●◐○◌ │ api 0.1.0 online    14:32:07 UTC [KILL]"
@@ -7,11 +8,11 @@ expression: terminal.backend()
 "│ R │┃WATCHLIST · 5       ┃│CHART · BTC/USD · 1h · 48 bars…││ORDER BOOK · BTC/…│"
 "│▌M │┃1 with candles      ┃│┄ ┄ ┄ ┄ ┄ ┄ ┄ ┄╷╷ ┄ │ 119.46   ││ASKS              │"
 "│ E │┃   SYMBOL       CHG ┃│              │██   │          ││a5  ████████████  │"
-"│ I │┃ ▲ BTC/USD   +0.83% ┃│┄ ┄ ┄ ┄ ┄ ┄ ╷▄█▀█ ┄╷│ 116.69   ││a4  █████████▓░░  │"
-"│ G │┃ · ETH/USD       -- ┃│    ╷╷     ╷█▀╵ █ │█ ◄   115.25││a3  ███████▒░░░░  │"
-"│   │┃ · SOL/USD       -- ┃│┄ ╷▄██┄ ┄╷▄█▀╵┄ █▄█▀│ 113.92   ││a2  █████░░░░░░░  │"
-"│   │┃ · XAU/USD       -- ┃│ ╷▄█│█  ╷▄█│   ─██│─│          ││a1  ██▓░░░░░░░░░  │"
-"│   │┃ · PAXG/USD      -- ┃││█▀╵┄█┄│█▀╵ ─── ╵╵┄ │ 111.15   ││--- SPREAD --  · …│"
+"│ I │┃  ▲ BTC/USD   +0.83%┃│┄ ┄ ┄ ┄ ┄ ┄ ╷▄█▀█ ┄╷│ 116.69   ││a4  █████████▓░░  │"
+"│ G │┃  · ETH/USD       --┃│    ╷╷     ╷█▀╵ █ │█ ◄   115.25││a3  ███████▒░░░░  │"
+"│   │┃  · SOL/USD       --┃│┄ ╷▄██┄ ┄╷▄█▀╵┄ █▄█▀│ 113.92   ││a2  █████░░░░░░░  │"
+"│   │┃  · XAU/USD       --┃│ ╷▄█│█  ╷▄█│   ─██│─│          ││a1  ██▓░░░░░░░░░  │"
+"│   │┃  · PAXG/USD      --┃││█▀╵┄█┄│█▀╵ ─── ╵╵┄ │ 111.15   ││--- SPREAD --  · …│"
 "│   │┃▲ up · ▼ down       ┃│█▀╵  █▄█▀╵──        │          ││BIDS              │"
 "│   │┃= flat · · no feed  ┃││ ┄ ─██╵─ ┄ ┄ ┄ ┄ ┄ │ 108.38   ││b1  ██▓░░░░░░░░░  │"
 "│   │┃focused · ↑/↓ rows  ┃│ ─── ╵╵             │          ││b2  █████░░░░░░░  │"

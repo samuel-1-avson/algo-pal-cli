@@ -300,6 +300,14 @@ const WATCH_HINT_NARROW: &str = "focused · ↑/↓ rows";
 /// Narrowest body that still shows the change column (`SYMBOL` + `CHG`).
 const WATCH_CHANGE_WIDTH: usize = 19;
 
+/// Shortest body that still shows the filter pills.
+///
+/// The pill row takes one line. With it, a body needs 12 rows: heading, status,
+/// pills, table header, five symbols, two legend lines, and the focus hint. Below
+/// 12 rows the pills are hidden, so all five symbols still fit at 80×24. The filter
+/// keeps working on `Alt+g` either way.
+const WATCH_PILLS_MIN_HEIGHT: usize = 12;
+
 /// Renders the watchlist body.
 fn watchlist_lines(
     area: Rect,
@@ -336,7 +344,7 @@ fn watchlist_lines(
     } else {
         lines.push(muted_line(&format!("{loaded} with candles"), width, theme));
     }
-    if width >= 20 && height >= 6 {
+    if width >= 20 && height >= WATCH_PILLS_MIN_HEIGHT {
         let mut spans = Vec::with_capacity(WatchFilter::ALL.len() * 2);
         for filter in WatchFilter::ALL {
             let style = if filter == state.watch_filter() {
@@ -454,10 +462,13 @@ fn watch_row_line(
         .change_pct
         .map_or_else(|| "--".to_owned(), |value| format!("{value:+.2}%"));
 
+    let star = if starred { "★" } else { " " };
     let body_prefix = if width >= 40 {
         let last_txt = format!("{:>12}", elide(&last, 12));
         let chg_txt = format!("{:>8}", elide(&change, 8));
-        let spark_width = width.saturating_sub(33);
+        // The wide row is marker + star + glyph + 31 cells of fixed columns, so the
+        // sparkline gets the rest; 34 fixed cells in all.
+        let spark_width = width.saturating_sub(34);
         let spark_txt = row.sparkline.as_deref().map_or_else(
             || " ".repeat(spark_width),
             |text| format!("{:<spark_width$}", elide(text, spark_width)),
@@ -479,7 +490,7 @@ fn watch_row_line(
             theme.style(ColorRole::Muted)
         };
         return Line::from(vec![
-            Span::styled(marker.to_owned(), base),
+            Span::styled(format!("{marker}{star}"), base),
             Span::styled(glyph.to_owned(), movement_style),
             Span::styled(sym_txt, base),
             Span::styled(last_txt, last_style),
@@ -499,7 +510,6 @@ fn watch_row_line(
     };
 
     let marker = if selected { "▸" } else { " " };
-    let star = if starred { "★" } else { " " };
     Line::from(vec![
         Span::styled(format!("{marker}{star}"), base),
         Span::styled(glyph.to_owned(), movement_style),

@@ -1,5 +1,6 @@
 ---
 source: crates/ap-tui/tests/snapshot_test.rs
+assertion_line: 294
 expression: terminal.backend()
 ---
 " ◈ QUANT//OS   PAPER  │ Markets │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online │ EQ — │ RISK — │ AGENTS — │ ready                                               [Obsidian] │ NY --:-- ◌ SYNC │ 14:32:07 UTC [KILL]"
@@ -7,15 +8,15 @@ expression: terminal.backend()
 "╭ NAV ─────────────╮┏ ◈ Watchlist ━━━━━━━━━━━━━━━━━━━ [5 SYM] ┓╭ Chart ──────────────────────────────────────────────────────────── [HD CANDLE] [EMA 20/50] ╮╭ Order Book ─────────────────────────────╮"
 "│ 1 Research       │┃WATCHLIST · 5 symbols                    ┃│CHART · no data                                                                             ││ORDER BOOK · -- · L2 placeholder         │"
 "│▌2 Markets        │┃no quote feed                            ┃│No closed candles loaded.                                                                   ││SIDE     PRICE     SIZE  DEPTH           │"
-"│ 3 Execution      │┃   SYMBOL          LAST     CHG  SPARK   ┃│Enter on a watchlist row, or :candles <symbol>                                              ││ASKS                                     │"
-"│ 4 Intelligence   │┃ · BTC/USD           --      --          ┃│Feed: online                                                                                ││a8          --       --  ████████████████│"
-"│ 5 Governance     │┃ · ETH/USD           --      --          ┃│                                                                                            ││a7          --       --  ██████████████░░│"
-"│                  │┃ · SOL/USD           --      --          ┃│                                                                                            ││a6          --       --  ████████████░░░░│"
-"│                  │┃ · XAU/USD           --      --          ┃│                                                                                            ││a5          --       --  ██████████░░░░░░│"
-"│                  │┃ · PAXG/USD          --      --          ┃│                                                                                            ││a4          --       --  ████████░░░░░░░░│"
-"│                  │┃▲ up · ▼ down · = flat · · no feed       ┃│                                                                                            ││a3          --       --  ██████░░░░░░░░░░│"
-"│                  │┃focused · ↑/↓ rows                       ┃│                                                                                            ││a2          --       --  ████░░░░░░░░░░░░│"
-"│                  │┃                                         ┃│                                                                                            ││a1          --       --  ██░░░░░░░░░░░░░░│"
+"│ 3 Execution      │┃[ALL] [CRYPTO] [FX] [CMD] [EQ]           ┃│Enter on a watchlist row, or :candles <symbol>                                              ││ASKS                                     │"
+"│ 4 Intelligence   │┃   SYMBOL          LAST     CHG  SPARK   ┃│Feed: online                                                                                ││a8          --       --  ████████████████│"
+"│ 5 Governance     │┃  · BTC/USD           --      --         ┃│                                                                                            ││a7          --       --  ██████████████░░│"
+"│                  │┃  · ETH/USD           --      --         ┃│                                                                                            ││a6          --       --  ████████████░░░░│"
+"│                  │┃  · SOL/USD           --      --         ┃│                                                                                            ││a5          --       --  ██████████░░░░░░│"
+"│                  │┃  · XAU/USD           --      --         ┃│                                                                                            ││a4          --       --  ████████░░░░░░░░│"
+"│                  │┃  · PAXG/USD          --      --         ┃│                                                                                            ││a3          --       --  ██████░░░░░░░░░░│"
+"│                  │┃▲ up · ▼ down · = flat · · no feed       ┃│                                                                                            ││a2          --       --  ████░░░░░░░░░░░░│"
+"│                  │┃focused · ↑/↓ rows                       ┃│                                                                                            ││a1          --       --  ██░░░░░░░░░░░░░░│"
 "│                  │┃                                         ┃│                                                                                            ││--- SPREAD --  ·  -- bps ---             │"
 "│                  │┃                                         ┃│                                                                                            ││BIDS                                     │"
 "│                  │┃                                         ┃│                                                                                            ││b1          --       --  ██░░░░░░░░░░░░░░│"
