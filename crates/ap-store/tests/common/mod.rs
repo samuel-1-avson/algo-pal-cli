@@ -485,6 +485,19 @@ pub mod kit {
             ts(self.clock)
         }
 
+        /// Moves the clock forward by `ms` milliseconds.
+        pub fn skip(&mut self, ms: i64) {
+            assert!(ms >= 0, "the clock never goes back");
+            self.clock += ms;
+        }
+
+        /// Sets the clock so that the next entry is at `ts(offset_ms)`, which
+        /// must be after the last entry.
+        pub fn next_entry_at(&mut self, offset_ms: i64) {
+            assert!(offset_ms > self.clock, "entries never go back in time");
+            self.clock = offset_ms - 1_000;
+        }
+
         pub fn next_id(&mut self) -> u128 {
             self.ids += 1;
             self.ids
