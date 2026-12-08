@@ -20,6 +20,8 @@
 //! Output is deterministic: the same state and rectangle produce the same
 //! cells, at both 80×24 and 200×60.
 
+use std::fmt::Write as _;
+
 use ap_backtest::BacktestResult;
 use ap_core::enums::{ProviderId, Timeframe};
 use jiff::Timestamp;
@@ -832,6 +834,18 @@ fn gauge_strip(result: &BacktestResult, theme: &ResolvedTheme) -> Line<'static> 
         Span::styled("  DD ", theme.style(ColorRole::Muted)),
         Span::styled(dd_bar, theme.style(ColorRole::Down)),
     ])
+}
+
+/// The loaded backtest report as plain text, with the toast label (`y` on the
+/// Report pane). One line per headline metric, the same rows the pane shows.
+#[must_use]
+pub fn copyable_report(state: &AppState) -> Option<(String, String)> {
+    let result = state.data().backtest.as_ref()?;
+    let mut text = String::from("Backtest report\n");
+    for metric in report_metrics(result, true) {
+        let _ = writeln!(text, "{:<10}{}", metric.label, metric.value);
+    }
+    Some(("backtest report".to_owned(), text))
 }
 
 /// One headline metric of a loaded report.

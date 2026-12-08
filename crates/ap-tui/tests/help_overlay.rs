@@ -242,7 +242,15 @@ fn the_overlay_lists_the_display_modal_and_the_watchlist_keys() {
     press(&mut state, KeyCode::F(1));
 
     let text = render(&state, 200, 60);
-    for needle in ["F4 or :theme", "display modal", "Markets", "Alt+g", "n / d"] {
+    for needle in [
+        "F4 or :theme",
+        "display modal",
+        ":theme save",
+        "Markets",
+        "Alt+g",
+        "n / d",
+        "copy the chart",
+    ] {
         assert!(text.contains(needle), "help is missing {needle:?}:\n{text}");
     }
 }

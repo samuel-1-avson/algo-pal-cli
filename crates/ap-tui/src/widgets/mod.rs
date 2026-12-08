@@ -8,6 +8,7 @@
 //! never panic a render pass.
 
 pub mod chart;
+pub mod clipboard;
 pub mod clock;
 pub mod clock_header;
 pub mod cmdline;

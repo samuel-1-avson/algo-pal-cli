@@ -277,6 +277,15 @@ pub enum Action {
     ToggleWatchStarsOnly,
     /// Open the display modal (`F4`): theme picker, display toggles, venue switcher.
     OpenThemeModal,
+    /// Copy the focused view as plain ASCII over OSC 52 (`y`): the Markets matrix
+    /// chart, the Research report, or the open exec log.
+    CopyFocused,
+    /// Write the current theme to the saved-theme file (`:theme save`).
+    SaveTheme,
+    /// The saved theme was written to this path.
+    ThemeSaved(String),
+    /// Writing the saved theme failed; the reason is shown in a toast.
+    ThemeSaveFailed(String),
     /// Preview one theme under the display modal's cursor. The runtime theme
     /// override follows the cursor, so the whole UI previews live.
     PreviewTheme(ThemeName),
@@ -455,6 +464,8 @@ impl Action {
             "open_theme_modal" => Some(Self::OpenThemeModal),
             "commit_theme" => Some(Self::CommitTheme),
             "cancel_theme" => Some(Self::CancelTheme),
+            "copy_focused" => Some(Self::CopyFocused),
+            "save_theme" => Some(Self::SaveTheme),
             "cycle_overlays" => Some(Self::CycleOverlays),
             "cycle_layout_preset" => Some(Self::CycleLayoutPreset),
             "layout_default" => Some(Self::ApplyLayoutPreset(LayoutPreset::Default)),

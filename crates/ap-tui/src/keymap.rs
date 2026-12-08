@@ -317,6 +317,7 @@ fn default_bindings() -> Vec<Binding> {
         Binding::new(KeyCode::Char('v'), none, Action::CycleVenue),
         Binding::new(KeyCode::F(2), none, Action::ToggleTelemetry),
         Binding::new(KeyCode::F(4), none, Action::OpenThemeModal),
+        Binding::new(KeyCode::Char('y'), none, Action::CopyFocused),
         Binding::new(
             KeyCode::Char('o'),
             KeyModifiers::CONTROL,
@@ -496,6 +497,10 @@ fn action_label(action: &Action) -> &'static str {
         Action::PreviewTheme(_) => "preview_theme",
         Action::CommitTheme => "commit_theme",
         Action::CancelTheme => "cancel_theme",
+        Action::CopyFocused => "copy_focused",
+        Action::SaveTheme => "save_theme",
+        Action::ThemeSaved(_) => "theme_saved",
+        Action::ThemeSaveFailed(_) => "theme_save_failed",
         Action::SetOverlays(_) => "set_overlays",
         Action::CycleOverlays => "cycle_overlays",
         Action::ApplyLayoutPreset(_) => "apply_layout_preset",

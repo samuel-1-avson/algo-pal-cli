@@ -1144,6 +1144,35 @@ fn chart_placeholder_lines(
     lines
 }
 
+/// The Markets chart as a plain-ASCII matrix export, with the toast label, when the
+/// matrix style is active and candles are loaded (`y`).
+///
+/// It uses the pane's candles and window, with six rows, so a copy does not depend
+/// on the pane height. Strict ASCII is on, so every line is 7-bit.
+#[must_use]
+pub fn copyable_matrix(state: &AppState) -> Option<(String, String)> {
+    if !state.chart_style().is_matrix() {
+        return None;
+    }
+    let response = state.data().candles.as_ref()?;
+    let candles = chart_candles(response);
+    let model = build_price_matrix_model(
+        &response.symbol,
+        timeframe_label(response.timeframe),
+        &candles,
+        None,
+        state.matrix_window().bars(),
+        6,
+        true,
+    )?;
+    let label = format!(
+        "{}-bar {} ASCII chart",
+        model.columns.len(),
+        response.symbol
+    );
+    Some((label, model.copyable_ascii))
+}
+
 /// Renders the multi-row block matrix or single-row ribbon (`ChartStyle::PriceMatrix` /
 /// `ChartStyle::PriceRibbon`), reusing the chart heading so the pane reads the same.
 fn matrix_chart_lines(

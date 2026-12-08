@@ -101,6 +101,8 @@ pub enum Command {
     },
     /// Open the display modal (`:theme` with no argument).
     ThemeModal,
+    /// Write the current theme to `tui.toml` (`:theme save`).
+    ThemeSave,
     /// Switch the active TUI palette (`None` cycles to the next theme, `:theme next`).
     Theme(Option<ThemeName>),
     /// Switch the Markets chart rendering style (`None` cycles).
@@ -225,6 +227,7 @@ impl Command {
                 ]
             }
             Self::ThemeModal => vec![Action::OpenThemeModal],
+            Self::ThemeSave => vec![Action::SaveTheme],
             Self::Theme(Some(name)) => vec![Action::SetTheme(name)],
             Self::Theme(None) => vec![Action::CycleTheme],
             Self::Chart(Some(style)) => vec![Action::SetChartStyle(style)],
@@ -952,12 +955,13 @@ fn parse_theme(args: &[&str]) -> Result<Command, CommandError> {
     match args {
         [] => Ok(Command::ThemeModal),
         ["next"] => Ok(Command::Theme(None)),
+        ["save"] => Ok(Command::ThemeSave),
         [name] => name
             .parse::<ThemeName>()
             .map(|theme| Command::Theme(Some(theme)))
             .map_err(|error| CommandError::new(error.to_string())),
         _ => Err(CommandError::new(
-            "usage: :theme [next|obsidian|alabaster|amber|green|mono|dos|cyber|contrast]",
+            "usage: :theme [next|save|obsidian|alabaster|amber|green|mono|dos|cyber|contrast]",
         )),
     }
 }

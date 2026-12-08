@@ -37,8 +37,10 @@ use crate::layout::Viewport;
 use crate::live::{StartupOptions, spawn_live_feed};
 use crate::preset;
 use crate::reduce::{Effect, reduce};
+use crate::saved_theme;
 use crate::state::{AppState, Workspace};
-use crate::theme::ThemeName;
+use crate::theme::{THEME_ENV, ThemeName};
+use crate::widgets::clipboard;
 use crate::widgets::clock::MarketVenue;
 use crate::widgets::status::UtcClock;
 use crate::workspaces::markets;
@@ -241,7 +243,8 @@ pub fn clock_actions(last_second: &mut Option<i64>, now: Timestamp) -> Vec<Actio
 #[must_use]
 pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action> {
     match effect {
-        Effect::Quit => None,
+        // Clipboard writes go straight to the terminal in `dispatch_effect`.
+        Effect::Quit | Effect::Clipboard(_) => None,
         Effect::Health => Some(match client.health() {
             Ok(health) => Action::HealthLoaded(Box::new(health)),
             Err(error) => request_failed(RequestKind::Health, &error),
@@ -272,6 +275,13 @@ pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action>
         Effect::Backtest(request) => Some(match client.run_backtest(request) {
             Ok(result) => Action::BacktestFinished(Box::new(result)),
             Err(error) => request_failed(RequestKind::Backtest, &error),
+        }),
+        Effect::SaveTheme(theme) => Some(match saved_theme::default_saved_theme_path() {
+            Some(path) => match saved_theme::write_saved_theme(&path, *theme) {
+                Ok(()) => Action::ThemeSaved(path.display().to_string()),
+                Err(error) => Action::ThemeSaveFailed(error.to_string()),
+            },
+            None => Action::ThemeSaveFailed("no configuration directory is available".to_owned()),
         }),
         Effect::SaveLayoutProfile(_)
         | Effect::LoadLayoutProfile(_)
@@ -485,6 +495,15 @@ async fn run_async(
 ) -> Result<(), TuiError> {
     let mut state = AppState::new();
     apply_startup_to_state(&mut state, &startup);
+    // A theme saved with `:theme save` applies unless the command line or the
+    // environment picks one.
+    if startup.theme.is_none()
+        && std::env::var_os(THEME_ENV).is_none()
+        && let Some(path) = saved_theme::default_saved_theme_path()
+        && let Some(theme) = saved_theme::read_saved_theme(&path)
+    {
+        state.set_theme_override(theme);
+    }
     let mut session = TerminalSession::enter()?;
     if let Ok(size) = session.size() {
         state.set_viewport(Viewport::new(size.width, size.height));
@@ -664,6 +683,12 @@ async fn termination_requested() {
 /// task. The bounded send applies backpressure when the loop is behind.
 fn dispatch_effect(client: &SharedClient, effect: Effect, results: &mpsc::Sender<Action>) {
     if matches!(effect, Effect::Quit) {
+        return;
+    }
+    if let Effect::Clipboard(text) = &effect {
+        // The escape is tiny and must reach the terminal before the next frame, so it
+        // is written here rather than on a worker.
+        let _ = clipboard::write_osc52(text);
         return;
     }
     let client = Arc::clone(client);

@@ -38,6 +38,7 @@ pub mod palette;
 pub mod preset;
 pub mod reduce;
 pub mod render;
+pub mod saved_theme;
 pub mod state;
 pub mod theme;
 pub mod widgets;

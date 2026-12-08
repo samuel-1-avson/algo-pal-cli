@@ -466,9 +466,10 @@ pub fn is_reserved_preset_name(name: &str) -> bool {
     LayoutPreset::from_str(name).is_ok()
 }
 
-/// Resolves the user `layouts/` directory using an injected environment lookup.
+/// Resolves the user configuration directory (`ALGOPAL_CONFIG_DIR`, or the platform
+/// `algopal` directory) using an injected environment lookup.
 #[must_use]
-pub fn layouts_dir_with<E>(env: E) -> Option<PathBuf>
+pub fn config_dir_with<E>(env: E) -> Option<PathBuf>
 where
     E: Fn(&str) -> Option<OsString>,
 {
@@ -478,13 +479,13 @@ where
             .map(PathBuf::from)
     };
     if let Some(override_dir) = non_empty(ENV_CONFIG_DIR) {
-        return Some(override_dir.join("layouts"));
+        return Some(override_dir);
     }
     #[cfg(target_os = "windows")]
     {
         non_empty("APPDATA")
             .or_else(|| non_empty("USERPROFILE").map(|home| home.join("AppData").join("Roaming")))
-            .map(|root| root.join("algopal").join("layouts"))
+            .map(|root| root.join("algopal"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -492,15 +493,29 @@ where
             home.join("Library")
                 .join("Application Support")
                 .join("algopal")
-                .join("layouts")
         })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         non_empty("XDG_CONFIG_HOME")
             .or_else(|| non_empty("HOME").map(|home| home.join(".config")))
-            .map(|root| root.join("algopal").join("layouts"))
+            .map(|root| root.join("algopal"))
     }
+}
+
+/// Resolves the user configuration directory from process environment variables.
+#[must_use]
+pub fn default_config_dir() -> Option<PathBuf> {
+    config_dir_with(|key| std::env::var_os(key))
+}
+
+/// Resolves the user `layouts/` directory using an injected environment lookup.
+#[must_use]
+pub fn layouts_dir_with<E>(env: E) -> Option<PathBuf>
+where
+    E: Fn(&str) -> Option<OsString>,
+{
+    config_dir_with(env).map(|dir| dir.join("layouts"))
 }
 
 /// Resolves the platform user `layouts/` directory from process environment variables.

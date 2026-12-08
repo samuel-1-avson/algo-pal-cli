@@ -208,6 +208,21 @@ pub fn entries(state: &AppState) -> Vec<Entry> {
                 )),
             },
         ),
+        (
+            "Display modal",
+            "Theme, display toggles, and venue clock (F4)",
+            Action::OpenThemeModal,
+        ),
+        (
+            "Save theme",
+            "Write the current theme to tui.toml (:theme save)",
+            Action::SaveTheme,
+        ),
+        (
+            "Copy focused view",
+            "Copy the chart, report, or exec log as plain ASCII (y)",
+            Action::CopyFocused,
+        ),
     ] {
         entries.push(Entry::new("Actions", label, detail, action));
     }

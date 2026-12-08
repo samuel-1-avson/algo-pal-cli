@@ -24,8 +24,9 @@ use crate::palette;
 use crate::preset::{LayoutPreset, LayoutProfile, is_reserved_preset_name, validate_profile_name};
 use crate::state::{AppState, ChromeHit, Workspace};
 use crate::theme::ThemeName;
+use crate::widgets::clipboard;
 use crate::widgets::toast::ToastSeverity;
-use crate::workspaces::markets;
+use crate::workspaces::{markets, research};
 
 /// A side effect the shell must perform after a reduction.
 ///
@@ -62,6 +63,10 @@ pub enum Effect {
     },
     /// Fetch closed bars for one MTF chart grid tile.
     MtfCandles(Box<CandlesQuery>),
+    /// Write the theme to the saved-theme file (`:theme save`).
+    SaveTheme(ThemeName),
+    /// Copy this plain-ASCII text to the clipboard over OSC 52 (`y`).
+    Clipboard(String),
 }
 
 /// Applies `action` to `state` and returns the effects to run.
@@ -506,6 +511,24 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.cancel_theme_modal();
             Vec::new()
         }
+        Action::CopyFocused => copy_focused(state),
+        Action::SaveTheme => {
+            let theme = state
+                .theme_override()
+                .unwrap_or_else(|| crate::theme::active().theme().name());
+            vec![Effect::SaveTheme(theme)]
+        }
+        Action::ThemeSaved(path) => {
+            state.notify(ToastSeverity::Success, &format!("Saved theme to {path}"));
+            Vec::new()
+        }
+        Action::ThemeSaveFailed(reason) => {
+            state.notify(
+                ToastSeverity::Error,
+                &format!("Could not save theme: {reason}"),
+            );
+            Vec::new()
+        }
         Action::SetOverlays(preset) => {
             state.set_overlay_preset(preset);
             state.notify(
@@ -750,6 +773,53 @@ const fn chrome_action(hit: ChromeHit) -> Action {
         ChromeHit::RailToggle => Action::ToggleRail,
         ChromeHit::KillSwitch => Action::KillSwitchRequested,
     }
+}
+
+/// The `y` action: copies the focused view as plain ASCII over OSC 52.
+///
+/// The open exec log wins. Otherwise the Markets matrix chart and the Research
+/// report are copyable. Anything else warns in a toast and emits no effect.
+fn copy_focused(state: &mut AppState) -> Vec<Effect> {
+    let focused = state
+        .pane(state.focus())
+        .map(crate::state::PaneState::title);
+    let copied = if state.chrome().log_open {
+        exec_log_copy(state)
+    } else {
+        match (state.workspace(), focused) {
+            (Workspace::Markets, Some("Chart")) => markets::copyable_matrix(state),
+            (Workspace::Research, Some("Report")) => research::copyable_report(state),
+            _ => None,
+        }
+    };
+    if let Some((label, text)) = copied {
+        state.notify(ToastSeverity::Success, &format!("Copied {label}"));
+        vec![Effect::Clipboard(clipboard::payload(&text))]
+    } else {
+        state.notify(
+            ToastSeverity::Warning,
+            "Nothing to copy here: focus the chart or report, or open the exec log (^O)",
+        );
+        Vec::new()
+    }
+}
+
+/// The exec log as one line per entry, with its severity, or `None` when empty.
+fn exec_log_copy(state: &AppState) -> Option<(String, String)> {
+    let lines: Vec<String> = state
+        .chrome()
+        .log
+        .iter()
+        .map(|entry| {
+            let severity = entry.severity.map_or("LOG", ToastSeverity::label);
+            format!("{severity:<8} {}", entry.text)
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let label = format!("exec log ({} lines)", lines.len());
+    Some((label, lines.join("\n") + "\n"))
 }
 
 /// Whether the viewport is large enough for the block-clock header.

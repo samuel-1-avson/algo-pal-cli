@@ -141,8 +141,8 @@ fn cycling_layout_presets_and_keymap_binding_work_deterministically() {
     );
     assert_eq!(
         action_for_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
-        None,
-        "`y` must stay unbound for keymap parity"
+        Some(Action::CopyFocused),
+        "`y` copies the focused view (UI-T08)"
     );
 
     let mut state = AppState::new();
