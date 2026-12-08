@@ -383,6 +383,7 @@ Run these in `compat` mode for parity; the default mode asserts the corrected be
 | Risk-reducing test | `\|qty\| <= \|pos\| + 1e-9` | `\|qty\| <= \|pos\|` (exact; stricter) |
 | Short test | `resultingQty < -1e-9` | `resulting_qty < 0` (exact; stricter) |
 | Risk money math | binary `f64` products | exact `Decimal`, saturating (fails closed) |
+| Intent confirmation window | confirms while `Date.now() <= expiresAt` (inclusive) | `now < expires_at` (exclusive: expired at the instant), matching `BUDGET_EXPIRED`; D-039 |
 
 ---
 
