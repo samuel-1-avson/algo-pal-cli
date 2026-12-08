@@ -13,8 +13,8 @@
 //! | `LEVERAGE_AND_SHORT_POLICY` | `max_leverage > 1` toggles shorting and caps nothing (M6/M7) | `allow_shorting` decides; `max_leverage` is not read |
 //! | `GROSS_LEVERAGE_CAP` | absent (M7) | `(Σ |qty × mark| + order notional) / equity` within `max_gross_leverage` |
 //! | `NET_LEVERAGE_CAP` | absent (M7) | `|Σ signed notional + signed order notional| / equity` within `max_net_leverage` |
-//! | `PERP_MARGIN` | absent | perpetual initial margin against free margin |
-//! | `LIQUIDATION_DISTANCE` | absent | the mark must stay clear of the estimated liquidation price |
+//! | `PERP_MARGIN` | absent | margined (perpetual or future) initial margin against free margin |
+//! | `LIQUIDATION_DISTANCE` | absent | a margined mark must stay clear of the estimated liquidation price |
 //!
 //! The three replaced behaviours are: the live lock trusting a flag, the short
 //! gate keyed on `maxLeverage`, and leverage never being capped. The last has
@@ -45,8 +45,9 @@
 //! four, exactly as it is from `AVAILABLE_CAPITAL` and the other exposure
 //! checks; blocking a de-risking order is worse than the exposure it removes.
 //!
-//! `PERP_MARGIN` and `LIQUIDATION_DISTANCE` are perpetual-only and are absent,
-//! not passing, for spot and every other instrument type.
+//! `PERP_MARGIN` and `LIQUIDATION_DISTANCE` apply to every margined contract
+//! (`PERPETUAL` and dated `FUTURES`, D-049 (9), B-32) and are absent, not
+//! passing, for spot and every other instrument type.
 //! `LIQUIDATION_DISTANCE` is also absent when the order leaves the instrument
 //! flat.
 //!
@@ -93,6 +94,14 @@ use crate::eval::{OrderFacts, Outcome, evaluate_pre_trade, sign};
 use crate::input::{EvalContext, PreTradeRequest, RequestedMode};
 use crate::kill::kill_switch;
 use crate::rules::RiskRule;
+
+/// The compat rule row after which the corrected exposure block is inserted.
+///
+/// This is a typed anchor, not a literal string: if the compat sequence stops
+/// emitting this row, `evaluate` fails its postcondition assertion instead of
+/// silently dropping `GROSS_LEVERAGE_CAP`, `NET_LEVERAGE_CAP`, `PERP_MARGIN`
+/// and `LIQUIDATION_DISTANCE` (B-33).
+const CORRECTED_ANCHOR: RiskRule = RiskRule::LeverageAndShortPolicy;
 
 /// Maintenance margin ratio assumed by the isolated liquidation formula.
 ///
@@ -176,6 +185,8 @@ fn evaluate(
     let facts = OrderFacts::new(request);
     let mut evaluation = evaluate_pre_trade(request, context);
     let mut checks = Vec::with_capacity(evaluation.checks.len() + 8);
+    let anchor = CORRECTED_ANCHOR.as_str();
+    let mut anchored = false;
 
     for item in evaluation.checks {
         if item.rule == RiskRule::LiveExecutionLock.as_str() {
@@ -211,7 +222,8 @@ fn evaluate(
                     ));
                 }
             }
-        } else if item.rule == RiskRule::LeverageAndShortPolicy.as_str() {
+        } else if item.rule == anchor {
+            anchored = true;
             checks.push(check_item(
                 RiskRule::LeverageAndShortPolicy,
                 leverage_and_short_policy(request, &facts),
@@ -234,6 +246,14 @@ fn evaluate(
             checks.push(item);
         }
     }
+
+    // B-33's postcondition: the typed anchor must be present exactly when the
+    // compat exposure block runs. A compat sequence that stopped emitting the
+    // row would otherwise drop the four corrected rules silently.
+    assert_eq!(
+        anchored, !facts.risk_reducing,
+        "the compat sequence must emit the {anchor} anchor exactly when the exposure block runs",
+    );
 
     evaluation.blocked_reasons = checks
         .iter()
@@ -412,9 +432,10 @@ fn invalid_cap(name: &str, limit: f64) -> Option<String> {
 ///
 /// Only the margin this order adds is compared, because margin already held for
 /// an open position is part of [`PortfolioState::locked_margin_usd`]. The rule
-/// is absent for every non-perpetual instrument.
+/// applies to perpetuals and dated futures (B-32) and is absent for every
+/// non-margined instrument.
 fn perp_margin(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Option<Outcome> {
-    if request.instrument.instrument_type != InstrumentType::Perpetual {
+    if !is_margined_contract(request.instrument.instrument_type) {
         return None;
     }
     let Some(leverage) = positive_leverage(request.instrument.max_leverage) else {
@@ -457,9 +478,9 @@ fn perp_margin(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Option<Outc
 /// [`MAINTENANCE_MARGIN_RATIO`] and the instrument's maximum leverage, applied
 /// to the post-trade average entry. The mark is the request's reference price,
 /// the same price every other check values the order at. The rule is absent for
-/// a non-perpetual instrument and for an order that leaves the instrument flat.
+/// a non-margined instrument and for an order that leaves the instrument flat.
 fn liquidation_distance(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Option<Outcome> {
-    if request.instrument.instrument_type != InstrumentType::Perpetual {
+    if !is_margined_contract(request.instrument.instrument_type) {
         return None;
     }
     if facts.resulting_qty.is_zero() {
@@ -628,6 +649,15 @@ fn post_trade_entry(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Decima
     held.saturating_add(added)
         .checked_div(facts.resulting_qty.abs())
         .unwrap_or(order_price)
+}
+
+/// Whether an instrument is a margined contract: a perpetual or a dated
+/// future. Both are margined and liquidatable the same way (B-32).
+fn is_margined_contract(instrument_type: InstrumentType) -> bool {
+    matches!(
+        instrument_type,
+        InstrumentType::Perpetual | InstrumentType::Futures
+    )
 }
 
 /// Converts a positive leverage ratio to `Decimal`, or `None` when it cannot

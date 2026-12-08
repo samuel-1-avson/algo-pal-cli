@@ -1,0 +1,1111 @@
+//! The OMS service contract, cases A-M of the P5-T13 brief.
+//!
+//! Every case drives the real [`OmsService`] against a real SQLite event store
+//! and a scripted [`QuoteSource`]; there are no mocks of the ledger or the
+//! venue. Numbers are exact decimal strings, and the event sequences are
+//! asserted literally, including the lazy `DAY_ROLLED` that the brief's case A
+//! list omits but D-049 (3) requires before any risk read.
+//!
+//! - A: end to end, with the exact `seq` order and the projection's position
+//!   and cash;
+//! - B: the intent TTL is exclusive at `expires_at`;
+//! - C: a repeat confirm is idempotent;
+//! - D: a preview the policy blocks records `INTENT_REJECTED` and no order;
+//! - E: the confirm re-check uses a fresh quote;
+//! - F: two UTC days roll the day before the second preview;
+//! - G: a reduce-only flatten survives a negative equity and new exposure does
+//!   not;
+//! - H: `HALT_NEW`, `FLATTEN` and `DISCONNECT`;
+//! - I: actors and per-bot books;
+//! - J: a sub-millisecond instant is stored truncated;
+//! - K: a projection rejection leaves the store's head unchanged;
+//! - L: a restart restores byte-equal state, through a snapshot when due;
+//! - M: funding and borrow accrue exactly on the interval boundary.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    clippy::items_after_statements,
+    clippy::float_cmp,
+    clippy::unreadable_literal,
+    clippy::struct_excessive_bools
+)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
+use ap_core::instruments::InstrumentRegistry;
+use ap_core::ledger::{BookId, KillSwitchLevel, LedgerEvent};
+use ap_core::money::{Price, Qty};
+use ap_core::types::{MarketQuote, RiskPolicy};
+use ap_core::{AccountId, BotId, IntentId, LedgerEntry, OrderId};
+use ap_oms::{
+    ConfirmOutcome, L2Book, Level, OmsConfig, OmsError, OmsService, PaperVenue, PreviewRequest,
+    QuoteError, QuoteSource, TradePrint,
+};
+use ap_store::projection::InstrumentSpec;
+use ap_store::{EventStore, RestorePath};
+use jiff::{SignedDuration, Timestamp};
+use rust_decimal::Decimal;
+use serde_json::json;
+
+/// `2026-01-01T00:00:00Z`.
+const BASE_MS: i64 = 1_767_225_600_000;
+const BTC: &str = "BTC/USD";
+const PAXG: &str = "PAXG/USD";
+const ETH: &str = "ETH/USD";
+
+/// An instant `offset_ms` after the base.
+fn ts(offset_ms: i64) -> Timestamp {
+    Timestamp::from_millisecond(BASE_MS + offset_ms).expect("test instant")
+}
+
+fn price(text: &str) -> Price {
+    text.parse().expect("test price")
+}
+
+fn qty(text: &str) -> Qty {
+    text.parse().expect("test quantity")
+}
+
+fn dec(text: &str) -> Decimal {
+    text.parse().expect("test decimal")
+}
+
+fn account() -> AccountId {
+    AccountId::from_parts(1, 1).expect("account id")
+}
+
+fn bot(seed: u128) -> BotId {
+    BotId::from_parts(2, seed).expect("bot id")
+}
+
+fn level(price_text: &str, qty_text: &str) -> Level {
+    Level {
+        price: price(price_text),
+        qty: qty(qty_text),
+    }
+}
+
+fn book(symbol: &str, bid: i64, ask: i64, at: Timestamp) -> L2Book {
+    L2Book {
+        symbol: symbol.to_owned(),
+        bids: vec![level(&bid.to_string(), "1000000")],
+        asks: vec![level(&ask.to_string(), "1000000")],
+        at,
+    }
+}
+
+/// A healthy quote for `symbol` at `price`, stamped at `at`.
+fn quote(symbol: &str, kind: &str, price: i64, at: Timestamp) -> MarketQuote {
+    serde_json::from_value(json!({
+        "ask": price + 1,
+        "assetClass": "CRYPTO",
+        "bid": price - 1,
+        "change24h": 0,
+        "changePct24h": 0.0,
+        "dataQualityScore": 99,
+        "exchange": "Hyperliquid",
+        "instrumentType": kind,
+        "latencyMs": 1,
+        "name": symbol,
+        "prevClose": price,
+        "price": price,
+        "provider": "HYPERLIQUID",
+        "receivedAt": at.as_millisecond(),
+        "sessionState": "OPEN_24_7",
+        "status": "LIVE",
+        "symbol": symbol,
+        "timestamp": at.as_millisecond(),
+        "tradableInPaper": true
+    }))
+    .expect("quote")
+}
+
+/// A scripted market: one quote and one book per symbol.
+#[derive(Debug)]
+struct Scripted {
+    quotes: Mutex<BTreeMap<String, MarketQuote>>,
+    books: Mutex<BTreeMap<String, L2Book>>,
+}
+
+impl Scripted {
+    fn new(quotes: Vec<MarketQuote>, books: Vec<L2Book>) -> Self {
+        Self {
+            quotes: Mutex::new(
+                quotes
+                    .into_iter()
+                    .map(|quote| (quote.symbol.clone(), quote))
+                    .collect(),
+            ),
+            books: Mutex::new(
+                books
+                    .into_iter()
+                    .map(|book| (book.symbol.clone(), book))
+                    .collect(),
+            ),
+        }
+    }
+
+    fn set_quote(&self, quote: MarketQuote) {
+        self.quotes
+            .lock()
+            .unwrap()
+            .insert(quote.symbol.clone(), quote);
+    }
+
+    fn set_book(&self, book: L2Book) {
+        self.books.lock().unwrap().insert(book.symbol.clone(), book);
+    }
+}
+
+impl QuoteSource for Scripted {
+    fn quote(&self, symbol: &str) -> Result<Option<MarketQuote>, QuoteError> {
+        Ok(self.quotes.lock().unwrap().get(symbol).cloned())
+    }
+
+    fn book(&self, symbol: &str) -> Result<Option<L2Book>, QuoteError> {
+        Ok(self.books.lock().unwrap().get(symbol).cloned())
+    }
+}
+
+/// A temporary event-store file that removes itself and its WAL siblings.
+struct TempDb {
+    path: PathBuf,
+}
+
+impl TempDb {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "algopal-p5-t13-{tag}-{}-{}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        Self { path }
+    }
+
+    fn open(&self) -> EventStore {
+        EventStore::open(&self.path).expect("open store")
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = self.path.clone().into_os_string();
+            path.push(suffix);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// One account, one registry, one scripted market and one policy.
+struct Setup {
+    db: TempDb,
+    account: AccountId,
+    registry: InstrumentRegistry,
+    specs: Vec<InstrumentSpec>,
+    policy: RiskPolicy,
+    quotes: std::sync::Arc<Scripted>,
+}
+
+impl Setup {
+    /// A setup with specs for `symbols` and one quote/book per symbol at 60,000
+    /// (BTC), 2,000 (PAXG) or 3,000 (anything else).
+    fn new(tag: &str, symbols: &[&str], policy: RiskPolicy) -> Self {
+        let registry = InstrumentRegistry::load().expect("registry");
+        let mut specs = Vec::new();
+        let mut quotes = Vec::new();
+        let mut books = Vec::new();
+        for symbol in symbols {
+            let instrument = registry.get(symbol).expect("instrument");
+            specs.push(InstrumentSpec::from_instrument(instrument).expect("spec"));
+            let mark = match *symbol {
+                BTC => 60_000,
+                PAXG => 2_000,
+                _ => 3_000,
+            };
+            let kind = if instrument.instrument_type == ap_core::enums::InstrumentType::Spot {
+                "SPOT"
+            } else {
+                "PERPETUAL"
+            };
+            quotes.push(quote(symbol, kind, mark, ts(0)));
+            books.push(book(symbol, mark - 1, mark, ts(0)));
+        }
+        Self {
+            db: TempDb::new(tag),
+            account: account(),
+            registry,
+            specs,
+            policy,
+            quotes: std::sync::Arc::new(Scripted::new(quotes, books)),
+        }
+    }
+
+    fn open(&self, snapshot_every: Option<u64>) -> OmsService {
+        OmsService::open(
+            self.db.open(),
+            self.specs.clone(),
+            self.registry.clone(),
+            self.policy.clone(),
+            PaperVenue::default(),
+            self.quotes.clone(),
+            OmsConfig::new(self.account, "UTC", snapshot_every),
+        )
+        .expect("open service")
+    }
+}
+
+/// A permissive paper policy: enough room for the shorting and flatten cases.
+fn permissive() -> RiskPolicy {
+    RiskPolicy {
+        max_order_notional_usd: dec("1000000"),
+        max_position_concentration_pct: 1000.0,
+        max_daily_loss_pct: 100.0,
+        max_account_drawdown_pct: 100.0,
+        max_spread_bps: 1000.0,
+        max_data_age_seconds: 3600,
+        max_open_positions: 20,
+        allow_shorting: true,
+        max_gross_leverage: 20.0,
+        max_net_leverage: 20.0,
+        ..RiskPolicy::default()
+    }
+}
+
+/// A policy whose single-order cap is the reference $25,000.
+fn tight_notional() -> RiskPolicy {
+    RiskPolicy {
+        max_order_notional_usd: dec("25000"),
+        ..permissive()
+    }
+}
+
+fn market_request(
+    book_id: BookId,
+    symbol: &str,
+    side: OrderSide,
+    qty_text: &str,
+    client: &str,
+) -> PreviewRequest {
+    PreviewRequest {
+        book: book_id,
+        symbol: symbol.to_owned(),
+        side,
+        order_type: OrderType::Market,
+        qty: qty(qty_text),
+        limit_price: None,
+        stop_price: None,
+        trailing: None,
+        time_force: Some(TimeInForce::Gtc),
+        expires_at: None,
+        reduce_only: false,
+        client_order_id: client.to_owned(),
+    }
+}
+
+fn limit_request(
+    book_id: BookId,
+    symbol: &str,
+    side: OrderSide,
+    qty_text: &str,
+    limit: &str,
+    client: &str,
+) -> PreviewRequest {
+    PreviewRequest {
+        order_type: OrderType::Limit,
+        limit_price: Some(price(limit)),
+        ..market_request(book_id, symbol, side, qty_text, client)
+    }
+}
+
+fn reduce_only(mut request: PreviewRequest) -> PreviewRequest {
+    request.reduce_only = true;
+    request
+}
+
+/// Every stored event's kind, in `seq` order.
+fn kinds(store: &EventStore) -> Vec<&'static str> {
+    store
+        .read_range(1, 10_000)
+        .expect("read log")
+        .iter()
+        .map(|stored| stored.entry.event.kind())
+        .collect()
+}
+
+fn events(store: &EventStore) -> Vec<LedgerEntry> {
+    store
+        .read_range(1, 10_000)
+        .expect("read log")
+        .into_iter()
+        .map(|stored| stored.entry)
+        .collect()
+}
+
+/// Confirms `intent` and returns the order id.
+fn confirmed_order(
+    service: &mut OmsService,
+    actor: Actor,
+    intent: IntentId,
+    now: Timestamp,
+) -> OrderId {
+    match service.confirm(actor, intent, now).expect("confirm") {
+        ConfirmOutcome::Order(order_id) | ConfirmOutcome::AlreadyConfirmed(order_id) => order_id,
+        other => panic!("expected an order, got {other:?}"),
+    }
+}
+
+fn manual() -> BookId {
+    BookId::Manual
+}
+
+#[test]
+fn a_end_to_end_preview_confirm_pump_and_exact_sequence() {
+    let setup = Setup::new("a", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let now = ts(0);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "a-1"),
+            now,
+        )
+        .expect("preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    let order_id = confirmed_order(&mut service, Actor::Operator, intent.id, now);
+    service.pump(ts(50)).expect("pump");
+
+    assert_eq!(
+        kinds(service.store()),
+        [
+            "ACCOUNT_OPENED",
+            "DAY_ROLLED",
+            "INTENT_CREATED",
+            "INTENT_CONFIRMED",
+            "ORDER_SUBMITTED",
+            "ORDER_ACCEPTED",
+            "ORDER_FILLED",
+            "FEE_CHARGED",
+        ],
+        "the exact seq order"
+    );
+    let stored = service.store().read_range(1, 100).expect("log");
+    let seqs: Vec<u64> = stored.iter().map(|stored| stored.seq).collect();
+    assert_eq!(seqs, (1..=8).collect::<Vec<u64>>());
+    // INTENT_CONFIRMED and ORDER_SUBMITTED are one atomic batch, and the order
+    // names the confirmation as its cause.
+    assert_eq!(stored[4].entry.causation_seq, Some(stored[3].seq));
+
+    let account = service
+        .projection()
+        .account(&setup.account)
+        .expect("account");
+    let book_state = account.ledger.books.get(&BookId::Manual).expect("book");
+    let position = book_state.positions.get(BTC).expect("position");
+    assert_eq!(position.qty, qty("0.1"));
+    assert_eq!(position.cost_basis, dec("6000"));
+    // A perpetual moves collateral by realized PnL only; the fee is separate.
+    assert_eq!(book_state.cash, dec("99997.6"));
+    assert_eq!(book_state.fees, dec("2.4"));
+    assert!(service.store().verify().expect("verify").is_intact());
+
+    // The order carries the intent's id and the fresh reference price.
+    let order = service
+        .projection()
+        .account(&setup.account)
+        .expect("account")
+        .ledger
+        .orders
+        .get(&order_id)
+        .expect("order");
+    assert_eq!(order.phase, ap_store::projection::OrderPhase::Filled);
+    assert_eq!(order.filled_qty, qty("0.1"));
+}
+
+#[test]
+fn b_ttl_is_exclusive_at_the_expiry_instant() {
+    let setup = Setup::new("b", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let now = ts(0);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "b-1"),
+            now,
+        )
+        .expect("preview");
+    assert_eq!(intent.expires_at, ts(120_000));
+    let error = service
+        .confirm(Actor::Operator, intent.id, intent.expires_at)
+        .expect_err("expired");
+    assert!(matches!(error, OmsError::Expired { .. }), "{error:?}");
+    assert_eq!(kinds(service.store()).last(), Some(&"INTENT_EXPIRED"));
+    assert!(
+        !kinds(service.store())
+            .iter()
+            .any(|kind| kind.starts_with("ORDER_")),
+        "no order may exist"
+    );
+}
+
+#[test]
+fn c_a_second_confirm_returns_the_same_order_and_appends_nothing() {
+    let setup = Setup::new("c", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let now = ts(0);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "c-1"),
+            now,
+        )
+        .expect("preview");
+    let first = match service
+        .confirm(Actor::Operator, intent.id, now)
+        .expect("confirm")
+    {
+        ConfirmOutcome::Order(order_id) => order_id,
+        other => panic!("first confirm must submit, got {other:?}"),
+    };
+    let head = service.store().head().expect("head");
+    match service
+        .confirm(Actor::Operator, intent.id, ts(1_000))
+        .expect("repeat")
+    {
+        ConfirmOutcome::AlreadyConfirmed(order_id) => assert_eq!(order_id, first),
+        other => panic!("expected AlreadyConfirmed, got {other:?}"),
+    }
+    assert_eq!(service.store().head().expect("head").seq, head.seq);
+    assert_eq!(
+        kinds(service.store())
+            .iter()
+            .filter(|kind| **kind == "ORDER_SUBMITTED")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn d_a_policy_block_records_the_rejection_and_no_order() {
+    let setup = Setup::new("d", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "10", "d-1"),
+            ts(0),
+        )
+        .expect("preview");
+    assert!(!intent.risk_evaluation.approved);
+    assert!(!intent.risk_evaluation.blocked_reasons.is_empty());
+    assert_eq!(
+        kinds(service.store()),
+        [
+            "ACCOUNT_OPENED",
+            "DAY_ROLLED",
+            "INTENT_CREATED",
+            "INTENT_REJECTED",
+        ]
+    );
+    let rejected = service
+        .store()
+        .read_range(4, 1)
+        .expect("log")
+        .pop()
+        .expect("rejection")
+        .entry
+        .event;
+    match rejected {
+        LedgerEvent::IntentRejected { reason, .. } => assert!(!reason.is_empty()),
+        other => panic!("expected IntentRejected, got {other:?}"),
+    }
+    assert!(
+        !kinds(service.store())
+            .iter()
+            .any(|kind| kind.starts_with("ORDER_"))
+    );
+
+    // B-49 (i): confirming a rejected intent, even after its TTL, is a
+    // transition error and never writes a second terminal intent event.
+    let head = service.store().head().expect("head");
+    let replay = service.confirm(Actor::Operator, intent.id, ts(200_000));
+    assert!(
+        matches!(replay, Err(OmsError::Transition { .. })),
+        "{replay:?}"
+    );
+    assert_eq!(service.store().head().expect("head"), head);
+}
+
+#[test]
+fn e_the_confirm_recheck_uses_a_fresh_quote() {
+    let setup = Setup::new("e", &[BTC], tight_notional());
+    let mut service = setup.open(None);
+    let now = ts(0);
+    // 0.4 BTC at 50,000 is $20,000: inside the $25,000 cap.
+    setup.quotes.set_quote(quote(BTC, "PERPETUAL", 50_000, now));
+    setup.quotes.set_book(book(BTC, 49_999, 50_000, now));
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.4", "e-1"),
+            now,
+        )
+        .expect("preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+
+    // The price doubles before the confirmation: $40,000 is over the cap.
+    setup
+        .quotes
+        .set_quote(quote(BTC, "PERPETUAL", 100_000, ts(1_000)));
+    setup.quotes.set_book(book(BTC, 99_999, 100_000, ts(1_000)));
+    match service
+        .confirm(Actor::Operator, intent.id, ts(1_000))
+        .expect("confirm")
+    {
+        ConfirmOutcome::Rejected { reasons } => {
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.starts_with("MAX_ORDER_NOTIONAL")),
+                "{reasons:?}"
+            );
+        }
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    assert_eq!(kinds(service.store()).last(), Some(&"INTENT_REJECTED"));
+    assert!(
+        !kinds(service.store())
+            .iter()
+            .any(|kind| kind.starts_with("ORDER_"))
+    );
+}
+
+#[test]
+fn f_two_trading_days_roll_before_the_second_preview() {
+    let setup = Setup::new("f", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let first = ts(12 * 3_600_000);
+    let second = ts(36 * 3_600_000);
+    setup
+        .quotes
+        .set_quote(quote(BTC, "PERPETUAL", 60_000, first));
+    service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "f-1"),
+            first,
+        )
+        .expect("first preview");
+    setup
+        .quotes
+        .set_quote(quote(BTC, "PERPETUAL", 60_000, second));
+    service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "f-2"),
+            second,
+        )
+        .expect("second preview");
+
+    let log = events(service.store());
+    assert_eq!(
+        log.iter()
+            .map(|entry| entry.event.kind())
+            .collect::<Vec<_>>(),
+        [
+            "ACCOUNT_OPENED",
+            "DAY_ROLLED",
+            "INTENT_CREATED",
+            "DAY_ROLLED",
+            "INTENT_CREATED",
+        ]
+    );
+    let roll = match &log[3].event {
+        LedgerEvent::DayRolled {
+            trading_day,
+            start_of_day_equity,
+            ..
+        } => (*trading_day, *start_of_day_equity),
+        other => panic!("expected the second DAY_ROLLED, got {other:?}"),
+    };
+    assert_eq!(roll.0.to_string(), "2026-01-02");
+    assert_eq!(roll.1.amount(), dec("100000"));
+}
+
+#[test]
+fn g_a_reduce_only_flatten_survives_a_negative_equity() {
+    let setup = Setup::new("g", &[PAXG], permissive());
+    let mut service = setup.open(None);
+    let entry = ts(0);
+    // Short 100 PAXG at 2,000: cash 100,000 + 200,000 = 300,000.
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), PAXG, OrderSide::Sell, "100", "g-1"),
+            entry,
+        )
+        .expect("preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    confirmed_order(&mut service, Actor::Operator, intent.id, entry);
+    service.pump(ts(50)).expect("pump");
+    let filled_at = ts(50);
+    // Mark and quote at 4,000: equity 300,000 - 400,000 - fees < 0.
+    service
+        .update_mark(Actor::System, PAXG, price("4000"), filled_at, filled_at)
+        .expect("mark");
+    setup
+        .quotes
+        .set_quote(quote(PAXG, "SPOT", 4_000, filled_at));
+    setup.quotes.set_book(book(PAXG, 3_999, 4_000, filled_at));
+    assert!(
+        service
+            .projection()
+            .to_portfolio_state(&setup.account)
+            .is_err(),
+        "the projection's ratios must be undefined for this case"
+    );
+
+    let flatten_at = ts(60_000);
+    let orders = service
+        .flatten(Actor::Operator, manual(), flatten_at)
+        .expect("flatten");
+    assert_eq!(orders.len(), 1, "one position, one flatten order");
+    service.pump(ts(60_050)).expect("pump");
+    let account = service
+        .projection()
+        .account(&setup.account)
+        .expect("account");
+    let book_state = account.ledger.books.get(&BookId::Manual).expect("book");
+    assert!(
+        !book_state.positions.contains_key(PAXG),
+        "flat after flatten"
+    );
+    // 100,000 + 100 × 1,999 - 79.96 - 100 × 4,000 - 160.
+    assert_eq!(book_state.cash, dec("-100339.96"));
+
+    // New exposure is refused once equity is negative.
+    let refused = service.preview(
+        Actor::Operator,
+        market_request(manual(), PAXG, OrderSide::Buy, "1", "g-2"),
+        ts(120_000),
+    );
+    assert!(refused.is_err(), "new risk must be refused: {refused:?}");
+}
+
+#[test]
+fn h_the_three_kill_switch_levels() {
+    let setup = Setup::new("h", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let entry = ts(0);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "h-long"),
+            entry,
+        )
+        .expect("preview");
+    confirmed_order(&mut service, Actor::Operator, intent.id, entry);
+    service.pump(ts(50)).expect("pump");
+    service
+        .update_mark(Actor::System, BTC, price("60000"), ts(50), ts(50))
+        .expect("mark");
+
+    // A resting order to be cancelled by FLATTEN, placed before the halt:
+    // HALT_NEW refuses any new risk, including this one.
+    let resting = service
+        .preview(
+            Actor::Operator,
+            limit_request(manual(), BTC, OrderSide::Buy, "0.01", "50000", "h-resting"),
+            ts(100),
+        )
+        .expect("resting preview");
+    let resting_order = confirmed_order(&mut service, Actor::Operator, resting.id, ts(100));
+    service.pump(ts(150)).expect("pump");
+
+    // A pending reduce-only close survives HALT_NEW; a new buy does not.
+    let reduce = service
+        .preview(
+            Actor::Operator,
+            reduce_only(market_request(
+                manual(),
+                BTC,
+                OrderSide::Sell,
+                "0.05",
+                "h-reduce",
+            )),
+            ts(1_000),
+        )
+        .expect("reduce preview");
+    assert!(
+        service
+            .set_kill_switch(Actor::Operator, Some(KillSwitchLevel::HaltNew), ts(2_000))
+            .expect("halt")
+            .is_empty()
+    );
+    let refused = service.preview(
+        Actor::Operator,
+        market_request(manual(), BTC, OrderSide::Buy, "0.01", "h-new"),
+        ts(3_000),
+    );
+    assert!(
+        matches!(refused, Err(OmsError::KillSwitch { .. })),
+        "{refused:?}"
+    );
+    let reduce_order = confirmed_order(&mut service, Actor::Operator, reduce.id, ts(3_000));
+    service.pump(ts(3_050)).expect("pump");
+    assert_eq!(
+        service
+            .projection()
+            .account(&setup.account)
+            .expect("account")
+            .ledger
+            .books
+            .get(&BookId::Manual)
+            .expect("book")
+            .positions
+            .get(BTC)
+            .expect("position")
+            .qty,
+        qty("0.05")
+    );
+
+    let flatten_orders = service
+        .set_kill_switch(Actor::Operator, Some(KillSwitchLevel::Flatten), ts(5_000))
+        .expect("flatten");
+    assert_eq!(flatten_orders.len(), 1, "one position to flatten");
+    assert_ne!(flatten_orders[0], reduce_order);
+    service.pump(ts(5_050)).expect("pump");
+    let log = events(service.store());
+    assert!(
+        log.iter().any(|entry| matches!(
+            &entry.event,
+            LedgerEvent::OrderCancelRequested { order_id, .. } if *order_id == resting_order
+        )),
+        "the resting order must be cancelled"
+    );
+    assert!(
+        log.iter().any(|entry| matches!(
+            &entry.event,
+            LedgerEvent::OrderCanceled { order_id } if *order_id == resting_order
+        )),
+        "the venue must confirm the cancel"
+    );
+    assert!(
+        !service
+            .projection()
+            .account(&setup.account)
+            .expect("account")
+            .ledger
+            .books
+            .get(&BookId::Manual)
+            .expect("book")
+            .positions
+            .contains_key(BTC),
+        "FLATTEN closes the position"
+    );
+
+    // DISCONNECT refuses everything but reads.
+    service
+        .set_kill_switch(
+            Actor::Operator,
+            Some(KillSwitchLevel::Disconnect),
+            ts(6_000),
+        )
+        .expect("disconnect");
+    let refused = service.preview(
+        Actor::Operator,
+        reduce_only(market_request(
+            manual(),
+            BTC,
+            OrderSide::Buy,
+            "0.01",
+            "h-disconnect",
+        )),
+        ts(6_100),
+    );
+    assert!(
+        matches!(refused, Err(OmsError::KillSwitch { .. })),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn i_actors_are_confined_to_their_books() {
+    let setup = Setup::new("i", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let first = bot(11);
+    let second = bot(12);
+
+    let refused = service.preview(
+        Actor::Bot(first),
+        market_request(manual(), BTC, OrderSide::Buy, "0.1", "i-1"),
+        ts(0),
+    );
+    assert!(
+        matches!(refused, Err(OmsError::ActorNotAllowed { .. })),
+        "{refused:?}"
+    );
+
+    let owns = service
+        .preview(
+            Actor::Bot(first),
+            market_request(BookId::Bot(first), BTC, OrderSide::Buy, "0.1", "i-2"),
+            ts(0),
+        )
+        .expect("a bot may preview its own book");
+    assert_eq!(owns.bot_id, Some(first));
+
+    let wrong_book = service.preview(
+        Actor::Bot(first),
+        market_request(BookId::Bot(second), BTC, OrderSide::Buy, "0.1", "i-3"),
+        ts(0),
+    );
+    assert!(
+        matches!(wrong_book, Err(OmsError::ActorNotAllowed { .. })),
+        "{wrong_book:?}"
+    );
+
+    let account_event =
+        service.set_kill_switch(Actor::Bot(first), Some(KillSwitchLevel::HaltNew), ts(1_000));
+    assert!(
+        matches!(account_event, Err(OmsError::ActorNotAllowed { .. })),
+        "{account_event:?}"
+    );
+    let mark = service.update_mark(Actor::Bot(first), BTC, price("60000"), ts(1_000), ts(1_000));
+    assert!(
+        matches!(mark, Err(OmsError::ActorNotAllowed { .. })),
+        "{mark:?}"
+    );
+}
+
+#[test]
+fn j_sub_millisecond_instants_are_stored_truncated() {
+    let setup = Setup::new("j", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let fine = ts(0)
+        .checked_add(SignedDuration::from_nanos(500_000))
+        .expect("sub-millisecond instant");
+    assert_eq!(fine.as_millisecond(), BASE_MS);
+    assert_ne!(fine, ts(0));
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "j-1"),
+            fine,
+        )
+        .expect("preview");
+    assert_eq!(intent.created_at, ts(0));
+    assert_eq!(intent.expires_at, ts(120_000));
+    let stored = service
+        .store()
+        .tail(1)
+        .expect("tail")
+        .pop()
+        .expect("an event");
+    assert_eq!(stored.entry.at, ts(0));
+    assert_eq!(stored.entry.at.as_millisecond(), BASE_MS);
+}
+
+#[test]
+fn k_a_projection_rejection_leaves_the_head_unchanged() {
+    // The projection values only BTC; ETH exists in the registry and the quote
+    // source but has no spec, so the ledger refuses its intent.
+    let setup = Setup::new("k", &[BTC], permissive());
+    setup
+        .quotes
+        .set_quote(quote(ETH, "PERPETUAL", 3_000, ts(1_000)));
+    setup.quotes.set_book(book(ETH, 2_999, 3_000, ts(1_000)));
+    let mut service = setup.open(None);
+    service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "k-roll"),
+            ts(0),
+        )
+        .expect("the day must roll first");
+    let head = service.store().head().expect("head");
+    let error = service.preview(
+        Actor::Operator,
+        market_request(manual(), ETH, OrderSide::Buy, "0.1", "k-eth"),
+        ts(1_000),
+    );
+    assert!(matches!(error, Err(OmsError::Ledger { .. })), "{error:?}");
+    assert_eq!(service.store().head().expect("head"), head);
+}
+
+#[test]
+fn l_a_restart_restores_byte_equal_state_through_the_snapshot() {
+    let setup = Setup::new("l", &[BTC], permissive());
+    let mut service = setup.open(Some(2));
+    let now = ts(0);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "l-1"),
+            now,
+        )
+        .expect("preview");
+    confirmed_order(&mut service, Actor::Operator, intent.id, now);
+    service.pump(ts(50)).expect("pump");
+    let before = serde_json::to_value(service.projection()).expect("projection json");
+    assert!(service.store().verify().expect("verify").is_intact());
+    drop(service);
+
+    let mut reopened = setup.open(Some(2));
+    assert!(
+        matches!(reopened.restore_path(), RestorePath::Snapshot { .. }),
+        "{:?}",
+        reopened.restore_path()
+    );
+    assert_eq!(
+        serde_json::to_value(reopened.projection()).expect("projection json"),
+        before
+    );
+    assert!(reopened.store().verify().expect("verify").is_intact());
+    // The rebuilt client-order index still recognises the same request.
+    let again = reopened
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "l-1"),
+            ts(1_000),
+        )
+        .expect("idempotent preview");
+    assert_eq!(again.id, intent.id);
+}
+
+#[test]
+fn m_funding_and_borrow_accrue_on_the_interval_boundary() {
+    let setup = Setup::new("m", &[BTC, PAXG], permissive());
+    let mut service = setup.open(None);
+    let entry = ts(0);
+    // A perpetual long 0.1 BTC (funding) and a spot short 2 PAXG (borrow).
+    let long = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "m-long"),
+            entry,
+        )
+        .expect("long");
+    let short = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), PAXG, OrderSide::Sell, "2", "m-short"),
+            entry,
+        )
+        .expect("short");
+    confirmed_order(&mut service, Actor::Operator, long.id, entry);
+    confirmed_order(&mut service, Actor::Operator, short.id, entry);
+    service.pump(ts(50)).expect("pump");
+    let filled_at = ts(50);
+    service
+        .update_mark(Actor::System, BTC, price("60000"), filled_at, filled_at)
+        .expect("btc mark");
+    service
+        .update_mark(Actor::System, PAXG, price("2000"), filled_at, filled_at)
+        .expect("paxg mark");
+
+    service.set_funding_model(ap_oms::FundingModel {
+        interval: SignedDuration::from_hours(8),
+        rate_bps: 10,
+    });
+    service.set_borrow_model(ap_oms::BorrowModel {
+        interval: SignedDuration::from_hours(8),
+        rate_bps: 5,
+    });
+
+    let boundary = filled_at
+        .checked_add(SignedDuration::from_hours(8))
+        .expect("boundary");
+    let just_before = boundary
+        .checked_sub(SignedDuration::from_millis(1))
+        .expect("before");
+    service.tick(just_before).expect("early tick");
+    assert!(
+        !kinds(service.store())
+            .iter()
+            .any(|kind| *kind == "FUNDING_ACCRUED" || *kind == "BORROW_CHARGED"),
+        "nothing accrues before the interval"
+    );
+    service.tick(boundary).expect("boundary tick");
+
+    let log = events(service.store());
+    let funding: Vec<_> = log
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            LedgerEvent::FundingAccrued {
+                symbol, cash_delta, ..
+            } if symbol == BTC => Some(*cash_delta),
+            _ => None,
+        })
+        .collect();
+    let borrow: Vec<_> = log
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            LedgerEvent::BorrowCharged { symbol, amount, .. } if symbol == PAXG => Some(*amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(funding.len(), 1, "one funding interval");
+    // 0.1 BTC × 60,000 × 10 bps = 6.00 paid by the long.
+    assert_eq!(funding[0].amount(), dec("-6"));
+    assert_eq!(borrow.len(), 1, "one borrow interval");
+    // 2 PAXG × 2,000 × 5 bps = 2.00 charged to the short.
+    assert_eq!(borrow[0].amount(), dec("2"));
+}
+
+#[test]
+fn n_the_tape_fills_a_resting_limit_through_the_service() {
+    let setup = Setup::new("n", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let entry = ts(0);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            limit_request(manual(), BTC, OrderSide::Buy, "0.1", "59000", "n-1"),
+            entry,
+        )
+        .expect("preview");
+    confirmed_order(&mut service, Actor::Operator, intent.id, entry);
+    service.pump(ts(50)).expect("accept");
+    assert!(
+        !kinds(service.store()).contains(&"ORDER_FILLED"),
+        "a resting limit does not fill because acceptance happened"
+    );
+    service
+        .on_trade(&TradePrint {
+            symbol: BTC.to_owned(),
+            price: price("59000"),
+            qty: qty("1"),
+            at: ts(100),
+        })
+        .expect("tape");
+    service.pump(ts(100)).expect("pump");
+    assert_eq!(kinds(service.store()).last(), Some(&"FEE_CHARGED"));
+    assert!(
+        kinds(service.store()).contains(&"ORDER_FILLED"),
+        "the trade print fills the resting order"
+    );
+}

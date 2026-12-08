@@ -2,8 +2,9 @@
 //! Algo Pal (D-039, D-041).
 //!
 //! There is one door to an order: intent → (approval if required) → confirm →
-//! submit → venue. This crate owns the two pure machines in front of that door
-//! and the venue side of it:
+//! submit → venue. This crate owns the two pure machines in front of that door,
+//! the venue side of it, and the [`OmsService`] that is the single writer of
+//! the trading ledger (D-049):
 //!
 //! - [`OrderLifecycle`] / [`order_transition`]: submitted, accepted, partially
 //!   filled, then a terminal phase. Cancel requests are a sticky flag, so a
@@ -54,7 +55,16 @@
 //! appends the `FILLED` and `FEE_CHARGED` events that the projection folds.
 //! Funding and borrow are pure functions for the same reason: positions stay in
 //! the ledger, so the venue cannot accrue them.
-//! Nothing in this crate writes the event store.
+//!
+//! [`OmsService`] is the one writer. It owns the writing
+//! [`EventStore`](ap_store::EventStore), the live
+//! [`Projection`](ap_store::Projection), the [`PaperVenue`], the instrument
+//! registry, the effective policy and the client-order-id index. Every mutation
+//! goes through one private append: the entry is dry-run against a clone of the
+//! projection first, and only an event the ledger accepts is written (D-049
+//! (1)). Preview → confirm is the only trade path, the trading day rolls lazily
+//! before any risk read, and a reduce-only order that strictly reduces exposure
+//! still passes when the portfolio's ratios are undefined (D-049 (3)-(4)).
 //!
 //! # Determinism
 //!
@@ -72,6 +82,7 @@ pub mod error;
 pub mod funding;
 pub mod intent;
 pub mod paper;
+pub mod service;
 pub mod state;
 pub mod venue;
 
@@ -86,6 +97,11 @@ pub use intent::{
     IntentOutcome, Registration, intent_transition,
 };
 pub use paper::{BookStore, FEE_SCALE, FeeSchedule, LatencyModel, PaperVenue, SETTLEMENT_CURRENCY};
+pub use service::{
+    ConfirmOutcome, DEFAULT_STARTING_CASH_USD, OmsConfig, OmsService, PreviewRequest,
+    error::OmsError,
+    quote::{BlackoutError, BlackoutSource, NoBlackout, QuoteError, QuoteSource},
+};
 pub use state::{OrderInput, OrderInputKind, OrderLifecycle, order_status, order_transition};
 pub use venue::{
     Ack, ExecutionVenue, ExpiryReason, FeeDraft, FillDraft, L2Book, Level, Liquidity, OpenOrder,

@@ -1144,3 +1144,79 @@ fn compat_ignores_the_level_and_never_emits_budget_rules() {
     // But the configured DISCONNECT level still governs corrected mode.
     assert!(!corrected.approved);
 }
+
+/// A $10,000 paper account, so the futures margin boundary is exact.
+fn small_portfolio() -> PortfolioState {
+    PortfolioState {
+        starting_capital_usd: dec("10000"),
+        net_deposits_usd: dec("10000"),
+        cash_balance_usd: dec("10000"),
+        equity_usd: dec("10000"),
+        peak_equity_usd: dec("10000"),
+        daily_start_equity_usd: dec("10000"),
+        ..flat_portfolio()
+    }
+}
+
+/// A futures scenario: XAU/USD is the registry's dated-future listing, one
+/// contract at 2,000 is 2,000 of notional, and at 1x leverage that is the
+/// initial margin.
+fn futures(side: OrderSide, qty_text: &str) -> Scenario {
+    Scenario {
+        instrument: instrument("XAU/USD"),
+        quote: quote("XAU/USD", 2_000, "FUTURES"),
+        portfolio: small_portfolio(),
+        side,
+        qty: qty(qty_text),
+        order_price: price("2000"),
+        ..Scenario::btc_buy()
+    }
+}
+
+#[test]
+fn futures_orders_get_the_margined_rules_not_only_perpetuals() {
+    // B-32: a dated future is margined and liquidatable exactly like a perp.
+    let evaluation = futures(OrderSide::Buy, "5").evaluate();
+    let margin = check(&evaluation, RiskRule::PerpMargin);
+    assert!(margin.passed, "{evaluation:#?}");
+    assert_eq!(
+        margin.detail,
+        "Initial margin $10000.00 <= free margin $10000.00"
+    );
+    let liquidation = check(&evaluation, RiskRule::LiquidationDistance);
+    assert!(
+        liquidation.detail.contains("estimated liquidation"),
+        "{liquidation:#?}"
+    );
+
+    // Spot still has neither rule.
+    let spot = Scenario {
+        instrument: instrument("PAXG/USD"),
+        quote: quote("PAXG/USD", 2_000, "SPOT"),
+        portfolio: small_portfolio(),
+        qty: qty("1"),
+        order_price: price("2000"),
+        ..Scenario::btc_buy()
+    }
+    .evaluate();
+    assert!(find(&spot, RiskRule::PerpMargin).is_none());
+    assert!(find(&spot, RiskRule::LiquidationDistance).is_none());
+}
+
+#[test]
+fn the_futures_margin_boundary_is_exact_on_both_sides() {
+    // At the limit: 5 contracts × 2,000 = the whole $10,000 of free margin.
+    let passing_buy = futures(OrderSide::Buy, "5");
+    // One unit of the sixth decimal past it: 10,000.002 required.
+    let blocking_buy = futures(OrderSide::Buy, "5.000001");
+    assert_boundary(RiskRule::PerpMargin, &passing_buy, &blocking_buy);
+
+    // The same boundary on the short side.
+    let passing_sell = futures(OrderSide::Sell, "5");
+    let blocking_sell = futures(OrderSide::Sell, "5.000001");
+    assert_boundary(RiskRule::PerpMargin, &passing_sell, &blocking_sell);
+    assert!(
+        check(&passing_sell.evaluate(), RiskRule::PerpMargin).passed,
+        "a short uses the same initial-margin rule"
+    );
+}
