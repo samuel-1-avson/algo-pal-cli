@@ -16,6 +16,7 @@ pub mod hd_chart;
 pub mod help;
 pub mod nav_rail;
 mod numfmt;
+pub mod orderbook;
 pub mod palette;
 pub mod price;
 pub mod price_matrix;

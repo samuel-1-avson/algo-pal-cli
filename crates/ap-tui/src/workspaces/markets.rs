@@ -32,6 +32,7 @@ use crate::widgets::chart::{
 };
 use crate::widgets::gauge::render_density_gauge;
 use crate::widgets::hd_chart::{HdChartParams, candle_at_time, render_hd_market_chart};
+use crate::widgets::orderbook::{DepthLevel, build_depth_model, cumulative_bar, summary_text};
 use crate::widgets::price::format_terminal_price;
 use crate::widgets::price_matrix::{
     MatrixMode, MatrixRender, build_price_matrix_model, render_price_matrix,
@@ -1401,15 +1402,24 @@ fn live_order_book_lines(
     let per_side = (remaining / 2).min(MAX_BOOK_LEVELS);
     let offset = usize::from(pane.scroll);
 
-    let max_qty = book
-        .asks
-        .iter()
-        .skip(offset)
-        .take(per_side)
-        .chain(book.bids.iter().skip(offset).take(per_side))
-        .filter_map(|lvl| lvl.qty.amount().to_string().parse::<f64>().ok())
-        .fold(0.0_f64, f64::max)
-        .max(1e-9);
+    let depth = build_depth_model(
+        &book
+            .bids
+            .iter()
+            .map(|level| DepthLevel {
+                price: decimal_as_f64(&level.price.amount()),
+                qty: decimal_as_f64(&level.qty.amount()),
+            })
+            .collect::<Vec<_>>(),
+        &book
+            .asks
+            .iter()
+            .map(|level| DepthLevel {
+                price: decimal_as_f64(&level.price.amount()),
+                qty: decimal_as_f64(&level.qty.amount()),
+            })
+            .collect::<Vec<_>>(),
+    );
 
     if per_side > 0 {
         if section_rows > 0 {
@@ -1418,19 +1428,32 @@ fn live_order_book_lines(
         let asks_slice: Vec<_> = book.asks.iter().skip(offset).take(per_side).collect();
         for (rev_idx, level) in asks_slice.iter().rev().enumerate() {
             let rank = asks_slice.len().saturating_sub(rev_idx);
+            let absolute = offset + asks_slice.len().saturating_sub(rev_idx).saturating_sub(1);
             lines.push(live_book_level_line(
-                true, rank, level, max_qty, offset, width, theme,
+                true,
+                rank,
+                level,
+                depth.ask_fill(absolute),
+                offset,
+                width,
+                theme,
             ));
         }
 
-        let spread_text = match book.spread() {
-            Some((diff, bps)) => format!("--- SPREAD {} · {:.1} bps ---", diff.amount(), bps),
-            None => "--- SPREAD -- · -- bps ---".to_owned(),
-        };
-        lines.push(Line::from(Span::styled(
-            elide(&spread_text, width),
+        let summary = summary_text(&depth);
+        let gauge_width = width.saturating_sub(text_width(&summary) + 2).min(24);
+        let mut spread_spans = vec![Span::styled(
+            elide(&summary, width),
             theme.surface_alt_style().add_modifier(Modifier::BOLD),
-        )));
+        )];
+        if gauge_width >= 4 {
+            spread_spans.push(Span::styled("  ", theme.style(ColorRole::Muted)));
+            spread_spans.push(Span::styled(
+                cumulative_bar(depth.bid_pct / 100.0, gauge_width),
+                theme.style(ColorRole::Up),
+            ));
+        }
+        lines.push(Line::from(spread_spans));
 
         if section_rows > 0 {
             lines.push(side_header("BIDS", ColorRole::Up, width, theme));
@@ -1440,7 +1463,7 @@ fn live_order_book_lines(
                 false,
                 idx + 1,
                 level,
-                max_qty,
+                depth.bid_fill(offset + idx),
                 offset,
                 width,
                 theme,
@@ -1464,7 +1487,7 @@ fn live_book_level_line(
     ask: bool,
     rank: usize,
     level: &ap_data::BookLevel,
-    max_qty: f64,
+    fill: f64,
     offset: usize,
     width: usize,
     theme: &ResolvedTheme,
@@ -1480,8 +1503,7 @@ fn live_book_level_line(
     } else {
         width.saturating_sub(6).clamp(4, 20)
     };
-    let qty_f = level.qty.amount().to_string().parse::<f64>().unwrap_or(0.0);
-    let bar = render_density_gauge(qty_f, max_qty, gauge_width, false);
+    let bar = cumulative_bar(fill, gauge_width);
 
     if width >= 40 {
         Line::from(vec![
