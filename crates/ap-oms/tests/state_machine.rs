@@ -28,6 +28,7 @@
 
 use ap_core::enums::{
     Actor, IntentStatus, OperationalMode, OrderSide, OrderStatus, OrderType, ProviderId,
+    TimeInForce,
 };
 use ap_core::ledger::{BookId, Epoch, INTENT_TTL_MS, LedgerEntry, LedgerEvent};
 use ap_core::money::{Currency, Money, Price, Qty};
@@ -936,6 +937,96 @@ fn d_blank_client_order_ids_are_refused_and_clear_starts_a_new_epoch() {
         Registration::New
     );
     assert_eq!(index.lookup("cli-1").unwrap().1, intent_id(9));
+}
+
+/// One in-place edit of an intent, for the fingerprint mapping table.
+type IntentMutation = fn(&mut OrderIntent);
+
+/// An intent with every optional fingerprint field populated.
+fn populated_intent() -> OrderIntent {
+    let mut intent = base_intent(intent_id(1), ts(1_000));
+    intent.side = OrderSide::Sell;
+    intent.order_type = OrderType::StopLimit;
+    intent.time_in_force = Some(TimeInForce::Gtc);
+    intent.qty = qty(7);
+    intent.limit_price = Some(price("99.5"));
+    intent.stop_price = Some(price("98.25"));
+    intent.take_profit_price = Some(price("110.75"));
+    intent.stop_loss_price = Some(price("90.5"));
+    intent.twap_slices = Some(4);
+    intent.reduce_only = true;
+    intent.bot_id = Some(bot_id());
+    intent
+}
+
+#[test]
+fn d_intent_fingerprint_captures_every_field_of_the_intent() {
+    let intent = populated_intent();
+    let book = BookId::Bot(bot_id());
+    let expected = IntentFingerprint {
+        book,
+        symbol: SYMBOL.to_owned(),
+        side: OrderSide::Sell,
+        order_type: OrderType::StopLimit,
+        time_in_force: Some(TimeInForce::Gtc),
+        qty: qty(7),
+        limit_price: Some(price("99.5")),
+        stop_price: Some(price("98.25")),
+        take_profit_price: Some(price("110.75")),
+        stop_loss_price: Some(price("90.5")),
+        twap_slices: Some(4),
+        reduce_only: true,
+        mode: OperationalMode::Paper,
+        bot_id: Some(bot_id()),
+    };
+    assert_eq!(IntentFingerprint::of(book, &intent), expected);
+    // The book is an input to `of`, not a field of the intent.
+    assert_ne!(IntentFingerprint::of(BookId::Manual, &intent), expected);
+
+    // Every fingerprinted intent field changes the fingerprint, so an `of`
+    // that omitted or swapped one of them fails here.
+    let mutations: [(&str, IntentMutation); 13] = [
+        ("symbol", |i| i.symbol = "ETH/USD".to_owned()),
+        ("side", |i| i.side = OrderSide::Buy),
+        ("order_type", |i| i.order_type = OrderType::Limit),
+        ("time_in_force", |i| {
+            i.time_in_force = Some(TimeInForce::Ioc);
+        }),
+        ("qty", |i| i.qty = qty(8)),
+        ("limit_price", |i| i.limit_price = Some(price("99"))),
+        ("stop_price", |i| i.stop_price = Some(price("98"))),
+        ("take_profit_price", |i| {
+            i.take_profit_price = Some(price("111"));
+        }),
+        ("stop_loss_price", |i| i.stop_loss_price = Some(price("90"))),
+        ("twap_slices", |i| i.twap_slices = Some(5)),
+        ("reduce_only", |i| i.reduce_only = false),
+        ("mode", |i| i.mode = OperationalMode::Testnet),
+        ("bot_id", |i| i.bot_id = None),
+    ];
+    for (field, mutate) in mutations {
+        let mut changed = intent.clone();
+        mutate(&mut changed);
+        assert_ne!(
+            IntentFingerprint::of(book, &changed),
+            expected,
+            "{field} must be part of the fingerprint"
+        );
+    }
+
+    // Ids, timestamps, the reference price, the provider, the status and the
+    // risk evaluation are deliberately ignored.
+    let mut ignored = intent.clone();
+    ignored.id = intent_id(99);
+    ignored.client_order_id = String::from("another-client-id");
+    ignored.reference_price = price("123.5");
+    ignored.provider = ProviderId::Kraken;
+    ignored.price_timestamp = ts(9_000);
+    ignored.status = IntentStatus::Confirmed;
+    ignored.created_at = ts(2_000);
+    ignored.expires_at = ts(122_000);
+    ignored.risk_evaluation.estimated_notional_usd = Decimal::ONE;
+    assert_eq!(IntentFingerprint::of(book, &ignored), expected);
 }
 
 // --- E: ledger agreement -------------------------------------------------------

@@ -1043,6 +1043,58 @@ fn r6_a_ttl_other_than_120_seconds_is_rejected() {
     assert!(h.state().ledger.intents.is_empty());
 }
 
+#[test]
+fn r6_a_late_appended_intent_keeps_the_ttl_its_creator_declared() {
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    // The intent was created at T = ts(5_000) and expires exactly 120 s
+    // later. It reaches the writer five seconds after its creation.
+    let mut intent = ticket.intent();
+    intent.created_at = common::ts(5_000);
+    intent.expires_at = common::ts(125_000);
+    h.next_entry_at(10_000);
+    h.ok(LedgerEvent::IntentCreated {
+        book: BookId::Manual,
+        intent: Box::new(intent),
+    });
+
+    let stored = &h.state().ledger.intents[&ticket.intent_id];
+    assert_eq!(stored.created_at, common::ts(5_000));
+    assert_eq!(stored.expires_at, common::ts(125_000));
+    assert_eq!(stored.updated_at, common::ts(10_000));
+
+    // A confirmation at T + 121 s is past the declared TTL; an
+    // entry-anchored state would still have accepted it 5 s before the
+    // wrong expiry.
+    h.next_entry_at(126_000);
+    let seq = h.next_seq();
+    let entry = h.entry(
+        Actor::Operator,
+        LedgerEvent::IntentConfirmed {
+            intent_id: ticket.intent_id,
+            order_id: ticket.order_id,
+        },
+    );
+    match h.reject_entry(&entry) {
+        ProjectionError::IntentTtlElapsed {
+            seq: rejected,
+            intent_id,
+            expires_at,
+            at,
+        } => {
+            assert_eq!(rejected, seq);
+            assert_eq!(intent_id, ticket.intent_id);
+            assert_eq!(expires_at, common::ts(125_000));
+            assert_eq!(at, common::ts(126_000));
+        }
+        other => panic!("expected IntentTtlElapsed, got {other:?}"),
+    }
+    assert_eq!(
+        h.state().ledger.intents[&ticket.intent_id].phase,
+        IntentPhase::Pending
+    );
+}
+
 // --- requirement 7: orders -------------------------------------------------------
 
 fn submitted(ticket: &common::kit::Ticket) -> LedgerEvent {

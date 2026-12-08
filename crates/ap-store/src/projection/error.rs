@@ -274,7 +274,10 @@ pub enum ProjectionError {
 
     /// An `INTENT_CREATED` whose lifetime is not exactly
     /// `INTENT_TTL_MS` (D-039).
-    #[error("seq {seq}: the intent TTL from {created_at} to {expires_at} is not exactly 120000 ms")]
+    #[error(
+        "seq {seq}: the intent lifetime from {created_at} to {expires_at} is not exactly \
+         INTENT_TTL_MS"
+    )]
     InvalidIntentTtl {
         /// The rejected `seq`.
         seq: u64,

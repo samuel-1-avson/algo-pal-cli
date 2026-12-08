@@ -761,7 +761,10 @@ impl<'a> Planner<'a> {
             terms: OrderTerms::of_intent(intent),
             phase: IntentPhase::Pending,
             order_id: None,
-            created_at: self.entry.at,
+            // Store the pair the gate validated, so a late-appended
+            // INTENT_CREATED cannot shorten or stretch the TTL. The entry
+            // time is provenance, not the intent's creation time.
+            created_at: intent.created_at,
             expires_at: intent.expires_at,
             updated_at: self.entry.at,
         };
