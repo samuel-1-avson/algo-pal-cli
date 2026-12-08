@@ -198,6 +198,47 @@ fn keys_route_to_nothing_while_the_modal_is_closed() {
     assert_eq!(theme_modal_action(&state, key(KeyCode::Esc)), None);
 }
 
+/// Submits one `:` command line through the reducer, as the shell does.
+fn submit(state: &mut AppState, input: &str) {
+    let now = jiff::Timestamp::from_second(1_800_000_000).expect("valid instant");
+    let _ = reduce(
+        state,
+        Action::CommandLineSubmit {
+            input: input.to_owned(),
+            now,
+        },
+    );
+}
+
+#[test]
+fn bare_colon_theme_opens_the_modal() {
+    let mut state = AppState::new();
+    submit(&mut state, "theme");
+    assert!(
+        state.theme_modal_visible(),
+        "bare :theme opens the display modal"
+    );
+    assert_eq!(state.theme_override(), None, "opening previews nothing");
+}
+
+#[test]
+fn colon_theme_next_cycles_and_a_name_sets_without_the_modal() {
+    let mut state = AppState::new();
+    let next = next_after(process_theme());
+    submit(&mut state, "theme next");
+    assert!(!state.theme_modal_visible());
+    assert_eq!(state.theme_override(), Some(next), ":theme next cycles");
+
+    let mut state = AppState::new();
+    submit(&mut state, "theme dos");
+    assert!(!state.theme_modal_visible());
+    assert_eq!(
+        state.theme_override(),
+        Some(ThemeName::Dos),
+        ":theme <name> sets"
+    );
+}
+
 #[test]
 fn the_toggles_and_venue_switch_do_not_close_the_modal() {
     let mut state = AppState::new();

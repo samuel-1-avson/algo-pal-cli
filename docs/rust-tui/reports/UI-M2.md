@@ -129,10 +129,13 @@ contains all eleven UI-T05 files alongside its OMS work.
 - Tests: `tests/theme_modal.rs` (open, preview, cancel, commit, Esc with no modal, Dismiss order,
   key ownership, the 80×24 render of all eight labels, venue times from an injected instant) and
   an inline geometry test in `widgets/display_modal.rs`.
-- Not done: no `:theme` command and no `:theme save` (D-046 names save as a later explicit
-  command). The help overlay does not list `F4`, `Alt+g`, `n`, or `d`. The overlay is exactly the
-  40 lines its test allows, and adding rows changes the help snapshot. The modal is not in the
-  command palette.
+- `:theme` with no argument opens the modal. `:theme next` still cycles and `:theme <name>` still
+  sets. Before this change, bare `:theme` cycled.
+- The help overlay lists `F4 or :theme`, `Alt+g`, `n`, and `d`. The overlay cap went from 42 to 47
+  rows. The `r / m / e / i / g` key was shortened to `r/m/e/i/g`, because the key column is 16
+  wide and the old text ran into `research`.
+- Not done: `:theme save` (D-046 names it as the explicit persistence step). Nothing writes
+  configuration yet. The modal is not in the command palette.
 
 ## Verification status
 

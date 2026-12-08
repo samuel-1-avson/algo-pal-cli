@@ -235,3 +235,14 @@ fn the_overlay_stays_readable_on_a_narrow_terminal() {
     assert!(text.contains("Help"), "title missing:\n{text}");
     assert!(text.contains("Workspaces"), "content missing:\n{text}");
 }
+
+#[test]
+fn the_overlay_lists_the_display_modal_and_the_watchlist_keys() {
+    let mut state = AppState::new();
+    press(&mut state, KeyCode::F(1));
+
+    let text = render(&state, 200, 60);
+    for needle in ["F4 or :theme", "display modal", "Markets", "Alt+g", "n / d"] {
+        assert!(text.contains(needle), "help is missing {needle:?}:\n{text}");
+    }
+}

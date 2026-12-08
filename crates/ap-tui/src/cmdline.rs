@@ -99,7 +99,9 @@ pub enum Command {
         /// pick one venue by the `algopal backtest` rule.
         provider: Option<ProviderId>,
     },
-    /// Switch the active TUI palette (`None` cycles to the next theme).
+    /// Open the display modal (`:theme` with no argument).
+    ThemeModal,
+    /// Switch the active TUI palette (`None` cycles to the next theme, `:theme next`).
     Theme(Option<ThemeName>),
     /// Switch the Markets chart rendering style (`None` cycles).
     Chart(Option<ChartStyle>),
@@ -222,6 +224,7 @@ impl Command {
                     Action::LoadCandles(Box::new(query)),
                 ]
             }
+            Self::ThemeModal => vec![Action::OpenThemeModal],
             Self::Theme(Some(name)) => vec![Action::SetTheme(name)],
             Self::Theme(None) => vec![Action::CycleTheme],
             Self::Chart(Some(style)) => vec![Action::SetChartStyle(style)],
@@ -947,7 +950,8 @@ fn parse_mtf(args: &[&str]) -> Result<Command, CommandError> {
 
 fn parse_theme(args: &[&str]) -> Result<Command, CommandError> {
     match args {
-        [] | ["next"] => Ok(Command::Theme(None)),
+        [] => Ok(Command::ThemeModal),
+        ["next"] => Ok(Command::Theme(None)),
         [name] => name
             .parse::<ThemeName>()
             .map(|theme| Command::Theme(Some(theme)))
