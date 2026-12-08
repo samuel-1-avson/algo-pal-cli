@@ -2253,10 +2253,19 @@ fn enforce_actor(
             ));
         }
     }
+    if owns_no_book(actor) {
+        return Err(OmsError::actor_not_allowed(
+            actor,
+            book,
+            operation,
+            NO_BOOK_REASON,
+        ));
+    }
     Ok(())
 }
 
-/// Refuses a bot acting on a book it does not own.
+/// Refuses a bot acting on a book it does not own, and an agent, MCP client or
+/// plugin acting on any book (B-57).
 fn check_actor_book(actor: Actor, book: BookId, operation: &'static str) -> Result<(), OmsError> {
     if let Actor::Bot(bot) = actor
         && book != BookId::Bot(bot)
@@ -2268,7 +2277,25 @@ fn check_actor_book(actor: Actor, book: BookId, operation: &'static str) -> Resu
             "a bot may act only on its own book",
         ));
     }
+    if owns_no_book(actor) {
+        return Err(OmsError::actor_not_allowed(
+            actor,
+            book,
+            operation,
+            NO_BOOK_REASON,
+        ));
+    }
     Ok(())
+}
+
+/// Why an agent, MCP client or plugin may not write a book (B-57, D-055).
+const NO_BOOK_REASON: &str =
+    "an agent, MCP client or plugin owns no book and may not write one (D-055)";
+
+/// True for the actors that own no book: agents, MCP clients and plugins.
+/// Only the operator, the system and a bot on its own book may write a book.
+const fn owns_no_book(actor: Actor) -> bool {
+    matches!(actor, Actor::Agent(_) | Actor::Mcp(_) | Actor::Plugin(_))
 }
 
 /// The idempotency fingerprint of a preview request.

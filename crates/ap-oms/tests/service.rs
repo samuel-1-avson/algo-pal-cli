@@ -929,6 +929,38 @@ fn r_a_account_opened_takes_the_configured_instant() {
 }
 
 #[test]
+fn s_a_agents_mcp_clients_and_plugins_may_not_write_any_book() {
+    // B-57 (D-055): an agent, an MCP client or a plugin owns no book, so it may
+    // not preview in any book, a bot's included. The operator still may.
+    let setup = Setup::new("s", &[BTC], permissive());
+    let owner = bot(31);
+    let mut service = setup.open(None);
+    let agent = Actor::Agent("00000000000000000000000001".parse().expect("agent id"));
+    let mcp = Actor::Mcp("00000000000000000000000002".parse().expect("client id"));
+    let plugin = Actor::Plugin("00000000000000000000000003".parse().expect("plugin id"));
+    for actor in [agent, mcp, plugin] {
+        for book in [manual(), BookId::Bot(owner)] {
+            let attempt = service.preview(
+                actor,
+                market_request(book, BTC, OrderSide::Buy, "0.1", "s-refused"),
+                ts(0),
+            );
+            assert!(
+                matches!(attempt, Err(OmsError::ActorNotAllowed { .. })),
+                "{actor} on {book} must be refused: {attempt:?}"
+            );
+        }
+    }
+    service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "s-operator"),
+            ts(0),
+        )
+        .expect("the operator may still trade the manual book");
+}
+
+#[test]
 fn h_the_three_kill_switch_levels() {
     let setup = Setup::new("h", &[BTC], permissive());
     let mut service = setup.open(None);
