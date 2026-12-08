@@ -3,15 +3,18 @@
 Milestone `UI-M2` of `docs/rust-tui/TUI_WEB_PARITY_PLUS_PLAN.md` (UI-T05 … UI-T08).
 Decision **D-044** (renumbered to D-049 in PROGRESS when the other session claimed D-044..D-048).
 
-Status at the end of the 2026-12-08 UI-T06/UI-T07 session:
+Status at the end of the 2026-12-08 UI-T06/UI-T07/UI-T08 session:
 
 - UI-T05: done and committed.
 - UI-T06: depth model committed (`8824047`). The watchlist desk (filter pills, ★, stars-only) is
-  committed in `ba2f9aa` but **not gated**.
-- UI-T07: committed in `ba2f9aa` but **not gated**.
-- UI-T08: open.
+  committed (`ba2f9aa`, header alignment `6fe21e4`) and now gated: see "Round 3" below.
+- UI-T07: committed (`ba2f9aa`, `e6efd6a`) and gated in round 3. `:theme save` and the palette
+  entries are added in the working tree, not committed.
+- UI-T08: partly done in the working tree and gated. `y` copies the matrix chart, the research
+  report and the exec log. The telemetry card is not copyable yet.
 
-See "Verification status" below before relying on any of this.
+Uncommitted at the time of writing: the `ap-tui` changes for `y`, `:theme save`, the palette, the
+help overlay, the two keymap guards, and the snapshot updates. See "UI-T08" and "Round 3" below.
 
 ## UI-T05 — block price matrix and ribbon (done)
 
@@ -99,7 +102,7 @@ contains all eleven UI-T05 files alongside its OMS work.
 - Prevention for later tasks: commit with `git commit -o -- <paths>` so the shared index
   cannot pick up foreign entries.
 
-## UI-T06 desk: watchlist filter, ★ and stars-only (committed in `ba2f9aa`, not gated)
+## UI-T06 desk: watchlist filter, ★ and stars-only (committed in `ba2f9aa`, gated in round 3)
 
 - Filter pills `[ALL] [CRYPTO] [FX] [CMD] [EQ]` on the Watchlist pane. The cycle key moved from
   `g` to **`Alt+g`** (D-051), so plain `g` opens Governance again.
@@ -109,7 +112,7 @@ contains all eleven UI-T05 files alongside its OMS work.
   and chrome snapshots that show the Watchlist pane will likely change. Review them with
   `cargo insta review`; do not accept them blind.
 
-## UI-T07 display modal on `F4` (committed in `ba2f9aa`, not gated)
+## UI-T07 display modal on `F4` (committed in `ba2f9aa` and `e6efd6a`, gated in round 3)
 
 - `AppState.theme_modal: Option<ThemeModalState { original, cursor, .. }>`. Opening captures the
   effective theme and the runtime override. Each cursor move writes the runtime override, so the
@@ -134,8 +137,31 @@ contains all eleven UI-T05 files alongside its OMS work.
 - The help overlay lists `F4 or :theme`, `Alt+g`, `n`, and `d`. The overlay cap went from 42 to 47
   rows. The `r / m / e / i / g` key was shortened to `r/m/e/i/g`, because the key column is 16
   wide and the old text ran into `research`.
-- Not done: `:theme save` (D-046 names it as the explicit persistence step). Nothing writes
-  configuration yet. The modal is not in the command palette.
+- `:theme save` is done in the working tree (round 3). It writes `tui.toml` and is recorded in
+  D-053; the saved theme is read at startup. The palette has "Display modal" and "Save theme"
+  entries. `Enter` and `Esc` still write nothing.
+
+## UI-T08 copy and save (working tree, not committed)
+
+- `y` (`Action::CopyFocused`) copies the focused view as plain ASCII over OSC 52:
+  `ESC ] 52 ; c ; <base64> BEL`. The base64 is written in-house (RFC 4648, tested), so there is no
+  new dependency. The event loop writes the escape to stdout directly (`widgets/clipboard.rs`).
+- What copies:
+  - the Markets **Chart** pane in a matrix style (`copyable_matrix`: six rows, strict ASCII);
+  - the Research **Report** pane (`copyable_report`: the headline metrics, one per line);
+  - the exec log when `^O` is open (one line per entry, with its severity).
+  Any other focus warns "Nothing to copy here" and emits no escape.
+- The payload goes through `plain_ascii`: glyphs map through `ascii_fallback`, control characters
+  are dropped, and `\n` and `\t` are kept. It is capped at 64 KiB, on a whole-line boundary.
+- The confirmation toast names what was copied, for example the matrix label with its bar count.
+- Terminals can ignore OSC 52. The toast says "Copied" when the escape was written, not when the
+  terminal accepted it.
+- `:theme save` and the palette's "Save theme" write `tui.toml` (D-053). The routing is tested in
+  `tests/clipboard_and_save.rs`. The file round trip is tested by the `saved_theme` unit tests. The
+  real write is not exercised by the suite.
+- The help overlay lists `y` in the Markets section. Its cap is now 49 rows.
+- **Not done:** the telemetry card. `TelemetryCard` exists in `widgets/telemetry.rs`, but no pane
+  renders it, so there is nothing to copy. Telemetry copy waits until a pane shows the card.
 
 ## Verification status
 
@@ -198,11 +224,36 @@ cargo clippy -p ap-tui --all-targets -- -D warnings
 $env:INSTA_UPDATE = "no"; cargo nextest run -p ap-tui
 ```
 
+## Round 3: gate on the working tree (2026-12-08)
+
+The UI-T06, UI-T07 and UI-T08 changes in the working tree are gated. Earlier "not gated" notes are
+superseded by this round.
+
+- `cargo fmt -p ap-tui`, then `cargo fmt --all --check` clean.
+- `clippy -p ap-tui --all-targets -- -D warnings`: clean after three fixes to the new code: a
+  redundant closure (`copy_focused`), `format_push_string` in the report text (now `writeln!`), and
+  `match_same_arms` for the new clipboard arm in `execute_effect`. The `fmt::Write` import moved to
+  module level, which clears `items_after_statements`.
+- Keymap guards: `tests/keymap.rs` and `tests/layout_presets.rs` asserted `y` unbound. They now assert
+  `CopyFocused`, and the unknown-key check uses `Insert` (D-053).
+- Snapshots, each diff read before acceptance: `palette_80x24` and `palette_200x60` gained three
+  Actions rows (`50/50` → `53/53`) and nothing else. `help_200x60` gained the `:theme save` and `y`
+  rows and moved up one row with the cap change (47 → 49 rows). `help_80x24` did not change: its new
+  rows sit below the first screen.
+- **Final gate, `INSTA_UPDATE=no`: fmt clean, clippy `-D warnings` clean, nextest 374 run, 374
+  passed, 1 skipped.** The one skip is pre-existing. New tests in this round, all passing:
+  `tests/clipboard_and_save.rs` (7), `tests/theme_modal.rs` (16, the existing suite), and unit tests
+  in `saved_theme` (2) and `widgets::clipboard` (4).
+- Not run: `ap-cli` clippy and the workspace gate. `ap-cli` depends on `ap-tui`, so run it before a
+  commit.
+
 ## Open in UI-M2
 
-- **UI-T06** — Markets 3-column desk: depth model committed (`8824047`). Watchlist filter pills,
-  ★, and stars-only are committed in `ba2f9aa` but not gated (see above). The chart hotkey
-  coverage in the plan (Matrix/Ribbon/HD/Braille/MTF) was not re-checked in this session.
-- **UI-T07** — committed in `ba2f9aa`, not gated (see above).
-- **UI-T08** — OSC-52 copy: `widgets/clipboard.rs` payload formatter, `[y]` in the matrix,
-  telemetry card, research report and exec log, with the confirmation toast.
+- **UI-T06** — Markets 3-column desk: depth model (`8824047`) and watchlist desk (`ba2f9aa`,
+  `6fe21e4`), gated in round 3. Chart hotkeys: the `c` cycle through Matrix and Ribbon is covered by
+  `tests/markets.rs` and `tests/price_matrix.rs`. Nothing in `tests/` covers the `f` MTF toggle, and
+  it was not re-checked by hand.
+- **UI-T07** — committed (`ba2f9aa`, `e6efd6a`) and gated in round 3. `:theme save` and the palette
+  entries are in the working tree.
+- **UI-T08** — partly done in the working tree: `y` copies the matrix chart, the research report and
+  the exec log, with a confirmation toast. Not done: the telemetry card (see the UI-T08 section).
