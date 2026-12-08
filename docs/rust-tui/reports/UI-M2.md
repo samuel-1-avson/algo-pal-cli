@@ -69,9 +69,10 @@ ledger path.
 Verified: fmt clean, clippy clean, `nextest -p ap-tui` **341/341 passed, 1 skipped**
 (+5 over UI-T05). Committed as `8824047`.
 
-Still open for UI-T06: the watchlist `[ALL|CRYPTO|FX|CMD|EQ]` filter pills and the ★ toggle,
-and a chart hotkey that reaches the MTF grid directly (today `f` toggles MTF and `c` cycles the
-single-pane styles).
+Still open for UI-T06: nothing. The desk half of the task (watchlist `[ALL|CRYPTO|FX|CMD|EQ]`
+pills on `g`, ★ toggle on `n`, stars-only on `d`, and the chart's MTF grid on `f` / `:mtf`) was
+already shipped with D-037; an earlier draft of this report listed it as missing, which was a
+reading error rather than a gap. The only new work in UI-T06 was the depth model above.
 
 ## Incident: UI-T05 landed inside a P5-T12 commit
 
