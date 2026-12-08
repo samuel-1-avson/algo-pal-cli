@@ -828,8 +828,16 @@ impl OmsService {
         self.venue.submit(submit, order_id, now)?;
         if let Err(source) = self.commit_batch(&[confirmed_entry, submitted_entry]) {
             // The ledger refused the batch; take the venue order back rather
-            // than leave an untracked live order.
-            let _ = self.venue.cancel(order_id, now);
+            // than leave an untracked live order. If the venue refuses too, the
+            // order stays live with no ledger record, so report both failures
+            // (B-58 (f)) instead of dropping the cancel error.
+            if let Err(cancel) = self.venue.cancel(order_id, now) {
+                return Err(OmsError::RollbackFailed {
+                    order_id,
+                    source: Box::new(source),
+                    cancel,
+                });
+            }
             return Err(source);
         }
         self.orders.insert(order_id, order);

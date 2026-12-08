@@ -218,6 +218,21 @@ pub enum OmsError {
         /// Which computation overflowed.
         what: &'static str,
     },
+
+    /// The ledger refused a confirm and the venue would not take the order
+    /// back, so a live venue order has no ledger record (B-58 (f)). An operator
+    /// has to cancel it at the venue.
+    #[error(
+        "the ledger refused the confirm ({source}) and the venue would not cancel order {order_id:?} ({cancel})"
+    )]
+    RollbackFailed {
+        /// The order the venue still holds live.
+        order_id: OrderId,
+        /// Why the ledger refused the batch.
+        source: Box<OmsError>,
+        /// Why the venue refused the cancel.
+        cancel: crate::venue::VenueError,
+    },
 }
 
 impl OmsError {
