@@ -24,7 +24,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::state::{AppState, ChartStyle, OverlayPreset, PaneState};
+use crate::state::{
+    AppState, ChartStyle, OverlayPreset, PaneState, WATCHLIST_SYMBOLS, WatchFilter,
+};
 use crate::theme::{ColorRole, Movement, ResolvedTheme};
 use crate::widgets::chart::{
     Cell, ChartCandle, ChartIndicators, ChartMode, ChartOverlays, MarketChartParams, Tone,
@@ -39,9 +41,6 @@ use crate::widgets::price_matrix::{
 };
 use crate::widgets::spark::render_sparkline;
 use crate::widgets::{elide, text_width, truncate_to_width};
-
-/// Symbols the Phase 4 watchlist tracks, in display order.
-const WATCHLIST_SYMBOLS: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
 
 /// Bars loaded when a watchlist row is opened; the default `--limit` of
 /// `algopal candles` and of `:candles`.
@@ -190,6 +189,8 @@ fn watchlist_rows(state: &AppState) -> Vec<WatchRow> {
     WATCHLIST_SYMBOLS
         .iter()
         .copied()
+        .filter(|symbol| state.watch_filter().matches(symbol))
+        .filter(|symbol| !state.watch_stars_only() || state.is_starred(symbol))
         .map(|symbol| {
             let live_quote = state.data().live.quote_for(symbol);
             let window = state
@@ -335,6 +336,19 @@ fn watchlist_lines(
     } else {
         lines.push(muted_line(&format!("{loaded} with candles"), width, theme));
     }
+    if width >= 20 && height >= 6 {
+        let mut spans = Vec::with_capacity(WatchFilter::ALL.len() * 2);
+        for filter in WatchFilter::ALL {
+            let style = if filter == state.watch_filter() {
+                theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD)
+            } else {
+                theme.style(ColorRole::Muted)
+            };
+            spans.push(Span::styled(format!("[{}]", filter.label()), style));
+            spans.push(Span::styled(" ", theme.style(ColorRole::Muted)));
+        }
+        lines.push(Line::from(spans));
+    }
     if height >= 3 {
         let table = if width >= 40 {
             format!("   {:<8}{:>12}{:>8}  SPARK", "SYMBOL", "LAST", "CHG")
@@ -360,7 +374,14 @@ fn watchlist_lines(
         if lines.len() >= height.saturating_sub(footer_rows) {
             break;
         }
-        lines.push(watch_row_line(row, index, pane, width, theme));
+        lines.push(watch_row_line(
+            row,
+            index,
+            pane,
+            state.is_starred(row.symbol),
+            width,
+            theme,
+        ));
     }
 
     for text in legend {
@@ -402,6 +423,7 @@ fn watch_row_line(
     row: &WatchRow,
     index: usize,
     pane: &PaneState,
+    starred: bool,
     width: usize,
     theme: &ResolvedTheme,
 ) -> Line<'static> {
@@ -477,8 +499,9 @@ fn watch_row_line(
     };
 
     let marker = if selected { "▸" } else { " " };
+    let star = if starred { "★" } else { " " };
     Line::from(vec![
-        Span::styled(marker.to_owned(), base),
+        Span::styled(format!("{marker}{star}"), base),
         Span::styled(glyph.to_owned(), movement_style),
         Span::styled(body_prefix, base),
     ])

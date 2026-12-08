@@ -1,7 +1,17 @@
 # UI-M2 report: Markets & charting craft
 
 Milestone `UI-M2` of `docs/rust-tui/TUI_WEB_PARITY_PLUS_PLAN.md` (UI-T05 … UI-T08).
-Decision **D-044**.: UI-T05 is done; UI-T06 … UI-T08 are open.
+Decision **D-044** (renumbered to D-049 in PROGRESS when the other session claimed D-044..D-048).
+
+Status at the end of the 2026-12-08 UI-T06/UI-T07 session:
+
+- UI-T05: done and committed.
+- UI-T06: depth model committed (`8824047`). The watchlist desk (filter pills, ★, stars-only) is
+  written but **not committed and not gated**.
+- UI-T07: written but **not committed and not gated**.
+- UI-T08: open.
+
+See "Verification status" below before relying on any of this.
 
 ## UI-T05 — block price matrix and ribbon (done)
 
@@ -69,10 +79,12 @@ ledger path.
 Verified: fmt clean, clippy clean, `nextest -p ap-tui` **341/341 passed, 1 skipped**
 (+5 over UI-T05). Committed as `8824047`.
 
-Still open for UI-T06: nothing. The desk half of the task (watchlist `[ALL|CRYPTO|FX|CMD|EQ]`
-pills on `g`, ★ toggle on `n`, stars-only on `d`, and the chart's MTF grid on `f` / `:mtf`) was
-already shipped with D-037; an earlier draft of this report listed it as missing, which was a
-reading error rather than a gap. The only new work in UI-T06 was the depth model above.
+**Correction (2026-12-08).** The text that stood here said the desk half of UI-T06 (watchlist
+pills, ★, stars-only, and the MTF grid) was shipped with D-037. That was wrong. D-037
+(`d9a0de0`) includes the MTF grid (`f` / `:mtf`) and nothing else on this list. The watchlist
+filter pills, the ★ toggle, and stars-only were uncommitted work in the tree, and the filter was
+bound to `g` as well as the Governance workspace, so `g` opened the filter and the Governance
+shortcut never fired. The depth model was the only UI-T06 change committed.
 
 ## Incident: UI-T05 landed inside a P5-T12 commit
 
@@ -87,13 +99,65 @@ contains all eleven UI-T05 files alongside its OMS work.
 - Prevention for later tasks: commit with `git commit -o -- <paths>` so the shared index
   cannot pick up foreign entries.
 
+## UI-T06 desk: watchlist filter, ★ and stars-only (written, not gated)
+
+- Filter pills `[ALL] [CRYPTO] [FX] [CMD] [EQ]` on the Watchlist pane. The cycle key moved from
+  `g` to **`Alt+g`** (D-051), so plain `g` opens Governance again.
+- `n` stars the selected row; `d` shows starred rows only.
+- Test: `tests/markets.rs::the_watch_filter_is_on_alt_g_so_plain_g_still_opens_governance`.
+- Snapshot impact, not checked: the pill row is drawn at 20+ columns and 6+ rows, so the Markets
+  and chrome snapshots that show the Watchlist pane will likely change. Review them with
+  `cargo insta review`; do not accept them blind.
+
+## UI-T07 display modal on `F4` (written, not gated)
+
+- `AppState.theme_modal: Option<ThemeModalState { original, cursor, .. }>`. Opening captures the
+  effective theme and the runtime override. Each cursor move writes the runtime override, so the
+  whole UI previews live. `Esc` restores the captured override exactly, so an override that was
+  unset stays unset. `Enter` keeps the cursor theme. Neither writes configuration.
+- While open, the modal owns the keys: `←`/`↑` previous theme, `→`/`↓`/`Tab` next, `a` strict
+  ASCII, `g` telemetry strip, `h` header clock, `v` cycle venue, `1`/`2`/`3` NYSE/LSE/TSE, `Esc`
+  revert, `Enter` keep, `Ctrl+C` quit. Every other key is swallowed, so workspace keys cannot fire
+  behind it. `Dismiss` (Esc) cancels the modal before it touches help or the palette.
+- `F4` opens it. The plan's `Shift+T` is not used: `t` already cycles themes and the keymap folds
+  case, so `T` would clash.
+- Rendering: `widgets/display_modal.rs`, 76×22 at 80×24, drawn last. It lists the eight themes
+  with accent swatches, three display toggles, and three venues with local time, status, regular
+  hours, and session detail. Session text comes from `chrome().instant` through
+  `MarketClockReading::evaluate`; with no instant the venues read `SYNC`. Render reads no clock.
+- `--plain` output adds one line while the modal is open.
+- Tests: `tests/theme_modal.rs` (open, preview, cancel, commit, Esc with no modal, Dismiss order,
+  key ownership, the 80×24 render of all eight labels, venue times from an injected instant) and
+  an inline geometry test in `widgets/display_modal.rs`.
+- Not done: no `:theme` command and no `:theme save` (D-046 names save as a later explicit
+  command). The help overlay does not list `F4`, `Alt+g`, `n`, or `d`. The overlay is exactly the
+  40 lines its test allows, and adding rows changes the help snapshot. The modal is not in the
+  command palette.
+
+## Verification status
+
+**Not run.** The shell tool failed on every call with `EPERM: operation not permitted, mkdir`
+under `C:\Users\samue\AppData\Local\Temp\claude`. Nothing in this session was compiled, formatted,
+linted, tested, or committed. The changes were checked by reading them against the APIs they
+call, so compile errors and snapshot diffs are still possible.
+
+Gate to run before any commit, with a private target directory:
+
+```powershell
+cargo fmt --all --check
+cargo clippy -p ap-tui --all-targets -- -D warnings
+$env:INSTA_UPDATE = "no"; cargo nextest run -p ap-tui
+```
+
+Commit note: `keymap.rs`, `action.rs`, `reduce.rs`, and `state.rs` carry both the watchlist
+change and the modal change, so a clean two-commit split needs a patch-level split. New files
+(`widgets/display_modal.rs`, `tests/theme_modal.rs`) must be `git add`ed before `git commit -o`.
+
 ## Open in UI-M2
 
-- **UI-T06** — Markets 3-column desk: watchlist `[ALL|CRYPTO|FX|CMD|EQ]` filter pills and ★
-  toggle; `widgets/orderbook.rs` with cumulative depth bars, spread in bps, `%B/%S` imbalance;
-  chart hotkey cycling across Matrix/Ribbon/HD/Braille/MTF.
-- **UI-T07** — `Shift+T`/`:theme` display modal: 8 themes with live preview and swatches,
-  ASCII/telemetry/header toggles, `Esc` revert / `Enter` keep, plus the NYSE/LSE/TSE venue
-  switcher with session countdown.
+- **UI-T06** — Markets 3-column desk: depth model committed (`8824047`). Watchlist filter pills,
+  ★, and stars-only are written, not gated, and not committed (see above). The chart hotkey
+  coverage in the plan (Matrix/Ribbon/HD/Braille/MTF) was not re-checked in this session.
+- **UI-T07** — written, not gated, not committed (see above).
 - **UI-T08** — OSC-52 copy: `widgets/clipboard.rs` payload formatter, `[y]` in the matrix,
   telemetry card, research report and exec log, with the confirmation toast.

@@ -326,9 +326,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
         }
         Action::Dismiss => {
-            // Help and the palette are the topmost surfaces; the command line
-            // and a toast are next.
-            if state.help_visible() {
+            // The display modal is the topmost surface, and Esc reverts its
+            // preview. Help and the palette come next; the command line and a
+            // toast follow.
+            if state.theme_modal_visible() {
+                state.cancel_theme_modal();
+            } else if state.help_visible() {
                 state.set_help_visible(false);
             } else if state.palette_visible() {
                 state.close_palette();
@@ -454,6 +457,53 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                     "Matrix volume: off"
                 },
             );
+            Vec::new()
+        }
+        Action::CycleWatchFilter => {
+            state.cycle_watch_filter();
+            state.notify(
+                ToastSeverity::Info,
+                &format!("Watchlist: {}", state.watch_filter().label()),
+            );
+            Vec::new()
+        }
+        Action::ToggleWatchStar => {
+            if let Some(symbol) = state.selected_watch_symbol() {
+                state.toggle_watch_star(symbol);
+                let starred = state.is_starred(symbol);
+                state.notify(
+                    ToastSeverity::Info,
+                    &format!("{symbol} {}", if starred { "starred" } else { "unstarred" }),
+                );
+            }
+            Vec::new()
+        }
+        Action::ToggleWatchStarsOnly => {
+            state.toggle_watch_stars_only();
+            state.notify(
+                ToastSeverity::Info,
+                if state.watch_stars_only() {
+                    "Watchlist: starred only"
+                } else {
+                    "Watchlist: all rows"
+                },
+            );
+            Vec::new()
+        }
+        Action::OpenThemeModal => {
+            state.open_theme_modal();
+            Vec::new()
+        }
+        Action::PreviewTheme(theme) => {
+            state.preview_theme(theme);
+            Vec::new()
+        }
+        Action::CommitTheme => {
+            state.commit_theme_modal();
+            Vec::new()
+        }
+        Action::CancelTheme => {
+            state.cancel_theme_modal();
             Vec::new()
         }
         Action::SetOverlays(preset) => {

@@ -45,7 +45,9 @@ use crate::state::{AppState, PaneState, Workspace};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::help::HelpView;
 use crate::widgets::status::StatusBar;
-use crate::widgets::{clock_header, cmdline, nav_rail, palette, telemetry_strip, toast};
+use crate::widgets::{
+    clock_header, cmdline, display_modal, nav_rail, palette, telemetry_strip, toast,
+};
 use crate::workspaces::{execution, governance, intelligence, markets, research};
 
 /// Environment variable that requests plain output when truthy.
@@ -98,6 +100,8 @@ pub fn render_with_theme(frame: &mut Frame<'_>, state: &AppState, theme: &Resolv
         HelpView::new(state.help_scroll()).render_with_theme(frame, frame.area(), theme);
     }
     palette::render_with_theme(frame, state, theme);
+    // The display modal is topmost, so it is painted after everything else.
+    display_modal::render_with_theme(frame, state, theme);
 
     if !theme.colors_enabled() {
         strip_colors(frame);
@@ -398,6 +402,12 @@ pub fn render_plain(state: &AppState) -> String {
     }
     if state.palette_visible() {
         lines.push("Command palette: open".to_owned());
+    }
+    if let Some(modal) = state.theme_modal() {
+        lines.push(format!(
+            "Display modal: open, previewing {} (Enter keeps, Esc reverts)",
+            modal.cursor.label()
+        ));
     }
     if state.command_line_visible() {
         lines.push(format!(

@@ -11,6 +11,7 @@ pub mod chart;
 pub mod clock;
 pub mod clock_header;
 pub mod cmdline;
+pub mod display_modal;
 pub mod gauge;
 pub mod hd_chart;
 pub mod help;

@@ -38,6 +38,8 @@ use crate::live::{StartupOptions, spawn_live_feed};
 use crate::preset;
 use crate::reduce::{Effect, reduce};
 use crate::state::{AppState, Workspace};
+use crate::theme::ThemeName;
+use crate::widgets::clock::MarketVenue;
 use crate::widgets::status::UtcClock;
 use crate::workspaces::markets;
 
@@ -364,6 +366,47 @@ pub fn palette_action(key: KeyEvent) -> Option<Action> {
     }
 }
 
+/// Turns a key into an action while the `F4` display modal is open.
+///
+/// Every key is consumed here, so workspace and pane keys cannot fire behind the
+/// modal. Only `Ctrl+C` quits. Theme moves are resolved against the modal's
+/// cursor, which keeps [`Action::PreviewTheme`] an explicit theme name.
+#[must_use]
+pub fn theme_modal_action(state: &AppState, key: KeyEvent) -> Option<Action> {
+    if key.kind != KeyEventKind::Press {
+        return None;
+    }
+    let cursor = state.theme_modal()?.cursor;
+    let count = ThemeName::ALL.len();
+    let index = cursor.index();
+    let next = ThemeName::ALL[(index + 1) % count];
+    let previous = ThemeName::ALL[(index + count - 1) % count];
+    match key.code {
+        KeyCode::Esc => Some(Action::CancelTheme),
+        KeyCode::Enter => Some(Action::CommitTheme),
+        KeyCode::Left | KeyCode::Up | KeyCode::BackTab => Some(Action::PreviewTheme(previous)),
+        KeyCode::Right | KeyCode::Down | KeyCode::Tab => Some(Action::PreviewTheme(next)),
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Action::Quit),
+        KeyCode::Char(character)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            match character.to_ascii_lowercase() {
+                'a' => Some(Action::ToggleAscii),
+                'g' => Some(Action::ToggleTelemetry),
+                'h' => Some(Action::ToggleHeaderClock),
+                'v' => Some(Action::CycleVenue),
+                '1' => Some(Action::SetVenue(MarketVenue::Nyse)),
+                '2' => Some(Action::SetVenue(MarketVenue::Lse)),
+                '3' => Some(Action::SetVenue(MarketVenue::Tse)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Turns a key into an action while the `:` command line is modal.
 ///
 /// The shell injects the submit instant; the reducer itself never reads a
@@ -487,6 +530,9 @@ async fn run_async(
             () = &mut terminate => Some(Action::Quit),
             event = events.next() => match event {
                 Some(Ok(event)) => match &event {
+                    Event::Key(key) if state.theme_modal_visible() => {
+                        theme_modal_action(&state, *key)
+                    }
                     Event::Key(key) if state.palette_visible() => palette_action(*key),
                     Event::Key(key) if state.command_line_visible() => {
                         command_line_action(&state, *key)

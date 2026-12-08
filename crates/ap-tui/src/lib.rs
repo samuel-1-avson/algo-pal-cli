@@ -54,6 +54,7 @@ pub use event::{
     FrameLimiter, LoopOptions, SharedClient, WHEEL_ROWS, action_for_event, action_for_input_event,
     apply_startup_to_state, clock_actions, command_line_action, execute_effect,
     execute_layout_effect_in_dir, normal_mode_action, palette_action, run_with, run_with_startup,
+    theme_modal_action,
 };
 pub use keymap::{Keymap, KeymapError};
 pub use layout::{
@@ -72,7 +73,7 @@ pub use render::{
 };
 pub use state::{
     AppState, ChartStyle, ChromeHit, ConnectionState, DataState, Mode, OverlayPreset, PaneId,
-    PaneState, StatusState, Workspace,
+    PaneState, StatusState, ThemeModalState, Workspace,
 };
 pub use theme::{
     ColorCapability, ColorRole, ImageProtocol, Movement, NO_COLOR_ENV, Palette, ResolveOptions,

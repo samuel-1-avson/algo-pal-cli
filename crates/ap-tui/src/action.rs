@@ -269,6 +269,22 @@ pub enum Action {
     CycleMatrixWindow,
     /// Toggle the price-matrix volume strip (`u`).
     ToggleMatrixVolume,
+    /// Cycle the watchlist asset-class filter (`Alt+g`).
+    CycleWatchFilter,
+    /// Star or unstar the selected watchlist row (`n`).
+    ToggleWatchStar,
+    /// Show only starred watchlist rows (`d`).
+    ToggleWatchStarsOnly,
+    /// Open the display modal (`F4`): theme picker, display toggles, venue switcher.
+    OpenThemeModal,
+    /// Preview one theme under the display modal's cursor. The runtime theme
+    /// override follows the cursor, so the whole UI previews live.
+    PreviewTheme(ThemeName),
+    /// Keep the previewed theme and close the display modal (`Enter`). Nothing
+    /// is written to configuration.
+    CommitTheme,
+    /// Restore the theme the display modal opened with and close it (`Esc`).
+    CancelTheme,
     /// Switch the Markets chart indicator overlays to a preset.
     SetOverlays(OverlayPreset),
     /// Switch the Markets chart indicator overlays (`EMA 20/50` → `BB+VWAP` → `FULL` → `CLEAN`).
@@ -433,6 +449,12 @@ impl Action {
             "cycle_chart_style" => Some(Self::CycleChartStyle),
             "cycle_matrix_window" => Some(Self::CycleMatrixWindow),
             "toggle_matrix_volume" => Some(Self::ToggleMatrixVolume),
+            "cycle_watch_filter" => Some(Self::CycleWatchFilter),
+            "toggle_watch_star" => Some(Self::ToggleWatchStar),
+            "toggle_watch_stars_only" => Some(Self::ToggleWatchStarsOnly),
+            "open_theme_modal" => Some(Self::OpenThemeModal),
+            "commit_theme" => Some(Self::CommitTheme),
+            "cancel_theme" => Some(Self::CancelTheme),
             "cycle_overlays" => Some(Self::CycleOverlays),
             "cycle_layout_preset" => Some(Self::CycleLayoutPreset),
             "layout_default" => Some(Self::ApplyLayoutPreset(LayoutPreset::Default)),

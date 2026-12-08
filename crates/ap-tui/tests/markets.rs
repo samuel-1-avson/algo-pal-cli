@@ -696,3 +696,50 @@ fn an_unknown_pane_title_renders_a_stable_fallback() {
     assert!(text.contains("No Markets view is implemented"));
     assert_eq!(text, render_content(&state, &pane, 44, 12));
 }
+
+#[test]
+fn the_watchlist_filter_pills_and_stars_work() {
+    let mut state = markets_state(120, 36);
+    let watch = custom_pane(0, "Watchlist");
+    let all = render_content(&state, &watch, 46, 20);
+    assert!(all.contains("[ALL]") && all.contains("[CRYPTO]") && all.contains("[CMD]"));
+    assert!(all.contains("BTC/USD") && all.contains("XAU/USD"));
+
+    let _ = reduce(&mut state, Action::CycleWatchFilter);
+    assert_eq!(state.watch_filter().label(), "CRYPTO");
+    let crypto = render_content(&state, &watch, 46, 20);
+    assert!(crypto.contains("[CRYPTO]"));
+    assert!(crypto.contains("BTC/USD"));
+    assert!(
+        !crypto.contains("XAU/USD"),
+        "commodities must leave the crypto filter:\n{crypto}"
+    );
+
+    let _ = reduce(&mut state, Action::ToggleWatchStar);
+    assert!(state.is_starred("BTC/USD"), "row 0 stars on `n`");
+    let starred = render_content(&state, &watch, 46, 20);
+    assert!(starred.contains('★'), "star glyph missing:\n{starred}");
+
+    let _ = reduce(&mut state, Action::ToggleWatchStarsOnly);
+    let only = render_content(&state, &watch, 46, 20);
+    assert!(only.contains("BTC/USD"));
+    assert!(
+        !only.contains("ETH/USD"),
+        "starred-only hides unstarred rows"
+    );
+}
+
+#[test]
+fn the_watch_filter_is_on_alt_g_so_plain_g_still_opens_governance() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let keymap = ap_tui::Keymap::default();
+    assert_eq!(
+        keymap.action_for(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT)),
+        Some(Action::CycleWatchFilter)
+    );
+    assert_eq!(
+        keymap.action_for(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE)),
+        Some(Action::SelectWorkspace(Workspace::Governance))
+    );
+}

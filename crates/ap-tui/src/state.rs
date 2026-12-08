@@ -488,6 +488,65 @@ impl ChartStyle {
     }
 }
 
+/// Asset-class filter for the Markets watchlist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum WatchFilter {
+    /// Every row.
+    #[default]
+    All,
+    /// Crypto pairs.
+    Crypto,
+    /// FX pairs.
+    Fx,
+    /// Commodities.
+    Cmd,
+    /// Equities.
+    Eq,
+}
+
+/// The five fixed watchlist symbols, in display order.
+pub const WATCHLIST_SYMBOLS: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
+
+impl WatchFilter {
+    /// Every filter, in pill order.
+    pub const ALL: [Self; 5] = [Self::All, Self::Crypto, Self::Fx, Self::Cmd, Self::Eq];
+
+    /// Cycles to the next filter.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Crypto,
+            Self::Crypto => Self::Fx,
+            Self::Fx => Self::Cmd,
+            Self::Cmd => Self::Eq,
+            Self::Eq => Self::All,
+        }
+    }
+
+    /// Short pill label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "ALL",
+            Self::Crypto => "CRYPTO",
+            Self::Fx => "FX",
+            Self::Cmd => "CMD",
+            Self::Eq => "EQ",
+        }
+    }
+
+    /// True when `symbol` belongs to this class.
+    #[must_use]
+    pub fn matches(self, symbol: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Crypto => matches!(symbol, "BTC/USD" | "ETH/USD" | "SOL/USD"),
+            Self::Cmd => matches!(symbol, "XAU/USD" | "PAXG/USD"),
+            Self::Fx | Self::Eq => false,
+        }
+    }
+}
+
 /// Technical indicator overlay preset drawn on the Markets chart.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -837,6 +896,21 @@ struct SplitDrag {
     outer: Rect,
 }
 
+/// The `F4` display modal's state.
+///
+/// `cursor` is the theme under live preview, and `original` is the theme the
+/// modal opened on. Esc restores the runtime override the modal captured when
+/// it opened, so an override that was absent stays absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeModalState {
+    /// The theme in effect when the modal opened.
+    pub original: ThemeName,
+    /// The theme under the cursor, previewed live.
+    pub cursor: ThemeName,
+    /// The runtime override before the modal opened, restored on cancel.
+    previous_override: Option<ThemeName>,
+}
+
 /// The complete state of one TUI session.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -855,10 +929,14 @@ pub struct AppState {
     viewport: Viewport,
     drag: Option<SplitDrag>,
     theme_override: Option<ThemeName>,
+    theme_modal: Option<ThemeModalState>,
     chart_style: ChartStyle,
     matrix_window: crate::widgets::price_matrix::MatrixWindow,
     matrix_volume: bool,
     matrix_cursor: Option<usize>,
+    watch_filter: WatchFilter,
+    watch_stars: std::collections::BTreeSet<String>,
+    watch_stars_only: bool,
     overlay_preset: OverlayPreset,
     active_layout_preset: String,
     saved_layouts: Vec<String>,
@@ -901,10 +979,14 @@ impl AppState {
             viewport: Viewport::default(),
             drag: None,
             theme_override: None,
+            theme_modal: None,
             chart_style: ChartStyle::default(),
             matrix_window: crate::widgets::price_matrix::MatrixWindow::default(),
             matrix_volume: true,
             matrix_cursor: None,
+            watch_filter: WatchFilter::default(),
+            watch_stars: std::collections::BTreeSet::new(),
+            watch_stars_only: false,
             overlay_preset: OverlayPreset::default(),
             active_layout_preset: "default".to_owned(),
             saved_layouts: Vec::new(),
@@ -1434,6 +1516,73 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// The display modal's state, or `None` when the modal is closed.
+    #[must_use]
+    pub fn theme_modal(&self) -> Option<ThemeModalState> {
+        self.theme_modal
+    }
+
+    /// Whether the `F4` display modal is on screen.
+    #[must_use]
+    pub const fn theme_modal_visible(&self) -> bool {
+        self.theme_modal.is_some()
+    }
+
+    /// Opens the display modal, closing the other overlays.
+    ///
+    /// The modal captures the effective theme as `original` and the runtime
+    /// override as it stands, so cancelling restores both. Opening alone changes
+    /// no theme.
+    pub(crate) fn open_theme_modal(&mut self) {
+        if self.theme_modal.is_some() {
+            return;
+        }
+        let previous_override = self.theme_override;
+        let original = self
+            .theme_override
+            .unwrap_or_else(|| crate::theme::active().theme().name());
+        self.help_visible = false;
+        self.palette.close();
+        self.command_line.close();
+        self.theme_modal = Some(ThemeModalState {
+            original,
+            cursor: original,
+            previous_override,
+        });
+        self.dirty = true;
+    }
+
+    /// Moves the modal cursor to `theme` and previews it immediately.
+    ///
+    /// Does nothing while the modal is closed.
+    pub(crate) fn preview_theme(&mut self, theme: ThemeName) {
+        let Some(modal) = self.theme_modal.as_mut() else {
+            return;
+        };
+        if modal.cursor == theme {
+            return;
+        }
+        modal.cursor = theme;
+        self.set_theme_override(theme);
+        self.dirty = true;
+    }
+
+    /// Keeps the previewed theme and closes the modal. Nothing is persisted.
+    pub(crate) fn commit_theme_modal(&mut self) {
+        if self.theme_modal.take().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    /// Restores the theme the modal opened with and closes it.
+    pub(crate) fn cancel_theme_modal(&mut self) {
+        let Some(modal) = self.theme_modal.take() else {
+            return;
+        };
+        self.theme_override = modal.previous_override;
+        self.dirty = true;
+    }
+
     /// Sets the chart rendering style.
     pub(crate) fn set_chart_style(&mut self, style: ChartStyle) {
         if self.chart_style == style {
@@ -1494,6 +1643,57 @@ impl AppState {
         }
         self.matrix_cursor = Some(next);
         self.dirty = true;
+    }
+
+    /// Active watchlist asset-class filter.
+    #[must_use]
+    pub const fn watch_filter(&self) -> WatchFilter {
+        self.watch_filter
+    }
+
+    /// Whether the watchlist shows starred rows only.
+    #[must_use]
+    pub const fn watch_stars_only(&self) -> bool {
+        self.watch_stars_only
+    }
+
+    /// True when `symbol` is starred.
+    #[must_use]
+    pub fn is_starred(&self, symbol: &str) -> bool {
+        self.watch_stars.contains(symbol)
+    }
+
+    /// Cycles the watchlist asset-class filter.
+    pub(crate) fn cycle_watch_filter(&mut self) {
+        let next = self.watch_filter.next();
+        if self.watch_filter == next {
+            return;
+        }
+        self.watch_filter = next;
+        self.dirty = true;
+    }
+
+    /// Stars or unstars one watchlist symbol.
+    pub(crate) fn toggle_watch_star(&mut self, symbol: &str) {
+        if !self.watch_stars.remove(symbol) {
+            self.watch_stars.insert(symbol.to_owned());
+        }
+        self.dirty = true;
+    }
+
+    /// Shows only starred rows, or every row in the active filter.
+    pub(crate) fn toggle_watch_stars_only(&mut self) {
+        self.watch_stars_only = !self.watch_stars_only;
+        self.dirty = true;
+    }
+
+    /// The watchlist symbol under the focused pane's selected row.
+    #[must_use]
+    pub fn selected_watch_symbol(&self) -> Option<&'static str> {
+        let tab = self.current_tab();
+        let pane = tab.panes.get(tab.focus.index())?;
+        let row = usize::from(pane.selected_row.unwrap_or(0));
+        WATCHLIST_SYMBOLS.get(row).copied()
     }
 
     /// Sets the chart indicator overlay preset.
@@ -2007,6 +2207,7 @@ impl AppState {
     /// Opens the command palette, closing the other modal surfaces.
     pub(crate) fn open_palette(&mut self) {
         self.help_visible = false;
+        self.cancel_theme_modal();
         self.command_line.close();
         self.palette.open();
         self.dirty = true;
@@ -2024,6 +2225,7 @@ impl AppState {
     /// Opens the `:` command line, closing the other modal surfaces.
     pub(crate) fn open_command_line(&mut self) {
         self.help_visible = false;
+        self.cancel_theme_modal();
         self.palette.close();
         self.command_line.open();
         self.dirty = true;
