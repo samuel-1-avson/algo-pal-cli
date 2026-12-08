@@ -32,6 +32,14 @@
 //! `seq`. It cannot see tail truncation on its own, so
 //! [`EventStore::verify_against`] also checks a remembered [`ChainHead`].
 //!
+//! # Projections
+//!
+//! [`Projection`] folds the log into account state (books, positions,
+//! orders, intents, fees, `PnL`, epochs) and values it at the mark for risk
+//! and the OMS (D-038). It is also the ledger gate: an event that is
+//! structurally impossible is rejected with a typed [`ProjectionError`] and
+//! leaves the projection unchanged.
+//!
 //! # Example
 //!
 //! ```no_run
@@ -51,10 +59,15 @@ pub mod audit;
 pub mod canonical;
 pub mod error;
 pub mod log;
+pub mod projection;
 pub mod schema;
 
 pub use audit::{BreakReason, ChainBreak, VerifyReport};
 pub use canonical::to_canonical_json;
 pub use error::StoreError;
 pub use log::{ChainHead, EventStore, GENESIS_HASH, StoredEvent, chain_hash};
+pub use projection::{
+    AccountState, AccountValuation, InstrumentSpec, Projection, ProjectionError, SpecError,
+    Valuation, ValuationKind,
+};
 pub use schema::SCHEMA_VERSION;
