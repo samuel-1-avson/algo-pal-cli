@@ -70,7 +70,7 @@ fn the_bar_carries_every_designed_field_at_two_hundred_columns() {
     let text = render(&state, 200, 60);
     let line = status_line(&text);
 
-    assert!(line.contains("ALGO PAL"), "app identity missing: {line:?}");
+    assert!(line.contains("QUANT//OS"), "app identity missing: {line:?}");
     assert!(line.contains("PAPER"), "mode badge missing: {line:?}");
     assert!(line.contains("Research"), "workspace missing: {line:?}");
     assert!(line.contains("api 0.1.0"), "version missing: {line:?}");
@@ -85,11 +85,51 @@ fn the_bar_carries_every_designed_field_at_two_hundred_columns() {
         );
     }
     assert!(line.contains("14:32:07 UTC"), "clock missing: {line:?}");
+    assert!(line.contains("[Obsidian]"), "theme tag missing: {line:?}");
     assert!(
-        line.trim_end().ends_with("14:32:07 UTC"),
-        "the clock must sit at the right edge: {line:?}"
+        line.contains("NY --:-- ◌ SYNC"),
+        "venue placeholder missing: {line:?}"
+    );
+    assert!(
+        line.ends_with("14:32:07 UTC [KILL]"),
+        "the clock sits just left of the pinned kill switch: {line:?}"
     );
     assert_eq!(line.chars().count(), 200, "the bar fills the row exactly");
+}
+
+#[test]
+fn the_kill_switch_is_pinned_to_the_right_edge_at_every_width() {
+    let mut state = fully_populated_state();
+    let _ = reduce(&mut state, Action::SelectWorkspace(Workspace::Intelligence));
+    let _ = reduce(&mut state, Action::ToggleZoom);
+    for width in 24_u16..=240 {
+        let text = render(&state, width, 24);
+        let line = status_line(&text);
+        assert_eq!(line.chars().count(), usize::from(width), "width {width}");
+        assert!(line.ends_with("[KILL]"), "width {width}: {line:?}");
+        assert!(line.contains("PAPER"), "width {width}: {line:?}");
+        if width >= 40 {
+            assert!(line.contains("QUANT//OS"), "width {width}: {line:?}");
+        }
+    }
+}
+
+#[test]
+fn the_venue_clock_shows_the_session_once_the_shell_injects_an_instant() {
+    let mut state = fully_populated_state();
+    // Wednesday 2026-07-15 15:00 UTC is 11:00 in New York: regular session.
+    let instant: jiff::Timestamp = "2026-07-15T15:00:00Z".parse().unwrap();
+    let _ = reduce(&mut state, Action::SetMarketClock(instant));
+    let line = status_line(&render(&state, 200, 60)).to_owned();
+    assert!(line.contains("NY 11:00 ● OPEN"), "{line:?}");
+    assert!(line.contains("Closes in 5h 00m"), "{line:?}");
+
+    let _ = reduce(&mut state, Action::CycleVenue);
+    let line = status_line(&render(&state, 200, 60)).to_owned();
+    assert!(line.contains("LDN 16:00 ● OPEN"), "{line:?}");
+    let _ = reduce(&mut state, Action::CycleVenue);
+    let line = status_line(&render(&state, 200, 60)).to_owned();
+    assert!(line.contains("TYO 00:00 ○ CLOSED"), "{line:?}");
 }
 
 #[test]
@@ -98,15 +138,17 @@ fn eighty_columns_keep_identity_mode_health_feeds_and_clock() {
     let text = render(&state, 80, 24);
     let line = status_line(&text);
 
+    // Feeds compact to their four glyphs (fixed provider order, distinct
+    // shapes) so identity, health, the clock and [KILL] all fit (D-039).
     for needle in [
-        "ALGO PAL",
+        "QUANT//OS",
         "PAPER",
         "Research",
         "api 0.1.0",
         "online",
-        "●HL",
-        "◌YF",
+        "●◐○◌",
         "14:32:07 UTC",
+        "[KILL]",
     ] {
         assert!(
             line.contains(needle),
@@ -184,7 +226,7 @@ fn the_mode_badge_and_workspace_are_visible_at_every_practical_width() {
     for width in [40u16, 60, 79, 80, 120] {
         let text = render(&state, width, 24);
         let line = status_line(&text);
-        assert!(line.contains("ALGO PAL"), "width {width}: {line:?}");
+        assert!(line.contains("QUANT//OS"), "width {width}: {line:?}");
         assert!(line.contains("PAPER"), "width {width}: {line:?}");
         assert!(line.chars().count() <= usize::from(width), "width {width}");
     }

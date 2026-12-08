@@ -9,12 +9,13 @@
 //! (`TARGET_ARCHITECTURE` §9.1). Layout for the foundation, top to bottom:
 //!
 //! ```text
-//! status bar (1 row)          widgets::status
-//! optional tab bar (1 row, only when the workspace has more than one tab)
-//! nav rail (5 cols) │ split tree body
-//! footer hints (1 row)
-//! toasts (up to 3 rows, bottom right, above the footer)
-//! help overlay (modal, painted last)
+//! status bar (1 row)                 widgets::status        identity · mode · pulse │ venue · UTC · [KILL]
+//! block-clock header (3 rows, opt.)  widgets::clock_header  `:header clock`, ≥ 160×44
+//! telemetry strip (1 row, opt.)      widgets::telemetry_strip  PULSE · RSI · L2 │ FR · NET · WS · OMS · SYS
+//! tab bar (1 row, only with several tabs)
+//! nav rail (5 or 20 cols) │ split tree body
+//! quant@os:~$ footer (1 row)         widgets::cmdline
+//! exec-log drawer, toasts, help, palette (overlays, painted last)
 //! ```
 //!
 //! [`render`] resolves the active [`crate::theme::Theme`] once from the
@@ -22,6 +23,10 @@
 //! and by callers that already know their terminal capabilities. `NO_COLOR`
 //! is enforced on every cell at the end of the pass, so even widgets that were
 //! written before theming existed cannot leak colour.
+//!
+//! With strict ASCII on (`--ascii`, `:ascii on`), a final pass transliterates
+//! every non-ASCII cell (box drawing, blocks, Braille, glyphs) to 7-bit
+//! equivalents, so the frame is pure ASCII whatever a widget drew.
 //!
 //! [`render_plain`] is the accessible `--plain` path: linear text, no box
 //! drawing, and no ANSI escapes. It never depends on colour to carry meaning.
@@ -40,7 +45,7 @@ use crate::state::{AppState, PaneState, Workspace};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::help::HelpView;
 use crate::widgets::status::StatusBar;
-use crate::widgets::{cmdline, palette, toast};
+use crate::widgets::{clock_header, cmdline, nav_rail, palette, telemetry_strip, toast};
 use crate::workspaces::{execution, governance, intelligence, markets, research};
 
 /// Environment variable that requests plain output when truthy.
@@ -68,19 +73,26 @@ pub fn render_with_theme(frame: &mut Frame<'_>, state: &AppState, theme: &Resolv
     let regions = state.frame_regions();
 
     StatusBar::new(state).render_themed(frame, regions.status, theme);
+    if let Some(header) = regions.header {
+        clock_header::render(frame, header, state, theme);
+    }
+    if let Some(strip) = regions.telemetry {
+        telemetry_strip::render(frame, strip, state, theme);
+    }
     if let Some(tabs) = regions.tabs {
         render_tab_bar(frame, tabs, state, theme);
     }
-    render_rail(frame, regions.rail, state.workspace(), theme);
+    nav_rail::render(frame, regions.rail, state, theme);
     render_body(frame, state, theme);
     if state.command_line_visible() {
         cmdline::render_with_theme(frame, regions.footer, state, theme);
     } else {
-        render_footer(frame, regions.footer, state, theme);
+        cmdline::render_idle(frame, regions.footer, state, theme);
     }
 
-    // Toasts sit above pane content but below the modal surfaces, so a toast
-    // can never punch a hole through help or the palette.
+    // The drawer and toasts sit above pane content but below the modal
+    // surfaces, so neither can punch a hole through help or the palette.
+    cmdline::render_drawer(frame, frame.area(), regions.footer, state, theme);
     toast::render_with_theme(frame, frame.area(), regions.footer, state.toasts(), theme);
     if state.help_visible() {
         HelpView::new(state.help_scroll()).render_with_theme(frame, frame.area(), theme);
@@ -89,6 +101,56 @@ pub fn render_with_theme(frame: &mut Frame<'_>, state: &AppState, theme: &Resolv
 
     if !theme.colors_enabled() {
         strip_colors(frame);
+    }
+    if state.chrome().ascii {
+        force_ascii(frame);
+    }
+}
+
+/// Transliterates every non-ASCII cell to a 7-bit equivalent.
+///
+/// The cell grid is unchanged: a wide glyph's continuation cell is already a
+/// blank, so replacing the glyph with one ASCII character keeps alignment.
+fn force_ascii(frame: &mut Frame<'_>) {
+    for cell in &mut frame.buffer_mut().content {
+        let symbol = cell.symbol();
+        if !symbol.is_ascii() {
+            let replacement = symbol.chars().next().map_or(" ", ascii_fallback);
+            cell.set_symbol(replacement);
+        }
+    }
+}
+
+/// The 7-bit stand-in for one glyph.
+#[must_use]
+pub fn ascii_fallback(character: char) -> &'static str {
+    match character {
+        '─' | '━' | '═' | '┄' | '┅' | '┈' | '┉' | '╌' | '╍' | '–' | '—' | '╴' | '╶' => {
+            "-"
+        }
+        '│' | '┃' | '║' | '┆' | '┇' | '┊' | '┋' | '╎' | '╏' | '╵' | '╷' | '▏' | '▕' => {
+            "|"
+        }
+        '┌'..='╋' | '╒'..='╬' | '╭' | '╮' | '╯' | '╰' => "+",
+        '╱' => "/",
+        '╲' => "\\",
+        '█' | '▇' | '▉' | '▊' | '▓' => "#",
+        '▆' | '▅' | '▋' | '▌' | '▐' | '▍' => "=",
+        '▄' | '▃' | '▒' => ":",
+        '▂' | '▁' | '░' | '▎' | '◌' | '·' | '∙' | '⋅' | '\u{2801}'..='\u{28ff}' => {
+            "."
+        }
+        '▀' | '▔' => "\"",
+        '●' | '◆' | '◈' | '■' | '★' | '•' => "*",
+        '○' | '◐' | '◑' | '◒' | '◓' | '◯' | '□' => "o",
+        '▲' | '△' | '↑' | '⇡' => "^",
+        '▼' | '▽' | '↓' | '⇣' | '✓' | '✔' => "v",
+        '◄' | '◀' | '←' | '«' | '‹' => "<",
+        '►' | '▶' | '→' | '»' | '›' | '↵' => ">",
+        '…' => "~",
+        '✗' | '✘' | '×' => "x",
+        '\u{2800}' => " ",
+        _ => "?",
     }
 }
 
@@ -237,30 +299,6 @@ fn pane_badge(pane: &PaneState, state: &AppState, pane_width: u16, title: &str) 
     }
 }
 
-/// The five workspace badges, with the active one highlighted.
-fn render_rail(frame: &mut Frame<'_>, area: Rect, active: Workspace, theme: &ResolvedTheme) {
-    let lines: Vec<Line<'_>> = Workspace::ALL
-        .iter()
-        .map(|workspace| {
-            let style = if *workspace == active {
-                active_badge_style(theme)
-            } else {
-                theme.style(ColorRole::Muted)
-            };
-            Line::styled(format!(" {} ", workspace.badge()), style)
-        })
-        .collect();
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::bordered()
-                .border_type(BorderType::Rounded)
-                .border_style(theme.style(ColorRole::Border))
-                .style(theme.surface_alt_style()),
-        ),
-        area,
-    );
-}
-
 /// The workspace tab strip, rendered only when a workspace has several tabs.
 fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, theme: &ResolvedTheme) {
     let mut spans = Vec::with_capacity(state.tab_count() * 2);
@@ -278,50 +316,6 @@ fn render_tab_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, theme: &R
         Paragraph::new(Line::from(spans)).style(theme.surface_alt_style()),
         area,
     );
-}
-
-/// The bottom context-aware keycap hint bar.
-fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState, theme: &ResolvedTheme) {
-    let bar_bg = theme.surface_alt_style();
-    let key_style = theme.keycap_style();
-    let desc_style = theme.style(ColorRole::Muted);
-
-    let mut spans = Vec::new();
-    if state.tab_count() > 1 {
-        spans.push(Span::styled(
-            format!(" tab {} · ", state.tab_name()),
-            theme.bright_style(),
-        ));
-    } else {
-        spans.push(Span::styled(" ", bar_bg));
-    }
-
-    let focused_title = state.pane(state.focus()).map_or("", |pane| pane.title);
-
-    let mut pairs: Vec<(&str, &str)> = vec![(":", " cmd  "), ("^K", " palette  ")];
-    match (state.workspace(), focused_title) {
-        (Workspace::Markets, "Chart") => {
-            pairs.extend([
-                ("c", " style  "),
-                ("o", " overlay  "),
-                ("PgUp/Dn", " pan  "),
-            ]);
-        }
-        (Workspace::Markets, "Watchlist") | (Workspace::Intelligence, "Strategies") => {
-            pairs.extend([("↑/↓", " row  "), ("↵", " open  ")]);
-        }
-        _ => {
-            pairs.extend([("z", " zoom  "), ("s", " swap  ")]);
-        }
-    }
-    pairs.extend([("t", " theme  "), ("F1", " help")]);
-
-    for (key, desc) in pairs {
-        spans.push(Span::styled(format!(" {key} "), key_style));
-        spans.push(Span::styled(desc, desc_style));
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(bar_bg), area);
 }
 
 /// The style for an active rail badge or tab.
@@ -368,6 +362,8 @@ pub fn plain_requested_from_env() -> bool {
 pub fn render_plain(state: &AppState) -> String {
     let mut lines = Vec::new();
     lines.push(plain_status_line(state));
+    lines.push(plain_clock_line(state));
+    lines.push(plain_telemetry_line(state));
     lines.push(format!("Workspace: {}", state.workspace().label()));
     lines.push(format!(
         "Tab: {} ({}/{})",
@@ -404,7 +400,11 @@ pub fn render_plain(state: &AppState) -> String {
         lines.push("Command palette: open".to_owned());
     }
     if state.command_line_visible() {
-        lines.push("Command line: open".to_owned());
+        lines.push(format!(
+            "Command line: open: {} {}",
+            crate::widgets::cmdline::PROMPT,
+            state.command_line().input()
+        ));
     }
     for toast in state.toasts().visible() {
         lines.push(format!(
@@ -415,7 +415,8 @@ pub fn render_plain(state: &AppState) -> String {
     }
 
     lines.push(
-        "Keys: F1 help | : command line | Ctrl+K palette | z zoom | s swap | q quit".to_owned(),
+        "Keys: F1 help | : command line | Ctrl+K palette | z zoom | s swap | b rail | v venue | q quit"
+            .to_owned(),
     );
 
     let mut text = String::new();
@@ -429,11 +430,15 @@ pub fn render_plain(state: &AppState) -> String {
 /// Builds the plain status line with ASCII separators only.
 fn plain_status_line(state: &AppState) -> String {
     let status = state.status();
+    let chrome = state.chrome();
     let mut fields = vec![
-        "ALGO PAL".to_owned(),
+        "QUANT//OS".to_owned(),
         status.mode.badge().to_owned(),
         state.workspace().label().to_owned(),
     ];
+    if chrome.halted {
+        fields.insert(2, "HALTED".to_owned());
+    }
     fields.push(
         status
             .api_version
@@ -456,6 +461,63 @@ fn plain_status_line(state: &AppState) -> String {
         fields.push(message.to_owned());
     }
     fields.join(" | ")
+}
+
+/// The plain clock line: UTC, venue time, session status and detail.
+fn plain_clock_line(state: &AppState) -> String {
+    let chrome = state.chrome();
+    let utc = state.status().clock.map_or_else(
+        || "--:--:-- UTC".to_owned(),
+        crate::widgets::UtcClock::label,
+    );
+    match chrome
+        .clock
+        .as_ref()
+        .filter(|reading| reading.venue == chrome.venue)
+    {
+        Some(reading) => format!(
+            "Clock: {utc} | {} {} {} | {}",
+            chrome.venue.id(),
+            reading.local.hhmm(),
+            reading.session.status.short_label(),
+            reading.session.detail
+        ),
+        None => format!("Clock: {utc} | {} --:-- SYNC", chrome.venue.id()),
+    }
+}
+
+/// The plain telemetry line: pulse plus measured system values, `--` when
+/// nothing was measured.
+fn plain_telemetry_line(state: &AppState) -> String {
+    let chrome = state.chrome();
+    let telemetry = chrome.samples.snapshot();
+    let pulse = chrome.pulse.as_ref().map_or_else(
+        || "--".to_owned(),
+        |pulse| {
+            let last = pulse
+                .last
+                .map_or_else(|| "--".to_owned(), |last| last.to_string());
+            let change = pulse.change_pct.map_or_else(
+                || "--".to_owned(),
+                |change| format!("{change:+.2}% {}", pulse.change_window),
+            );
+            format!("{} {last} {change}", pulse.symbol)
+        },
+    );
+    let micros = |value: Option<u32>| {
+        value.map_or_else(
+            || "--".to_owned(),
+            |us| format!("{:.2}ms", f64::from(us) / 1_000.0),
+        )
+    };
+    let band = telemetry
+        .system_band()
+        .map_or("SYNC", crate::chrome::TelemetryBand::label);
+    format!(
+        "Telemetry: pulse {pulse} | frame {} | net {} | oms AWAITING DAEMON | sys {band}",
+        micros(telemetry.frame_last_us),
+        micros(telemetry.net_rtt_us)
+    )
 }
 
 /// Replaces control characters and any box-drawing glyph with ASCII.

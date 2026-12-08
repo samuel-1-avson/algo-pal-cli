@@ -391,7 +391,7 @@ fn plain_mode_is_linear_and_has_no_box_drawing_or_ansi() {
     let state = AppState::new();
     let text = render_plain(&state);
 
-    assert!(text.contains("ALGO PAL"), "{text}");
+    assert!(text.contains("QUANT//OS"), "{text}");
     assert!(text.contains("PAPER"), "{text}");
     assert!(text.contains("Workspace: Research"), "{text}");
     assert!(

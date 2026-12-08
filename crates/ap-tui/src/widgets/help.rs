@@ -29,7 +29,7 @@ const TITLE: &str = " Help · F1 / ? / Esc close ";
 /// Widest the overlay grows, so it stays readable on an ultrawide terminal.
 const MAX_WIDTH: u16 = 96;
 /// Tallest the overlay grows; the full content fits at this height.
-const MAX_HEIGHT: u16 = 36;
+const MAX_HEIGHT: u16 = 42;
 /// Horizontal margin from the viewport edge.
 const MARGIN_X: u16 = 2;
 /// Vertical margin from the viewport edge.
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(small, Rect::new(2, 1, 76, 22));
 
         let large = area(Rect::new(0, 0, 200, 60));
-        assert_eq!(large, Rect::new(52, 12, 96, 36));
+        assert_eq!(large, Rect::new(52, 9, 96, 42));
 
         // Degenerate viewports fall back to the whole area instead of
         // producing a zero-sized popup.
@@ -208,7 +208,7 @@ mod tests {
 fn build() -> Vec<Line<'static>> {
     let mut lines = Vec::with_capacity(40);
     lines.push(Line::styled(
-        " ALGO PAL · keyboard reference",
+        " QUANT//OS · keyboard reference",
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD),
@@ -260,6 +260,28 @@ fn build() -> Vec<Line<'static>> {
         "theme / chart / overlays / layout / MTF",
     );
     entry(&mut lines, "q or Ctrl+C", "quit");
+
+    section(&mut lines, " Shell chrome");
+    entry(
+        &mut lines,
+        "b / v / F2",
+        "nav rail / venue clock / telemetry",
+    );
+    entry(
+        &mut lines,
+        "Ctrl+O / Ctrl+J",
+        "exec log / AI terminal (Phase 6)",
+    );
+    entry(
+        &mut lines,
+        ": then Tab / Up",
+        "complete the ghost text / history",
+    );
+    entry(
+        &mut lines,
+        ":header :ascii",
+        "block-clock header / 7-bit glyphs",
+    );
 
     lines.push(Line::styled(
         " Scroll with PgUp / PgDn, Up / Down or the wheel · Esc closes",

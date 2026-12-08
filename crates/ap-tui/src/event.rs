@@ -205,10 +205,12 @@ pub fn normal_mode_action(event: &Event, keymap: &Keymap, now: Timestamp) -> Opt
 
 /// The once-per-second actions for the wall-clock instant `now`.
 ///
-/// Returns the status-bar clock reading and one toast [`Action::Tick`] the
-/// first time `now` falls in a new UTC second, and nothing otherwise. Toast
-/// lifetimes are counted in these ticks, so they must arrive once per second,
-/// not once per loop wake-up.
+/// Returns the status-bar clock reading, the venue-clock instant (floored to
+/// the second, so the session evaluation is reproducible), and one toast
+/// [`Action::Tick`] the first time `now` falls in a new UTC second, and
+/// nothing otherwise. Toast lifetimes and telemetry windows are counted in
+/// these ticks, so they must arrive once per second, not once per loop
+/// wake-up.
 #[must_use]
 pub fn clock_actions(last_second: &mut Option<i64>, now: Timestamp) -> Vec<Action> {
     let second = now.as_second();
@@ -217,10 +219,13 @@ pub fn clock_actions(last_second: &mut Option<i64>, now: Timestamp) -> Vec<Actio
     }
     *last_second = Some(second);
 
-    let mut actions = Vec::with_capacity(2);
+    let mut actions = Vec::with_capacity(3);
     let of_day = u32::try_from(second.rem_euclid(86_400)).ok();
     if let Some(clock) = of_day.and_then(UtcClock::from_seconds_of_day) {
         actions.push(Action::SetClock(clock));
+    }
+    if let Ok(floored) = Timestamp::from_second(second) {
+        actions.push(Action::SetMarketClock(floored));
     }
     actions.push(Action::Tick);
     actions
@@ -375,6 +380,9 @@ pub fn command_line_action(state: &AppState, key: KeyEvent) -> Option<Action> {
             now: Timestamp::now(),
         }),
         KeyCode::Backspace => Some(Action::CommandLineBackspace),
+        KeyCode::Tab => Some(Action::CommandLineComplete),
+        KeyCode::Up => Some(Action::CommandLineHistory(-1)),
+        KeyCode::Down => Some(Action::CommandLineHistory(1)),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Action::Quit),
         KeyCode::Char(character)
             if !key
@@ -466,6 +474,7 @@ async fn run_async(
     let now = Instant::now();
     if frames.should_draw(state.is_dirty(), now) {
         session.draw(&state)?;
+        let _ = reduce(&mut state, Action::FrameRendered(now.elapsed()));
         state.mark_clean();
         frames.mark_drawn(now);
     }
@@ -517,6 +526,9 @@ async fn run_async(
         let now = Instant::now();
         if frames.should_draw(state.is_dirty(), now) {
             session.draw(&state)?;
+            // The measured draw feeds the telemetry strip's FR/p99 readout;
+            // it is published on the next clock tick, never forcing a redraw.
+            let _ = reduce(&mut state, Action::FrameRendered(now.elapsed()));
             state.mark_clean();
             frames.mark_drawn(now);
         }
@@ -549,6 +561,9 @@ pub fn apply_startup_to_state(state: &mut AppState, startup: &StartupOptions) {
     }
     if let Some(live) = &startup.live {
         let _ = reduce(state, Action::EnableLiveFeed(live.venue.provider_id()));
+    }
+    if startup.ascii {
+        let _ = reduce(state, Action::SetAscii(true));
     }
 }
 
@@ -608,7 +623,13 @@ fn dispatch_effect(client: &SharedClient, effect: Effect, results: &mpsc::Sender
     let client = Arc::clone(client);
     let results = results.clone();
     drop(tokio::task::spawn_blocking(move || {
-        if let Some(action) = execute_effect(client.as_ref(), &effect) {
+        let started = Instant::now();
+        let action = execute_effect(client.as_ref(), &effect);
+        if matches!(effect, Effect::Health) {
+            // The health probe is the round trip the NET readout reports.
+            let _ = results.blocking_send(Action::ApiLatency(started.elapsed()));
+        }
+        if let Some(action) = action {
             let _ = results.blocking_send(action);
         }
     }));

@@ -141,6 +141,8 @@ pub struct StartupOptions {
     pub mtf: bool,
     /// Optional read-only public WebSocket live-preview stream.
     pub live: Option<LiveFeedConfig>,
+    /// Strict 7-bit ASCII glyphs (`--ascii`).
+    pub ascii: bool,
 }
 
 /// Spawns the background read-only WebSocket stream task for `--live-feed`.

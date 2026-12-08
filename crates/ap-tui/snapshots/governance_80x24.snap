@@ -2,13 +2,13 @@
 source: crates/ap-tui/tests/snapshot_test.rs
 expression: terminal.backend()
 ---
-" ALGO PAL   PAPER  │ Governance │ api 0.1.0 online │ ready          14:32:07 UTC"
+" ◈ QUANT//OS   PAPER  │ Governance │ ●◐○◌ │ api 0.1.0 online 14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Risk Policy ━━━━━━━━━━━━━━ [LIVE LOCKED] ┓╭ Audit ────────────────────╮"
 "│ R │┃ LIVE LOCKED  CORE RISK POLICY (ap-core def…┃│APPEND-ONLY HASH-CHAINED A…│"
 "│ M │┃                                            ┃│                           │"
 "│ E │┃Live Lock       ENFORCED (true)             ┃│Chain Hash      BLAKE3(pre…│"
 "│ I │┃Kill Switch     OFF (HALT_NEW / FLATTEN / D…┃│SQLite Guards   WAL + sync…│"
-"│ G │┃Shorting        DISABLED (allow_shorting = …┃│Account Resets  PaperAccou…│"
+"│▌G │┃Shorting        DISABLED (allow_shorting = …┃│Account Resets  PaperAccou…│"
 "│   │┃                                            ┃│Attribution     Every even…│"
 "│   │┃Max Notional    $25000                      ┃│                           │"
 "│   │┃Daily Loss Cap  5.0%                        ┃│CLI: algopal audit verify …│"
@@ -21,8 +21,8 @@ expression: terminal.backend()
 "│   │┃Blackout Window disabled (±30 m)            ┃│API Schema      0.1.0      │"
 "│   │┃                                            ┃│Mode            PAPER      │"
 "│   │┃                                            ┃│Theme           Obsidian   │"
-"│   │┃                                            ┃│Colour Depth    truecolor  │"
-"│   │┃                                            ┃│Image Proto     none       │"
-"│   │┃                                            ┃│Render Cap      30 fps (di…│"
+"│^K │┃                                            ┃│Colour Depth    truecolor  │"
+"│^J │┃                                            ┃│Image Proto     none       │"
+"│ » │┃                                            ┃│Render Cap      30 fps (di…│"
 "╰───╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────╯"
-"  :  cmd   ^K  palette   z  zoom   s  swap   t  theme   F1  help                "
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (0) "

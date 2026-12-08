@@ -9,16 +9,19 @@
 
 pub mod chart;
 pub mod clock;
+pub mod clock_header;
 pub mod cmdline;
 pub mod gauge;
 pub mod hd_chart;
 pub mod help;
+pub mod nav_rail;
 mod numfmt;
 pub mod palette;
 pub mod price;
 pub mod spark;
 pub mod status;
 pub mod telemetry;
+pub mod telemetry_strip;
 pub mod toast;
 
 pub use help::HelpView;

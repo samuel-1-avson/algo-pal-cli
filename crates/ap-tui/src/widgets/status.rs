@@ -1,28 +1,37 @@
-//! The always-visible, single-line status bar.
+//! The always-visible, single-line status bar: three zones, one row.
 //!
-//! Field order follows `TARGET_ARCHITECTURE` §9.1: identity, mode badge,
-//! workspace, feed health, API health, the equity/risk/agent placeholders, and
-//! the UTC clock at the right edge.
+//! ```text
+//!  ◈ QUANT//OS  PAPER │ Markets │ BTC/USD 115.25 ▲+2.41% 24h │ ●HL ◐KR │ api 0.1.0 online   [Obsidian] │ NY 09:32 ● OPEN │ 14:32:07 UTC [KILL]
+//! └──────────────── left: identity · mode · context ─────────────────┘   └──────────── right: theme · venue · UTC · kill ────────┘
+//! ```
 //!
-//! Every field has a drop priority. The identity, mode badge, and workspace are
-//! mandatory; the rest are included only while they fit, so the bar stays one
-//! readable line from 200 columns down to a narrow terminal. The clock is
-//! always reserved at the right edge when there is room for it.
+//! Ports the web `TopStatusBar`: identity plate and mode badge on the left,
+//! symbol pulse, provider dots and health in the middle, and the dual
+//! UTC + venue clock with the session tag on the right. `[KILL]` is pinned to
+//! the last six cells at every width from 24 columns up; the web bar clips it
+//! at 1280 px, this one never does (`TUI_WEB_PARITY_PLUS_PLAN` §1).
 //!
-//! The bar reads no clock: [`UtcClock`] is injected into state by the shell and
-//! rendered here verbatim, so a frame is reproducible in a test.
+//! Every field has a drop priority shared across both zones. Identity, mode,
+//! and workspace are mandatory; the rest are dropped highest-number first
+//! until the line fits, so the bar stays one readable line from 240 columns
+//! down to a narrow terminal and the right edge never clips.
+//!
+//! The bar reads no clock: [`UtcClock`] and the venue reading are injected
+//! into state by the shell and evaluated by the reducer, so a frame is
+//! reproducible in a test.
 
 // The module is named after its central widget.
 #![allow(clippy::module_name_repetitions)]
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::state::{AppState, ConnectionState, Mode, StatusState};
-use crate::theme::{ColorRole, ResolvedTheme, active as active_theme};
+use crate::theme::{ColorRole, Movement, ResolvedTheme, active as active_theme};
+use crate::widgets::clock::MarketSessionStatus;
 use crate::widgets::{elide, sanitize, text_width};
 
 /// A UTC wall-clock reading for the right edge of the status bar.
@@ -190,6 +199,34 @@ pub struct StatusBar<'a> {
     state: &'a AppState,
 }
 
+/// Width of the pinned kill-switch control.
+pub const KILL_WIDTH: u16 = 6;
+/// Narrowest bar that still reserves the kill-switch control.
+pub const KILL_MIN_BAR_WIDTH: u16 = 24;
+
+/// The cells of the pinned `[KILL]` control inside `status`, if drawn.
+///
+/// The render pass and the mouse hit-test both use this, so a click on the
+/// visible control always lands.
+#[must_use]
+pub fn kill_switch_area(status: Rect) -> Option<Rect> {
+    (status.width >= KILL_MIN_BAR_WIDTH && status.height > 0).then(|| {
+        Rect::new(
+            status.right().saturating_sub(KILL_WIDTH),
+            status.y,
+            KILL_WIDTH,
+            1,
+        )
+    })
+}
+
+/// Which side of the bar a field belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zone {
+    Left,
+    Right,
+}
+
 impl<'a> StatusBar<'a> {
     /// Wraps a state reference.
     #[must_use]
@@ -227,139 +264,197 @@ impl<'a> StatusBar<'a> {
         if width == 0 {
             return Line::default();
         }
-
-        let clock = self.clock_segment(theme);
-        let clock_width = clock.width;
-        // Keep the clock at the right edge, with at least one gap, whenever the
-        // bar is wide enough for it to be worth reserving.
-        let reserve = if clock_width.saturating_add(4) <= width {
-            clock_width.saturating_add(1)
-        } else {
-            0
-        };
+        let bar_bg = theme.surface_alt_style();
+        let kill = kill_switch_area(Rect::new(0, 0, width, 1)).map(|_| kill_segment(theme));
+        // The control plus one gap cell in front of it.
+        let reserve = kill.as_ref().map_or(0, |kill| kill.width.saturating_add(1));
         let budget = width.saturating_sub(reserve);
 
         let fields = self.fields(theme);
-        let mut included = vec![true; fields.len()];
-        let width_of = |included: &[bool]| {
-            let mut used = 0_u16;
-            let mut count = 0_u8;
-            for (index, (_, segment)) in fields.iter().enumerate() {
-                if !included[index] {
-                    continue;
-                }
-                if count > 0 {
-                    used = used.saturating_add(SEPARATOR_WIDTH);
-                }
-                used = used.saturating_add(segment.width);
-                count = count.saturating_add(1);
-            }
-            used
-        };
-        // Drop the lowest-priority optional field first, regardless of where it
-        // sits in the display order. A long workspace label must not evict
-        // health while leaving lower-value placeholders behind.
-        loop {
-            if width_of(&included) <= budget {
-                break;
-            }
-            let victim = fields
-                .iter()
-                .enumerate()
-                .filter(|(index, (priority, _))| included[*index] && *priority > PRIORITY_MANDATORY)
-                .max_by_key(|(_, (priority, _))| *priority)
-                .map(|(index, _)| index);
-            let Some(victim) = victim else {
-                break;
+        let level = fit(&fields, budget);
+
+        let (left_width, right_width, used) = zone_widths(&fields, &level);
+        let mut left: Vec<Segment> = Vec::new();
+        let mut right: Vec<Segment> = Vec::new();
+        for (index, field) in fields.into_iter().enumerate() {
+            let Some(variant) = level[index] else {
+                continue;
             };
-            included[victim] = false;
+            let Some(segment) = field.variants.into_iter().nth(variant) else {
+                continue;
+            };
+            match field.zone {
+                Zone::Left => left.push(segment),
+                Zone::Right => right.push(segment),
+            }
         }
 
-        let used = width_of(&included);
-        let mut chosen: Vec<Segment> = fields
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, (_, segment))| included[index].then_some(segment))
-            .collect();
-
+        // The free-text status message takes what is left in the gap.
         let message = sanitize(self.state.status().message.trim());
+        let mut left_width = left_width;
         if !message.is_empty() {
-            let separator = if chosen.is_empty() {
-                0
-            } else {
-                SEPARATOR_WIDTH
-            };
-            let remaining = budget.saturating_sub(used).saturating_sub(separator);
+            let separator = if left.is_empty() { 0 } else { SEPARATOR_WIDTH };
+            let remaining = budget
+                .saturating_sub(used)
+                .saturating_sub(separator)
+                .saturating_sub(1);
             if remaining >= MIN_MESSAGE_WIDTH {
                 let text = elide(&message, usize::from(remaining));
                 if !text.is_empty() {
-                    chosen.push(Segment::styled(text, message_style(theme)));
+                    let segment = Segment::styled(text, message_style(theme));
+                    left_width = left_width
+                        .saturating_add(separator)
+                        .saturating_add(segment.width);
+                    left.push(segment);
                 }
             }
         }
 
-        let bar_bg = theme.surface_alt_style();
-        let mut spans = join(&chosen, bar_bg);
-        let available = if reserve == 0 { width } else { budget };
-        if spans_width(&spans) > usize::from(available) {
+        let mut spans = join(&left, theme);
+        let available = if right.is_empty() {
+            budget
+        } else {
+            budget.saturating_sub(right_width).saturating_sub(1)
+        };
+        if left_width > available {
             spans = truncate_spans(spans, available);
         }
-
-        let body_width = u16::try_from(spans_width(&spans)).unwrap_or(available);
-        if reserve == 0 {
-            if let Some(padding) = width.checked_sub(body_width) {
-                push_padding(&mut spans, padding, bar_bg);
-            }
-        } else {
-            let gap = width.saturating_sub(body_width).saturating_sub(clock_width);
-            push_padding(&mut spans, gap, bar_bg);
-            spans.extend(clock.spans);
+        let left_drawn = u16::try_from(spans_width(&spans)).unwrap_or(available);
+        let right_spans = join(&right, theme);
+        let right_drawn = u16::try_from(spans_width(&right_spans)).unwrap_or(0);
+        let gap = budget
+            .saturating_sub(left_drawn)
+            .saturating_sub(right_drawn);
+        push_padding(&mut spans, gap, bar_bg);
+        spans.extend(right_spans);
+        if let Some(kill) = kill {
+            push_padding(&mut spans, 1, bar_bg);
+            spans.extend(kill.spans);
         }
 
         let mut line = Line::from(spans);
         if line.width() > usize::from(width) {
             line = Line::from(truncate_spans(line.spans, width));
         }
+        let drawn = u16::try_from(line.width()).unwrap_or(width);
+        if drawn < width {
+            let mut spans = line.spans;
+            push_padding(&mut spans, width - drawn, bar_bg);
+            line = Line::from(spans);
+        }
         line
     }
 
-    /// Every structured field, in display order, with its drop priority.
-    fn fields(self, theme: &ResolvedTheme) -> Vec<(u8, Segment)> {
+    /// Every structured field with its zone, drop priority, and its forms
+    /// from widest to most compact, left to right within each zone.
+    ///
+    /// A flat list of declarations in display order; splitting it would
+    /// scatter the bar's reading order across helpers.
+    #[allow(clippy::too_many_lines)]
+    fn fields(self, theme: &ResolvedTheme) -> Vec<Field> {
         let status = self.state.status();
-        let mut fields = Vec::with_capacity(8);
+        let chrome = self.state.chrome();
+        let mut fields = Vec::with_capacity(14);
 
-        let mut identity = vec![Span::styled(" ALGO PAL ", app_style(theme))];
-        identity.push(Span::styled(" ", theme.surface_alt_style()));
-        identity.push(Span::styled(
-            format!(" {} ", status.mode.badge()),
-            mode_style(status.mode, theme),
-        ));
-        fields.push((PRIORITY_MANDATORY, Segment::new(identity)));
-
-        fields.push((
+        let identity = |plate: &'static str| {
+            let mut spans = vec![Span::styled(plate, app_style(theme))];
+            spans.push(Span::styled(" ", theme.surface_alt_style()));
+            spans.push(Span::styled(
+                format!(" {} ", status.mode.badge()),
+                mode_style(status.mode, theme),
+            ));
+            if chrome.halted {
+                spans.push(Span::styled(" ", theme.surface_alt_style()));
+                spans.push(Span::styled(" HALTED ", halted_style(theme)));
+            }
+            Segment::new(spans)
+        };
+        fields.push(Field::new(
+            Zone::Left,
             PRIORITY_MANDATORY,
-            Segment::styled(self.state.workspace().label(), workspace_style(theme)),
+            vec![identity(IDENTITY), identity(IDENTITY_COMPACT)],
         ));
-
+        let workspace = self.state.workspace();
+        fields.push(Field::new(
+            Zone::Left,
+            PRIORITY_MANDATORY,
+            vec![
+                Segment::styled(workspace.label(), workspace_style(theme)),
+                Segment::styled(workspace.badge().to_string(), workspace_style(theme)),
+            ],
+        ));
         if self.state.zoomed() {
-            fields.push((PRIORITY_ZOOM, Segment::styled("ZOOM", zoom_style(theme))));
+            fields.push(Field::one(
+                Zone::Left,
+                PRIORITY_ZOOM,
+                Segment::styled("ZOOM", zoom_style(theme)),
+            ));
         }
-
+        if let Some(variants) = self.pulse_variants(theme) {
+            fields.push(Field::new(Zone::Left, PRIORITY_PULSE, variants));
+        }
         if !status.feeds.is_empty() {
-            fields.push((PRIORITY_FEEDS, feeds_segment(status, theme)));
+            fields.push(Field::new(
+                Zone::Left,
+                PRIORITY_FEEDS,
+                vec![
+                    feeds_segment(status, theme, true),
+                    feeds_segment(status, theme, false),
+                ],
+            ));
         }
-        fields.push((PRIORITY_HEALTH, health_segment(status, theme)));
-        fields.push((
+        fields.push(Field::new(
+            Zone::Left,
+            PRIORITY_HEALTH,
+            vec![
+                health_segment(status, theme, true),
+                health_segment(status, theme, false),
+            ],
+        ));
+        fields.push(Field::one(
+            Zone::Left,
             PRIORITY_EQUITY,
             Segment::styled(EQUITY_PLACEHOLDER, placeholder_style(theme)),
         ));
-        fields.push((
+        fields.push(Field::one(
+            Zone::Left,
             PRIORITY_RISK,
             Segment::styled(RISK_PLACEHOLDER, placeholder_style(theme)),
         ));
-        fields.push((
+        fields.push(Field::one(
+            Zone::Left,
             PRIORITY_AGENTS,
             Segment::styled(AGENTS_PLACEHOLDER, placeholder_style(theme)),
+        ));
+
+        fields.push(Field::one(
+            Zone::Right,
+            PRIORITY_THEME,
+            Segment::styled(
+                format!("[{}]", theme.theme().label()),
+                placeholder_style(theme),
+            ),
+        ));
+        fields.push(Field::new(
+            Zone::Right,
+            PRIORITY_VENUE,
+            self.venue_variants(theme),
+        ));
+        if let Some(reading) = chrome
+            .clock
+            .as_ref()
+            .filter(|reading| reading.venue == chrome.venue)
+        {
+            fields.push(Field::one(
+                Zone::Right,
+                PRIORITY_SESSION_DETAIL,
+                Segment::styled(reading.session.detail.clone(), placeholder_style(theme)),
+            ));
+        }
+        fields.push(Field::one(
+            Zone::Right,
+            PRIORITY_CLOCK,
+            self.clock_segment(theme),
         ));
         fields
     }
@@ -373,8 +468,172 @@ impl<'a> StatusBar<'a> {
             .map_or_else(|| UNSET_CLOCK.to_owned(), UtcClock::label);
         Segment::styled(label, clock_style(theme))
     }
+
+    /// `NY 09:32 ● OPEN` then `NY ● OPEN`, or `NY --:-- ◌ SYNC` before the
+    /// first reading.
+    fn venue_variants(self, theme: &ResolvedTheme) -> Vec<Segment> {
+        let chrome = self.state.chrome();
+        let code = chrome.venue.short_code();
+        let Some(reading) = chrome
+            .clock
+            .as_ref()
+            .filter(|reading| reading.venue == chrome.venue)
+        else {
+            return vec![
+                Segment::new(vec![
+                    Span::styled(format!("{code} --:-- "), clock_style(theme)),
+                    Span::styled("◌ SYNC", placeholder_style(theme)),
+                ]),
+                Segment::new(vec![
+                    Span::styled(format!("{code} "), clock_style(theme)),
+                    Span::styled("◌ SYNC", placeholder_style(theme)),
+                ]),
+            ];
+        };
+        let (glyph, role) = session_mark(reading.session.status);
+        let tag = Span::styled(
+            format!("{glyph} {}", reading.session.status.short_label()),
+            on_bar(theme, theme.style(role)),
+        );
+        vec![
+            Segment::new(vec![
+                Span::styled(
+                    format!("{code} {} ", reading.local.hhmm()),
+                    clock_style(theme),
+                ),
+                tag.clone(),
+            ]),
+            Segment::new(vec![
+                Span::styled(format!("{code} "), clock_style(theme)),
+                tag,
+            ]),
+        ]
+    }
+
+    /// `BTC/USD 115.25 ▲+2.41% 24h`, then `BTC/USD ▲+2.41%`, for the active
+    /// symbol when one exists.
+    fn pulse_variants(self, theme: &ResolvedTheme) -> Option<Vec<Segment>> {
+        let pulse = self.state.chrome().pulse.as_ref()?;
+        let symbol = Span::styled(pulse.symbol.clone(), workspace_style(theme));
+        let change = pulse.change_pct.map(|change| {
+            let movement = movement_of(change);
+            Span::styled(
+                format!(" {}{:+.2}%", movement.glyph(), change),
+                on_bar(theme, theme.style(movement.role())),
+            )
+        });
+        let mut full = vec![symbol.clone()];
+        if let Some(last) = pulse.last {
+            full.push(Span::styled(
+                format!(" {last}"),
+                on_bar(theme, theme.style(ColorRole::Fg)),
+            ));
+        }
+        if let Some(change) = change.clone() {
+            full.push(change);
+            full.push(Span::styled(
+                format!(" {}", pulse.change_window),
+                placeholder_style(theme),
+            ));
+        }
+        let mut compact = vec![symbol];
+        compact.extend(change);
+        Some(vec![Segment::new(full), Segment::new(compact)])
+    }
 }
 
+/// One bar field: its zone, drop priority, and forms from widest to most
+/// compact.
+struct Field {
+    zone: Zone,
+    priority: u8,
+    variants: Vec<Segment>,
+}
+
+impl Field {
+    fn new(zone: Zone, priority: u8, variants: Vec<Segment>) -> Self {
+        Self {
+            zone,
+            priority,
+            variants,
+        }
+    }
+
+    fn one(zone: Zone, priority: u8, segment: Segment) -> Self {
+        Self::new(zone, priority, vec![segment])
+    }
+}
+
+/// Widths of the left zone, the right zone, and the whole line (with the
+/// one-cell gap) for the chosen variants.
+fn zone_widths(fields: &[Field], level: &[Option<usize>]) -> (u16, u16, u16) {
+    let zone_width = |zone: Zone| {
+        let mut used = 0_u16;
+        let mut count = 0_u16;
+        for (field, variant) in fields.iter().zip(level) {
+            let Some(variant) = variant else {
+                continue;
+            };
+            if field.zone != zone {
+                continue;
+            }
+            if count > 0 {
+                used = used.saturating_add(SEPARATOR_WIDTH);
+            }
+            used = used.saturating_add(field.variants[*variant].width);
+            count += 1;
+        }
+        used
+    };
+    let left = zone_width(Zone::Left);
+    let right = zone_width(Zone::Right);
+    let gap = u16::from(right > 0);
+    (left, right, left.saturating_add(gap).saturating_add(right))
+}
+
+/// Chooses each field's form so the line fits `budget` cells.
+///
+/// `level[i]` is the variant in use (0 = full form); `None` = dropped. The
+/// lowest-priority optional field degrades first, wherever it sits: it
+/// switches to its next compact form and is dropped only when it has none
+/// left, so a long workspace label cannot evict health or the clock while
+/// lower-value placeholders stay behind. With every optional field gone,
+/// mandatory fields compact from the right (workspace before identity) but
+/// are never dropped: the mode badge always stays on screen.
+fn fit(fields: &[Field], budget: u16) -> Vec<Option<usize>> {
+    let mut level: Vec<Option<usize>> = vec![Some(0); fields.len()];
+    while zone_widths(fields, &level).2 > budget {
+        let optional = fields
+            .iter()
+            .enumerate()
+            .filter(|(index, field)| level[*index].is_some() && field.priority > PRIORITY_MANDATORY)
+            .max_by_key(|(_, field)| field.priority)
+            .map(|(index, _)| index);
+        let mandatory = || {
+            fields
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(index, field)| {
+                    field.priority == PRIORITY_MANDATORY
+                        && level[*index].is_some_and(|variant| variant + 1 < field.variants.len())
+                })
+                .map(|(index, _)| index)
+        };
+        let Some(victim) = optional.or_else(mandatory) else {
+            break;
+        };
+        level[victim] = level[victim]
+            .map(|variant| variant + 1)
+            .filter(|next| *next < fields[victim].variants.len());
+    }
+    level
+}
+
+/// The identity plate.
+const IDENTITY: &str = " ◈ QUANT//OS ";
+/// The identity plate on a very narrow bar.
+const IDENTITY_COMPACT: &str = " ◈ ";
 /// The equity placeholder, shown until the OMS feeds real equity (P5).
 const EQUITY_PLACEHOLDER: &str = "EQ —";
 /// The risk placeholder, shown until the risk engine reports usage (P5).
@@ -393,18 +652,28 @@ const MIN_MESSAGE_WIDTH: u16 = 8;
 
 /// Fields with this priority are never dropped; they are truncated instead.
 const PRIORITY_MANDATORY: u8 = 0;
-/// Zoom marker: kept ahead of the optional fields.
-const PRIORITY_ZOOM: u8 = 1;
-/// API version and connection state.
-const PRIORITY_HEALTH: u8 = 2;
-/// Per-provider feed health.
-const PRIORITY_FEEDS: u8 = 3;
+/// The UTC clock: the last optional field to go.
+const PRIORITY_CLOCK: u8 = 5;
+/// API version and connection state (compacts to the connection word).
+const PRIORITY_HEALTH: u8 = 10;
+/// Zoom marker.
+const PRIORITY_ZOOM: u8 = 15;
+/// Per-provider feed health (compacts to the four glyphs, provider order).
+const PRIORITY_FEEDS: u8 = 30;
+/// The venue clock and session tag (compacts to the tag).
+const PRIORITY_VENUE: u8 = 40;
+/// The active symbol's price and change (compacts to the change).
+const PRIORITY_PULSE: u8 = 45;
+/// The active theme tag.
+const PRIORITY_THEME: u8 = 60;
 /// Equity placeholder.
-const PRIORITY_EQUITY: u8 = 4;
+const PRIORITY_EQUITY: u8 = 70;
 /// Risk placeholder.
-const PRIORITY_RISK: u8 = 5;
+const PRIORITY_RISK: u8 = 80;
+/// The venue session countdown.
+const PRIORITY_SESSION_DETAIL: u8 = 85;
 /// Agent/approval placeholder.
-const PRIORITY_AGENTS: u8 = 6;
+const PRIORITY_AGENTS: u8 = 90;
 
 /// One field of the bar.
 #[derive(Debug, Clone)]
@@ -428,11 +697,12 @@ impl Segment {
 }
 
 /// Joins segments with [`SEPARATOR`].
-fn join(segments: &[Segment], bar_bg: Style) -> Vec<Span<'static>> {
+fn join(segments: &[Segment], theme: &ResolvedTheme) -> Vec<Span<'static>> {
+    let separator = on_bar(theme, theme.style(ColorRole::Border));
     let mut spans = Vec::new();
     for (index, segment) in segments.iter().enumerate() {
         if index > 0 {
-            spans.push(Span::styled(SEPARATOR, bar_bg));
+            spans.push(Span::styled(SEPARATOR, separator));
         }
         spans.extend(segment.spans.iter().cloned());
     }
@@ -484,8 +754,42 @@ fn truncate_spans(spans: Vec<Span<'static>>, max: u16) -> Vec<Span<'static>> {
     out
 }
 
-/// The health field: API schema version plus the connection word.
-fn health_segment(status: &StatusState, theme: &ResolvedTheme) -> Segment {
+/// The direction of a percent change; anything that rounds to `0.00` is flat.
+fn movement_of(change: f64) -> Movement {
+    if change >= 0.005 {
+        Movement::Up
+    } else if change <= -0.005 {
+        Movement::Down
+    } else {
+        Movement::Flat
+    }
+}
+
+/// The `[KILL]` control.
+fn kill_segment(theme: &ResolvedTheme) -> Segment {
+    Segment::styled("[KILL]", kill_style(theme))
+}
+
+/// The session glyph and colour role: never colour alone, the label follows.
+const fn session_mark(status: MarketSessionStatus) -> (&'static str, ColorRole) {
+    match status {
+        MarketSessionStatus::Open => ("●", ColorRole::Up),
+        MarketSessionStatus::PreMarket => ("◐", ColorRole::Warn),
+        MarketSessionStatus::AfterHours => ("◑", ColorRole::Warn),
+        _ => ("○", ColorRole::Muted),
+    }
+}
+
+/// The health field: API schema version plus the connection word, or the
+/// connection word alone in its compact form.
+fn health_segment(status: &StatusState, theme: &ResolvedTheme, full: bool) -> Segment {
+    let connection = Span::styled(
+        status.connection.label(),
+        connection_style(status.connection, theme),
+    );
+    if !full {
+        return Segment::new(vec![connection]);
+    }
     let version = status
         .api_version
         .as_deref()
@@ -493,46 +797,50 @@ fn health_segment(status: &StatusState, theme: &ResolvedTheme) -> Segment {
     Segment::new(vec![
         Span::styled(version, version_style(theme)),
         Span::styled(" ", theme.surface_alt_style()),
-        Span::styled(
-            status.connection.label(),
-            connection_style(status.connection, theme),
-        ),
+        connection,
     ])
 }
 
-/// The feed field: one glyph-plus-tag chip per provider.
-fn feeds_segment(status: &StatusState, theme: &ResolvedTheme) -> Segment {
+/// The feed field: one glyph-plus-tag chip per provider, or the glyphs
+/// alone (fixed provider order, distinct shapes) in its compact form.
+fn feeds_segment(status: &StatusState, theme: &ResolvedTheme, full: bool) -> Segment {
     let mut spans = Vec::with_capacity(status.feeds.len() * 2);
-    let bg = theme.surface_alt_color();
     for (index, feed) in status.feeds.iter().enumerate() {
-        if index > 0 {
+        if index > 0 && full {
             spans.push(Span::styled(" ", theme.surface_alt_style()));
         }
-        let mut style = theme.style(feed.health.role());
-        if let Some(bg_color) = bg {
-            style = style.bg(bg_color);
-        }
+        let text = if full {
+            format!("{}{}", feed.health.glyph(), feed.provider.tag())
+        } else {
+            feed.health.glyph().to_owned()
+        };
         spans.push(Span::styled(
-            format!("{}{}", feed.health.glyph(), feed.provider.tag()),
-            style,
+            text,
+            on_bar(theme, theme.style(feed.health.role())),
         ));
     }
     Segment::new(spans)
 }
 
+/// Puts `style` on the bar's background.
+fn on_bar(theme: &ResolvedTheme, style: Style) -> Style {
+    match theme.surface_alt_color() {
+        Some(bg) => style.bg(bg),
+        None => style,
+    }
+}
+
 /// The app-name plate.
 fn app_style(theme: &ResolvedTheme) -> Style {
     let surfaces = theme.surfaces();
-    theme.badge_style(surfaces.accent_fg, theme.theme().get(ColorRole::Accent))
+    theme
+        .badge_style(surfaces.accent_fg, theme.theme().get(ColorRole::Accent))
+        .add_modifier(Modifier::BOLD)
 }
 
 /// The workspace name.
 fn workspace_style(theme: &ResolvedTheme) -> Style {
-    let mut style = theme.bright_style();
-    if let Some(bg) = theme.surface_alt_color() {
-        style = style.bg(bg);
-    }
-    style
+    on_bar(theme, theme.bright_style())
 }
 
 /// The mode badge.
@@ -544,13 +852,26 @@ fn mode_style(mode: Mode, theme: &ResolvedTheme) -> Style {
     let surfaces = theme.surfaces();
     let palette = theme.theme();
     match mode {
-        Mode::Paper => theme.badge_style(surfaces.up_fg, palette.get(ColorRole::Up)),
-        Mode::Testnet => theme.badge_style(surfaces.warn_fg, palette.get(ColorRole::Warn)),
+        Mode::Paper => theme.badge_style(surfaces.warn_fg, palette.get(ColorRole::Warn)),
+        Mode::Testnet => theme.badge_style(surfaces.accent_fg, palette.get(ColorRole::Focus)),
         #[cfg(feature = "live")]
         Mode::Live => theme
             .style(ColorRole::Danger)
             .add_modifier(Modifier::REVERSED | Modifier::BOLD),
     }
+}
+
+/// The `HALTED` badge.
+fn halted_style(theme: &ResolvedTheme) -> Style {
+    let surfaces = theme.surfaces();
+    theme
+        .badge_style(surfaces.down_fg, theme.theme().get(ColorRole::Danger))
+        .add_modifier(Modifier::BOLD)
+}
+
+/// The `[KILL]` control: danger text on the bar, bold, never colour alone.
+fn kill_style(theme: &ResolvedTheme) -> Style {
+    on_bar(theme, theme.style(ColorRole::Danger)).add_modifier(Modifier::BOLD)
 }
 
 /// The `online`/`offline` word.
@@ -559,11 +880,7 @@ fn connection_style(connection: ConnectionState, theme: &ResolvedTheme) -> Style
         ConnectionState::Online => ColorRole::Up,
         ConnectionState::Offline => ColorRole::Danger,
     };
-    let mut style = theme.style(role);
-    if let Some(bg) = theme.surface_alt_color() {
-        style = style.bg(bg);
-    }
-    style
+    on_bar(theme, theme.style(role))
 }
 
 /// The API version.
@@ -579,11 +896,7 @@ fn zoom_style(theme: &ResolvedTheme) -> Style {
 
 /// The not-yet-populated placeholders.
 fn placeholder_style(theme: &ResolvedTheme) -> Style {
-    let mut style = theme.style(ColorRole::Muted);
-    if let Some(bg) = theme.surface_alt_color() {
-        style = style.bg(bg);
-    }
-    style
+    on_bar(theme, theme.style(ColorRole::Muted))
 }
 
 /// The free-text status message.
@@ -591,7 +904,7 @@ fn message_style(theme: &ResolvedTheme) -> Style {
     placeholder_style(theme)
 }
 
-/// The UTC clock.
+/// The clocks.
 fn clock_style(theme: &ResolvedTheme) -> Style {
     workspace_style(theme)
 }
@@ -656,6 +969,8 @@ mod tests {
         ));
         let text = text_of(&StatusBar::new(&state).line(200));
         assert!(text.contains("PAPER"), "{text}");
+        assert!(text.contains("QUANT//OS"), "{text}");
+        assert!(text.trim_end().ends_with("[KILL]"), "{text}");
         assert!(!text.contains("TESTNET"), "{text}");
         assert!(!text.contains("LIVE"), "{text}");
 

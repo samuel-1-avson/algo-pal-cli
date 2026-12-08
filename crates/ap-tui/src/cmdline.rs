@@ -25,9 +25,11 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use crate::action::Action;
+use crate::chrome::{RailMode, TelemetryMode};
 use crate::preset::LayoutPreset;
 use crate::state::{ChartStyle, OverlayPreset, Workspace};
 use crate::theme::ThemeName;
+use crate::widgets::clock::MarketVenue;
 use crate::workspaces::markets;
 
 /// Reference backtest defaults, matching `algopal backtest`.
@@ -107,6 +109,22 @@ pub enum Command {
     Layout(LayoutCommand),
     /// Run a read-only `DuckDB` `:sql` query (`None` clears the SQL view).
     Sql(Option<String>),
+    /// Pair the UTC clock with another venue (`None` cycles).
+    Venue(Option<MarketVenue>),
+    /// Set the rail width policy (`None` toggles expanded/collapsed).
+    Rail(Option<RailMode>),
+    /// Set the telemetry strip policy (`None` toggles).
+    Telemetry(Option<TelemetryMode>),
+    /// Show or hide the block-clock header (`None` toggles).
+    HeaderClock(Option<bool>),
+    /// Switch strict 7-bit ASCII glyphs on or off (`None` toggles).
+    Ascii(Option<bool>),
+    /// Toggle the exec-log drawer.
+    Logs,
+    /// Request the kill switch.
+    Kill,
+    /// A natural-language question for the AI terminal (`:?<question>`).
+    Ask(String),
     /// Toggle or configure the 2×2 MTF chart grid.
     Mtf {
         /// Toggle MTF grid instead of forcing enabled with explicit config.
@@ -217,6 +235,19 @@ impl Command {
                 LayoutCommand::Load(name) => vec![Action::LoadLayoutProfile(name)],
                 LayoutCommand::List => vec![Action::ListLayoutProfiles],
             },
+            Self::Venue(Some(venue)) => vec![Action::SetVenue(venue)],
+            Self::Venue(None) => vec![Action::CycleVenue],
+            Self::Rail(Some(mode)) => vec![Action::SetRailMode(mode)],
+            Self::Rail(None) => vec![Action::ToggleRail],
+            Self::Telemetry(Some(mode)) => vec![Action::SetTelemetryMode(mode)],
+            Self::Telemetry(None) => vec![Action::ToggleTelemetry],
+            Self::HeaderClock(Some(on)) => vec![Action::SetHeaderClock(on)],
+            Self::HeaderClock(None) => vec![Action::ToggleHeaderClock],
+            Self::Ascii(Some(on)) => vec![Action::SetAscii(on)],
+            Self::Ascii(None) => vec![Action::ToggleAscii],
+            Self::Logs => vec![Action::ToggleExecLog],
+            Self::Kill => vec![Action::KillSwitchRequested],
+            Self::Ask(_) => vec![Action::AiTerminalRequested],
             Self::Sql(None) => vec![Action::ClearSqlResult],
             Self::Sql(Some(query)) => vec![
                 Action::SelectWorkspace(Workspace::Research),
@@ -251,12 +282,19 @@ impl Command {
     }
 }
 
+/// Submitted lines kept for `↑`/`↓` recall, like the reference's 50.
+pub const HISTORY_CAPACITY: usize = 50;
+
 /// The command-line edit state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CommandLineState {
     open: bool,
     input: String,
     error: Option<String>,
+    history: Vec<String>,
+    recall: Option<usize>,
+    draft: String,
+    suggestion: Option<String>,
 }
 
 impl CommandLineState {
@@ -266,7 +304,7 @@ impl CommandLineState {
         self.open
     }
 
-    /// The text after the leading colon.
+    /// The text after the prompt.
     #[must_use]
     pub fn input(&self) -> &str {
         &self.input
@@ -278,16 +316,43 @@ impl CommandLineState {
         self.error.as_deref()
     }
 
+    /// The full line `Tab` would complete to, when one matches.
+    #[must_use]
+    pub fn suggestion(&self) -> Option<&str> {
+        self.suggestion.as_deref()
+    }
+
+    /// The muted remainder drawn after the cursor.
+    #[must_use]
+    pub fn ghost(&self) -> &str {
+        self.suggestion
+            .as_deref()
+            .and_then(|full| full.get(self.input.len()..))
+            .unwrap_or("")
+    }
+
+    /// Submitted lines, oldest first.
+    #[must_use]
+    pub fn history(&self) -> &[String] {
+        &self.history
+    }
+
     pub(crate) fn open(&mut self) {
         self.open = true;
         self.input.clear();
         self.error = None;
+        self.recall = None;
+        self.draft.clear();
+        self.suggestion = None;
     }
 
     pub(crate) fn close(&mut self) {
         self.open = false;
         self.input.clear();
         self.error = None;
+        self.recall = None;
+        self.draft.clear();
+        self.suggestion = None;
     }
 
     pub(crate) fn push_char(&mut self, character: char) {
@@ -295,17 +360,159 @@ impl CommandLineState {
             return;
         }
         self.input.push(character);
-        self.error = None;
+        self.edited();
     }
 
     pub(crate) fn backspace(&mut self) {
         self.input.pop();
-        self.error = None;
+        self.edited();
     }
 
     pub(crate) fn set_error(&mut self, error: impl Into<String>) {
         self.error = Some(error.into());
     }
+
+    /// Accepts the ghost completion. Returns whether the input changed.
+    pub(crate) fn complete(&mut self) -> bool {
+        let Some(full) = self.suggestion.take() else {
+            return false;
+        };
+        self.input = full;
+        self.edited();
+        true
+    }
+
+    /// Steps through history: negative is older, positive is newer. Walking
+    /// past the newest entry restores the line being typed.
+    pub(crate) fn recall(&mut self, delta: isize) -> bool {
+        if self.history.is_empty() || delta == 0 {
+            return false;
+        }
+        let last = self.history.len() - 1;
+        let next = match (self.recall, delta < 0) {
+            (None, true) => {
+                self.draft.clone_from(&self.input);
+                Some(last)
+            }
+            (None, false) => return false,
+            (Some(index), true) => Some(index.saturating_sub(delta.unsigned_abs())),
+            (Some(index), false) => index
+                .checked_add(delta.unsigned_abs())
+                .filter(|next| *next <= last),
+        };
+        self.recall = next;
+        self.input = match next {
+            Some(index) => self.history[index].clone(),
+            None => std::mem::take(&mut self.draft),
+        };
+        self.error = None;
+        self.suggestion = completion_for(&self.input, &self.history);
+        true
+    }
+
+    /// Records a submitted line for recall; blank lines and an immediate
+    /// repeat of the newest entry are skipped.
+    pub(crate) fn remember(&mut self, line: &str) {
+        let line = line.trim().trim_start_matches(':').trim();
+        if line.is_empty() || self.history.last().is_some_and(|last| last == line) {
+            return;
+        }
+        if self.history.len() == HISTORY_CAPACITY {
+            self.history.remove(0);
+        }
+        self.history.push(line.to_owned());
+    }
+
+    fn edited(&mut self) {
+        self.error = None;
+        self.recall = None;
+        self.suggestion = completion_for(&self.input, &self.history);
+    }
+}
+
+/// Commands offered as ghost completions, in preference order after history.
+///
+/// Every entry parses: `completions_all_parse` keeps this list honest.
+pub const COMPLETIONS: &[&str] = &[
+    "help",
+    "workspace research",
+    "workspace markets",
+    "workspace execution",
+    "workspace intelligence",
+    "workspace governance",
+    "candles BTC/USD --tf 1h --limit 500",
+    "chart candle",
+    "chart heikin",
+    "chart line",
+    "chart area",
+    "chart ascii",
+    "theme obsidian",
+    "theme alabaster",
+    "theme amber",
+    "theme green",
+    "theme mono",
+    "theme cyber",
+    "theme dos",
+    "theme contrast",
+    "telemetry on",
+    "telemetry off",
+    "telemetry auto",
+    "venue nyse",
+    "venue lse",
+    "venue tse",
+    "rail expand",
+    "rail collapse",
+    "rail auto",
+    "header clock",
+    "header off",
+    "ascii on",
+    "ascii off",
+    "logs",
+    "kill",
+    "layout default",
+    "layout scalping",
+    "layout swing",
+    "layout quant_lab",
+    "layout ops_monitor",
+    "layout list",
+    "overlay ema",
+    "overlay bb",
+    "overlay full",
+    "overlay clean",
+    "mtf",
+    "sql",
+    "sql clear",
+    "strategies",
+    "focus next",
+    "focus prev",
+    "tab new",
+    "tab next",
+    "tab prev",
+    "zoom",
+    "swap",
+    "refresh",
+    "quit",
+];
+
+/// The first history entry (newest first) or [`COMPLETIONS`] entry that
+/// extends `input`, keeping the user's own spelling of the typed prefix.
+#[must_use]
+pub fn completion_for(input: &str, history: &[String]) -> Option<String> {
+    let typed = input.trim_start();
+    if typed.is_empty() {
+        return None;
+    }
+    let lower = typed.to_ascii_lowercase();
+    history
+        .iter()
+        .rev()
+        .map(String::as_str)
+        .chain(COMPLETIONS.iter().copied())
+        .find(|candidate| {
+            candidate.len() > typed.len() && candidate.to_ascii_lowercase().starts_with(&lower)
+        })
+        .and_then(|candidate| candidate.get(typed.len()..))
+        .map(|rest| format!("{input}{rest}"))
 }
 
 /// A typed command-line failure.
@@ -347,6 +554,12 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
         return Err(CommandError::new(
             "empty command; type `:help` for examples",
         ));
+    }
+
+    if let Some(question) = text.strip_prefix('?')
+        && !question.trim().is_empty()
+    {
+        return Ok(Command::Ask(question.trim().to_owned()));
     }
 
     let (raw_verb, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
@@ -395,8 +608,15 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
         "overlay" | "overlays" => parse_overlay(&args),
         "layout" | "profile" => parse_layout(&args),
         "mtf" => parse_mtf(&args),
+        "venue" | "market" => parse_venue(&args),
+        "rail" | "nav" => parse_rail(&args),
+        "telemetry" | "tele" => parse_telemetry(&args),
+        "header" => parse_header(&args),
+        "ascii" => parse_switch(&args, "ascii").map(Command::Ascii),
+        "logs" | "log" => Ok(Command::Logs),
+        "kill" | "kill-switch" | "halt" => Ok(Command::Kill),
         other => Err(CommandError::new(format!(
-            "unknown command `{other}`; try :help, :workspace, :focus, :strategy, :backtest, :candles, :sql, :mtf, :theme, :chart, :overlay or :layout"
+            "unknown command `{other}`; try :help, :workspace, :focus, :strategy, :backtest, :candles, :sql, :mtf, :theme, :chart, :overlay, :layout, :venue, :rail, :telemetry or :logs"
         ))),
     }
 }
@@ -619,6 +839,63 @@ fn parse_date(text: &str) -> Result<Timestamp, CommandError> {
     date.to_zoned(TimeZone::UTC)
         .map(|zoned| zoned.timestamp())
         .map_err(|error| CommandError::new(format!("invalid date `{text}`: {error}")))
+}
+
+fn parse_venue(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["next"] => Ok(Command::Venue(None)),
+        [name] => MarketVenue::parse_id(name)
+            .map(|venue| Command::Venue(Some(venue)))
+            .ok_or_else(|| {
+                CommandError::new(format!(
+                    "unknown venue `{name}`; expected nyse, lse, tse or next"
+                ))
+            }),
+        _ => Err(CommandError::new("usage: :venue [next|nyse|lse|tse]")),
+    }
+}
+
+fn parse_rail(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["toggle"] => Ok(Command::Rail(None)),
+        ["expand" | "expanded" | "open" | "wide"] => Ok(Command::Rail(Some(RailMode::Expanded))),
+        ["collapse" | "collapsed" | "compact" | "close"] => {
+            Ok(Command::Rail(Some(RailMode::Collapsed)))
+        }
+        ["auto"] => Ok(Command::Rail(Some(RailMode::Auto))),
+        _ => Err(CommandError::new(
+            "usage: :rail [toggle|expand|collapse|auto]",
+        )),
+    }
+}
+
+fn parse_telemetry(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["toggle"] => Ok(Command::Telemetry(None)),
+        ["on" | "show"] => Ok(Command::Telemetry(Some(TelemetryMode::On))),
+        ["off" | "hide"] => Ok(Command::Telemetry(Some(TelemetryMode::Off))),
+        ["auto"] => Ok(Command::Telemetry(Some(TelemetryMode::Auto))),
+        _ => Err(CommandError::new("usage: :telemetry [on|off|auto]")),
+    }
+}
+
+fn parse_header(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["toggle"] => Ok(Command::HeaderClock(None)),
+        ["clock" | "on"] => Ok(Command::HeaderClock(Some(true))),
+        ["off" | "none"] => Ok(Command::HeaderClock(Some(false))),
+        _ => Err(CommandError::new("usage: :header [clock|off]")),
+    }
+}
+
+/// `on`/`off`, or nothing to toggle.
+fn parse_switch(args: &[&str], verb: &str) -> Result<Option<bool>, CommandError> {
+    match args {
+        [] | ["toggle"] => Ok(None),
+        ["on" | "true" | "1"] => Ok(Some(true)),
+        ["off" | "false" | "0"] => Ok(Some(false)),
+        _ => Err(CommandError::new(format!("usage: :{verb} [on|off]"))),
+    }
 }
 
 fn parse_mtf(args: &[&str]) -> Result<Command, CommandError> {
@@ -889,5 +1166,104 @@ mod tests {
         assert_eq!(query.start.to_string(), "2025-12-31T00:00:00Z");
         assert_eq!(query.venue, Some(ap_core::enums::ProviderId::Hyperliquid));
         assert_eq!(query.limit, None);
+    }
+
+    #[test]
+    fn chrome_commands_parse() {
+        use crate::chrome::{RailMode, TelemetryMode};
+        use crate::widgets::clock::MarketVenue;
+
+        assert_eq!(
+            parse(":venue ldn"),
+            Ok(Command::Venue(Some(MarketVenue::Lse)))
+        );
+        assert_eq!(parse("venue"), Ok(Command::Venue(None)));
+        assert!(parse("venue paris").is_err());
+        assert_eq!(
+            parse("rail expand"),
+            Ok(Command::Rail(Some(RailMode::Expanded)))
+        );
+        assert_eq!(parse("rail"), Ok(Command::Rail(None)));
+        assert_eq!(
+            parse("telemetry off"),
+            Ok(Command::Telemetry(Some(TelemetryMode::Off)))
+        );
+        assert_eq!(parse("header clock"), Ok(Command::HeaderClock(Some(true))));
+        assert_eq!(parse("ascii on"), Ok(Command::Ascii(Some(true))));
+        assert_eq!(parse("ascii"), Ok(Command::Ascii(None)));
+        assert_eq!(parse("logs"), Ok(Command::Logs));
+        assert_eq!(parse("kill"), Ok(Command::Kill));
+        assert_eq!(parse("?"), Ok(Command::Help));
+        assert_eq!(
+            parse("?why is BTC up"),
+            Ok(Command::Ask("why is BTC up".to_owned()))
+        );
+    }
+
+    #[test]
+    fn completions_all_parse() {
+        for line in super::COMPLETIONS {
+            assert!(parse(line).is_ok(), "completion `{line}` must parse");
+        }
+    }
+
+    #[test]
+    fn ghost_completion_prefers_history_and_keeps_the_typed_prefix() {
+        use super::{CommandLineState, completion_for};
+
+        assert_eq!(completion_for("", &[]), None);
+        assert_eq!(completion_for("th", &[]), Some("theme obsidian".to_owned()));
+        assert_eq!(completion_for("TH", &[]), Some("THeme obsidian".to_owned()));
+        let history = vec!["theme cyber".to_owned()];
+        assert_eq!(
+            completion_for("th", &history),
+            Some("theme cyber".to_owned())
+        );
+        assert_eq!(completion_for("theme cyber", &history), None);
+        assert_eq!(completion_for("zzz", &history), None);
+
+        let mut line = CommandLineState::default();
+        line.open();
+        for character in "tel".chars() {
+            line.push_char(character);
+        }
+        assert_eq!(line.ghost(), "emetry on");
+        assert!(line.complete());
+        assert_eq!(line.input(), "telemetry on");
+        assert_eq!(line.ghost(), "");
+        assert!(!line.complete(), "nothing left to complete");
+    }
+
+    #[test]
+    fn history_recall_walks_back_and_restores_the_draft() {
+        use super::{CommandLineState, HISTORY_CAPACITY};
+
+        let mut line = CommandLineState::default();
+        assert!(!line.recall(-1), "empty history");
+        line.remember(":theme dos");
+        line.remember("zoom");
+        line.remember("zoom");
+        line.remember("   ");
+        assert_eq!(line.history(), ["theme dos", "zoom"]);
+
+        line.open();
+        line.push_char('x');
+        assert!(line.recall(-1));
+        assert_eq!(line.input(), "zoom");
+        assert!(line.recall(-1));
+        assert_eq!(line.input(), "theme dos");
+        assert!(line.recall(-1), "stays on the oldest entry");
+        assert_eq!(line.input(), "theme dos");
+        assert!(line.recall(1));
+        assert_eq!(line.input(), "zoom");
+        assert!(line.recall(1));
+        assert_eq!(line.input(), "x", "the draft comes back");
+        assert!(!line.recall(1));
+
+        for index in 0..(HISTORY_CAPACITY + 7) {
+            line.remember(&format!("pane {index}"));
+        }
+        assert_eq!(line.history().len(), HISTORY_CAPACITY);
+        assert_eq!(line.history()[0], "pane 7");
     }
 }

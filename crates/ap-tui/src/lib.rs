@@ -27,6 +27,7 @@
 
 pub mod action;
 pub mod app;
+pub mod chrome;
 pub mod client;
 pub mod cmdline;
 pub mod event;
@@ -44,6 +45,9 @@ pub mod workspaces;
 
 pub use action::{Action, RequestKind};
 pub use app::{TerminalSession, draw_frame, run};
+pub use chrome::{
+    ChromeState, MarketClockReading, RailCounts, RailMode, TelemetryBand, TelemetryMode,
+};
 pub use client::InProcessClient;
 pub use cmdline::{Command, CommandError, CommandLineState, LayoutCommand};
 pub use event::{
@@ -53,8 +57,8 @@ pub use event::{
 };
 pub use keymap::{Keymap, KeymapError};
 pub use layout::{
-    Axis, Direction, Divider, FrameRegions, Geometry, Hit, LayoutNode, LayoutTree, PaneRect, Split,
-    SplitBounds, SplitId, Viewport, frame_regions,
+    Axis, Direction, Divider, FrameOptions, FrameRegions, Geometry, Hit, LayoutNode, LayoutTree,
+    PaneRect, Split, SplitBounds, SplitId, Viewport, frame_regions, frame_regions_with,
 };
 pub use live::{LiveFeedConfig, LiveVenue, StartupOptions, spawn_live_feed};
 pub use palette::{Entry, PaletteState, entries as palette_entries, filtered as palette_filtered};
@@ -67,8 +71,8 @@ pub use render::{
     PLAIN_ENV, plain_requested, plain_requested_from_env, render_plain, render_with_theme,
 };
 pub use state::{
-    AppState, ChartStyle, ConnectionState, DataState, Mode, OverlayPreset, PaneId, PaneState,
-    StatusState, Workspace,
+    AppState, ChartStyle, ChromeHit, ConnectionState, DataState, Mode, OverlayPreset, PaneId,
+    PaneState, StatusState, Workspace,
 };
 pub use theme::{
     ColorCapability, ColorRole, ImageProtocol, Movement, NO_COLOR_ENV, Palette, ResolveOptions,
@@ -77,6 +81,7 @@ pub use theme::{
     detect_image_protocol_from_env, no_color_requested, resolve, resolve as resolve_theme,
     surfaces_for,
 };
+pub use widgets::clock::{MarketSessionStatus, MarketVenue};
 pub use widgets::help::HelpView;
 pub use widgets::status::{FeedHealth, FeedProvider, FeedStatus, StatusBar, UtcClock};
 pub use widgets::toast::{MAX_VISIBLE_TOASTS, Toast, ToastSeverity, Toasts};

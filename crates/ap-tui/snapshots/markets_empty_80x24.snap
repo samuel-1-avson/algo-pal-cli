@@ -2,10 +2,10 @@
 source: crates/ap-tui/tests/snapshot_test.rs
 expression: terminal.backend()
 ---
-" ALGO PAL   PAPER  │ Markets │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online   14:32:07 UTC"
+" ◈ QUANT//OS   PAPER  │ Markets │ ●◐○◌ │ api 0.1.0 online    14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Watchlist ━━━━━━━┓╭ Chart ─────────── [HD CANDLE] ╮╭ Order Book ──────╮"
 "│ R │┃WATCHLIST · 5       ┃│CHART · no data                ││ORDER BOOK · -- ·…│"
-"│ M │┃no quote feed       ┃│No closed candles loaded.      ││ASKS              │"
+"│▌M │┃no quote feed       ┃│No closed candles loaded.      ││ASKS              │"
 "│ E │┃   SYMBOL       CHG ┃│Enter on a watchlist row, or :…││a5  ████████████  │"
 "│ I │┃ · BTC/USD       -- ┃│Feed: online                   ││a4  █████████▓░░  │"
 "│ G │┃ · ETH/USD       -- ┃│                               ││a3  ███████▒░░░░  │"
@@ -21,8 +21,8 @@ expression: terminal.backend()
 "│   ││No scheduled econom…│╰───────────────────────────────╯╰──────────────────╯"
 "│   ││Times are UTC; the …│╭ News ─────────────────────────────────────────────╮"
 "│   ││Feed: online        ││NEWS · MARKET INTELLIGENCE                         │"
-"│   ││                    ││No verified headlines loaded.                      │"
-"│   ││                    ││The pane stays empty until a news feed is connecte…│"
-"│   ││                    ││Feed: online                                       │"
+"│^K ││                    ││No verified headlines loaded.                      │"
+"│^J ││                    ││The pane stays empty until a news feed is connecte…│"
+"│ » ││                    ││Feed: online                                       │"
 "╰───╯╰────────────────────╯╰───────────────────────────────────────────────────╯"
-"  :  cmd   ^K  palette   ↑/↓  row   ↵  open   t  theme   F1  help               "
+" quant@os:~$  :  cmd  ^K  palette  ↑/↓  row  F1  help          ^O  Exec Log (0) "

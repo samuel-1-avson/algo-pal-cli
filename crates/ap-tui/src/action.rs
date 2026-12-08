@@ -20,13 +20,17 @@ use ap_api::{
 use ap_backtest::BacktestResult;
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_data::MarketEvent;
+use std::time::Duration;
+
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
 
+use crate::chrome::{RailCounts, RailMode, TelemetryMode};
 use crate::layout::Direction;
 use crate::preset::{LayoutPreset, LayoutProfile};
 use crate::state::{ChartStyle, OverlayPreset, PaneId, Workspace};
 use crate::theme::ThemeName;
+use crate::widgets::clock::MarketVenue;
 use crate::widgets::status::{FeedHealth, FeedProvider, UtcClock};
 use crate::widgets::toast::ToastSeverity;
 
@@ -330,6 +334,50 @@ pub enum Action {
     EnableLiveFeed(ProviderId),
     /// One normalized market-data event streamed by `--live-feed`.
     LiveMarketEvent(Box<MarketEvent>),
+    /// The wall-clock instant behind the venue clock and session tag.
+    ///
+    /// Injected by the shell once per second, floored to the second, next to
+    /// [`Self::SetClock`]; the reducer evaluates the venue session from it.
+    SetMarketClock(Timestamp),
+    /// Pair the UTC clock with `venue`.
+    SetVenue(MarketVenue),
+    /// Pair the UTC clock with the next venue (`v`).
+    CycleVenue,
+    /// Toggle the labelled navigation rail (`b`).
+    ToggleRail,
+    /// Set the navigation-rail width policy.
+    SetRailMode(RailMode),
+    /// Toggle the telemetry strip (`F2`).
+    ToggleTelemetry,
+    /// Set the telemetry-strip policy.
+    SetTelemetryMode(TelemetryMode),
+    /// Toggle the three-row block-clock header.
+    ToggleHeaderClock,
+    /// Show or hide the three-row block-clock header.
+    SetHeaderClock(bool),
+    /// Toggle strict 7-bit ASCII glyphs.
+    ToggleAscii,
+    /// Switch strict 7-bit ASCII glyphs on or off.
+    SetAscii(bool),
+    /// Toggle the exec-log drawer (`Ctrl+O`).
+    ToggleExecLog,
+    /// The `[KILL]` control was activated.
+    KillSwitchRequested,
+    /// The AI terminal was requested (`Ctrl+J`).
+    AiTerminalRequested,
+    /// The engine reported its kill-switch state. Never bound to a key.
+    SetKillSwitch(bool),
+    /// Daemons reported rail counters. Never bound to a key.
+    SetRailCounts(RailCounts),
+    /// One health probe's measured round trip. Never bound to a key.
+    ApiLatency(Duration),
+    /// One frame draw's measured duration, reported by the shell after the
+    /// draw. Never bound to a key, and never marks the state dirty.
+    FrameRendered(Duration),
+    /// Accept the command line's ghost completion (`Tab`).
+    CommandLineComplete,
+    /// Recall command history: negative is older (`↑`), positive newer (`↓`).
+    CommandLineHistory(isize),
 }
 
 impl Action {
@@ -390,6 +438,14 @@ impl Action {
             "crosshair_left" => Some(Self::StepCrosshair(-1)),
             "crosshair_right" => Some(Self::StepCrosshair(1)),
             "clear_crosshair" => Some(Self::ClearCrosshair),
+            "cycle_venue" => Some(Self::CycleVenue),
+            "toggle_rail" => Some(Self::ToggleRail),
+            "toggle_telemetry" => Some(Self::ToggleTelemetry),
+            "toggle_header_clock" => Some(Self::ToggleHeaderClock),
+            "toggle_ascii" => Some(Self::ToggleAscii),
+            "toggle_exec_log" => Some(Self::ToggleExecLog),
+            "kill_switch" => Some(Self::KillSwitchRequested),
+            "ai_terminal" => Some(Self::AiTerminalRequested),
             _ => None,
         }
     }

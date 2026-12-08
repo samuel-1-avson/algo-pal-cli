@@ -98,7 +98,7 @@ fn the_command_line_uses_the_cli_workspace_verb() {
     }
     let text = render(&state, 80, 24);
     assert!(
-        text.contains(": workspace markets"),
+        text.contains("quant@os:~$ workspace markets"),
         "command line missing:\n{text}"
     );
 

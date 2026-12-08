@@ -16,6 +16,7 @@
 //! than the one under the cursor.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use ap_api::{
     CandlesResponse, HealthResponse, HealthStatus, SqlQueryResponse, StrategyDetail,
@@ -27,17 +28,25 @@ use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
 use ap_core::types::Candle;
 use ap_data::{Bar, BookDelta, BookLevel, BookSnapshot, MarketEvent, timeframe_millis};
 use ap_strategy::IndicatorSnapshot;
+use jiff::Timestamp;
 use ratatui::layout::{Position, Rect};
 
 use crate::action::RequestKind;
+use crate::chrome::{
+    ChromeState, HEADER_CLOCK_MIN, MarketClockReading, PULSE_BOOK_LEVELS, PULSE_SPARK_POINTS,
+    Pulse, RailCounts, RailMode, TelemetryMode, price_as_f64,
+};
 use crate::cmdline::CommandLineState;
 use crate::layout::{
-    Axis, Direction, FrameRegions, Geometry, Hit, LayoutTree, MAX_RATIO, SplitId, Viewport,
-    frame_regions,
+    Axis, Direction, FrameOptions, FrameRegions, Geometry, Hit, LayoutTree, MAX_RATIO,
+    RAIL_EXPANDED_WIDTH, RAIL_WIDTH, SplitId, Viewport, frame_regions_with,
 };
 use crate::palette::PaletteState;
 use crate::theme::ThemeName;
+use crate::widgets::clock::MarketVenue;
 use crate::widgets::help;
+use crate::widgets::nav_rail::rail_layout;
+use crate::widgets::status::kill_switch_area;
 use crate::widgets::status::{FeedHealth, FeedProvider, FeedStatus, UtcClock};
 use crate::widgets::toast::{ToastSeverity, Toasts};
 
@@ -831,6 +840,23 @@ pub struct AppState {
     overlay_preset: OverlayPreset,
     active_layout_preset: String,
     saved_layouts: Vec<String>,
+    chrome: ChromeState,
+}
+
+/// A click on the shell chrome rather than a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChromeHit {
+    /// A workspace row of the navigation rail.
+    Workspace(Workspace),
+    /// The rail's `^K` palette action.
+    Palette,
+    /// The rail's `^J` AI-terminal action.
+    AiTerminal,
+    /// The rail's expand/collapse toggle.
+    RailToggle,
+    /// The status bar's pinned `[KILL]` control.
+    KillSwitch,
 }
 
 impl AppState {
@@ -857,6 +883,7 @@ impl AppState {
             overlay_preset: OverlayPreset::default(),
             active_layout_preset: "default".to_owned(),
             saved_layouts: Vec::new(),
+            chrome: ChromeState::default(),
         }
     }
 
@@ -972,7 +999,62 @@ impl AppState {
     /// The fixed chrome regions at the current viewport.
     #[must_use]
     pub fn frame_regions(&self) -> FrameRegions {
-        frame_regions(self.viewport, self.tab_count() > 1)
+        let (min_width, min_height) = HEADER_CLOCK_MIN;
+        frame_regions_with(
+            self.viewport,
+            FrameOptions {
+                show_tabs: self.tab_count() > 1,
+                telemetry: self.chrome.telemetry.visible_at(self.viewport.height),
+                header: self.chrome.header_clock
+                    && self.viewport.width >= min_width
+                    && self.viewport.height >= min_height,
+                rail_width: if self.rail_expanded() {
+                    RAIL_EXPANDED_WIDTH
+                } else {
+                    RAIL_WIDTH
+                },
+            },
+        )
+    }
+
+    /// Shell-chrome state: clocks, rail and strip modes, telemetry, pulse.
+    #[must_use]
+    pub const fn chrome(&self) -> &ChromeState {
+        &self.chrome
+    }
+
+    /// Whether the labelled rail is drawn at the current viewport.
+    #[must_use]
+    pub const fn rail_expanded(&self) -> bool {
+        self.chrome.rail.expanded_at(self.viewport.width)
+    }
+
+    /// Resolves a cell to a chrome control, or `None` for panes and dead
+    /// chrome. Uses the same rectangles the render pass draws.
+    #[must_use]
+    pub fn chrome_hit(&self, column: u16, row: u16) -> Option<ChromeHit> {
+        let regions = self.frame_regions();
+        let point = Position::new(column, row);
+        if kill_switch_area(regions.status).is_some_and(|area| area.contains(point)) {
+            return Some(ChromeHit::KillSwitch);
+        }
+        if !regions.rail.contains(point) {
+            return None;
+        }
+        let layout = rail_layout(regions.rail, self.rail_expanded());
+        let hit = |slot: Option<Rect>| slot.is_some_and(|rect| rect.contains(point));
+        if let Some(index) = layout.workspaces.iter().position(|slot| hit(*slot)) {
+            return Workspace::ALL.get(index).copied().map(ChromeHit::Workspace);
+        }
+        if hit(layout.palette) {
+            Some(ChromeHit::Palette)
+        } else if hit(layout.ai) {
+            Some(ChromeHit::AiTerminal)
+        } else if hit(layout.toggle) {
+            Some(ChromeHit::RailToggle)
+        } else {
+            None
+        }
     }
 
     /// The pane rectangles of the active tab.
@@ -1076,9 +1158,140 @@ impl AppState {
         self.dirty = true;
     }
 
-    /// Queues a toast. Blank and control-only messages are ignored.
+    /// Queues a toast and records it in the exec log. Blank and
+    /// control-only messages are ignored.
     pub(crate) fn notify(&mut self, severity: ToastSeverity, message: &str) {
         if self.toasts.push(severity, message) {
+            self.chrome.log.push(Some(severity), message);
+            self.dirty = true;
+        }
+    }
+
+    // -- chrome -----------------------------------------------------------
+
+    /// Re-evaluates the venue clock and session for `instant`.
+    pub(crate) fn set_market_clock(&mut self, instant: Timestamp) {
+        self.chrome.instant = Some(instant);
+        let reading = MarketClockReading::evaluate(instant, self.chrome.venue);
+        if self.chrome.clock != reading {
+            self.chrome.clock = reading;
+            self.dirty = true;
+        }
+    }
+
+    /// Pairs the UTC clock with `venue`, re-evaluating immediately.
+    pub(crate) fn set_venue(&mut self, venue: MarketVenue) {
+        if self.chrome.venue == venue {
+            return;
+        }
+        self.chrome.venue = venue;
+        self.chrome.clock = self
+            .chrome
+            .instant
+            .and_then(|instant| MarketClockReading::evaluate(instant, venue));
+        self.dirty = true;
+    }
+
+    /// Sets the rail policy.
+    pub(crate) fn set_rail_mode(&mut self, mode: RailMode) {
+        if self.chrome.rail != mode {
+            self.chrome.rail = mode;
+            self.drag = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Flips the rail between expanded and collapsed at the current width.
+    pub(crate) fn toggle_rail(&mut self) {
+        let next = if self.rail_expanded() {
+            RailMode::Collapsed
+        } else {
+            RailMode::Expanded
+        };
+        self.set_rail_mode(next);
+    }
+
+    /// Sets the telemetry-strip policy.
+    pub(crate) fn set_telemetry_mode(&mut self, mode: TelemetryMode) {
+        if self.chrome.telemetry != mode {
+            self.chrome.telemetry = mode;
+            self.drag = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Flips the strip between shown and hidden at the current height.
+    pub(crate) fn toggle_telemetry(&mut self) {
+        let next = if self.chrome.telemetry.visible_at(self.viewport.height) {
+            TelemetryMode::Off
+        } else {
+            TelemetryMode::On
+        };
+        self.set_telemetry_mode(next);
+    }
+
+    /// Shows or hides the block-clock header.
+    pub(crate) fn set_header_clock(&mut self, on: bool) {
+        if self.chrome.header_clock != on {
+            self.chrome.header_clock = on;
+            self.drag = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Switches strict 7-bit ASCII glyphs.
+    pub(crate) fn set_ascii(&mut self, on: bool) {
+        if self.chrome.ascii != on {
+            self.chrome.ascii = on;
+            self.dirty = true;
+        }
+    }
+
+    /// Opens or closes the exec-log drawer.
+    pub(crate) fn toggle_exec_log(&mut self) {
+        self.chrome.log_open = !self.chrome.log_open;
+        self.dirty = true;
+    }
+
+    /// Records the engine-reported halt state.
+    pub(crate) fn set_halted(&mut self, halted: bool) {
+        if self.chrome.halted != halted {
+            self.chrome.halted = halted;
+            self.dirty = true;
+        }
+    }
+
+    /// Records daemon-reported rail counters.
+    pub(crate) fn set_rail_counts(&mut self, counts: RailCounts) {
+        if self.chrome.counts != counts {
+            self.chrome.counts = counts;
+            self.dirty = true;
+        }
+    }
+
+    /// Records one submitted command line in the exec log.
+    pub(crate) fn log_command(&mut self, line: &str) {
+        let line = line.trim().trim_start_matches(':');
+        self.chrome.log.push(None, &format!(":{line}"));
+    }
+
+    /// Records one measured frame draw. Does not mark the state dirty: the
+    /// next [`Self::publish_telemetry`] makes it visible.
+    pub fn record_frame_time(&mut self, elapsed: Duration) {
+        self.chrome.samples.record_frame(elapsed);
+    }
+
+    /// Records one measured API round trip.
+    pub fn record_api_latency(&mut self, elapsed: Duration) {
+        self.chrome.samples.record_rtt(elapsed);
+    }
+
+    /// Publishes the measured telemetry, redrawing only if it changed and
+    /// the strip is on screen.
+    pub fn publish_telemetry(&mut self) {
+        if self.chrome.samples.roll_second()
+            && self.chrome.telemetry.visible_at(self.viewport.height)
+        {
             self.dirty = true;
         }
     }
@@ -1334,6 +1547,98 @@ impl AppState {
         self.data.candles = Some(candles);
         self.data.last_error = None;
         self.dirty = true;
+        self.refresh_pulse();
+    }
+
+    /// Recomputes the active symbol's pulse from loaded candles, live
+    /// quotes, the indicator snapshot, and the live book.
+    pub(crate) fn refresh_pulse(&mut self) {
+        let next = self.compute_pulse();
+        if self.chrome.pulse != next {
+            self.chrome.pulse = next;
+            self.dirty = true;
+        }
+    }
+
+    fn compute_pulse(&self) -> Option<Pulse> {
+        let candles = self
+            .data
+            .candles
+            .as_ref()
+            .filter(|window| !window.candles.is_empty());
+        let live = &self.data.live;
+        let symbol = candles
+            .map(|window| window.symbol.clone())
+            .or_else(|| {
+                live.quote_for(&self.data.mtf.symbol)
+                    .map(|quote| quote.symbol.clone())
+            })
+            .or_else(|| {
+                live.quotes
+                    .values()
+                    .next()
+                    .map(|quote| quote.symbol.clone())
+            })?;
+        let quote = live.quote_for(&symbol);
+        let closes: Vec<f64> = candles.map_or_else(Vec::new, |window| {
+            let start = window.candles.len().saturating_sub(PULSE_SPARK_POINTS);
+            window.candles[start..]
+                .iter()
+                .filter_map(|candle| price_as_f64(candle.close))
+                .collect()
+        });
+        let last = quote.map(|quote| quote.last).or_else(|| {
+            candles.and_then(|window| window.candles.last().map(|candle| candle.close))
+        });
+        let (change_pct, change_window) = match (last, candles) {
+            (Some(last), Some(window)) => Pulse::day_reference(&window.candles)
+                .map_or((None, "24h"), |(reference, label)| {
+                    (Pulse::change(last, reference), label)
+                }),
+            (Some(_), None) => {
+                let history = quote.map_or(&[][..], |quote| quote.history.as_slice());
+                match (history.first(), history.last()) {
+                    (Some(first), Some(latest))
+                        if history.len() >= 2 && first.abs() > f64::EPSILON =>
+                    {
+                        (Some((latest - first) / first * 100.0), "win")
+                    }
+                    _ => (None, "win"),
+                }
+            }
+            _ => (None, "24h"),
+        };
+        let spark = match quote {
+            Some(quote) if quote.history.len() >= 2 => {
+                let start = quote.history.len().saturating_sub(PULSE_SPARK_POINTS);
+                quote.history[start..].to_vec()
+            }
+            _ => closes,
+        };
+        let rsi = candles
+            .and(self.data.indicators.as_ref())
+            .and_then(|snapshot| snapshot.rsi14.iter().rev().find_map(|value| *value));
+        let bid_share = live.book_for(&symbol).and_then(|book| {
+            let sum = |levels: &[BookLevel]| {
+                levels
+                    .iter()
+                    .take(PULSE_BOOK_LEVELS)
+                    .filter_map(|level| level.qty.amount().to_string().parse::<f64>().ok())
+                    .sum::<f64>()
+            };
+            let bids = sum(&book.bids);
+            let total = bids + sum(&book.asks);
+            (total > 0.0).then(|| (bids / total).clamp(0.0, 1.0))
+        });
+        Some(Pulse {
+            symbol,
+            last,
+            change_pct,
+            change_window,
+            spark,
+            rsi,
+            bid_share,
+        })
     }
 
     /// Stores a completed backtest report.
@@ -1529,6 +1834,8 @@ impl AppState {
             }
             _ => {}
         }
+        self.chrome.samples.record_live_event();
+        self.refresh_pulse();
         self.dirty = true;
     }
 
@@ -2076,6 +2383,12 @@ mod tests {
         assert_eq!(state.geometry().panes.len(), 3);
 
         state.set_viewport(Viewport::new(200, 60));
-        assert_eq!(state.frame_regions().body, Rect::new(5, 1, 195, 58));
+        // 200×60: the labelled rail (20 cols) and the telemetry strip (row 1)
+        // are on by default; the body keeps every other cell.
+        assert_eq!(state.frame_regions().body, Rect::new(20, 2, 180, 57));
+        assert_eq!(
+            state.frame_regions().telemetry,
+            Some(Rect::new(0, 1, 200, 1))
+        );
     }
 }

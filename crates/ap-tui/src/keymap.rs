@@ -304,6 +304,19 @@ fn default_bindings() -> Vec<Binding> {
         Binding::new(KeyCode::Char('f'), none, Action::ToggleMtfGrid),
         Binding::new(KeyCode::Char(','), none, Action::StepCrosshair(-1)),
         Binding::new(KeyCode::Char('.'), none, Action::StepCrosshair(1)),
+        Binding::new(KeyCode::Char('b'), none, Action::ToggleRail),
+        Binding::new(KeyCode::Char('v'), none, Action::CycleVenue),
+        Binding::new(KeyCode::F(2), none, Action::ToggleTelemetry),
+        Binding::new(
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL,
+            Action::ToggleExecLog,
+        ),
+        Binding::new(
+            KeyCode::Char('j'),
+            KeyModifiers::CONTROL,
+            Action::AiTerminalRequested,
+        ),
     ];
     bindings.extend(workspace_and_tiling_bindings());
     bindings
@@ -383,6 +396,9 @@ fn workspace_and_tiling_bindings() -> Vec<Binding> {
 }
 
 /// The `keymap.toml` action name for a bound action, used in conflict errors.
+///
+/// One arm per action; splitting the exhaustive match would only hide it.
+#[allow(clippy::too_many_lines)]
 fn action_label(action: &Action) -> &'static str {
     match action {
         Action::Quit => "quit",
@@ -481,6 +497,26 @@ fn action_label(action: &Action) -> &'static str {
         Action::StepCrosshair(_) => "crosshair_right",
         Action::ClearCrosshair => "clear_crosshair",
         Action::EnableLiveFeed(_) | Action::LiveMarketEvent(_) => "live_market_event",
+        Action::SetMarketClock(_) => "set_market_clock",
+        Action::SetVenue(_) => "set_venue",
+        Action::CycleVenue => "cycle_venue",
+        Action::ToggleRail => "toggle_rail",
+        Action::SetRailMode(_) => "set_rail_mode",
+        Action::ToggleTelemetry => "toggle_telemetry",
+        Action::SetTelemetryMode(_) => "set_telemetry_mode",
+        Action::ToggleHeaderClock => "toggle_header_clock",
+        Action::SetHeaderClock(_) => "set_header_clock",
+        Action::ToggleAscii => "toggle_ascii",
+        Action::SetAscii(_) => "set_ascii",
+        Action::ToggleExecLog => "toggle_exec_log",
+        Action::KillSwitchRequested => "kill_switch",
+        Action::AiTerminalRequested => "ai_terminal",
+        Action::SetKillSwitch(_) => "set_kill_switch",
+        Action::SetRailCounts(_) => "set_rail_counts",
+        Action::ApiLatency(_) => "api_latency",
+        Action::FrameRendered(_) => "frame_rendered",
+        Action::CommandLineComplete => "command_line_complete",
+        Action::CommandLineHistory(_) => "command_line_history",
     }
 }
 

@@ -22,7 +22,7 @@ use crate::cmdline;
 use crate::layout::Direction;
 use crate::palette;
 use crate::preset::{LayoutPreset, LayoutProfile, is_reserved_preset_name, validate_profile_name};
-use crate::state::{AppState, Workspace};
+use crate::state::{AppState, ChromeHit, Workspace};
 use crate::theme::ThemeName;
 use crate::widgets::toast::ToastSeverity;
 use crate::workspaces::markets;
@@ -174,8 +174,12 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::MouseDown { column, row } => {
-            state.mouse_down(column, row);
-            Vec::new()
+            if let Some(hit) = state.chrome_hit(column, row) {
+                reduce(state, chrome_action(hit))
+            } else {
+                state.mouse_down(column, row);
+                Vec::new()
+            }
         }
         Action::MouseDrag { column, row } => {
             state.mouse_drag(column, row);
@@ -259,28 +263,46 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.mark_dirty();
             Vec::new()
         }
-        Action::CommandLineSubmit { input, now } => match cmdline::parse(&input) {
-            Ok(command) => match command.into_actions(now) {
-                Ok(actions) => {
-                    state.close_command_line();
-                    let mut effects = Vec::new();
-                    for action in actions {
-                        effects.extend(reduce(state, action));
+        Action::CommandLineSubmit { input, now } => {
+            if !input.trim().is_empty() {
+                state.command_line_mut().remember(&input);
+                state.log_command(&input);
+            }
+            match cmdline::parse(&input) {
+                Ok(command) => match command.into_actions(now) {
+                    Ok(actions) => {
+                        state.close_command_line();
+                        let mut effects = Vec::new();
+                        for action in actions {
+                            effects.extend(reduce(state, action));
+                        }
+                        effects
                     }
-                    effects
-                }
+                    Err(error) => {
+                        state.command_line_mut().set_error(error.to_string());
+                        state.mark_dirty();
+                        Vec::new()
+                    }
+                },
                 Err(error) => {
                     state.command_line_mut().set_error(error.to_string());
                     state.mark_dirty();
                     Vec::new()
                 }
-            },
-            Err(error) => {
-                state.command_line_mut().set_error(error.to_string());
-                state.mark_dirty();
-                Vec::new()
             }
-        },
+        }
+        Action::CommandLineComplete => {
+            if state.command_line_mut().complete() {
+                state.mark_dirty();
+            }
+            Vec::new()
+        }
+        Action::CommandLineHistory(delta) => {
+            if state.command_line_mut().recall(delta) {
+                state.mark_dirty();
+            }
+            Vec::new()
+        }
         Action::OpenStrategy(id) => {
             let mut effects = reduce(
                 state,
@@ -323,6 +345,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::Tick => {
             state.tick_toasts();
+            state.publish_telemetry();
             Vec::new()
         }
         Action::SetClock(clock) => {
@@ -550,7 +573,114 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.apply_live_event(&event);
             Vec::new()
         }
+        Action::SetMarketClock(instant) => {
+            state.set_market_clock(instant);
+            Vec::new()
+        }
+        Action::SetVenue(venue) => {
+            state.set_venue(venue);
+            Vec::new()
+        }
+        Action::CycleVenue => {
+            let next = state.chrome().venue.next();
+            state.set_venue(next);
+            Vec::new()
+        }
+        Action::ToggleRail => {
+            state.toggle_rail();
+            Vec::new()
+        }
+        Action::SetRailMode(mode) => {
+            state.set_rail_mode(mode);
+            Vec::new()
+        }
+        Action::ToggleTelemetry => {
+            state.toggle_telemetry();
+            Vec::new()
+        }
+        Action::SetTelemetryMode(mode) => {
+            state.set_telemetry_mode(mode);
+            Vec::new()
+        }
+        Action::ToggleHeaderClock => {
+            let on = !state.chrome().header_clock;
+            state.set_header_clock(on);
+            if on && !header_fits(state) {
+                state.notify(
+                    ToastSeverity::Info,
+                    "Block-clock header needs at least 160x44; it appears when the terminal is that large",
+                );
+            }
+            Vec::new()
+        }
+        Action::SetHeaderClock(on) => {
+            state.set_header_clock(on);
+            Vec::new()
+        }
+        Action::ToggleAscii => {
+            let on = !state.chrome().ascii;
+            state.set_ascii(on);
+            Vec::new()
+        }
+        Action::SetAscii(on) => {
+            state.set_ascii(on);
+            Vec::new()
+        }
+        Action::ToggleExecLog => {
+            state.toggle_exec_log();
+            Vec::new()
+        }
+        Action::KillSwitchRequested => {
+            // The engine daemon owns the halt (Phase 5b). Until it answers,
+            // the request is acknowledged, logged, and nothing is faked.
+            state.notify(
+                ToastSeverity::Warning,
+                "KILL: AWAITING DAEMON. ap-engine owns the halt; this session holds no orders (PAPER MODE · LIVE LOCKED)",
+            );
+            Vec::new()
+        }
+        Action::AiTerminalRequested => {
+            state.notify(
+                ToastSeverity::Info,
+                "AI terminal: AWAITING DAEMON (ap-ai lands in Phase 6)",
+            );
+            Vec::new()
+        }
+        Action::SetKillSwitch(halted) => {
+            state.set_halted(halted);
+            Vec::new()
+        }
+        Action::SetRailCounts(counts) => {
+            state.set_rail_counts(counts);
+            Vec::new()
+        }
+        Action::ApiLatency(elapsed) => {
+            state.record_api_latency(elapsed);
+            Vec::new()
+        }
+        Action::FrameRendered(elapsed) => {
+            state.record_frame_time(elapsed);
+            Vec::new()
+        }
     }
+}
+
+/// The action a chrome click stands for.
+const fn chrome_action(hit: ChromeHit) -> Action {
+    match hit {
+        ChromeHit::Workspace(workspace) => Action::SelectWorkspace(workspace),
+        ChromeHit::Palette => Action::OpenPalette,
+        ChromeHit::AiTerminal => Action::AiTerminalRequested,
+        ChromeHit::RailToggle => Action::ToggleRail,
+        ChromeHit::KillSwitch => Action::KillSwitchRequested,
+    }
+}
+
+/// Whether the viewport is large enough for the block-clock header.
+fn header_fits(state: &AppState) -> bool {
+    let (width, height) = crate::chrome::HEADER_CLOCK_MIN;
+    let viewport = state.viewport();
+    viewport.width >= width && viewport.height >= height
 }
 
 /// Number of bars fetched per tile in the 2×2 MTF chart grid.

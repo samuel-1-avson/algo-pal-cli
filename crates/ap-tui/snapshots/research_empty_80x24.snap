@@ -2,9 +2,9 @@
 source: crates/ap-tui/tests/snapshot_test.rs
 expression: terminal.backend()
 ---
-" ALGO PAL   PAPER  │ Research │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online  14:32:07 UTC"
+" ◈ QUANT//OS   PAPER  │ Research │ ●◐○◌ │ api 0.1.0 online   14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Backtest ━━━━━━━━━━━━━━┓╭ Report ───────────────────────── [AWAITING] ╮"
-"│ R │┃Backtest runner           ┃│Backtest report                              │"
+"│▌R │┃Backtest runner           ┃│Backtest report                              │"
 "│ M │┃Status        awaiting run┃│                                             │"
 "│ E │┃Strategy   —              ┃│No backtest report yet.                      │"
 "│ I │┃Symbol     —              ┃│Run a backtest from the : line:              │"
@@ -21,8 +21,8 @@ expression: terminal.backend()
 "│   ││Validation    not run · p…││                                             │"
 "│   ││Editor        empty · YAM…││                                             │"
 "│   ││                          ││                                             │"
-"│   ││:strategy <id>  open a bu…││                                             │"
-"│   ││:backtest ...   run a rep…││                                             │"
-"│   ││Ctrl+K          fuzzy pal…││                                             │"
+"│^K ││:strategy <id>  open a bu…││                                             │"
+"│^J ││:backtest ...   run a rep…││                                             │"
+"│ » ││Ctrl+K          fuzzy pal…││                                             │"
 "╰───╯╰──────────────────────────╯╰─────────────────────────────────────────────╯"
-"  :  cmd   ^K  palette   z  zoom   s  swap   t  theme   F1  help                "
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (0) "

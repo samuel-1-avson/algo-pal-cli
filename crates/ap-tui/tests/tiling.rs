@@ -62,9 +62,11 @@ fn resizing_the_terminal_resolves_geometry_deterministically() {
 
     assert_eq!(state.viewport().width, 200);
     assert_eq!(state.viewport().height, 60);
-    assert_eq!(pane_area(&state, 0), Some(Rect::new(5, 1, 120, 58)));
-    assert_eq!(pane_area(&state, 1), Some(Rect::new(125, 1, 75, 29)));
-    assert_eq!(pane_area(&state, 2), Some(Rect::new(125, 30, 75, 29)));
+    // At 200×60 the labelled nav rail (20 cols) and telemetry strip (row 1)
+    // leave a 180×57 body split 620‰ / 500‰.
+    assert_eq!(pane_area(&state, 0), Some(Rect::new(20, 2, 111, 57)));
+    assert_eq!(pane_area(&state, 1), Some(Rect::new(131, 2, 69, 28)));
+    assert_eq!(pane_area(&state, 2), Some(Rect::new(131, 30, 69, 29)));
 
     let before = state.geometry();
     apply(&mut state, Action::Resize);
@@ -280,9 +282,10 @@ fn clicking_a_pane_focuses_it_and_selects_the_clicked_row() {
     assert_eq!(state.focus(), PaneId::new(0));
     assert_eq!(state.panes()[0].selected_row, Some(5));
 
-    // Clicking the chrome changes nothing.
+    // Clicking dead chrome (empty rail cells below the workspaces) changes
+    // nothing; workspace rows (rows 2..=6) switch workspaces.
     state.mark_clean();
-    apply(&mut state, Action::MouseDown { column: 2, row: 5 });
+    apply(&mut state, Action::MouseDown { column: 2, row: 10 });
     assert!(!state.is_dirty());
 }
 
@@ -698,5 +701,8 @@ fn hero_layouts_prioritize_chart_and_report_with_zero_gaps() {
         },
     );
     let report = pane_area(&research, 2).expect("report area");
-    assert!(report.width >= 130 && report.height == 58, "{report:?}");
+    assert!(
+        report.width >= 120 && report.height == research.frame_regions().body.height,
+        "{report:?}"
+    );
 }

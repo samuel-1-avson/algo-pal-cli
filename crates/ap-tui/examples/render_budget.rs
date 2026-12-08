@@ -82,12 +82,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = reduce(&mut research, Action::StrategyLoaded(Box::new(detail)));
     let _ = reduce(&mut research, Action::BacktestFinished(Box::new(result)));
 
+    // Worst-case chrome: the loaded Markets frame plus the venue clock, the
+    // three-row block-clock header, a full telemetry tape, and the labelled
+    // rail (auto-expanded at 200 columns).
+    let mut chrome = markets.clone();
+    let _ = reduce(&mut chrome, Action::SetMarketClock(generated_at));
+    let _ = reduce(&mut chrome, Action::SetHeaderClock(true));
+    for micros in 0..120_u64 {
+        let _ = reduce(
+            &mut chrome,
+            Action::FrameRendered(std::time::Duration::from_micros(600 + micros * 7)),
+        );
+    }
+    let _ = reduce(&mut chrome, Action::Tick);
+
     let mut out = std::io::stdout();
     writeln!(out, "init_ms={init_ms:.3}")?;
     for (name, state) in [
         ("default", default),
         ("markets_loaded", markets),
         ("research_loaded", research),
+        ("chrome_full", chrome),
     ] {
         let line = measure(name, state)?;
         writeln!(out, "{line}")?;

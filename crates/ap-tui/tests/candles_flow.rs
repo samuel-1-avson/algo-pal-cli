@@ -146,10 +146,12 @@ fn the_clock_and_toast_ticks_advance_once_per_second() {
     let first = instant(OPEN_MS + ((14 * 60 + 32) * 60 + 7) * 1_000 + 250);
 
     let actions = clock_actions(&mut last, first);
+    let floored = |millis: i64| instant(millis - millis.rem_euclid(1_000));
     assert_eq!(
         actions,
         vec![
             Action::SetClock(UtcClock::new(14, 32, 7).unwrap()),
+            Action::SetMarketClock(floored(first.as_millisecond())),
             Action::Tick
         ]
     );
@@ -161,6 +163,7 @@ fn the_clock_and_toast_ticks_advance_once_per_second() {
         next,
         vec![
             Action::SetClock(UtcClock::new(14, 32, 8).unwrap()),
+            Action::SetMarketClock(floored(first.as_millisecond() + 750)),
             Action::Tick
         ]
     );

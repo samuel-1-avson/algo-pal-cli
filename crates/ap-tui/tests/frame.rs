@@ -39,7 +39,7 @@ fn renders_the_app_name_status_bar_and_placeholder_panes() {
 
     let text = render_at_80x24(&state);
 
-    assert!(text.contains("ALGO PAL"), "app name missing:\n{text}");
+    assert!(text.contains("QUANT//OS"), "app name missing:\n{text}");
     assert!(text.contains("Research"), "workspace missing:\n{text}");
     assert!(text.contains("PAPER"), "mode badge missing:\n{text}");
     assert!(text.contains("online"), "connection missing:\n{text}");
@@ -55,7 +55,7 @@ fn an_offline_state_still_renders_a_frame() {
     let state = AppState::new();
     let text = render_at_80x24(&state);
 
-    assert!(text.contains("ALGO PAL"));
+    assert!(text.contains("QUANT//OS"));
     assert!(
         text.contains("offline"),
         "offline indicator missing:\n{text}"

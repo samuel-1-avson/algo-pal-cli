@@ -120,17 +120,41 @@ impl Default for Viewport {
     }
 }
 
-/// Width of the workspace navigation rail.
+/// Width of the compact workspace navigation rail.
 pub const RAIL_WIDTH: u16 = 5;
+/// Width of the expanded, labelled navigation rail.
+pub const RAIL_EXPANDED_WIDTH: u16 = 20;
+/// Rows of the optional block-clock header.
+pub const HEADER_HEIGHT: u16 = 3;
+/// Rows the body keeps before optional chrome rows are given away.
+const MIN_BODY_ROWS: u16 = 6;
+/// Columns the body keeps before an expanded rail falls back to compact.
+const MIN_BODY_COLS: u16 = 40;
+
+/// Smallest width a pane is solved to when the body has room for it.
+///
+/// Two border cells plus enough room for a short title and a value. Manual
+/// resizes and loaded profiles can ask for less; the solver refuses (`B-15`,
+/// `B-19`), so no pane degenerates into an empty box.
+pub const MIN_PANE_COLS: u16 = 10;
+/// Smallest height a pane is solved to when the body has room for it: two
+/// border rows plus one content row.
+pub const MIN_PANE_ROWS: u16 = 3;
 
 /// The fixed regions of one frame.
 ///
-/// Every rectangle is derived from the viewport by [`frame_regions`], so a
-/// render pass and a mouse hit-test at the same viewport see identical cells.
+/// Every rectangle is derived from the viewport by [`frame_regions_with`], so
+/// a render pass and a mouse hit-test at the same viewport see identical
+/// cells. Top to bottom: status bar, optional block-clock header, optional
+/// telemetry strip, optional tab bar, rail beside the pane body, footer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameRegions {
     /// One-row status bar at the top.
     pub status: Rect,
+    /// Three-row block-clock header, when requested and the viewport is large.
+    pub header: Option<Rect>,
+    /// One-row telemetry strip, when requested and the body keeps its rows.
+    pub telemetry: Option<Rect>,
     /// One-row tab bar below the status bar, when the workspace has tabs.
     pub tabs: Option<Rect>,
     /// The workspace navigation rail.
@@ -141,38 +165,90 @@ pub struct FrameRegions {
     pub footer: Rect,
 }
 
-/// Divides a viewport into the fixed chrome regions.
-///
-/// The tab bar only exists when `show_tabs` is true and the viewport has at
-/// least two rows between the status and footer bars. Panes below the rail
-/// would be unreachable otherwise.
+/// The optional chrome a frame asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameOptions {
+    /// Draw the tab bar (the workspace has several tabs).
+    pub show_tabs: bool,
+    /// Draw the one-row telemetry strip.
+    pub telemetry: bool,
+    /// Draw the three-row block-clock header.
+    pub header: bool,
+    /// Requested rail width ([`RAIL_WIDTH`] or [`RAIL_EXPANDED_WIDTH`]).
+    pub rail_width: u16,
+}
+
+impl Default for FrameOptions {
+    fn default() -> Self {
+        Self {
+            show_tabs: false,
+            telemetry: false,
+            header: false,
+            rail_width: RAIL_WIDTH,
+        }
+    }
+}
+
+/// Divides a viewport into the fixed chrome regions with only the tab bar
+/// optional: no header, no telemetry strip, compact rail.
 #[must_use]
 pub fn frame_regions(viewport: Viewport, show_tabs: bool) -> FrameRegions {
+    frame_regions_with(
+        viewport,
+        FrameOptions {
+            show_tabs,
+            ..FrameOptions::default()
+        },
+    )
+}
+
+/// Divides a viewport into the chrome regions.
+///
+/// Optional rows are granted top to bottom (header, telemetry, tabs) only
+/// while the body keeps at least six rows; the tab bar keeps its historical
+/// rule of needing two middle rows. An expanded rail falls back to the
+/// compact width when the body would drop below 40 columns, so the chrome
+/// never squeezes the panes into unreadable slivers.
+#[must_use]
+pub fn frame_regions_with(viewport: Viewport, options: FrameOptions) -> FrameRegions {
     let status_height = viewport.height.min(1);
     let footer_height = u16::from(viewport.height >= 2);
-    let middle_height = viewport
+    let mut top = status_height;
+    let mut middle = viewport
         .height
         .saturating_sub(status_height.saturating_add(footer_height));
-    let middle_top = status_height;
 
-    let (tabs, content_top, content_height) = if show_tabs && middle_height >= 2 {
-        (
-            Some(Rect::new(0, middle_top, viewport.width, 1)),
-            middle_top.saturating_add(1),
-            middle_height.saturating_sub(1),
-        )
-    } else {
-        (None, middle_top, middle_height)
+    let mut take = |rows: u16, wanted: bool, keep: u16| -> Option<Rect> {
+        if wanted && middle >= rows.saturating_add(keep) {
+            let rect = Rect::new(0, top, viewport.width, rows);
+            top = top.saturating_add(rows);
+            middle -= rows;
+            Some(rect)
+        } else {
+            None
+        }
     };
+    let header = take(HEADER_HEIGHT, options.header, MIN_BODY_ROWS);
+    let telemetry = take(1, options.telemetry, MIN_BODY_ROWS);
+    let tabs = take(1, options.show_tabs, 1);
 
-    let rail_width = viewport.width.min(RAIL_WIDTH);
+    let requested = options.rail_width.max(1);
+    let rail_width =
+        if requested > RAIL_WIDTH && viewport.width.saturating_sub(requested) < MIN_BODY_COLS {
+            RAIL_WIDTH
+        } else {
+            requested
+        }
+        .min(viewport.width);
     let body_width = viewport.width.saturating_sub(rail_width);
 
     FrameRegions {
         status: Rect::new(0, 0, viewport.width, status_height),
+        header,
+        telemetry,
         tabs,
-        rail: Rect::new(0, content_top, rail_width, content_height),
-        body: Rect::new(rail_width, content_top, body_width, content_height),
+        rail: Rect::new(0, top, rail_width, middle),
+        body: Rect::new(rail_width, top, body_width, middle),
         footer: if footer_height == 1 {
             Rect::new(0, viewport.height.saturating_sub(1), viewport.width, 1)
         } else {
@@ -447,10 +523,13 @@ impl LayoutTree {
             LayoutNode::Pane(PaneId::new(0)),
             LayoutNode::Pane(PaneId::new(4)),
         ));
+        // 690‰ keeps the Order Book at ≥ 42 columns (its price-column tier)
+        // at 200×60 with the labelled rail and telemetry strip on; at 80×24
+        // the book's 20-cell minimum still decides the split (UI-M1, D-039).
         let top_hero = LayoutNode::Split(Split::with_bounds(
             SplitId::new(3),
             Axis::Horizontal,
-            710,
+            690,
             SplitBounds {
                 min_first: 26,
                 max_first: None,
@@ -831,6 +910,54 @@ fn split_lengths_bounded(total: u16, ratio: u16, bounds: SplitBounds) -> (u16, u
     }
 }
 
+/// The smallest extent a subtree can be solved to along `axis` without any
+/// pane dropping below [`MIN_PANE_COLS`] × [`MIN_PANE_ROWS`].
+fn min_extent(node: &LayoutNode, axis: Axis) -> u16 {
+    match node {
+        LayoutNode::Pane(_) => match axis {
+            Axis::Horizontal => MIN_PANE_COLS,
+            Axis::Vertical => MIN_PANE_ROWS,
+        },
+        LayoutNode::Split(split) => {
+            let first = min_extent(&split.first, axis);
+            let second = min_extent(&split.second, axis);
+            if split.axis == axis {
+                first.saturating_add(second)
+            } else {
+                first.max(second)
+            }
+        }
+    }
+}
+
+/// [`split_lengths_bounded`] plus the pane-size floors (`B-15`, `B-19`).
+///
+/// When the area can hold both subtrees' floors, the floors win over the
+/// ratio and over content bounds, so a manual resize or a hand-edited
+/// profile can never collapse a pane to its border. When it cannot, the area
+/// is shared in proportion to the floors, so both sides shrink together and
+/// neither becomes zero cells wide.
+fn split_lengths_guarded(
+    total: u16,
+    ratio: u16,
+    bounds: SplitBounds,
+    floor_first: u16,
+    floor_second: u16,
+) -> (u16, u16) {
+    let (first, _) = split_lengths_bounded(total, ratio, bounds);
+    if total < 2 {
+        return (first, total - first);
+    }
+    let floors = u32::from(floor_first) + u32::from(floor_second);
+    let first = if u32::from(total) >= floors {
+        first.clamp(floor_first, total - floor_second)
+    } else {
+        let share = u32::from(total) * u32::from(floor_first) / floors.max(1);
+        u16::try_from(share).unwrap_or(1).clamp(1, total - 1)
+    };
+    (first, total - first)
+}
+
 #[cfg(test)]
 fn split_lengths(total: u16, ratio: u16) -> (u16, u16) {
     split_lengths_bounded(total, ratio, SplitBounds::UNCONSTRAINED)
@@ -865,8 +992,13 @@ fn solve(node: &LayoutNode, area: Rect, geometry: &mut Geometry) {
 fn split_areas(split: &Split, area: Rect) -> (Rect, Rect, Option<Divider>) {
     match split.axis {
         Axis::Horizontal => {
-            let (first_width, second_width) =
-                split_lengths_bounded(area.width, split.ratio, split.bounds);
+            let (first_width, second_width) = split_lengths_guarded(
+                area.width,
+                split.ratio,
+                split.bounds,
+                min_extent(&split.first, Axis::Horizontal),
+                min_extent(&split.second, Axis::Horizontal),
+            );
             let boundary = area.x.saturating_add(first_width);
             let first = Rect::new(area.x, area.y, first_width, area.height);
             let second = Rect::new(boundary, area.y, second_width, area.height);
@@ -881,8 +1013,13 @@ fn split_areas(split: &Split, area: Rect) -> (Rect, Rect, Option<Divider>) {
             (first, second, divider)
         }
         Axis::Vertical => {
-            let (first_height, second_height) =
-                split_lengths_bounded(area.height, split.ratio, split.bounds);
+            let (first_height, second_height) = split_lengths_guarded(
+                area.height,
+                split.ratio,
+                split.bounds,
+                min_extent(&split.first, Axis::Vertical),
+                min_extent(&split.second, Axis::Vertical),
+            );
             let boundary = area.y.saturating_add(first_height);
             let first = Rect::new(area.x, area.y, area.width, first_height);
             let second = Rect::new(area.x, boundary, area.width, second_height);
@@ -978,6 +1115,80 @@ mod tests {
         let with_tabs = frame_regions(Viewport::new(80, 24), true);
         assert_eq!(with_tabs.tabs, Some(Rect::new(0, 1, 80, 1)));
         assert_eq!(with_tabs.body, Rect::new(5, 2, 75, 21));
+        assert!(with_tabs.header.is_none() && with_tabs.telemetry.is_none());
+    }
+
+    #[test]
+    fn optional_chrome_rows_stack_in_order_and_never_starve_the_body() {
+        let all = FrameOptions {
+            show_tabs: true,
+            telemetry: true,
+            header: true,
+            rail_width: RAIL_EXPANDED_WIDTH,
+        };
+        let large = frame_regions_with(Viewport::new(200, 60), all);
+        assert_eq!(large.header, Some(Rect::new(0, 1, 200, 3)));
+        assert_eq!(large.telemetry, Some(Rect::new(0, 4, 200, 1)));
+        assert_eq!(large.tabs, Some(Rect::new(0, 5, 200, 1)));
+        assert_eq!(large.rail, Rect::new(0, 6, 20, 53));
+        assert_eq!(large.body, Rect::new(20, 6, 180, 53));
+
+        // Eight rows (6 middle): neither header nor telemetry can keep 6 body
+        // rows; only the tab bar fits (keeping 5 body rows).
+        let short = frame_regions_with(Viewport::new(200, 8), all);
+        assert!(short.header.is_none());
+        assert!(short.telemetry.is_none());
+        assert_eq!(short.tabs, Some(Rect::new(0, 1, 200, 1)));
+        assert_eq!(short.body.height, 5);
+
+        // Ten rows (8 middle): header (3+6=9) drops, telemetry (1+6=7) fits,
+        // and tabs fit leaving 6 body rows.
+        let medium = frame_regions_with(Viewport::new(200, 10), all);
+        assert!(medium.header.is_none());
+        assert_eq!(medium.telemetry, Some(Rect::new(0, 1, 200, 1)));
+        assert_eq!(medium.tabs, Some(Rect::new(0, 2, 200, 1)));
+        assert_eq!(medium.body.height, 6);
+
+        // A narrow viewport keeps the compact rail.
+        let narrow = frame_regions_with(Viewport::new(50, 24), all);
+        assert_eq!(narrow.rail.width, RAIL_WIDTH);
+
+        for width in [0_u16, 1, 2, 5, 20, 80, 240] {
+            for height in [0_u16, 1, 2, 3, 7, 24, 70] {
+                let regions = frame_regions_with(Viewport::new(width, height), all);
+                assert!(regions.body.right() <= width && regions.body.bottom() <= height);
+                assert_eq!(regions.rail.width + regions.body.width, width);
+            }
+        }
+    }
+
+    #[test]
+    fn pane_floors_hold_against_extreme_ratios() {
+        let mut tree = LayoutTree::three_pane_default();
+        let root = SplitId::new(0);
+        assert!(tree.set_ratio(root, MIN_RATIO));
+        let geometry = tree.geometry(Rect::new(0, 0, 75, 22), None);
+        for pane in &geometry.panes {
+            assert!(pane.area.width >= MIN_PANE_COLS, "{pane:?}");
+            assert!(pane.area.height >= MIN_PANE_ROWS, "{pane:?}");
+        }
+        // Too small for the floors: both sides shrink, neither vanishes.
+        let tiny = tree.geometry(Rect::new(0, 0, 12, 4), None);
+        for pane in &tiny.panes {
+            assert!(pane.area.width >= 1 && pane.area.height >= 1, "{pane:?}");
+        }
+        assert_eq!(
+            split_lengths_guarded(30, 100, SplitBounds::UNCONSTRAINED, 10, 10),
+            (10, 20)
+        );
+        assert_eq!(
+            split_lengths_guarded(30, 900, SplitBounds::UNCONSTRAINED, 10, 10),
+            (20, 10)
+        );
+        assert_eq!(
+            split_lengths_guarded(10, 500, SplitBounds::UNCONSTRAINED, 10, 20),
+            (3, 7)
+        );
     }
 
     #[test]
