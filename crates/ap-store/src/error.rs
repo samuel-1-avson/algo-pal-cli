@@ -77,6 +77,44 @@ pub enum StoreError {
         reason: String,
     },
 
+    /// A stored snapshot's body does not match its stored hash, or a column
+    /// has a type or length the schema does not allow.
+    #[error("snapshot at seq {seq} is corrupt: its body or metadata is invalid")]
+    CorruptSnapshot {
+        /// The snapshot's `seq`, or 0 when the row's own `seq` is unreadable.
+        seq: u64,
+    },
+
+    /// A stored snapshot uses a format this build does not know.
+    #[error("snapshot at seq {seq} has format {format}; this build supports {supported}")]
+    SnapshotFormat {
+        /// The snapshot's `seq`.
+        seq: u64,
+        /// The format found in the row.
+        format: u32,
+        /// The newest snapshot format this build writes and reads.
+        supported: u32,
+    },
+
+    /// There is nothing to snapshot because the projection has applied no
+    /// event.
+    #[error("nothing to snapshot: the projection has not applied any event")]
+    NothingToSnapshot,
+
+    /// The projection is ahead of the log, so a snapshot would cover an event
+    /// that does not exist.
+    #[error("cannot snapshot seq {seq}: the log head is seq {head}")]
+    SnapshotAhead {
+        /// The projection's `last_seq`.
+        seq: u64,
+        /// The log's head `seq`.
+        head: u64,
+    },
+
+    /// A snapshot cadence of zero is meaningless: every event would match.
+    #[error("snapshot cadence must be at least 1, got 0")]
+    InvalidCadence,
+
     /// A number does not fit in a SQLite `INTEGER` (a signed 64-bit value).
     #[error("{what} {value} does not fit in a SQLite integer")]
     OutOfRange {

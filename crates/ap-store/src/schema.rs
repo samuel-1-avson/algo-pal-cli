@@ -1,11 +1,16 @@
-//! Schema v1 of the event store, the connection pragmas, and the
+//! Schema v2 of the event store, the connection pragmas, and the
 //! `PRAGMA user_version` migration runner.
 //!
 //! | `user_version` | Action on open |
 //! | --- | --- |
-//! | `0` | a new file: apply schema v1 in one transaction, then set it to `1` |
-//! | `1` | open as is |
+//! | `0` | a new file: apply schema v1 then v2 in one transaction, then set it to `2` |
+//! | `1` | apply schema v2 (the `snapshots` table) and set it to `2` |
+//! | `2` | open as is |
 //! | anything else | [`StoreError::UnsupportedSchema`] |
+//!
+//! A file written by this build therefore fails to open in a build that only
+//! knows schema v1, instead of being read as if snapshots did not exist
+//! (D-040 (1)).
 
 use std::time::Duration;
 
@@ -14,7 +19,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::error::StoreError;
 
 /// The schema version this build writes and reads.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// How long a connection waits for another handle's lock before failing.
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
@@ -48,14 +53,33 @@ BEGIN
 END;
 ";
 
+/// Schema v2: the snapshot cache (P5-T08, D-040).
+///
+/// `body` is canonical JSON of `{ format, seq, head_hash, projection }` and
+/// `hash` is `BLAKE3(body)`. `head_hash` is the chain hash of the stored event
+/// at `seq`, which binds the snapshot to one exact log. Snapshot rows are a
+/// disposable cache, so they have no append-only triggers: replacing and
+/// trimming them is the point.
+const SCHEMA_V2: &str = "
+CREATE TABLE snapshots (
+    seq        INTEGER PRIMARY KEY CHECK (seq >= 1),
+    format     INTEGER NOT NULL,
+    head_hash  BLOB    NOT NULL CHECK (length(head_hash) = 32),
+    body       TEXT    NOT NULL,
+    hash       BLOB    NOT NULL CHECK (length(hash) = 32),
+    created_ms INTEGER NOT NULL
+);
+";
+
 /// Reads `PRAGMA user_version`.
 pub(crate) fn user_version(conn: &Connection) -> Result<i64, StoreError> {
     Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
 }
 
-/// Fails unless `version` is a new file (`0`) or [`SCHEMA_VERSION`].
+/// Fails unless `version` is a new file (`0`) or a schema this build can read
+/// (`1` or [`SCHEMA_VERSION`]).
 pub(crate) fn ensure_supported(version: i64) -> Result<(), StoreError> {
-    if version == 0 || version == SCHEMA_VERSION {
+    if (0..=SCHEMA_VERSION).contains(&version) {
         Ok(())
     } else {
         Err(StoreError::UnsupportedSchema {
@@ -105,16 +129,21 @@ fn expect_int(
     }
 }
 
-/// Applies schema v1 to a new file.
+/// Applies every schema step the file is missing, in one transaction.
 ///
 /// The version is read again inside a `BEGIN IMMEDIATE` transaction, so two
-/// handles opening the same new file cannot both create the schema.
+/// handles opening the same new file cannot both create the schema. Existing
+/// `events` rows are never rewritten: schema v2 only adds the `snapshots`
+/// table.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = user_version(&tx)?;
     ensure_supported(version)?;
     if version == 0 {
         tx.execute_batch(SCHEMA_V1)?;
+    }
+    if version < SCHEMA_VERSION {
+        tx.execute_batch(SCHEMA_V2)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     tx.commit()?;

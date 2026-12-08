@@ -2,8 +2,9 @@
 //!
 //! Every change to trading state is an [`ap_core::LedgerEntry`]. This crate
 //! persists entries in one SQLite file and proves they were not changed
-//! afterwards (`TARGET_ARCHITECTURE.md` §6.2, D-032). Projections and snapshots
-//! build on this log in later tasks.
+//! afterwards (`TARGET_ARCHITECTURE.md` §6.2, D-032). [`Projection`] folds the
+//! log into account state, and snapshots cache that state in the same file
+//! with an explicit fallback to a full replay (D-040).
 //!
 //! # Invariants
 //!
@@ -61,6 +62,7 @@ pub mod error;
 pub mod log;
 pub mod projection;
 pub mod schema;
+pub mod snapshot;
 
 pub use audit::{BreakReason, ChainBreak, VerifyReport};
 pub use canonical::to_canonical_json;
@@ -71,3 +73,6 @@ pub use projection::{
     ProjectionError, SpecError, Valuation, ValuationKind,
 };
 pub use schema::SCHEMA_VERSION;
+pub use snapshot::{
+    FallbackReason, RestorePath, Restored, SNAPSHOT_FORMAT, SNAPSHOT_KEEP, SnapshotMeta,
+};

@@ -204,12 +204,13 @@ impl EventStore {
     ///
     /// The parent directory must exist. The connection uses WAL with
     /// `synchronous=FULL`, foreign keys, and a 5 s busy timeout. A new file
-    /// receives schema v1 (see [`crate::schema`]).
+    /// receives schema v2, and a schema v1 file is migrated to v2 (see
+    /// [`crate::schema`]).
     ///
     /// # Errors
     ///
-    /// - [`StoreError::UnsupportedSchema`] when `PRAGMA user_version` is not 0
-    ///   or 1. The file is not modified.
+    /// - [`StoreError::UnsupportedSchema`] when `PRAGMA user_version` is not 0,
+    ///   1 or 2. The file is not modified.
     /// - [`StoreError::Pragma`] when WAL cannot be enabled (for example on an
     ///   in-memory database) or another pragma does not stick.
     /// - [`StoreError::Sqlite`] when SQLite fails.
@@ -219,7 +220,7 @@ impl EventStore {
         let version = schema::user_version(&conn)?;
         schema::ensure_supported(version)?;
         schema::configure(&conn)?;
-        if version == 0 {
+        if version != schema::SCHEMA_VERSION {
             schema::migrate(&mut conn)?;
         }
         Ok(Self { conn })

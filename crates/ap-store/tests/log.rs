@@ -273,21 +273,21 @@ fn causation_seq_must_point_at_an_earlier_event() {
 }
 
 #[test]
-fn a_new_file_is_stamped_with_schema_version_one() {
+fn a_new_file_is_stamped_with_the_current_schema_version() {
     let dir = TempDir::new("user-version");
     drop(EventStore::open(dir.db()).unwrap());
     let version: i64 = raw(&dir.db())
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
-    assert_eq!(SCHEMA_VERSION, 1);
+    assert_eq!(version, 2);
+    assert_eq!(SCHEMA_VERSION, 2);
 
-    // Reopening a v1 file leaves it as is.
+    // Reopening a v2 file leaves it as is.
     drop(EventStore::open(dir.db()).unwrap());
     let version: i64 = raw(&dir.db())
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn a_file_with_an_unknown_schema_version_is_rejected() {
             error,
             StoreError::UnsupportedSchema {
                 found: 99,
-                supported: 1
+                supported: 2
             }
         ),
         "{error:?}"
