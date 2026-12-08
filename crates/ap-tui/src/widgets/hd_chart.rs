@@ -297,7 +297,10 @@ pub fn render_hd_market_chart(
         .and_then(|target_ms| visible.iter().rposition(|candle| candle.time <= target_ms));
 
     let mut plot_lines: Vec<Vec<Span<'static>>> = match params.style {
-        ChartStyle::HdCandle | ChartStyle::HdHeikinAshi => render_halfblock_candles(
+        ChartStyle::HdCandle
+        | ChartStyle::HdHeikinAshi
+        | ChartStyle::PriceMatrix
+        | ChartStyle::PriceRibbon => render_halfblock_candles(
             visible,
             params.indicators,
             start,

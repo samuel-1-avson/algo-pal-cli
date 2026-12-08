@@ -18,6 +18,7 @@ pub mod nav_rail;
 mod numfmt;
 pub mod palette;
 pub mod price;
+pub mod price_matrix;
 pub mod spark;
 pub mod status;
 pub mod telemetry;

@@ -305,6 +305,8 @@ fn default_bindings() -> Vec<Binding> {
         Binding::new(KeyCode::Char(','), none, Action::StepCrosshair(-1)),
         Binding::new(KeyCode::Char('.'), none, Action::StepCrosshair(1)),
         Binding::new(KeyCode::Char('b'), none, Action::ToggleRail),
+        Binding::new(KeyCode::Char('w'), none, Action::CycleMatrixWindow),
+        Binding::new(KeyCode::Char('u'), none, Action::ToggleMatrixVolume),
         Binding::new(KeyCode::Char('v'), none, Action::CycleVenue),
         Binding::new(KeyCode::F(2), none, Action::ToggleTelemetry),
         Binding::new(
@@ -477,6 +479,8 @@ fn action_label(action: &Action) -> &'static str {
         Action::CycleTheme => "cycle_theme",
         Action::SetChartStyle(_) => "set_chart_style",
         Action::CycleChartStyle => "cycle_chart_style",
+        Action::CycleMatrixWindow => "cycle_matrix_window",
+        Action::ToggleMatrixVolume => "toggle_matrix_volume",
         Action::SetOverlays(_) => "set_overlays",
         Action::CycleOverlays => "cycle_overlays",
         Action::ApplyLayoutPreset(_) => "apply_layout_preset",

@@ -265,6 +265,10 @@ pub enum Action {
     SetChartStyle(ChartStyle),
     /// Cycle the Markets chart rendering style (`HD CANDLE` → `HD HEIKIN` → `BRAILLE LINE` → `BRAILLE AREA` → `CLASSIC ASCII`).
     CycleChartStyle,
+    /// Cycle the price-matrix window (`24B` → `48B` → `72B`, `w`).
+    CycleMatrixWindow,
+    /// Toggle the price-matrix volume strip (`u`).
+    ToggleMatrixVolume,
     /// Switch the Markets chart indicator overlays to a preset.
     SetOverlays(OverlayPreset),
     /// Switch the Markets chart indicator overlays (`EMA 20/50` → `BB+VWAP` → `FULL` → `CLEAN`).
@@ -427,6 +431,8 @@ impl Action {
             "workspace_governance" => Some(Self::SelectWorkspace(Workspace::Governance)),
             "cycle_theme" => Some(Self::CycleTheme),
             "cycle_chart_style" => Some(Self::CycleChartStyle),
+            "cycle_matrix_window" => Some(Self::CycleMatrixWindow),
+            "toggle_matrix_volume" => Some(Self::ToggleMatrixVolume),
             "cycle_overlays" => Some(Self::CycleOverlays),
             "cycle_layout_preset" => Some(Self::CycleLayoutPreset),
             "layout_default" => Some(Self::ApplyLayoutPreset(LayoutPreset::Default)),

@@ -420,6 +420,23 @@ fn cycling_chart_style_and_overlays_updates_rendered_chart_output() {
     let _ = reduce(&mut state, Action::CycleChartStyle);
     assert_eq!(state.chart_style(), ChartStyle::BrailleArea);
     let _ = reduce(&mut state, Action::CycleChartStyle);
+    assert_eq!(state.chart_style(), ChartStyle::PriceMatrix);
+    let matrix = render_content(&state, &chart, 72, 28);
+    assert!(
+        matrix.contains("[MATRIX]")
+            && matrix
+                .chars()
+                .any(|c| ('\u{2581}'..='\u{2588}').contains(&c)),
+        "matrix block glyphs missing:\n{matrix}"
+    );
+    let _ = reduce(&mut state, Action::CycleChartStyle);
+    assert_eq!(state.chart_style(), ChartStyle::PriceRibbon);
+    let ribbon = render_content(&state, &chart, 72, 28);
+    assert!(
+        ribbon.contains("[RIBBON]"),
+        "ribbon badge missing:\n{ribbon}"
+    );
+    let _ = reduce(&mut state, Action::CycleChartStyle);
     assert_eq!(state.chart_style(), ChartStyle::ClassicAscii);
     let _ = reduce(&mut state, Action::CycleChartStyle);
     assert_eq!(state.chart_style(), ChartStyle::HdCandle);

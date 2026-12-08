@@ -33,6 +33,9 @@ use crate::widgets::chart::{
 use crate::widgets::gauge::render_density_gauge;
 use crate::widgets::hd_chart::{HdChartParams, candle_at_time, render_hd_market_chart};
 use crate::widgets::price::format_terminal_price;
+use crate::widgets::price_matrix::{
+    MatrixMode, MatrixRender, build_price_matrix_model, render_price_matrix,
+};
 use crate::widgets::spark::render_sparkline;
 use crate::widgets::{elide, text_width, truncate_to_width};
 
@@ -502,6 +505,10 @@ fn chart_lines(
     let candles = chart_candles(response);
     if candles.is_empty() {
         return chart_placeholder_lines(area, pane, state, theme, "No closed candles loaded.");
+    }
+
+    if state.chart_style().is_matrix() {
+        return matrix_chart_lines(area, pane, state, theme, &candles, response);
     }
 
     let width = usize::from(area.width);
@@ -1086,6 +1093,69 @@ fn chart_placeholder_lines(
         push_footer(&mut lines, "focused · waiting for candles", width, theme);
     }
 
+    lines
+}
+
+/// Renders the multi-row block matrix or single-row ribbon (`ChartStyle::PriceMatrix` /
+/// `ChartStyle::PriceRibbon`), reusing the chart heading so the pane reads the same.
+fn matrix_chart_lines(
+    area: Rect,
+    pane: &PaneState,
+    state: &AppState,
+    theme: &ResolvedTheme,
+    candles: &[ChartCandle],
+    response: &CandlesResponse,
+) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    let footer_rows = usize::from(is_focused(pane, state));
+    let mode = if state.chart_style() == ChartStyle::PriceRibbon {
+        MatrixMode::Ribbon
+    } else {
+        MatrixMode::Matrix
+    };
+    let show_volume = state.matrix_volume();
+    let body_height = height.saturating_sub(1 + footer_rows);
+    let volume_rows = usize::from(show_volume && body_height > 3);
+    let matrix_rows = if mode == MatrixMode::Ribbon {
+        1
+    } else {
+        body_height.saturating_sub(volume_rows + 1).clamp(2, 8)
+    };
+
+    let Some(model) = build_price_matrix_model(
+        &response.symbol,
+        timeframe_label(response.timeframe),
+        candles,
+        None,
+        state.matrix_window().bars(),
+        matrix_rows,
+        false,
+    ) else {
+        return chart_placeholder_lines(area, pane, state, theme, "No closed candles loaded.");
+    };
+
+    let mut heading = chart_header_text(response, candles, 0);
+    let _ = write!(
+        heading,
+        " · [{}] [{}]{}",
+        state.chart_style().label(),
+        state.matrix_window().label(),
+        if show_volume { " [VOL]" } else { "" }
+    );
+    let mut lines = vec![header_line(&heading, width, theme)];
+    lines.extend(render_price_matrix(
+        &model,
+        width,
+        body_height.saturating_sub(1),
+        MatrixRender {
+            mode,
+            show_volume,
+            cursor: state.matrix_cursor(),
+        },
+        theme,
+    ));
+    lines.truncate(height.saturating_sub(footer_rows));
     lines
 }
 

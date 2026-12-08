@@ -415,6 +415,10 @@ pub enum ChartStyle {
     BrailleLine,
     /// High-resolution 2×4 Braille shaded area chart.
     BrailleArea,
+    /// Multi-row fractional-block price matrix (`widgets::price_matrix`).
+    PriceMatrix,
+    /// Single-row block Ribbon (`widgets::price_matrix`).
+    PriceRibbon,
     /// Classic reference ASCII candle chart (`widgets::chart`).
     ClassicAscii,
 }
@@ -427,7 +431,9 @@ impl ChartStyle {
             Self::HdCandle => Self::HdHeikinAshi,
             Self::HdHeikinAshi => Self::BrailleLine,
             Self::BrailleLine => Self::BrailleArea,
-            Self::BrailleArea => Self::ClassicAscii,
+            Self::BrailleArea => Self::PriceMatrix,
+            Self::PriceMatrix => Self::PriceRibbon,
+            Self::PriceRibbon => Self::ClassicAscii,
             Self::ClassicAscii => Self::HdCandle,
         }
     }
@@ -440,6 +446,8 @@ impl ChartStyle {
             Self::HdHeikinAshi => "HD HEIKIN",
             Self::BrailleLine => "BRAILLE LINE",
             Self::BrailleArea => "BRAILLE AREA",
+            Self::PriceMatrix => "MATRIX",
+            Self::PriceRibbon => "RIBBON",
             Self::ClassicAscii => "CLASSIC ASCII",
         }
     }
@@ -452,6 +460,8 @@ impl ChartStyle {
             Self::HdHeikinAshi => "hd_heikin_ashi",
             Self::BrailleLine => "braille_line",
             Self::BrailleArea => "braille_area",
+            Self::PriceMatrix => "price_matrix",
+            Self::PriceRibbon => "price_ribbon",
             Self::ClassicAscii => "classic_ascii",
         }
     }
@@ -464,9 +474,17 @@ impl ChartStyle {
             "hd_heikin_ashi" | "heikin" | "ha" | "heikin-ashi" => Some(Self::HdHeikinAshi),
             "braille_line" | "line" | "braille" => Some(Self::BrailleLine),
             "braille_area" | "area" => Some(Self::BrailleArea),
+            "price_matrix" | "matrix" | "blocks" => Some(Self::PriceMatrix),
+            "price_ribbon" | "ribbon" => Some(Self::PriceRibbon),
             "classic_ascii" | "ascii" | "classic" => Some(Self::ClassicAscii),
             _ => None,
         }
+    }
+
+    /// True for the two `widgets::price_matrix` styles.
+    #[must_use]
+    pub const fn is_matrix(self) -> bool {
+        matches!(self, Self::PriceMatrix | Self::PriceRibbon)
     }
 }
 
@@ -821,6 +839,7 @@ struct SplitDrag {
 
 /// The complete state of one TUI session.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct AppState {
     workspace: Workspace,
     workspaces: [WorkspaceState; 5],
@@ -837,6 +856,9 @@ pub struct AppState {
     drag: Option<SplitDrag>,
     theme_override: Option<ThemeName>,
     chart_style: ChartStyle,
+    matrix_window: crate::widgets::price_matrix::MatrixWindow,
+    matrix_volume: bool,
+    matrix_cursor: Option<usize>,
     overlay_preset: OverlayPreset,
     active_layout_preset: String,
     saved_layouts: Vec<String>,
@@ -880,6 +902,9 @@ impl AppState {
             drag: None,
             theme_override: None,
             chart_style: ChartStyle::default(),
+            matrix_window: crate::widgets::price_matrix::MatrixWindow::default(),
+            matrix_volume: true,
+            matrix_cursor: None,
             overlay_preset: OverlayPreset::default(),
             active_layout_preset: "default".to_owned(),
             saved_layouts: Vec::new(),
@@ -1415,6 +1440,59 @@ impl AppState {
             return;
         }
         self.chart_style = style;
+        self.dirty = true;
+    }
+
+    /// Trailing bar window shown by the price matrix.
+    #[must_use]
+    pub const fn matrix_window(&self) -> crate::widgets::price_matrix::MatrixWindow {
+        self.matrix_window
+    }
+
+    /// Whether the matrix draws its volume strip.
+    #[must_use]
+    pub const fn matrix_volume(&self) -> bool {
+        self.matrix_volume
+    }
+
+    /// Inspected matrix column, newest when `None`.
+    #[must_use]
+    pub const fn matrix_cursor(&self) -> Option<usize> {
+        self.matrix_cursor
+    }
+
+    /// Sets the matrix window size.
+    pub(crate) fn set_matrix_window(&mut self, window: crate::widgets::price_matrix::MatrixWindow) {
+        if self.matrix_window == window {
+            return;
+        }
+        self.matrix_window = window;
+        self.dirty = true;
+    }
+
+    /// Turns the matrix volume strip on or off.
+    pub(crate) fn set_matrix_volume(&mut self, visible: bool) {
+        if self.matrix_volume == visible {
+            return;
+        }
+        self.matrix_volume = visible;
+        self.dirty = true;
+    }
+
+    /// Moves the inspected matrix column by `delta`, clamped to the window.
+    pub(crate) fn move_matrix_cursor(&mut self, delta: i32) {
+        let window = self.matrix_window.bars().saturating_sub(1);
+        let current = self.matrix_cursor.unwrap_or(window);
+        let next = if delta < 0 {
+            current.saturating_sub(delta.unsigned_abs() as usize)
+        } else {
+            let step = usize::try_from(delta).unwrap_or(usize::MAX);
+            current.saturating_add(step).min(window)
+        };
+        if self.matrix_cursor == Some(next) {
+            return;
+        }
+        self.matrix_cursor = Some(next);
         self.dirty = true;
     }
 

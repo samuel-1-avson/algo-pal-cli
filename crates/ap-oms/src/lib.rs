@@ -66,6 +66,7 @@
 //! caller, keeps all state in [`BTreeMap`](std::collections::BTreeMap)s, and
 //! emits the same events for the same call sequence.
 
+pub mod algo;
 pub mod borrow;
 pub mod error;
 pub mod funding;
@@ -74,6 +75,9 @@ pub mod paper;
 pub mod state;
 pub mod venue;
 
+pub use algo::{
+    AlgoAction, AlgoError, BracketPlan, CancelReason, ExitSpec, LegKind, OcoGroup, Slice, TwapPlan,
+};
 pub use borrow::{BorrowDraft, BorrowModel, borrow};
 pub use error::TransitionError;
 pub use funding::{FundingDraft, FundingModel, funding};

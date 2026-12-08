@@ -434,6 +434,28 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.notify(ToastSeverity::Info, &format!("Chart: {}", next.label()));
             Vec::new()
         }
+        Action::CycleMatrixWindow => {
+            let window = state.matrix_window().next();
+            state.set_matrix_window(window);
+            state.notify(
+                ToastSeverity::Info,
+                &format!("Matrix window: {}", window.label()),
+            );
+            Vec::new()
+        }
+        Action::ToggleMatrixVolume => {
+            let visible = !state.matrix_volume();
+            state.set_matrix_volume(visible);
+            state.notify(
+                ToastSeverity::Info,
+                if visible {
+                    "Matrix volume: on"
+                } else {
+                    "Matrix volume: off"
+                },
+            );
+            Vec::new()
+        }
         Action::SetOverlays(preset) => {
             state.set_overlay_preset(preset);
             state.notify(
@@ -558,7 +580,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::StepCrosshair(delta) => {
-            state.step_crosshair(delta);
+            if state.chart_style().is_matrix() {
+                state.move_matrix_cursor(if delta < 0 { -1 } else { 1 });
+            } else {
+                state.step_crosshair(delta);
+            }
             Vec::new()
         }
         Action::ClearCrosshair => {
