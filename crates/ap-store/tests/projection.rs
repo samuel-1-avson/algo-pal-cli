@@ -1268,14 +1268,6 @@ fn r7_orders_follow_their_state_machine() {
         h.reject(Actor::Operator, accept),
         ProjectionError::InvalidOrderTransition { .. }
     );
-    let refuse = LedgerEvent::OrderRejected {
-        order_id: id,
-        reason: "late".to_owned(),
-    };
-    assert_rejects!(
-        h.reject(Actor::Operator, refuse),
-        ProjectionError::InvalidOrderTransition { .. }
-    );
     h.fill(&ticket, "1", "10", "0");
     for event in [
         LedgerEvent::OrderCanceled { order_id: id },
@@ -1311,6 +1303,27 @@ fn r7_orders_follow_their_state_machine() {
             ..
         }
     );
+}
+
+#[test]
+fn r7_b_a_venue_refusal_after_acceptance_is_recorded_as_a_rejection() {
+    // B-55 (a): a venue refusal after acceptance (FOK, post-only, a triggered stop
+    // with no book) is ORDER_REJECTED, so the record says why the order ended.
+    let mut h = Harness::opened("1000");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    h.submit(&ticket);
+    h.accept(&ticket);
+    h.ok(LedgerEvent::OrderRejected {
+        order_id: ticket.order_id,
+        reason: "fill-or-kill could not fill".to_owned(),
+    });
+    let order = h
+        .state()
+        .ledger
+        .orders
+        .get(&ticket.order_id)
+        .expect("the order is in the projection");
+    assert_eq!(order.phase, OrderPhase::Rejected);
 }
 
 #[test]

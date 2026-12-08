@@ -904,6 +904,31 @@ fn q_b_a_repeat_preview_that_changes_the_trailing_distance_conflicts() {
 }
 
 #[test]
+fn r_a_account_opened_takes_the_configured_instant() {
+    // B-55 (b): the opening instant is an input, so replaying the log gives the
+    // same ACCOUNT_OPENED entry whatever the wall clock says.
+    let setup = Setup::new("r", &[BTC], permissive());
+    let service = OmsService::open(
+        setup.db.open(),
+        setup.specs.clone(),
+        setup.registry.clone(),
+        setup.policy.clone(),
+        PaperVenue::default(),
+        setup.quotes.clone(),
+        OmsConfig::new(setup.account, "UTC", None).opened_at(ts(7)),
+    )
+    .expect("open service");
+    drop(service);
+    let store = setup.db.open();
+    let opening = events(&store)
+        .into_iter()
+        .next()
+        .expect("the opening event");
+    assert_eq!(opening.at, ts(7));
+    assert_eq!(opening.event.kind(), "ACCOUNT_OPENED");
+}
+
+#[test]
 fn h_the_three_kill_switch_levels() {
     let setup = Setup::new("h", &[BTC], permissive());
     let mut service = setup.open(None);

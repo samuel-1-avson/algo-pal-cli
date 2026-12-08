@@ -979,7 +979,10 @@ impl<'a> Planner<'a> {
                 next.phase = OrderPhase::Accepted;
                 next.venue_order_id = venue_order_id;
             }
-            OrderStep::Reject if from == OrderPhase::Submitted => next.phase = OrderPhase::Rejected,
+            // A venue refusal before any fill, before or after acceptance (B-55 (a)).
+            OrderStep::Reject if matches!(from, OrderPhase::Submitted | OrderPhase::Accepted) => {
+                next.phase = OrderPhase::Rejected;
+            }
             OrderStep::RequestCancel if from.is_open() => next.cancel_requested = true,
             OrderStep::Cancel if from.is_open() => next.phase = OrderPhase::Canceled,
             OrderStep::Expire if from.accepts_fills() => next.phase = OrderPhase::Expired,

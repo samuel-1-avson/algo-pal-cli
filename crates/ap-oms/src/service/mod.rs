@@ -123,6 +123,9 @@ pub struct OmsConfig {
     /// Write a snapshot whenever the projection's `last_seq` is a multiple of
     /// this cadence, or `None` to never snapshot.
     pub snapshot_every: Option<u64>,
+    /// The instant `ACCOUNT_OPENED` is stamped with, or `None` for the wall
+    /// clock. A fixed instant makes an opening replayable (B-55 (b)).
+    pub opened_at: Option<Timestamp>,
 }
 
 impl OmsConfig {
@@ -137,7 +140,15 @@ impl OmsConfig {
             account,
             timezone: timezone.into(),
             snapshot_every,
+            opened_at: None,
         }
+    }
+
+    /// Stamps `ACCOUNT_OPENED` with `at` instead of the wall clock.
+    #[must_use]
+    pub fn opened_at(mut self, at: Timestamp) -> Self {
+        self.opened_at = Some(at);
+        self
     }
 }
 
@@ -311,7 +322,7 @@ impl OmsService {
             buffered: Vec::new(),
         };
         if service.projection.last_seq() == 0 {
-            let at = truncate(Timestamp::now());
+            let at = truncate(service.config.opened_at.unwrap_or_else(Timestamp::now));
             let starting_cash =
                 Money::new(DEFAULT_STARTING_CASH_USD, Currency::Usd).map_err(|_| {
                     OmsError::Overflow {
@@ -911,8 +922,9 @@ impl OmsService {
     /// `Accepted → ORDER_ACCEPTED`; `Fill → ORDER_FILLED` plus a separate
     /// `FEE_CHARGED` (skipped when the fee is exactly zero, because a zero fee
     /// is a true fact with no effect on any balance); `Canceled →
-    /// ORDER_CANCELED`; `Expired → ORDER_EXPIRED`. A post-acceptance venue
-    /// rejection has no ledger event of its own, so it is recorded as a cancel.
+    /// ORDER_CANCELED`; `Expired → ORDER_EXPIRED`. A venue refusal before any
+    /// fill is `ORDER_REJECTED`, before or after acceptance (B-55 (a)); a refusal
+    /// of a partly filled order is recorded as a cancel.
     /// Each entry's `at` is the venue event's own instant, never `now`.
     ///
     /// # Errors
@@ -1797,7 +1809,12 @@ impl OmsService {
             } => {
                 let book = self.order_book(*order_id)?;
                 let phase = self.order_state(*order_id)?.phase;
-                if phase == OrderPhase::Submitted {
+                // A refusal before any fill is a rejection, whether it came
+                // before acceptance or after it: the paper venue decides FOK,
+                // post-only and a triggered stop against the book after
+                // acceptance (B-55 (a), D-054). A partly filled order has no
+                // rejection to record, so its refusal stays a cancel.
+                if matches!(phase, OrderPhase::Submitted | OrderPhase::Accepted) {
                     self.append(
                         Actor::System,
                         book,
@@ -1808,10 +1825,6 @@ impl OmsService {
                         *at,
                     )?;
                 } else {
-                    // The paper venue decides FOK, post-only and a triggered
-                    // stop against the book after acceptance. The ledger has no
-                    // post-accept rejection (D-049 (7) assumes a synchronous
-                    // refusal), so the terminal record is a cancel.
                     self.append(
                         Actor::System,
                         book,

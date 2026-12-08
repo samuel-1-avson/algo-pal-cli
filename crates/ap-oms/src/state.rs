@@ -14,7 +14,7 @@
 //! | Input | Allowed from | Result |
 //! | --- | --- | --- |
 //! | `Accept` | `Submitted` | `Accepted` |
-//! | `Reject` | `Submitted` | `Rejected` |
+//! | `Reject` | `Submitted`, `Accepted` | `Rejected` (B-55 (a): a refusal after acceptance) |
 //! | `RequestCancel` | `Submitted`, `Accepted`, `PartiallyFilled` | same phase, `cancel_requested = true` |
 //! | `Cancel` | `Submitted`, `Accepted`, `PartiallyFilled` | `Canceled` |
 //! | `Expire` | `Accepted`, `PartiallyFilled` | `Expired` |
@@ -166,7 +166,7 @@ pub fn order_transition(
             phase: OrderPhase::Accepted,
             ..*state
         }),
-        (OrderPhase::Submitted, OrderInput::Reject) => Ok(OrderLifecycle {
+        (OrderPhase::Submitted | OrderPhase::Accepted, OrderInput::Reject) => Ok(OrderLifecycle {
             phase: OrderPhase::Rejected,
             ..*state
         }),

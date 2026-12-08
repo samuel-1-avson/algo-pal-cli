@@ -222,7 +222,12 @@ fn expected_order(phase: OrderPhase, cancel: bool, cell: OrderCell) -> ExpectedO
             Refused(InvalidTransition)
         }
 
-        (A, Accept | Reject) => Refused(InvalidTransition),
+        (A, Accept) => Refused(InvalidTransition),
+        (A, Reject) => Accepted {
+            phase: Rejected,
+            cancel,
+            filled: 0,
+        },
         (A, RequestCancel) => Accepted {
             phase: A,
             cancel: true,
