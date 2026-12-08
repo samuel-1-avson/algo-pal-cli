@@ -315,7 +315,8 @@ fn positive_qty(text: &str) -> Result<Qty, CliError> {
 }
 
 /// Parse a `--price` / `--limit` override and require a positive price.
-fn parse_price(text: &str) -> Result<Price, CliError> {
+/// Parses an exact, strictly positive decimal price. Shared with `mark set`.
+pub fn parse_price(text: &str) -> Result<Price, CliError> {
     let price = Price::try_from(text)
         .map_err(|error| CliError::validation("price", format!("{text:?}: {error}")))?;
     if !price.is_positive() {

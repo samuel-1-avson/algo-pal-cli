@@ -41,6 +41,7 @@ mod data;
 mod doctor;
 mod kill;
 mod ledger;
+mod mark;
 mod order;
 mod quote;
 mod risk;
@@ -198,6 +199,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Order(args)) => order::run(args, out),
         Some(Command::Risk(args)) => risk::run(args, out),
         Some(Command::Kill(args)) => kill::run(args, out),
+        Some(Command::Mark(args)) => mark::run(args, out),
         Some(Command::Audit(args)) => audit::run(args, out),
         Some(Command::Config(args)) => config::run(args, out).map(Dispatched::from),
         Some(Command::Completions(args)) => completions::run(args, out).map(Dispatched::from),
@@ -247,6 +249,7 @@ const fn phase_of(command: &Command) -> u8 {
         | Command::Bots(_)
         | Command::Risk(_)
         | Command::Kill(_)
+        | Command::Mark(_)
         | Command::Audit(_) => phase::ENGINE,
         Command::Ask(_) | Command::Agent(_) | Command::Secrets(_) => phase::AI,
         Command::Mcp(_) | Command::Plugin(_) => phase::MCP,

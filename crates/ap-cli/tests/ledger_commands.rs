@@ -618,3 +618,54 @@ fn seed_manual_smoke_store() {
     }
     eprintln!("seeded {} for account {MANUAL_ACCOUNT}", path.display());
 }
+
+/// G: `mark set` writes the price a paper order confirms at, on an empty store.
+/// Without a mark, confirm refuses with "no quote with a positive price".
+#[test]
+fn g_mark_set_lets_an_order_confirm_on_an_empty_store() {
+    let sandbox = Sandbox::new("mark");
+
+    let (refused, value) =
+        sandbox.json(&["mark", "set", "BTC", "0", "--store", sandbox.store_arg()]);
+    assert!(!refused.status.success(), "a zero price is refused");
+    assert_eq!(value["status"], "error", "{value}");
+
+    let (set, value) = sandbox.json(&[
+        "mark",
+        "set",
+        "BTC",
+        "60000",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(set.status.success(), "stderr: {:?}", set.stderr);
+    assert_eq!(value["status"], "ok", "{value}");
+    assert_eq!(value["data"]["symbol"], "BTC/USD");
+    assert_eq!(value["data"]["price"], "60000");
+
+    let (preview, value) = sandbox.json(&[
+        "order",
+        "preview",
+        "BTC",
+        "buy",
+        "0.05",
+        "--type",
+        "limit",
+        "--price",
+        "60000",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(preview.status.success(), "stderr: {:?}", preview.stderr);
+    let intent_id = value["data"]["intentId"].as_str().unwrap().to_owned();
+
+    let (confirm, value) = sandbox.json(&[
+        "order",
+        "confirm",
+        &intent_id,
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(confirm.status.success(), "{value}");
+    assert_eq!(value["data"]["outcome"], "submitted");
+}

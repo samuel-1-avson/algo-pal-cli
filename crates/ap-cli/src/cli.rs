@@ -111,6 +111,8 @@ pub enum Command {
     Risk(RiskArgs),
     /// Engage the kill switch.
     Kill(KillArgs),
+    /// Record the price marks that paper orders are valued and confirmed at.
+    Mark(MarkArgs),
     /// Ask the embedded agent a question.
     Ask(AskArgs),
     /// Run agents and manage the approval queue.
@@ -622,6 +624,33 @@ pub struct KillStatusArgs {
     pub store: Option<PathBuf>,
 }
 
+/// `algopal mark <action>`.
+#[derive(Debug, Args)]
+pub struct MarkArgs {
+    /// Mark action to run.
+    #[command(subcommand)]
+    pub command: MarkCommand,
+}
+
+/// Mark actions.
+#[derive(Debug, Subcommand)]
+pub enum MarkCommand {
+    /// Record the price for one symbol.
+    Set(MarkSetArgs),
+}
+
+/// Arguments of `mark set`.
+#[derive(Debug, Args)]
+pub struct MarkSetArgs {
+    /// Instrument symbol, for example `BTC/USD` or the short form `BTC`.
+    pub symbol: String,
+    /// Exact, strictly positive price as a decimal string, never a float.
+    pub price: String,
+    /// Event store to append to; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
 /// `algopal ask <prompt>`.
 #[derive(Debug, Args)]
 pub struct AskArgs {
@@ -936,7 +965,7 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 25] = [
+    const NOUNS: [&str; 26] = [
         "tui",
         "live",
         "sql",
@@ -962,6 +991,7 @@ mod tests {
         "secrets",
         "doctor",
         "completions",
+        "mark",
     ];
 
     fn parse(args: &[&str]) -> Cli {
