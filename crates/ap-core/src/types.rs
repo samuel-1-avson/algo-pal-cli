@@ -499,6 +499,10 @@ pub struct OrderIntent {
     /// Number of slices for a TWAP order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twap_slices: Option<u32>,
+    /// Trailing distance of a trailing stop, in basis points of the extreme
+    /// print. Kept in the log so a restarted service can still confirm it (B-51).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_distance_bps: Option<u32>,
     /// Price the risk evaluation used, in quote currency.
     pub reference_price: Price,
     /// Provider that supplied the reference price.
@@ -523,6 +527,14 @@ pub struct OrderIntent {
     /// Confirmation TTL expiry, in Unix milliseconds.
     #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
     pub expires_at: Timestamp,
+    /// Good-till-date expiry of a `GTD` order, in Unix milliseconds. Distinct
+    /// from `expires_at`, which bounds the confirmation window (B-51).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "jiff::fmt::serde::timestamp::millisecond::optional"
+    )]
+    pub gtd_expires_at: Option<Timestamp>,
 }
 
 /// A paper order.
@@ -1403,6 +1415,8 @@ mod tests {
             take_profit_price: None,
             stop_loss_price: None,
             twap_slices: None,
+            trailing_distance_bps: None,
+            gtd_expires_at: None,
             reference_price: price("60000"),
             provider: ProviderId::Hyperliquid,
             price_timestamp: created_at,
@@ -1432,9 +1446,22 @@ mod tests {
             "optional field was emitted"
         );
         assert_eq!(value["riskEvaluation"]["estimatedNotionalUsd"], json!("0"));
+        // B-51: an intent without the trailing distance or the GTD expiry keeps
+        // the bytes it always had, so payloads written before B-51 still verify.
+        assert!(value.get("trailingDistanceBps").is_none());
+        assert!(value.get("gtdExpiresAt").is_none());
 
         let back: OrderIntent = serde_json::from_value(value).expect("round-trips");
         assert_eq!(back, intent);
+
+        let mut with_b51 = intent.clone();
+        with_b51.trailing_distance_bps = Some(500);
+        with_b51.gtd_expires_at = Some(instant(1_767_228_000_000));
+        let value = serde_json::to_value(&with_b51).expect("serializes");
+        assert_eq!(value["trailingDistanceBps"], json!(500));
+        assert_eq!(value["gtdExpiresAt"], json!(1_767_228_000_000_i64));
+        let back: OrderIntent = serde_json::from_value(value).expect("round-trips");
+        assert_eq!(back, with_b51);
     }
 
     #[test]

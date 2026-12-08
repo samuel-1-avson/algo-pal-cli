@@ -221,10 +221,6 @@ pub struct OmsService {
     intents: BTreeMap<IntentId, OrderIntent>,
     /// The payload of every order of the current epoch, by id.
     orders: BTreeMap<OrderId, Order>,
-    /// The trailing distance of every pending trailing-stop intent.
-    trailing: BTreeMap<IntentId, TrailingStop>,
-    /// The expiry of every pending `GTD` intent.
-    gtd_expiry: BTreeMap<IntentId, Timestamp>,
     /// The working flatten order of each `(book, symbol)`: a close submitted by
     /// [`flatten`](Self::flatten) that has not reached a terminal phase (B-53).
     /// In memory only; a restart forgets it, as it forgets the paper venue.
@@ -299,8 +295,6 @@ impl OmsService {
             client_order_ids: ClientOrderIds::default(),
             intents: BTreeMap::new(),
             orders: BTreeMap::new(),
-            trailing: BTreeMap::new(),
-            gtd_expiry: BTreeMap::new(),
             flattening: BTreeMap::new(),
             last_funding: BTreeMap::new(),
             last_borrow: BTreeMap::new(),
@@ -555,6 +549,8 @@ impl OmsService {
             take_profit_price: None,
             stop_loss_price: None,
             twap_slices: None,
+            trailing_distance_bps: request.trailing.map(|trailing| trailing.distance_bps),
+            gtd_expires_at: request.expires_at.map(truncate),
             reference_price,
             provider: quote.provider,
             price_timestamp: quote.timestamp,
@@ -599,14 +595,6 @@ impl OmsService {
                 now,
             )?;
             self.commit(&entry)?;
-        }
-        if let Some(trailing) = request.trailing {
-            // A trailing stop's distance is not part of the ledger's intent
-            // vocabulary yet; the service remembers it for the confirm step.
-            self.trailing.insert(intent_id, trailing);
-        }
-        if let Some(expires_at) = request.expires_at {
-            self.gtd_expiry.insert(intent_id, truncate(expires_at));
         }
         self.intents.insert(intent_id, intent.clone());
         Ok(intent)
@@ -708,9 +696,11 @@ impl OmsService {
             qty: intent.qty,
             limit_price: intent.limit_price,
             stop_price: intent.stop_price,
-            trailing: self.trailing.get(&intent_id).copied(),
+            trailing: intent
+                .trailing_distance_bps
+                .map(|distance_bps| TrailingStop { distance_bps }),
             time_force: intent.time_in_force,
-            expires_at: self.gtd_expiry.get(&intent_id).copied(),
+            expires_at: intent.gtd_expires_at,
             reduce_only: intent.reduce_only,
             client_order_id: intent.client_order_id.clone(),
         };
@@ -738,21 +728,19 @@ impl OmsService {
         let time_in_force = intent.time_in_force.unwrap_or(TimeInForce::Gtc);
         let expires_at = if time_in_force == TimeInForce::Gtd {
             Some(
-                self.gtd_expiry
-                    .get(&intent_id)
-                    .copied()
+                intent
+                    .gtd_expires_at
                     .ok_or(OmsError::MissingExpiry { intent: intent_id })?,
             )
         } else {
             None
         };
         let trailing = if intent.order_type == OrderType::StopLoss && intent.stop_price.is_none() {
-            Some(
-                self.trailing
-                    .get(&intent_id)
-                    .copied()
+            Some(TrailingStop {
+                distance_bps: intent
+                    .trailing_distance_bps
                     .ok_or(OmsError::MissingTrailing { intent: intent_id })?,
-            )
+            })
         } else {
             None
         };
@@ -2287,6 +2275,8 @@ fn fingerprint_of(request: &PreviewRequest) -> IntentFingerprint {
         take_profit_price: None,
         stop_loss_price: None,
         twap_slices: None,
+        trailing_distance_bps: request.trailing.map(|trailing| trailing.distance_bps),
+        gtd_expires_at: request.expires_at.map(truncate),
         reduce_only: request.reduce_only,
         mode: OperationalMode::Paper,
         bot_id: bot_of(request.book),

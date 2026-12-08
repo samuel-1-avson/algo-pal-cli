@@ -47,7 +47,7 @@ use ap_core::types::{MarketQuote, RiskPolicy};
 use ap_core::{AccountId, BotId, IntentId, LedgerEntry, OrderId};
 use ap_oms::{
     ConfirmOutcome, L2Book, Level, OmsConfig, OmsError, OmsService, PaperVenue, PreviewRequest,
-    QuoteError, QuoteSource, TradePrint,
+    QuoteError, QuoteSource, TradePrint, TrailingStop,
 };
 use ap_store::projection::InstrumentSpec;
 use ap_store::{EventStore, RestorePath};
@@ -832,6 +832,74 @@ fn p_a_double_flatten_before_pump_submits_one_close() {
     assert!(
         !book_state.positions.contains_key(BTC),
         "flat after one close"
+    );
+}
+
+#[test]
+fn q_a_trailing_stop_and_gtd_survive_a_restart_before_confirm() {
+    // B-51: the trailing distance and the GTD expiry live in the ledger's intent,
+    // so a restart between preview and confirm still confirms both orders.
+    let setup = Setup::new("q", &[BTC], permissive());
+    let trailing = PreviewRequest {
+        order_type: OrderType::StopLoss,
+        trailing: Some(TrailingStop { distance_bps: 500 }),
+        ..market_request(manual(), BTC, OrderSide::Sell, "0.1", "q-trail")
+    };
+    let gtd = PreviewRequest {
+        order_type: OrderType::Limit,
+        limit_price: Some(price("50000")),
+        time_force: Some(TimeInForce::Gtd),
+        expires_at: Some(ts(3_600_000)),
+        ..market_request(manual(), BTC, OrderSide::Buy, "0.1", "q-gtd")
+    };
+    let mut service = setup.open(None);
+    let trail_intent = service
+        .preview(Actor::Operator, trailing, ts(0))
+        .expect("preview the trailing stop");
+    let gtd_intent = service
+        .preview(Actor::Operator, gtd, ts(0))
+        .expect("preview the GTD order");
+    assert!(
+        trail_intent.risk_evaluation.approved,
+        "{:?}",
+        trail_intent.risk_evaluation
+    );
+    assert!(
+        gtd_intent.risk_evaluation.approved,
+        "{:?}",
+        gtd_intent.risk_evaluation
+    );
+    assert_eq!(trail_intent.trailing_distance_bps, Some(500));
+    assert_eq!(gtd_intent.gtd_expires_at, Some(ts(3_600_000)));
+    drop(service);
+
+    let mut service = setup.open(None);
+    confirmed_order(&mut service, Actor::Operator, trail_intent.id, ts(10));
+    confirmed_order(&mut service, Actor::Operator, gtd_intent.id, ts(10));
+}
+
+#[test]
+fn q_b_a_repeat_preview_that_changes_the_trailing_distance_conflicts() {
+    // The fingerprint covers the trailing distance and the GTD expiry, so a
+    // repeated client order id with different terms is a conflict, not a replay.
+    let setup = Setup::new("q2", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let first = PreviewRequest {
+        order_type: OrderType::StopLoss,
+        trailing: Some(TrailingStop { distance_bps: 500 }),
+        ..market_request(manual(), BTC, OrderSide::Sell, "0.1", "q-same")
+    };
+    let changed = PreviewRequest {
+        trailing: Some(TrailingStop { distance_bps: 700 }),
+        ..market_request(manual(), BTC, OrderSide::Sell, "0.1", "q-same")
+    };
+    service
+        .preview(Actor::Operator, first, ts(0))
+        .expect("first preview");
+    let repeat = service.preview(Actor::Operator, changed, ts(0));
+    assert!(
+        repeat.is_err(),
+        "a different trailing distance must conflict: {repeat:?}"
     );
 }
 

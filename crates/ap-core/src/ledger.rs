@@ -595,6 +595,8 @@ mod tests {
             take_profit_price: None,
             stop_loss_price: None,
             twap_slices: None,
+            trailing_distance_bps: None,
+            gtd_expires_at: None,
             reference_price: "100000".parse().unwrap(),
             provider: ProviderId::Hyperliquid,
             price_timestamp: ts(0),

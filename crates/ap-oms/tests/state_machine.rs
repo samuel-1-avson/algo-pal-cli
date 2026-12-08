@@ -751,6 +751,8 @@ fn base_intent(id: IntentId, created_at: Timestamp) -> OrderIntent {
         take_profit_price: None,
         stop_loss_price: None,
         twap_slices: None,
+        trailing_distance_bps: None,
+        gtd_expires_at: None,
         reference_price: price("100"),
         provider: ProviderId::Hyperliquid,
         price_timestamp: ts(0),
@@ -954,6 +956,8 @@ fn populated_intent() -> OrderIntent {
     intent.take_profit_price = Some(price("110.75"));
     intent.stop_loss_price = Some(price("90.5"));
     intent.twap_slices = Some(4);
+    intent.trailing_distance_bps = Some(500);
+    intent.gtd_expires_at = Some(ts(60_000));
     intent.reduce_only = true;
     intent.bot_id = Some(bot_id());
     intent
@@ -975,6 +979,8 @@ fn d_intent_fingerprint_captures_every_field_of_the_intent() {
         take_profit_price: Some(price("110.75")),
         stop_loss_price: Some(price("90.5")),
         twap_slices: Some(4),
+        trailing_distance_bps: Some(500),
+        gtd_expires_at: Some(ts(60_000)),
         reduce_only: true,
         mode: OperationalMode::Paper,
         bot_id: Some(bot_id()),
@@ -985,7 +991,7 @@ fn d_intent_fingerprint_captures_every_field_of_the_intent() {
 
     // Every fingerprinted intent field changes the fingerprint, so an `of`
     // that omitted or swapped one of them fails here.
-    let mutations: [(&str, IntentMutation); 13] = [
+    let mutations: [(&str, IntentMutation); 15] = [
         ("symbol", |i| i.symbol = "ETH/USD".to_owned()),
         ("side", |i| i.side = OrderSide::Buy),
         ("order_type", |i| i.order_type = OrderType::Limit),
@@ -1000,6 +1006,10 @@ fn d_intent_fingerprint_captures_every_field_of_the_intent() {
         }),
         ("stop_loss_price", |i| i.stop_loss_price = Some(price("90"))),
         ("twap_slices", |i| i.twap_slices = Some(5)),
+        ("trailing_distance_bps", |i| {
+            i.trailing_distance_bps = Some(700);
+        }),
+        ("gtd_expires_at", |i| i.gtd_expires_at = Some(ts(120_000))),
         ("reduce_only", |i| i.reduce_only = false),
         ("mode", |i| i.mode = OperationalMode::Testnet),
         ("bot_id", |i| i.bot_id = None),

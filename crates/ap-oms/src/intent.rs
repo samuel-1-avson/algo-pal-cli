@@ -293,6 +293,10 @@ pub struct IntentFingerprint {
     pub stop_loss_price: Option<Price>,
     /// TWAP slice count, when attached.
     pub twap_slices: Option<u32>,
+    /// Trailing distance of a trailing stop, when attached (B-51).
+    pub trailing_distance_bps: Option<u32>,
+    /// Good-till-date expiry of a `GTD` order, when attached (B-51).
+    pub gtd_expires_at: Option<Timestamp>,
     /// Whether the order may only reduce exposure.
     pub reduce_only: bool,
     /// Execution mode; paper only for now.
@@ -317,6 +321,8 @@ impl IntentFingerprint {
             take_profit_price: intent.take_profit_price,
             stop_loss_price: intent.stop_loss_price,
             twap_slices: intent.twap_slices,
+            trailing_distance_bps: intent.trailing_distance_bps,
+            gtd_expires_at: intent.gtd_expires_at,
             reduce_only: intent.reduce_only,
             mode: intent.mode,
             bot_id: intent.bot_id,
