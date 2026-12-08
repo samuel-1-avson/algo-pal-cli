@@ -653,6 +653,15 @@ pub enum ProjectionError {
         /// What is unsupported.
         what: &'static str,
     },
+
+    /// A `RISK_POLICY_SET` carries a limit the evaluator cannot enforce (B-58 (a)).
+    #[error("seq {seq}: the risk policy is not valid: {reason}")]
+    InvalidPolicy {
+        /// The rejected `seq`.
+        seq: u64,
+        /// What `RiskPolicy::validate` reports.
+        reason: String,
+    },
 }
 
 impl ProjectionError {
@@ -698,6 +707,7 @@ impl ProjectionError {
             | Self::FeeExceedsFill { seq, .. }
             | Self::StaleMark { seq, .. }
             | Self::MarkFromFuture { seq, .. }
+            | Self::InvalidPolicy { seq, .. }
             | Self::MissingMark { seq, .. }
             | Self::DayNotAdvancing { seq, .. }
             | Self::DayFromFuture { seq, .. }

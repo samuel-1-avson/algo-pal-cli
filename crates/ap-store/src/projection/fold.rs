@@ -297,7 +297,17 @@ impl<'a> Planner<'a> {
                 timezone,
                 start_of_day_equity,
             } => self.day_rolled(*trading_day, timezone, *start_of_day_equity),
-            LedgerEvent::RiskPolicySet { policy } => Ok(vec![Change::Policy(policy.clone())]),
+            LedgerEvent::RiskPolicySet { policy } => {
+                // A stored policy with an unenforceable limit would disable that
+                // breaker on every replay, so the fold refuses it (B-58 (a)).
+                policy
+                    .validate()
+                    .map_err(|error| ProjectionError::InvalidPolicy {
+                        seq: self.seq(),
+                        reason: error.to_string(),
+                    })?;
+                Ok(vec![Change::Policy(policy.clone())])
+            }
             LedgerEvent::KillSwitchSet { level, .. } => Ok(vec![Change::KillSwitch(*level)]),
             LedgerEvent::BudgetSet { subject, budget } => self.budget(*subject, *budget),
             LedgerEvent::IntentCreated { book, intent } => self.intent_created(*book, intent),

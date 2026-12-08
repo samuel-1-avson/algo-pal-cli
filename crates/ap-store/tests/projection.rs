@@ -531,6 +531,31 @@ fn r4_a_reset_with_an_open_order_is_rejected() {
 }
 
 #[test]
+fn r3_a_policy_with_an_unenforceable_limit_is_rejected_and_not_applied() {
+    // B-58 (a): a stored policy that the evaluator cannot enforce would disable
+    // its breaker on every replay, so the fold refuses it and the head stays put.
+    let mut h = Harness::opened("100000");
+    let policy = ap_core::types::RiskPolicy {
+        max_daily_loss_pct: 150.0,
+        ..ap_core::types::RiskPolicy::default()
+    };
+    assert_rejects!(
+        h.reject(
+            Actor::Operator,
+            LedgerEvent::RiskPolicySet {
+                policy: Box::new(policy),
+            },
+        ),
+        ProjectionError::InvalidPolicy { .. }
+    );
+    assert_eq!(
+        h.state().risk_policy,
+        None,
+        "a rejected policy must not be applied"
+    );
+}
+
+#[test]
 fn r4_a_reset_clears_the_epoch_and_keeps_marks_policy_kill_switch_and_budgets() {
     let mut h = Harness::opened("100000");
     h.ok(LedgerEvent::RiskPolicySet {
