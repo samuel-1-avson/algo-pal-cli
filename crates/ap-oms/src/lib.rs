@@ -1,7 +1,9 @@
-//! Order and intent state machines for Algo Pal (D-039).
+//! Order and intent state machines, and the execution venue boundary, for
+//! Algo Pal (D-039, D-041).
 //!
 //! There is one door to an order: intent → (approval if required) → confirm →
-//! submit → venue. This crate owns the two pure machines in front of that door:
+//! submit → venue. This crate owns the two pure machines in front of that door
+//! and the venue side of it:
 //!
 //! - [`OrderLifecycle`] / [`order_transition`]: submitted, accepted, partially
 //!   filled, then a terminal phase. Cancel requests are a sticky flag, so a
@@ -14,6 +16,11 @@
 //! - [`ClientOrderIds`]: the per-epoch `client_order_id` index, so retrying a
 //!   preview with an identical [`IntentFingerprint`] returns the original
 //!   intent while any changed field is a conflict.
+//! - [`ExecutionVenue`]: the synchronous venue trait and its vocabulary
+//!   ([`SubmitRequest`], [`Ack`], [`VenueEvent`], [`FillDraft`], [`VenueError`]),
+//!   and [`PaperVenue`]: the v2 paper matcher over a level-2 book and a trade
+//!   tape, with queue-position approximation, partial fills, exact maker/taker
+//!   fees and deterministic latency.
 //!
 //! # One vocabulary, one set of rules
 //!
@@ -29,20 +36,40 @@
 //! that test, so the OMS can never emit an event the ledger would reject (or
 //! the ledger accept one the OMS considers impossible).
 //!
+//! # The venue is not the ledger
+//!
+//! The venue executes; the ledger records (D-041 (2), `AGENTS.md` rule 6). A
+//! [`PaperVenue`] owns open orders, acknowledgements, cancels and fills, and
+//! never a position or a balance. It emits [`FillDraft`]s rather than ledger
+//! [`Fill`](ap_core::types::Fill)s, because the ledger owns
+//! [`FillId`](ap_core::FillId)s: T13 takes each draft, assigns identifiers, and
+//! appends the `FILLED` and `FEE_CHARGED` events that the projection folds.
+//! Nothing in this crate writes the event store.
+//!
 //! # Determinism
 //!
 //! The machines are pure: they take a state and one input, never read the
 //! clock, and return a new state or a typed [`TransitionError`]. Callers pass
 //! `now` explicitly from their [`Clock`](ap_core::Clock), and money and
-//! quantities stay exact [`Qty`](ap_core::Qty) values.
+//! quantities stay exact [`Qty`](ap_core::Qty) values. The paper venue is
+//! event-driven and equally deterministic: it takes every timestamp from its
+//! caller, keeps all state in [`BTreeMap`](std::collections::BTreeMap)s, and
+//! emits the same events for the same call sequence.
 
 pub mod error;
 pub mod intent;
+pub mod paper;
 pub mod state;
+pub mod venue;
 
 pub use error::TransitionError;
 pub use intent::{
     ClientOrderIds, IntentFingerprint, IntentInput, IntentInputKind, IntentLifecycle,
     IntentOutcome, Registration, intent_transition,
 };
+pub use paper::{BookStore, FEE_SCALE, FeeSchedule, LatencyModel, PaperVenue, SETTLEMENT_CURRENCY};
 pub use state::{OrderInput, OrderInputKind, OrderLifecycle, order_status, order_transition};
+pub use venue::{
+    Ack, ExecutionVenue, FeeDraft, FillDraft, L2Book, Level, Liquidity, OpenOrder, SubmitRequest,
+    TradePrint, VenueError, VenueEvent,
+};
