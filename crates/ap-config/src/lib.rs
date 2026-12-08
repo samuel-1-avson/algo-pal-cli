@@ -12,6 +12,7 @@
 pub mod config;
 pub mod logging;
 pub mod paths;
+pub mod policy;
 pub mod validate;
 
 pub use config::{
@@ -20,4 +21,5 @@ pub use config::{
     load_with_overrides,
 };
 pub use paths::{AppPaths, PathError};
+pub use policy::to_policy;
 pub use validate::{ValidationError, validate};

@@ -75,7 +75,7 @@ impl Default for RiskConfig {
             max_order_notional_usd: 5_000,
             max_daily_loss_pct: 2.0,
             max_drawdown_pct: 10.0,
-            max_gross_leverage: 2.0,
+            max_gross_leverage: 1.0,
         }
     }
 }
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(config.risk.max_order_notional_usd, 5_000);
         assert_eq!(config.risk.max_daily_loss_pct, 2.0);
         assert_eq!(config.risk.max_drawdown_pct, 10.0);
-        assert_eq!(config.risk.max_gross_leverage, 2.0);
+        assert_eq!(config.risk.max_gross_leverage, 1.0);
         assert_eq!(config.ai.default_provider, "anthropic");
         assert_eq!(config.ai.monthly_budget_usd, 25);
         assert_eq!(
