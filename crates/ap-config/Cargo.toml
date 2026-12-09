@@ -18,5 +18,6 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 secrecy.workspace = true
 zeroize.workspace = true
+jiff.workspace = true
 [lints]
 workspace = true

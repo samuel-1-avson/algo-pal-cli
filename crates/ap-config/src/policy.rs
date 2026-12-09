@@ -20,10 +20,14 @@
 //! `max_open_positions`, the five booleans (`kill_switch_active`,
 //! `freeze_new_positions`, `reduce_only_mode`, `live_trading_locked`,
 //! `blackout_window_enabled`), `blackout_minutes_before_after`,
-//! `allow_shorting`, `trading_day_time_zone` and `kill_switch_level` are **not
-//! configurable yet**. They stay at the engine default until a config field and
-//! a validator exist for each; do not read a config value into them without
-//! adding that field first.
+//! `allow_shorting` and `kill_switch_level` are **not configurable yet**. They
+//! stay at the engine default until a config field and a validator exist for
+//! each; do not read a config value into them without adding that field first.
+//!
+//! `trading_day_time_zone` is the exception: [`to_policy_for`] takes it from
+//! [`AppConfig::timezone`], which [`crate::validate`] checks as an IANA
+//! identifier. [`to_policy`] keeps the UTC default because [`RiskConfig`]
+//! carries no zone of its own.
 //!
 //! # `max_net_leverage`
 //!
@@ -44,19 +48,19 @@
 //! source, [`to_policy`] returns the config's values (stricter on the order
 //! limit, looser on leverage). The unmapped
 //! fields still come from `RiskPolicy::default`, including
-//! `trading_day_time_zone = "UTC"`, which is the only time zone
-//! `ap_config::validate` accepts today.
+//! `trading_day_time_zone = "UTC"`, which is also the config default.
 
 use ap_core::types::RiskPolicy;
 use ap_core::{Currency, Money};
 
-use crate::config::RiskConfig;
+use crate::config::{AppConfig, RiskConfig};
 
 /// Converts a configuration risk block into the policy the risk engine reads.
 ///
 /// The four fields both types carry are taken from `config`; every other field
-/// is [`RiskPolicy::default`]. See the module docs for the net-leverage choice
-/// and for the fields that are not configurable yet.
+/// is [`RiskPolicy::default`], and the trading-day zone stays `UTC`. Use
+/// [`to_policy_for`] when the full [`AppConfig`] is available so the
+/// configured zone is honoured.
 ///
 /// The conversion is total, not fallible: `max_order_notional_usd` is an `i64`,
 /// so its decimal form always parses. The `unwrap_or_else` below can therefore
@@ -64,12 +68,28 @@ use crate::config::RiskConfig;
 /// single-order limit) rather than a silently permissive one.
 #[must_use]
 pub fn to_policy(config: &RiskConfig) -> RiskPolicy {
+    policy_with_time_zone(config, "UTC")
+}
+
+/// Converts a full configuration, including its trading-day time zone.
+///
+/// [`AppConfig::timezone`] is validated as an IANA identifier before a config
+/// is returned, so copying it verbatim cannot introduce an unresolvable zone.
+/// [`RiskConfig`] alone carries no zone, which is why [`to_policy`] remains for
+/// callers that only have the risk block.
+#[must_use]
+pub fn to_policy_for(config: &AppConfig) -> RiskPolicy {
+    policy_with_time_zone(&config.risk, &config.timezone)
+}
+
+fn policy_with_time_zone(config: &RiskConfig, time_zone: &str) -> RiskPolicy {
     RiskPolicy {
         max_order_notional_usd: order_notional(config.max_order_notional_usd).amount(),
         max_daily_loss_pct: config.max_daily_loss_pct,
         max_account_drawdown_pct: config.max_drawdown_pct,
         max_gross_leverage: config.max_gross_leverage,
         max_net_leverage: config.max_gross_leverage,
+        trading_day_time_zone: time_zone.to_owned(),
         ..RiskPolicy::default()
     }
 }
@@ -90,8 +110,8 @@ mod tests {
     use ap_core::types::RiskPolicy;
     use ap_core::{Currency, Money};
 
-    use super::to_policy;
-    use crate::config::RiskConfig;
+    use super::{to_policy, to_policy_for};
+    use crate::config::{AppConfig, RiskConfig};
 
     /// Parses an exact USD amount for comparison with the mapped policy.
     fn usd(amount: &str) -> ap_core::Money {
@@ -160,8 +180,8 @@ mod tests {
         );
         assert_eq!(policy.allow_shorting, defaults.allow_shorting);
         assert_eq!(
-            policy.trading_day_time_zone, defaults.trading_day_time_zone,
-            "only UTC is accepted by the config validator today"
+            policy.trading_day_time_zone, "UTC",
+            "`to_policy` only sees the risk block, so it keeps the UTC default"
         );
         assert_eq!(policy.kill_switch_level, defaults.kill_switch_level);
     }
@@ -207,5 +227,30 @@ mod tests {
             policy.trading_day_time_zone,
             policy_defaults.trading_day_time_zone
         );
+    }
+
+    #[test]
+    fn full_config_zone_reaches_the_trading_day_zone() {
+        let config = AppConfig {
+            timezone: "America/New_York".to_owned(),
+            risk: RiskConfig {
+                max_daily_loss_pct: 1.25,
+                ..RiskConfig::default()
+            },
+            ..AppConfig::default()
+        };
+
+        let policy = to_policy_for(&config);
+
+        assert_eq!(policy.trading_day_time_zone, "America/New_York");
+        assert_eq!(policy.max_daily_loss_pct, 1.25);
+        assert_eq!(policy.max_net_leverage, policy.max_gross_leverage);
+    }
+
+    #[test]
+    fn full_config_default_keeps_utc_as_the_trading_day_zone() {
+        let policy = to_policy_for(&AppConfig::default());
+
+        assert_eq!(policy.trading_day_time_zone, "UTC");
     }
 }

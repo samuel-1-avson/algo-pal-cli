@@ -9,7 +9,8 @@
 //!
 //! - `mode` is `paper` or `testnet`; `live` is always rejected.
 //! - `reporting_currency` is one of USD, EUR, GBP, GHS (enforced by the type).
-//! - `timezone` is `UTC` until the day-roll work lands.
+//! - `timezone` is an IANA identifier (`UTC`, `America/New_York`,
+//!   `Europe/London`, ...); the trading-day roll resolves it at runtime.
 //! - risk percentages are finite and within `0..=100`, leverage within
 //!   `1..=10`, and the order notional is positive.
 //! - the AI monthly budget is not negative, and provider keys are references
@@ -20,7 +21,8 @@
 use std::net::SocketAddr;
 
 use crate::config::{AiConfig, AppConfig, Currency, McpConfig, Mode, RiskConfig};
-use crate::policy::to_policy;
+use crate::policy::to_policy_for;
+use crate::timezone::is_iana_time_zone;
 
 /// Currencies accepted for reporting and risk limits.
 const SUPPORTED_CURRENCIES: [Currency; 4] =
@@ -67,7 +69,7 @@ pub fn validate(config: &AppConfig) -> Result<(), ValidationError> {
     check_timezone(&config.timezone)?;
     check_currency(config.reporting_currency)?;
     check_risk(&config.risk)?;
-    check_policy(&config.risk)?;
+    check_policy(config)?;
     check_ai(&config.ai)?;
     check_mcp(&config.mcp)?;
     Ok(())
@@ -75,8 +77,11 @@ pub fn validate(config: &AppConfig) -> Result<(), ValidationError> {
 
 /// The mapped [`ap_core::types::RiskPolicy`] must pass its own validator, so
 /// every limit the evaluator will read is checked at load time (B-27).
-fn check_policy(risk: &RiskConfig) -> Result<(), ValidationError> {
-    to_policy(risk)
+///
+/// The mapping uses [`to_policy_for`], so the policy carries the configured
+/// trading-day zone rather than the UTC default.
+fn check_policy(config: &AppConfig) -> Result<(), ValidationError> {
+    to_policy_for(config)
         .validate()
         .map_err(|error| ValidationError::new(format!("risk.{}", error.field()), error.reason()))
 }
@@ -93,14 +98,20 @@ fn check_mode(mode: Mode) -> Result<(), ValidationError> {
     }
 }
 
-/// Only UTC is supported until the trading-day boundary is timezone-aware.
+/// The zone must be an IANA identifier the trading-day roll can resolve.
+///
+/// The message quotes the offending value (a zone name is not a secret) so a
+/// typo in `config.toml` can be corrected without re-reading the file.
 fn check_timezone(timezone: &str) -> Result<(), ValidationError> {
-    if timezone == "UTC" {
+    if is_iana_time_zone(timezone) {
         Ok(())
     } else {
         Err(ValidationError::new(
             "timezone",
-            "only `UTC` is supported in Phase 1",
+            format!(
+                "`{timezone}` is not an IANA time-zone identifier; use a name such as \
+                 `UTC`, `America/New_York`, or `Europe/London`"
+            ),
         ))
     }
 }
@@ -244,13 +255,31 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_utc_timezone() {
+    fn accepts_iana_timezones() {
+        for timezone in ["UTC", "America/New_York", "Europe/London", "Asia/Tokyo"] {
+            let config = AppConfig {
+                timezone: timezone.to_owned(),
+                ..AppConfig::default()
+            };
+
+            validate(&config).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_timezone_naming_field_and_value() {
         let config = AppConfig {
-            timezone: "Europe/London".to_owned(),
+            timezone: "Mars/Olympus".to_owned(),
             ..AppConfig::default()
         };
 
-        assert_field(&config, "timezone");
+        let error = validate(&config).unwrap_err();
+
+        assert_eq!(error.field(), "timezone");
+        assert!(
+            error.message().contains("Mars/Olympus"),
+            "the message must quote the rejected zone: {error}"
+        );
     }
 
     #[test]

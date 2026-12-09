@@ -31,7 +31,17 @@ const ENV_PREFIX: &str = "ALGOPAL_";
 const ENV_NEST_SEPARATOR: &str = "__";
 
 /// Environment variables consumed by [`AppPaths`], not by the config tree.
-const PATH_ENV_KEYS: [&str; 4] = ["config_dir", "data_dir", "cache_dir", "log_dir"];
+///
+/// Keep this in step with the `ENV_*_DIR` constants in [`crate::paths`]: every
+/// path variable must be listed here or a plain directory override fails the
+/// `deny_unknown_fields` deserialisation of [`AppConfig`].
+const PATH_ENV_KEYS: [&str; 5] = [
+    "config_dir",
+    "data_dir",
+    "cache_dir",
+    "log_dir",
+    "history_dir",
+];
 
 /// Operating mode of the engine.
 ///
@@ -189,7 +199,8 @@ pub struct McpClientConfig {
 pub struct AppConfig {
     /// Operating mode; `paper` or `testnet`.
     pub mode: Mode,
-    /// Timezone of the trading-day boundary. Only `UTC` is supported.
+    /// Timezone of the trading-day boundary, as an IANA name such as `UTC`,
+    /// `America/New_York`, or `Europe/London`. Defaults to `UTC`.
     pub timezone: String,
     /// Currency used for reports.
     pub reporting_currency: Currency,
@@ -455,7 +466,7 @@ mod tests {
 
     use super::{
         AppConfig, ConfigError, ConfigOverrides, Currency, Mode, load_from,
-        load_from_with_overrides,
+        load_from_with_overrides, validate,
     };
     use crate::paths::AppPaths;
 
@@ -470,6 +481,7 @@ mod tests {
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             log_dir: root.join("logs"),
+            history_dir: root.join("history"),
         }
     }
 
@@ -654,20 +666,38 @@ reporting_currency = "EUR"
     }
 
     #[test]
-    fn unsupported_timezone_is_rejected() {
+    fn accepts_iana_timezones() {
+        for timezone in [
+            "UTC",
+            "America/New_York",
+            "Europe/London",
+            "Asia/Tokyo",
+            "Australia/Sydney",
+        ] {
+            let paths = temp_paths("good-timezone");
+            let file = format!("timezone = \"{timezone}\"\n");
+
+            let config = load_from(&paths, Some(&file), &empty_env()).unwrap();
+
+            assert_eq!(config.timezone, timezone);
+        }
+    }
+
+    #[test]
+    fn unknown_timezone_is_rejected_naming_field_and_value() {
         let paths = temp_paths("bad-timezone");
 
-        let error = load_from(
-            &paths,
-            Some("timezone = \"America/New_York\"\n"),
-            &empty_env(),
-        )
-        .unwrap_err();
+        let error =
+            load_from(&paths, Some("timezone = \"Mars/Olympus\"\n"), &empty_env()).unwrap_err();
 
         assert!(matches!(
             error,
             ConfigError::Validation(ref issue) if issue.field() == "timezone"
         ));
+        assert!(
+            error.to_string().contains("Mars/Olympus"),
+            "the error must name the offending value: {error}"
+        );
     }
 
     #[test]
@@ -687,11 +717,27 @@ reporting_currency = "EUR"
             ("ALGOPAL_DATA_DIR", "/tmp/elsewhere-data"),
             ("ALGOPAL_CACHE_DIR", "/tmp/elsewhere-cache"),
             ("ALGOPAL_LOG_DIR", "/tmp/elsewhere-logs"),
+            ("ALGOPAL_HISTORY_DIR", "/tmp/elsewhere-history"),
         ]);
 
         let config = load_from(&paths, None, &env).unwrap();
 
         assert_eq!(config, AppConfig::default());
+    }
+
+    #[test]
+    fn history_dir_variable_is_settable_and_leaves_config_valid() {
+        let paths = temp_paths("history-env");
+        let env = env(&[("ALGOPAL_HISTORY_DIR", "/tmp/elsewhere-history")]);
+
+        // `load_from` validates before returning, so `Ok` proves both that the
+        // variable no longer breaks deserialisation and that the result passes
+        // validation.
+        let config = load_from(&paths, Some("mode = \"testnet\"\n"), &env).unwrap();
+
+        assert_eq!(config.mode, Mode::Testnet);
+        assert_eq!(config.timezone, "UTC");
+        validate(&config).unwrap();
     }
 
     #[test]
@@ -727,5 +773,6 @@ reporting_currency = "EUR"
         assert!(!paths.data_dir.exists());
         assert!(!paths.cache_dir.exists());
         assert!(!paths.log_dir.exists());
+        assert!(!paths.history_dir.exists());
     }
 }

@@ -9,10 +9,15 @@
 //!
 //! Every rendered line, on both sinks, passes through [`redact_text`] before it
 //! is written, so values for sensitive keys (`api_key`, `token`, `password`,
-//! `authorization`, `webhook_url`, ...) are replaced with `[REDACTED]` before
-//! they can reach a terminal, a log file, or a pasted bug report. Redaction is
-//! applied to the final formatted line rather than to individual fields, so it
-//! also catches secrets embedded in free-text messages.
+//! `authorization`, `webhook_url`, ...), request-URL query parameters, and
+//! header-like values are replaced with `[REDACTED]` before they can reach a
+//! terminal, a log file, or a pasted bug report. Redaction is applied to the
+//! final formatted line rather than to individual fields, so it also catches
+//! secrets embedded in free-text messages.
+//!
+//! On Unix, log files are created with owner-only permissions (`0o600`), so a
+//! file that slipped past the redactor is still unreadable by other local
+//! users.
 //!
 //! ANSI styling is deliberately disabled on the stderr layer: escape sequences
 //! are written between a field name and its value, which would hide
@@ -43,23 +48,47 @@ use tracing_subscriber::registry::LookupSpan;
 const REDACTED: &str = "[REDACTED]";
 
 /// Field names whose values must never reach a log sink.
-const SENSITIVE_KEYS: [&str; 16] = [
+///
+/// This is the structured-credential half of the audit's P1-10 list. Names are
+/// compared case-insensitively and in full, or on the last segment of a dotted
+/// path, so `api_key`, `API_KEY`, and `config.api_key` all match. URL query
+/// names and header names are covered by [`is_query_value_key`] and
+/// [`is_line_value_key`] instead.
+const SENSITIVE_KEYS: [&str; 34] = [
     "api_key",
     "apikey",
-    "secret",
-    "client_secret",
-    "token",
     "access_token",
-    "refresh_token",
-    "password",
-    "passphrase",
+    "auth",
     "authorization",
-    "webhook_url",
-    "webhookurl",
+    "bearer",
+    "client_secret",
+    "cookie",
+    "credential",
+    "credentials",
+    "dsn",
+    "key",
+    "mnemonic",
+    "passphrase",
+    "passwd",
+    "password",
     "private_key",
     "privatekey",
-    "mnemonic",
+    "pwd",
+    "refresh_token",
+    "sas",
+    "secret",
     "seed",
+    "session",
+    "session_id",
+    "set_cookie",
+    "signature",
+    "token",
+    "webhook_url",
+    "webhookurl",
+    "access-token",
+    "api-key",
+    "auth-token",
+    "secret-key",
 ];
 
 /// Prefix of the rolling daily log files (`algopal.<date>.log`).
@@ -147,6 +176,15 @@ pub enum LoggingError {
         /// Underlying appender error.
         #[source]
         source: tracing_appender::rolling::InitError,
+    },
+    /// The log file could not be created with owner-only permissions.
+    #[error("could not create log file `{path}`")]
+    CreateLogFile {
+        /// File that failed to be created.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
     },
 }
 
@@ -276,10 +314,13 @@ fn build_subscriber(
 }
 
 /// Build a daily rotating appender, optionally capping the retained files.
+///
+/// The day's file is created owner-only (Unix) before the inner appender opens
+/// it; [`SecureAppender`] repeats that on every rotation.
 fn build_appender(
     directory: &Path,
     max_files: Option<usize>,
-) -> Result<RollingFileAppender, LoggingError> {
+) -> Result<SecureAppender, LoggingError> {
     let mut builder = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(LOG_FILE_PREFIX)
@@ -292,12 +333,124 @@ fn build_appender(
         builder = builder.max_log_files(max_files);
     }
 
-    builder
+    let day = utc_day_number(SystemTime::now());
+    let path = directory.join(log_file_name(day));
+    create_log_file(&path).map_err(|source| LoggingError::CreateLogFile { path, source })?;
+
+    let inner = builder
         .build(directory)
         .map_err(|source| LoggingError::OpenLogFile {
             path: directory.to_path_buf(),
             source,
-        })
+        })?;
+
+    Ok(SecureAppender::new(inner, directory, day))
+}
+
+/// A daily rolling appender that creates every file owner-only on Unix.
+///
+/// `tracing-appender` opens log files with `OpenOptions::default()`, which
+/// yields mode `0o644` under the usual umask and exposes no hook to change it.
+/// This wrapper creates the day's file first with `OpenOptionsExt::mode(0o600)`
+/// and repeats that whenever the UTC date changes, so the midnight rotation
+/// cannot produce a world-readable file either.
+struct SecureAppender {
+    inner: RollingFileAppender,
+    directory: PathBuf,
+    /// UTC day number of the file the inner appender currently has open.
+    day: i64,
+}
+
+impl SecureAppender {
+    fn new(inner: RollingFileAppender, directory: &Path, day: i64) -> Self {
+        Self {
+            inner,
+            directory: directory.to_path_buf(),
+            day,
+        }
+    }
+
+    /// Create the current day's file if the open one is stale.
+    fn ensure_current_file(&mut self) -> std::io::Result<()> {
+        let today = utc_day_number(SystemTime::now());
+        if today != self.day {
+            create_log_file(&self.directory.join(log_file_name(today)))?;
+            self.day = today;
+        }
+        Ok(())
+    }
+}
+
+impl std::io::Write for SecureAppender {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.ensure_current_file()?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Create `path` if it does not exist, owner-only on Unix.
+///
+/// `append(true)` keeps an existing file untouched, and `mode` only applies at
+/// creation, so this never widens permissions a user set deliberately. On
+/// non-Unix targets the mode call compiles out and behaviour is unchanged.
+fn create_log_file(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path).map(drop)
+}
+
+/// Days since the Unix epoch in UTC; `0` if the clock is before the epoch.
+fn utc_day_number(now: SystemTime) -> i64 {
+    now.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs() / 86_400).ok())
+        .unwrap_or_default()
+}
+
+/// The name the rolling appender uses for `day`: `algopal.YYYY-MM-DD.log`.
+///
+/// `Rotation::DAILY` formats the UTC date between the prefix and the suffix as
+/// `{prefix}.{YYYY-MM-DD}.{suffix}`; this helper must keep matching that shape
+/// or the pre-created file would not be the one the appender opens.
+fn log_file_name(day: i64) -> String {
+    let (year, month, day_of_month) = civil_date(day);
+    format!("{LOG_FILE_PREFIX}.{year:04}-{month:02}-{day_of_month:02}.{LOG_FILE_SUFFIX}")
+}
+
+/// Civil UTC date for a count of days since 1970-01-01.
+///
+/// Howard Hinnant's `civil_from_days` algorithm: pure integer arithmetic, so
+/// this needs no dependency and cannot disagree with the appender's UTC date.
+fn civil_date(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch.saturating_add(719_468);
+    let era = if z >= 0 { z } else { z.saturating_sub(146_096) } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+    (
+        year,
+        u32::try_from(month).unwrap_or_default(),
+        u32::try_from(day).unwrap_or_default(),
+    )
 }
 
 /// A [`FormatEvent`] that redacts secrets from the line produced by `inner`.
@@ -448,15 +601,32 @@ fn escape_json(input: &str) -> String {
     output
 }
 
-/// Replace the values of every sensitive key found in `input` with
-/// `[REDACTED]`.
+/// Replace sensitive values in `input` with `[REDACTED]`.
 ///
-/// Recognised shapes are `key=value`, `key: value`, `"key":"value"`, and a bare
-/// `Bearer <credential>`. Matching is case-insensitive and only whole field
-/// names match, so ordinary words such as `secretary` or `tokens` are left
-/// untouched. Key names, separators, and quoting are preserved; a quoted key
-/// with an unquoted value (`"token":null`) gets a quoted placeholder so the
-/// JSON stays valid.
+/// The redactor exists so a credential cannot reach a terminal, a rolling log
+/// file, or a pasted bug report. It is a pure function: it never panics, is
+/// linear in the length of `input`, and runs no backtracking regex, so a very
+/// long line costs one pass rather than a blow-up.
+///
+/// Recognised shapes:
+///
+/// - assignments: `key`/`value` pairs separated by `=` or `:`, quoted JSON
+///   fields, and dotted paths such as `config.api_key`. The value is masked and
+///   quotes are preserved, so a JSON document stays valid;
+/// - request URLs: the value of a query parameter whose final name segment is a
+///   credential word (`api_key`, `X-Amz-Signature`, `id_token`) is masked up to
+///   the next `&`, `#`, quote, or whitespace;
+/// - headers: the value of `Authorization`, `Proxy-Authorization`,
+///   `Authentication`, `Cookie`, `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`, and
+///   similar names — matched whole, hyphenated, or as a dotted path — runs to
+///   the end of the line, because an `Authorization` value is one value that
+///   contains a space between the scheme and the credential;
+/// - authentication schemes: the credential after a bare `Bearer` in free text,
+///   and the whole value after an authorization key, which covers `Basic`,
+///   `Digest`, and API-key schemes too.
+///
+/// Matching is case-insensitive and only whole key names match, so ordinary
+/// words such as `secretary`, `tokens`, and `passwordless` pass through.
 #[must_use]
 pub fn redact_text(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
@@ -465,13 +635,14 @@ pub fn redact_text(input: &str) -> String {
 
     while cursor < input.len() {
         if let Some(found) = secret_at(input, cursor) {
-            let (value_start, value_quote, key_quote) = match found {
+            let (value_start, value_quote, key_quote, kind) = match found {
                 SecretMatch::Assignment {
                     value_start,
                     quote,
                     key_quote,
-                } => (value_start, quote, key_quote),
-                SecretMatch::Bearer { value_start } => (value_start, None, None),
+                    kind,
+                } => (value_start, quote, key_quote, kind),
+                SecretMatch::Bearer { value_start } => (value_start, None, None, MatchKind::Token),
             };
 
             output.push_str(&input[copied..value_start]);
@@ -487,7 +658,7 @@ pub fn redact_text(input: &str) -> String {
                 None => output.push_str(REDACTED),
             }
 
-            let end = value_end(input, value_start, value_quote);
+            let end = value_end(input, value_start, value_quote, kind);
             cursor = end;
             copied = end;
         } else {
@@ -501,7 +672,7 @@ pub fn redact_text(input: &str) -> String {
 
 /// A secret occurrence found at a byte offset.
 enum SecretMatch {
-    /// `key=value`, `key: value`, or `"key": "value"`.
+    /// A key/separator/value sequence: a field, a query parameter, or a header.
     Assignment {
         /// Offset of the first byte of the value.
         value_start: usize,
@@ -509,12 +680,25 @@ enum SecretMatch {
         quote: Option<char>,
         /// Quote character around the key, when present.
         key_quote: Option<char>,
+        /// How far the value extends.
+        kind: MatchKind,
     },
-    /// A bare `Bearer <credential>` credential in free text.
+    /// A bare `Bearer` credential in free text.
     Bearer {
         /// Offset of the first byte of the credential.
         value_start: usize,
     },
+}
+
+/// How far a matched value extends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchKind {
+    /// One token: ends at whitespace or a structural delimiter.
+    Token,
+    /// One URL query value: ends at `&`, `#`, a quote, or whitespace.
+    Query,
+    /// The rest of the line: header values may contain spaces.
+    Line,
 }
 
 /// Look for a secret starting at `start`.
@@ -542,7 +726,8 @@ fn assignment_at(input: &str, start: usize) -> Option<SecretMatch> {
     while index < input.len() && is_key_byte(input.as_bytes()[index]) {
         index += 1;
     }
-    if index == name_start || !is_sensitive_key(&input[name_start..index]) {
+    let name_end = index;
+    if name_end == name_start {
         return None;
     }
 
@@ -554,20 +739,42 @@ fn assignment_at(input: &str, start: usize) -> Option<SecretMatch> {
     }
 
     index = skip_horizontal_whitespace(input, index);
-    match input.as_bytes().get(index) {
-        Some(b'=' | b':') => index += 1,
+    let separator = match input.as_bytes().get(index) {
+        Some(b'=') => '=',
+        Some(b':') => ':',
         _ => return None,
+    };
+    index += 1;
+
+    let name = &input[name_start..name_end];
+    let last = last_key_segment(name);
+    // A dotted config path matches on its credential-looking tail
+    // (`config.ai.api_key`), while a plain name matches as a whole.
+    let sensitive = is_sensitive_key(name) || is_sensitive_key(last);
+    let header = is_line_value_key(last);
+    let query = separator == '=' && is_query_value_key(last);
+    if !(sensitive || header || query) {
+        return None;
     }
+
+    let kind = if header {
+        MatchKind::Line
+    } else if separator == '=' {
+        MatchKind::Query
+    } else {
+        MatchKind::Token
+    };
 
     let value_start = skip_horizontal_whitespace(input, index);
     Some(SecretMatch::Assignment {
         value_start,
         quote: value_quote(input, value_start),
         key_quote,
+        kind,
     })
 }
 
-/// Match a bare `Bearer <credential>` sequence at `start`.
+/// Match a bare `Bearer` credential at `start`.
 fn bearer_at(input: &str, start: usize) -> Option<SecretMatch> {
     const SCHEME: &str = "Bearer";
 
@@ -592,21 +799,65 @@ fn bearer_at(input: &str, start: usize) -> Option<SecretMatch> {
     Some(SecretMatch::Bearer { value_start })
 }
 
-/// Offsets of the first byte after the value that starts at `start`.
-fn value_end(input: &str, start: usize, quote: Option<char>) -> usize {
+/// Offset of the first byte after the value that starts at `start`.
+fn value_end(input: &str, start: usize, quote: Option<char>, kind: MatchKind) -> usize {
     if let Some(quote) = quote {
         return quoted_end(input, start, quote);
     }
 
-    let token_end = take_token(input, start);
-    if token_end > start && is_auth_scheme(&input[start..token_end]) {
-        let credential_start = skip_whitespace(input, token_end);
+    match kind {
+        MatchKind::Query => query_value_end(input, start),
+        MatchKind::Line => line_end(input, start),
+        MatchKind::Token => token_end(input, start),
+    }
+}
+
+/// A token value, extended over a trailing `Bearer`/`Basic` credential.
+fn token_end(input: &str, start: usize) -> usize {
+    let end = take_token(input, start);
+    if end > start && is_auth_scheme(&input[start..end]) {
+        let credential_start = skip_horizontal_whitespace(input, end);
         let credential_end = take_token(input, credential_start);
         if credential_end > credential_start {
             return credential_end;
         }
     }
-    token_end
+    end
+}
+
+/// A query-parameter value: stops at the next parameter, a fragment, a quote,
+/// or whitespace, and swallows a following credential when the value is itself
+/// an authentication scheme.
+fn query_value_end(input: &str, start: usize) -> usize {
+    let end = take_query_token(input, start);
+    if end > start && is_auth_scheme(&input[start..end]) {
+        let credential_start = skip_horizontal_whitespace(input, end);
+        let credential_end = take_query_token(input, credential_start);
+        if credential_end > credential_start {
+            return credential_end;
+        }
+    }
+    end
+}
+
+/// End of a query value token: stops at `&`, `#`, a quote, or whitespace.
+fn take_query_token(input: &str, start: usize) -> usize {
+    for (offset, ch) in input[start..].char_indices() {
+        if matches!(ch, '&' | '#' | '"' | '\'') || ch.is_whitespace() {
+            return start + offset;
+        }
+    }
+    input.len()
+}
+
+/// The rest of the line, without its terminator.
+fn line_end(input: &str, start: usize) -> usize {
+    for (offset, ch) in input[start..].char_indices() {
+        if matches!(ch, '\n' | '\r') {
+            return start + offset;
+        }
+    }
+    input.len()
 }
 
 /// Offset just past the closing `quote`, or the end of input if unterminated.
@@ -665,14 +916,15 @@ fn is_value_end(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, ',' | ';' | '}' | ']' | ')' | '&' | '"' | '\'')
 }
 
-/// Whether a byte can appear in a field name.
+/// Whether a byte can appear in a field name. Dots are included so a dotted
+/// path such as `config.ai.api_key` is matched as one name.
 fn is_key_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || byte == b'.'
 }
 
 /// Whether a character can appear in a field name.
 fn is_key_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.'
 }
 
 /// Whether `start` begins a field name rather than sitting inside one.
@@ -683,11 +935,59 @@ fn at_key_boundary(input: &str, start: usize) -> bool {
         .is_none_or(|previous| !is_key_char(previous))
 }
 
+/// The part of a (possibly dotted) key after its last dot.
+fn last_key_segment(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
 /// Whether `name` is one of the field names that must be redacted.
 fn is_sensitive_key(name: &str) -> bool {
     SENSITIVE_KEYS
         .iter()
         .any(|key| name.eq_ignore_ascii_case(key))
+}
+
+/// Query-parameter names whose value is a credential.
+///
+/// Matched on the final segment, so `id_token`, `X-Amz-Signature`, and
+/// `client_secret` are covered without listing every vendor prefix.
+fn is_query_value_key(name: &str) -> bool {
+    const WORDS: [&str; 7] = [
+        "key",
+        "token",
+        "secret",
+        "password",
+        "passphrase",
+        "signature",
+        "credential",
+    ];
+    let normalized = name.to_ascii_lowercase().replace('-', "_");
+    WORDS.iter().any(|word| has_suffix(&normalized, word))
+}
+
+/// Header names whose value runs to the end of the line.
+fn is_line_value_key(name: &str) -> bool {
+    let normalized = name.to_ascii_lowercase().replace('_', "-");
+    matches!(
+        normalized.as_str(),
+        "authorization" | "proxy-authorization" | "authentication" | "cookie" | "set-cookie"
+    ) || has_suffix(&normalized, "api-key")
+        || has_suffix(&normalized, "auth-token")
+        || has_suffix(&normalized, "access-token")
+        || has_suffix(&normalized, "secret-key")
+}
+
+/// Whether `name` ends with a separator followed by `suffix`.
+///
+/// A bare `suffix` does not count: `api-key` is a credential field name, while
+/// `x-api-key` is the header, and only the latter should mask to end of line.
+fn has_suffix(name: &str, suffix: &str) -> bool {
+    name.len() > suffix.len()
+        && name.ends_with(suffix)
+        && matches!(
+            name.as_bytes()[name.len() - suffix.len() - 1],
+            b'-' | b'_' | b'.'
+        )
 }
 
 /// Whether the character at `start` opens a quoted value.
@@ -699,7 +999,7 @@ fn value_quote(input: &str, start: usize) -> Option<char> {
     }
 }
 
-/// Whether `token` introduces a separate credential (`Bearer <value>`).
+/// Whether `token` introduces a separate credential after an auth scheme.
 fn is_auth_scheme(token: &str) -> bool {
     token.eq_ignore_ascii_case("bearer") || token.eq_ignore_ascii_case("basic")
 }
@@ -727,6 +1027,11 @@ mod tests {
     /// `key: value`, built at runtime for the same reason.
     fn colon_pair(key: &str, value: &str) -> String {
         format!("{key}: {value}")
+    }
+
+    /// A URL query parameter, built at runtime for the same reason.
+    fn query(key: &str, value: &str) -> String {
+        format!("?{key}={value}")
     }
 
     /// A unique directory under the system temp directory; `init_logging`
@@ -852,15 +1157,19 @@ mod tests {
     }
 
     #[test]
-    fn leaves_ordinary_words_and_text_unchanged() {
-        let text = "secretary=alice tokens=5 monkey=banana passwordless=true; \
-                    token bucket, seed drill";
+    fn leaves_ordinary_lines_unchanged() {
+        let mut lines = vec![
+            "GET /v1/bars?symbol=BTC-USD&limit=100 status=200 elapsed_ms=12".to_owned(),
+            "secretary=available tokens=remaining monkey=banana passwordless=login".to_owned(),
+            "token bucket, seed drill".to_owned(),
+            "plain message with no secrets".to_owned(),
+        ];
+        lines.push(assignment("config.risk.max_daily_loss_pct", "2.0"));
+        lines.push(assignment("auth.mode", "quiet"));
 
-        assert_eq!(redact_text(text), text);
-        assert_eq!(
-            redact_text("plain message with no secrets"),
-            "plain message with no secrets"
-        );
+        for text in lines {
+            assert_eq!(redact_text(&text), text, "{text:?} must pass through");
+        }
     }
 
     #[test]
@@ -979,6 +1288,158 @@ mod tests {
             !contents.contains(FAKE_CREDENTIAL),
             "raw fake credential leaked into the JSON log: {contents}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redacts_url_query_parameters() {
+        let fake = FAKE_CREDENTIAL;
+        let url = format!(
+            "GET https://api.example.test/v1/bars{}&symbol=BTC-USD&limit=100",
+            query("api_key", fake)
+        );
+
+        let redacted = redact_text(&url);
+
+        assert!(!redacted.contains(fake), "credential leaked: {redacted}");
+        assert!(
+            redacted.contains(&query("api_key", REDACTED)),
+            "query value was not masked: {redacted}"
+        );
+        assert!(
+            redacted.contains("symbol=BTC-USD") && redacted.contains("limit=100"),
+            "ordinary parameters must survive: {redacted}"
+        );
+
+        let signed = format!(
+            "GET https://bucket.example.test/object{}",
+            query("X-Amz-Signature", fake)
+        );
+        assert!(
+            !redact_text(&signed).contains(fake),
+            "signed URL parameter leaked"
+        );
+    }
+
+    #[test]
+    fn redacts_header_values_with_dotted_and_hyphenated_names() {
+        let fake = FAKE_CREDENTIAL;
+
+        assert_eq!(
+            redact_text(&format!("X-Api-Key: {fake}")),
+            format!("X-Api-Key: {REDACTED}")
+        );
+        assert_eq!(
+            redact_text(&format!("request.header.authorization: {fake}")),
+            format!("request.header.authorization: {REDACTED}")
+        );
+
+        let proxy = format!("Proxy-Authorization: Basic {fake} trailing words");
+        let redacted = redact_text(&proxy);
+        assert!(!redacted.contains(fake), "scheme value leaked: {redacted}");
+        assert_eq!(redacted, format!("Proxy-Authorization: {REDACTED}"));
+    }
+
+    #[test]
+    fn redacts_authentication_scheme_values() {
+        let fake = FAKE_CREDENTIAL;
+
+        let free_text = format!("retrying with Bearer {fake} after 500");
+        assert_eq!(
+            redact_text(&free_text),
+            format!("retrying with Bearer {REDACTED} after 500")
+        );
+
+        let structured = assignment("token", &format!("Bearer {fake}"));
+        assert_eq!(
+            redact_text(&structured),
+            assignment("token", REDACTED),
+            "a scheme and its credential are one value"
+        );
+    }
+
+    #[test]
+    fn redacts_structured_credential_fields() {
+        let fake = FAKE_CREDENTIAL;
+
+        let key = "api_key";
+        let nested = "password";
+        let json =
+            format!(r#"{{"{key}": "{fake}","nested":{{"{nested}": "{fake}"}},"user":"sam"}}"#);
+
+        let redacted = redact_text(&json);
+
+        assert!(
+            !redacted.contains(fake),
+            "JSON credential leaked: {redacted}"
+        );
+        assert_eq!(
+            redacted.matches(REDACTED).count(),
+            2,
+            "both credential fields must be masked: {redacted}"
+        );
+        assert!(
+            redacted.contains(r#""user":"sam""#),
+            "non-sensitive fields must survive: {redacted}"
+        );
+
+        let logfmt = format!("user=sam {}", assignment("refresh_token", fake));
+        assert_eq!(
+            redact_text(&logfmt),
+            format!("user=sam {}", assignment("refresh_token", REDACTED))
+        );
+    }
+
+    #[test]
+    fn redaction_is_linear_and_handles_a_very_long_line() {
+        let fake = FAKE_CREDENTIAL;
+        let padding = "x".repeat(1_000_000);
+        let line = format!("{padding} {}", assignment(FAKE_KEY, fake));
+
+        let redacted = redact_text(&line);
+
+        assert!(redacted.len() < line.len());
+        assert!(redacted.ends_with(&assignment(FAKE_KEY, REDACTED)));
+        assert!(!redacted.contains(fake));
+
+        let ordinary = "tokenless=true status=ok ".repeat(200_000);
+        assert_eq!(redact_text(&ordinary), ordinary);
+    }
+
+    #[test]
+    fn log_file_name_matches_the_daily_rotation_format() {
+        assert_eq!(log_file_name(0), "algopal.1970-01-01.log");
+        assert_eq!(log_file_name(19_782), "algopal.2024-02-29.log");
+        assert_eq!(log_file_name(20_796), "algopal.2026-12-09.log");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_files_are_owner_only_on_unix() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = unique_temp_dir("perms");
+        let config = LoggingConfig {
+            level: "info".to_owned(),
+            json: false,
+            file_enabled: true,
+            log_dir: Some(dir.clone()),
+            max_files: None,
+        };
+
+        let guard = init_logging(&config).unwrap();
+        tracing::info!("owner-only smoke");
+        drop(guard);
+
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "log file {path:?} must be owner-only");
+            checked += 1;
+        }
+        assert_eq!(checked, 1, "expected exactly one log file in {dir:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
