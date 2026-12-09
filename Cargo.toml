@@ -53,6 +53,21 @@ zeroize = "1"
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 
+# Windows MSVC links every test binary into one .pdb per target; the bundled
+# DuckDB/Arrow/Parquet debuginfo overflows the 4 GB limit (LNK1140). Keep
+# file/line info for workspace code, drop heavy third-party debuginfo.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = 0
+
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
