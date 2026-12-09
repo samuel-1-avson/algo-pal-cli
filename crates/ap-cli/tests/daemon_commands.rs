@@ -266,3 +266,36 @@ fn a_sigkilled_daemon_loses_no_acknowledged_mark() {
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(preview["data"]["approved"], true, "{preview}");
 }
+
+#[test]
+fn a_routed_market_preview_with_a_price_uses_it_as_the_reference() {
+    let sandbox = Sandbox::new("routed-market-price");
+    let store = sandbox.store_arg();
+    let mut daemon = sandbox.start_daemon();
+
+    let (output, mark) = sandbox.json(&["mark", "set", "BTC", "60000", "--store", store]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(mark["data"]["price"], "60000", "{mark}");
+
+    // The daemon applies `--price` as a quote override for this preview only. A
+    // market order must not carry it as a limit.
+    let (output, preview) = sandbox.json(&[
+        "order", "preview", "BTC", "buy", "0.05", "--price", "61000", "--store", store,
+    ]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(preview["data"]["approved"], true, "{preview}");
+    assert!(preview["data"]["limitPrice"].is_null(), "{preview}");
+
+    // The override is cleared afterwards: a preview without `--price` is priced at
+    // the mark, not at the earlier override.
+    let (output, plain) =
+        sandbox.json(&["order", "preview", "BTC", "buy", "0.05", "--store", store]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(
+        !plain["data"]["referencePrice"]
+            .to_string()
+            .contains("61000"),
+        "the override must not outlive its preview: {plain}"
+    );
+    daemon.kill();
+}

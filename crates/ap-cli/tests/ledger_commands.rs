@@ -669,3 +669,43 @@ fn g_mark_set_lets_an_order_confirm_on_an_empty_store() {
     assert!(confirm.status.success(), "{value}");
     assert_eq!(value["data"]["outcome"], "submitted");
 }
+
+#[test]
+fn h_a_market_preview_with_a_price_uses_it_as_the_reference_not_a_limit() {
+    let sandbox = Sandbox::new("market-price");
+    let (set, value) = sandbox.json(&[
+        "mark",
+        "set",
+        "BTC",
+        "60000",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(set.status.success(), "{value}");
+
+    // `--price` on a market order is the reference the quote is taken at. It is
+    // not a limit: the OMS refuses a market order that carries one.
+    let (preview, value) = sandbox.json(&[
+        "order",
+        "preview",
+        "BTC",
+        "buy",
+        "0.05",
+        "--price",
+        "61000",
+        "--store",
+        sandbox.store_arg(),
+    ]);
+    assert!(
+        preview.status.success(),
+        "a market preview is valid: {value}"
+    );
+    assert_eq!(value["data"]["orderType"], "MARKET", "{value}");
+    assert!(value["data"]["limitPrice"].is_null(), "{value}");
+    let reference = value["data"]["referencePrice"].as_str().unwrap();
+    assert_eq!(
+        Price::try_from(reference).unwrap(),
+        Price::try_from("61000").unwrap(),
+        "{value}"
+    );
+}

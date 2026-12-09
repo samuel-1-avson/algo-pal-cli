@@ -185,19 +185,24 @@ pub fn preview_in(
     let now = now_ms();
 
     // A limit order needs a price even when the quote comes from the store;
-    // using the latest mark is the only non-invented default.
-    let limit_price = if input.order_type == OrderType::Limit && input.price.is_none() {
-        Some(mark_of(service, context, &input.symbol).ok_or_else(|| {
-            CliError::validation(
-                "price",
-                format!(
-                    "{} has no mark in the ledger; pass --price for a limit order",
-                    input.symbol
-                ),
-            )
-        })?)
-    } else {
-        input.price
+    // using the latest mark is the only non-invented default. Only a limit
+    // order carries a limit price: for any other type `--price` is the quote
+    // override (the reference price), not a limit, and the OMS refuses a
+    // market order that carries one.
+    let limit_price = match input.order_type {
+        OrderType::Limit => Some(match input.price {
+            Some(price) => price,
+            None => mark_of(service, context, &input.symbol).ok_or_else(|| {
+                CliError::validation(
+                    "price",
+                    format!(
+                        "{} has no mark in the ledger; pass --price for a limit order",
+                        input.symbol
+                    ),
+                )
+            })?,
+        }),
+        _ => None,
     };
 
     let request = PreviewRequest {
