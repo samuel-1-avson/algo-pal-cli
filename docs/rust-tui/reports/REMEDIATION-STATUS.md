@@ -38,13 +38,13 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | **done** | `97572ff` — 287/287, parity 6/6. Loader replaced: caps enforced while building nodes, so a bomb is refused before it expands |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | held: `ap-tui` links `ap-data`/DuckDB, and the host has ~1 GB free |
 | REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | **done** | `16f9e42` — 68/68. Zone check delegates to `jiff::tz::TimeZone::get` (D-REM-11); `0600` compiles for Linux but cannot be proven on this host |
-| REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | todo | |
-| REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | todo | |
+| REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | running | `deleg_f9c0fe1f` |
+| REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | running | `deleg_f9c0fe1f` |
 | REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | **done** | `8b579ec` — 86/86, parity 6/6. Warmup was already identical; the batch's *non-causal* length guard is the only divergence |
 | REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | todo | |
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | **done** | `ff99183` — `unmaintained = "all"` plus one time-bounded ignore (D-063); 17 duplicates are upstream-pinned, none dedupe-able. Workspace nextest deferred to the T22 gate (no code changed here) |
-| REM-T19 | W6 | `ap-oms`: split `service/` into modules | running | `deleg_9118a935` (subagent) |
+| REM-T19 | W6 | `ap-oms`: split `service/` into modules | gate | subagent done: 2,859 → 292 lines + 12 modules; my gate running |
 | REM-T20 | W6 | `ap-data`: split crate, DuckDB feature ADR | todo | |
 | REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | todo | |
 | REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | todo | |
