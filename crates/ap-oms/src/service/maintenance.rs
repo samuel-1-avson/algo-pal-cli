@@ -1,0 +1,136 @@
+//! Periodic and account-level work: marks, the lazy day roll and the tick.
+
+use ap_core::enums::Actor;
+use ap_core::ledger::{BookId, LedgerEvent};
+use ap_core::money::{Money, Price};
+use ap_risk::day_roll::trading_day;
+
+use jiff::Timestamp;
+
+use super::OmsService;
+use super::commit::truncate;
+use super::error::OmsError;
+
+impl OmsService {
+    /// Records one mark price for valuation.
+    ///
+    /// The venue cannot be a book of record (D-041 (2)), so the engine feeds
+    /// observed marks here; the projection values positions at the latest mark.
+    /// A mark is account-level and therefore operator/system only.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::ActorNotAllowed`] for a bot, agent, MCP client or plugin;
+    /// [`OmsError::UnknownInstrument`] when `symbol` is not in the projection;
+    /// [`OmsError::InvalidOrder`] for a non-positive price;
+    /// [`OmsError::Ledger`] when the ledger refuses the mark (for example one
+    /// that goes back in time); and the append errors of
+    /// the append errors of the private writer.
+    pub fn update_mark(
+        &mut self,
+        actor: Actor,
+        symbol: &str,
+        price: Price,
+        observed_at: Timestamp,
+        now: Timestamp,
+    ) -> Result<(), OmsError> {
+        if !matches!(actor, Actor::Operator | Actor::System) {
+            return Err(OmsError::actor_not_allowed(
+                actor,
+                BookId::Manual,
+                "record a mark",
+                "marks are account-level and operator/system only",
+            ));
+        }
+        if !self.projection.specs().contains_key(symbol) {
+            return Err(OmsError::UnknownInstrument {
+                symbol: symbol.to_owned(),
+            });
+        }
+        if !price.is_positive() {
+            return Err(OmsError::InvalidOrder {
+                reason: format!("a mark price must be positive, got {price}"),
+            });
+        }
+        self.append(
+            actor,
+            BookId::Manual,
+            LedgerEvent::MarkUpdated {
+                symbol: symbol.to_owned(),
+                mark: price,
+                observed_at: truncate(observed_at),
+            },
+            now,
+        )?;
+        Ok(())
+    }
+
+    /// Rolls the trading day when the epoch has none or the local date
+    /// advanced, appending `DAY_ROLLED` with the equity at that instant.
+    pub(super) fn ensure_day_rolled(&mut self, now: Timestamp) -> Result<(), OmsError> {
+        let Some(account) = self.projection.account(&self.config.account) else {
+            return Err(OmsError::AccountNotOpen {
+                account: self.config.account,
+            });
+        };
+        let timezone = account.timezone.clone();
+        let currency = account.currency;
+        let last = account.ledger.day.as_ref().map(|day| day.trading_day);
+        let today = trading_day(now, &timezone).map_err(|source| OmsError::InvalidOrder {
+            reason: format!("unknown trading-day time zone: {source}"),
+        })?;
+        if last.is_some_and(|last| today <= last) {
+            return Ok(());
+        }
+        let equity = self
+            .projection
+            .valuation(&self.config.account)?
+            .total
+            .equity;
+        let start = Money::new(equity, currency).map_err(|_| OmsError::Overflow {
+            what: "start-of-day equity",
+        })?;
+        self.append(
+            Actor::System,
+            BookId::Manual,
+            LedgerEvent::DayRolled {
+                trading_day: today,
+                timezone,
+                start_of_day_equity: start,
+            },
+            now,
+        )?;
+        Ok(())
+    }
+
+    /// Runs the periodic work: the lazy day roll, funding and borrow accrual on
+    /// interval boundaries, then the venue pump.
+    ///
+    /// Accrual is settled **before** the tick's fills are applied: a fill
+    /// rewrites the position's `updated_at`, and funding must never be anchored
+    /// to it. The checkpoint is the last boundary settled for the
+    /// `(book, symbol)` pair, initialised at `floor(opened_at / interval)` for
+    /// a new position, so fills can neither evade a boundary nor skip one.
+    ///
+    /// A perpetual position accrues [`funding`](crate::funding::funding) once per elapsed
+    /// [`FundingModel::interval`](crate::funding::FundingModel::interval); a negative position accrues [`borrow`](crate::borrow::borrow) once
+    /// per elapsed [`BorrowModel::interval`](crate::borrow::BorrowModel::interval). A multi-interval gap is charged
+    /// as one exact event for the whole number of intervals, and the checkpoint
+    /// moves to the last settled boundary, so no interval is charged twice. A
+    /// position without a mark is skipped (its amount cannot be computed) and
+    /// retried on the next tick.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the private day roll and
+    /// [`pump`](Self::pump), and the private append, plus
+    /// [`OmsError::Overflow`] for a non-positive interval or an amount outside
+    /// the exact range, and [`OmsError::Venue`] from a funding or borrow model.
+    pub fn tick(&mut self, now: Timestamp) -> Result<(), OmsError> {
+        let now = truncate(now);
+        self.ensure_day_rolled(now)?;
+        self.accrue(now)?;
+        self.pump(now)?;
+        Ok(())
+    }
+}

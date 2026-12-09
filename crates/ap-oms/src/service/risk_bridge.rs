@@ -1,0 +1,451 @@
+//! The bridge to `ap-risk`: the effective policy, the evaluation context, the
+//! portfolio the evaluator reads, and the worst-case risk price.
+
+use ap_core::enums::{Actor, OperationalMode, OrderSide, OrderType};
+use ap_core::ledger::{BookId, BudgetSubject};
+use ap_core::money::{MAX_PRICE_SCALE, Money, Price, Qty};
+use ap_core::types::{
+    Instrument, MarketQuote, PortfolioState, Position, RiskEvaluation, RiskPolicy,
+};
+use ap_risk::budget::{BudgetContext, BudgetUsage};
+use ap_risk::day_roll::trading_day;
+use ap_risk::{
+    EvalContext, PreTradeRequest, RequestedMode, evaluate_corrected, evaluate_corrected_with_budget,
+};
+use ap_store::projection::{OrderPhase, ProjectionError};
+
+use jiff::Timestamp;
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::{Decimal, RoundingStrategy};
+
+use super::commit::bot_of;
+use super::error::OmsError;
+use super::{OmsService, PreviewRequest};
+
+impl OmsService {
+    /// The effective policy: the ledger's policy if one was set, otherwise the
+    /// one passed to [`open`](Self::open), with the account's kill switch
+    /// layered on top (D-049 (5)).
+    pub(super) fn effective_policy(&self) -> Result<RiskPolicy, OmsError> {
+        let account = self.account_state()?;
+        let mut policy = account
+            .risk_policy
+            .clone()
+            .unwrap_or_else(|| self.policy.clone());
+        if let Some(level) = account.kill_switch {
+            policy.kill_switch_level = Some(level);
+        }
+        Ok(policy)
+    }
+
+    /// The blackout-aware evaluation context for `policy` at `now`.
+    pub(super) fn eval_context(
+        &self,
+        policy: &RiskPolicy,
+        now: Timestamp,
+    ) -> Result<EvalContext, OmsError> {
+        // The calendar is consulted only while the window is on: an unset
+        // calendar must not refuse orders the policy does not blackout-check.
+        let events = if policy.blackout_window_enabled {
+            self.blackout
+                .events(now)
+                .map_err(|source| OmsError::Blackout { source })?
+        } else {
+            Vec::new()
+        };
+        Ok(EvalContext::for_policy(policy, now, events.iter()))
+    }
+
+    /// Runs the pre-trade evaluator with the subject's budget when one exists.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn evaluate_risk(
+        &self,
+        request: &PreviewRequest,
+        instrument: &Instrument,
+        quote: &MarketQuote,
+        portfolio: &PortfolioState,
+        policy: &RiskPolicy,
+        context: &EvalContext,
+        actor: Actor,
+    ) -> Result<RiskEvaluation, OmsError> {
+        let order_price = risk_price(request.order_type, request.limit_price, request.side, quote)?;
+        // P0-2: the book that would take the risk answers whether the order
+        // reduces; never the account-wide net, which lets one book's position
+        // buy cover for another's.
+        let book_position_qty = self.book_position(request.book, &request.symbol)?;
+        let pre_trade = PreTradeRequest {
+            instrument,
+            quote,
+            portfolio,
+            policy,
+            side: request.side,
+            qty: request.qty,
+            order_price,
+            spread_bps: quote_spread_bps(quote),
+            reduce_only: request.reduce_only,
+            book_position_qty,
+            requested_mode: RequestedMode::Paper,
+        };
+        // A reduce-only order only closes exposure, so budgets do not gate it.
+        // A budget that refused a close (a bot that spent its daily loss, or an
+        // expired bot) would leave the position open exactly when the kill
+        // switch or the flatten must close it (reviewer finding 2; budget.rs
+        // leaves closing to the engine's FLATTEN action).
+        if request.reduce_only {
+            return Ok(evaluate_corrected(&pre_trade, context));
+        }
+        // A bot's book spends the bot's budget even when the operator confirms
+        // its order; an agent's budget follows the agent actor.
+        let subject = match actor {
+            Actor::Bot(bot) => Some(BudgetSubject::Bot(bot)),
+            Actor::Agent(agent) => Some(BudgetSubject::Agent(agent)),
+            _ => bot_of(request.book).map(BudgetSubject::Bot),
+        };
+        let account = self.account_state()?;
+        let Some((subject, budget)) = subject.and_then(|subject| {
+            account
+                .budgets
+                .get(&subject)
+                .copied()
+                .map(|budget| (subject, budget))
+        }) else {
+            return Ok(evaluate_corrected(&pre_trade, context));
+        };
+        let usage = self.budget_usage(&subject)?;
+        let today = account
+            .ledger
+            .day
+            .as_ref()
+            .map(|day| day.trading_day)
+            .ok_or(OmsError::Ledger {
+                source: ProjectionError::NoTradingDay {
+                    seq: self.projection.last_seq(),
+                    account: self.config.account,
+                },
+            })?;
+        let budget_context = BudgetContext {
+            subject: &subject,
+            budget: &budget,
+            usage: &usage,
+            today,
+        };
+        Ok(evaluate_corrected_with_budget(
+            &pre_trade,
+            context,
+            &budget_context,
+        ))
+    }
+
+    /// The ledger-derived counters one budget reads.
+    ///
+    /// `orders_today` counts orders the subject's book already submitted today.
+    /// `loss_today` is the account's equity loss since the day opened, which is
+    /// conservative because it includes unrealized `PnL`; the ledger does not
+    /// keep a per-day realized total.
+    fn budget_usage(&self, subject: &BudgetSubject) -> Result<BudgetUsage, OmsError> {
+        let account = self.account_state()?;
+        let day = account.ledger.day.as_ref().ok_or(OmsError::Ledger {
+            source: ProjectionError::NoTradingDay {
+                seq: self.projection.last_seq(),
+                account: self.config.account,
+            },
+        })?;
+        let today = day.trading_day;
+        let timezone = account.timezone.clone();
+        let mut orders_today: u32 = 0;
+        for order in account.ledger.orders.values() {
+            if let BudgetSubject::Bot(bot) = subject
+                && order.book != BookId::Bot(*bot)
+            {
+                continue;
+            }
+            let order_day = trading_day(order.submitted_at, &timezone).map_err(|source| {
+                OmsError::InvalidOrder {
+                    reason: format!("unknown trading-day time zone: {source}"),
+                }
+            })?;
+            if order_day == today {
+                orders_today = orders_today.checked_add(1).ok_or(OmsError::Overflow {
+                    what: "orders today",
+                })?;
+            }
+        }
+        let equity = self
+            .projection
+            .valuation(&self.config.account)?
+            .total
+            .equity;
+        let loss = day
+            .start_of_day_equity
+            .checked_sub(equity)
+            .ok_or(OmsError::Overflow { what: "daily loss" })?;
+        let loss_today = if loss > Decimal::ZERO {
+            Money::new(loss, account.currency)
+                .map_err(|_| OmsError::Overflow { what: "daily loss" })?
+        } else {
+            Money::zero(account.currency)
+        };
+        Ok(BudgetUsage {
+            trading_day: today,
+            orders_today,
+            loss_today,
+        })
+    }
+
+    /// The portfolio the evaluator reads, with the reduce-only fallback of
+    /// D-049 (4) when the ratio denominators are not positive.
+    ///
+    /// The fallback is allowed only for an order that strictly reduces the
+    /// *submitting book's* own position (P0-2): an account the projection cannot
+    /// value must not let a flat book buy cover for another book's exposure.
+    pub(super) fn portfolio_for_risk(
+        &self,
+        book: BookId,
+        symbol: &str,
+        side: OrderSide,
+        qty: Qty,
+        reduce_only: bool,
+    ) -> Result<PortfolioState, OmsError> {
+        match self.projection.to_portfolio_state(&self.config.account) {
+            Ok(portfolio) => Ok(portfolio),
+            Err(ProjectionError::UndefinedRatio { .. })
+                if reduce_only && self.strictly_reduces(book, symbol, side, qty)? =>
+            {
+                self.fallback_portfolio()
+            }
+            Err(source) => Err(OmsError::Ledger { source }),
+        }
+    }
+
+    /// The submitting book's own signed position in `symbol` (P0-2).
+    ///
+    /// Only this book's `(book, symbol)` row is read; another book's position is
+    /// never summed in, because the book that would take the risk is the only
+    /// one that can answer whether an order reduces it. A book that is present
+    /// with no row for the symbol is flat.
+    ///
+    /// The projection writes a book's row with the first flow, fill, funding or
+    /// borrow that lands on it — its fold models an absent row as an empty book —
+    /// so an absent *bot* row is an empty book and reads as [`Qty::ZERO`]. The
+    /// manual book is written when the epoch opens and can never be absent; if
+    /// it is, the epoch is corrupt and the order is refused rather than risked
+    /// against a position the ledger does not hold.
+    fn book_position(&self, book: BookId, symbol: &str) -> Result<Qty, OmsError> {
+        let account = self.account_state()?;
+        match account.ledger.books.get(&book) {
+            Some(state) => Ok(state
+                .positions
+                .get(symbol)
+                .map_or(Qty::ZERO, |position| position.qty)),
+            None if matches!(book, BookId::Bot(_)) => Ok(Qty::ZERO),
+            None => Err(OmsError::InvalidOrder {
+                reason: format!(
+                    "the {book} book has no row in this epoch, so the position in {symbol} is unknown"
+                ),
+            }),
+        }
+    }
+
+    /// Whether `side`/`qty` strictly reduces `book`'s own position in `symbol`,
+    /// using the evaluator's exact definition. Positions of other books are
+    /// never summed in (P0-2).
+    fn strictly_reduces(
+        &self,
+        book: BookId,
+        symbol: &str,
+        side: OrderSide,
+        qty: Qty,
+    ) -> Result<bool, OmsError> {
+        let current = self.book_position(book, symbol)?.amount();
+        let delta = match side {
+            OrderSide::Buy => qty.amount(),
+            OrderSide::Sell => {
+                Decimal::ZERO
+                    .checked_sub(qty.amount())
+                    .ok_or(OmsError::Overflow {
+                        what: "order quantity",
+                    })?
+            }
+            _ => return Ok(false),
+        };
+        Ok(!current.is_zero()
+            && sign(delta) == -sign(current)
+            && qty.amount().abs() <= current.abs())
+    }
+
+    /// A [`PortfolioState`] with zeros for the ratios the projection cannot
+    /// compute, used only for a strictly reducing order (D-049 (4)).
+    fn fallback_portfolio(&self) -> Result<PortfolioState, OmsError> {
+        let account = self.account_state()?;
+        let valuation = self.projection.valuation(&self.config.account)?;
+        let day = account.ledger.day.as_ref().ok_or(OmsError::Ledger {
+            source: ProjectionError::NoTradingDay {
+                seq: self.projection.last_seq(),
+                account: self.config.account,
+            },
+        })?;
+        let equity = valuation.total.equity;
+        let peak = account
+            .ledger
+            .peak_equity
+            .map_or(equity, |peak| peak.max(equity));
+        let mut positions = Vec::with_capacity(valuation.total.positions.len());
+        for line in &valuation.total.positions {
+            let average = line
+                .avg_entry
+                .round_dp_with_strategy(MAX_PRICE_SCALE, RoundingStrategy::MidpointNearestEven);
+            let avg_entry_price = Price::new(average).map_err(|_| OmsError::Overflow {
+                what: "position average entry price",
+            })?;
+            positions.push(Position {
+                symbol: line.symbol.clone(),
+                qty: line.qty,
+                avg_entry_price,
+                mark_price: line.mark,
+                market_value_usd: line.market_value,
+                unrealized_pnl_usd: line.unrealized_pnl,
+                unrealized_pnl_pct: 0.0,
+                realized_pnl_usd: line.realized_pnl,
+                fees_paid_usd: line.fees_paid,
+                stop_loss_price: None,
+                take_profit_price: None,
+                bot_id: bot_of(line.book),
+                opened_at: line.opened_at,
+                updated_at: line.updated_at,
+            });
+        }
+        let open_orders = account
+            .ledger
+            .orders
+            .values()
+            .filter(|order| order.phase.is_open())
+            .count();
+        let filled_orders = account
+            .ledger
+            .orders
+            .values()
+            .filter(|order| order.phase == OrderPhase::Filled)
+            .count();
+        let count = |what: &'static str, value: usize| -> Result<u32, OmsError> {
+            u32::try_from(value).map_err(|_| OmsError::Overflow { what })
+        };
+        Ok(PortfolioState {
+            mode: OperationalMode::Paper,
+            starting_capital_usd: account.ledger.starting_cash,
+            net_deposits_usd: account
+                .ledger
+                .deposits
+                .checked_sub(account.ledger.withdrawals)
+                .ok_or(OmsError::Overflow {
+                    what: "net deposits",
+                })?,
+            cash_balance_usd: valuation.total.cash,
+            locked_margin_usd: valuation.total.locked_margin,
+            equity_usd: equity,
+            realized_pnl_usd: valuation.total.realized_pnl,
+            unrealized_pnl_usd: valuation.total.unrealized_pnl,
+            total_fees_usd: valuation.total.fees,
+            peak_equity_usd: peak,
+            drawdown_pct: 0.0,
+            daily_start_equity_usd: day.start_of_day_equity,
+            daily_pnl_pct: 0.0,
+            leverage: 0.0,
+            positions,
+            equity_history: Vec::new(),
+            attribution: Vec::new(),
+            open_orders_count: count("open orders", open_orders)?,
+            filled_orders_count: count("filled orders", filled_orders)?,
+            updated_at: account.last_at,
+        })
+    }
+}
+
+/// The quote's price when it is strictly positive.
+pub(super) fn positive_price(quote: &MarketQuote) -> Option<Price> {
+    quote.price.filter(Price::is_positive)
+}
+
+/// The price a proposed order is risked at: the most it can cost (P0-3).
+///
+/// A limit or stop-limit order can fill at its limit however far that is from
+/// the mark, so it is risked at its limit — a buy can never pay more than its
+/// limit. A sell is risked at `max(limit_price, quote_price)`: a sell limit
+/// below the mark is marketable and opens at the mark, so the larger figure is
+/// the exposure it creates. Every other order type is risked at the quote.
+///
+/// A limit-style order without a positive limit price is refused rather than
+/// risked at the mark: falling back to the quote would understate the order's
+/// worst case, which is exactly the hole this closes.
+///
+/// # Errors
+///
+/// [`OmsError::NoQuote`] when the quote has no positive price;
+/// [`OmsError::InvalidOrder`] for a limit-style order with no positive limit
+/// price.
+pub(super) fn risk_price(
+    order_type: OrderType,
+    limit_price: Option<Price>,
+    side: OrderSide,
+    quote: &MarketQuote,
+) -> Result<Price, OmsError> {
+    let quote_price = positive_price(quote).ok_or_else(|| OmsError::NoQuote {
+        symbol: quote.symbol.clone(),
+    })?;
+    match order_type {
+        OrderType::Limit | OrderType::StopLimit => {
+            let limit = limit_price
+                .filter(Price::is_positive)
+                .ok_or_else(|| OmsError::InvalidOrder {
+                    reason: format!(
+                        "a {order_type:?} order must carry a positive limit price to be risked at its worst case, got {}",
+                        limit_price.map_or_else(|| "no limit price".to_owned(), |price| price.to_string())
+                    ),
+                })?;
+            // A buy can never pay more than its limit, so the limit is its worst
+            // cost even when the mark is higher: a bid resting below the market
+            // cannot fill at the mark, and charging it the mark would refuse
+            // orders that can never spend that much. A sell is the other way
+            // round: a sell limit below the mark is marketable and opens at the
+            // mark, so the larger figure is the exposure it creates. `OrderSide`
+            // is non-exhaustive, so anything not a buy takes the cautious arm.
+            Ok(if side == OrderSide::Buy {
+                limit
+            } else {
+                core::cmp::max(limit, quote_price)
+            })
+        }
+        _ => Ok(quote_price),
+    }
+}
+
+/// The quoted spread in basis points, when both sides are usable.
+pub(super) fn quote_spread_bps(quote: &MarketQuote) -> Option<f64> {
+    let bid = quote.bid.filter(Price::is_positive)?;
+    let ask = quote.ask.filter(Price::is_positive)?;
+    if ask < bid {
+        return None;
+    }
+    let mid = bid
+        .amount()
+        .checked_add(ask.amount())?
+        .checked_div(Decimal::from(2))?;
+    if mid <= Decimal::ZERO {
+        return None;
+    }
+    let spread = ask.amount().checked_sub(bid.amount())?;
+    spread
+        .checked_mul(Decimal::from(10_000))?
+        .checked_div(mid)?
+        .to_f64()
+}
+
+/// `Math.sign` for a decimal: `-1`, `0` or `1`.
+fn sign(value: Decimal) -> i8 {
+    if value.is_zero() {
+        0
+    } else if value.is_sign_negative() {
+        -1
+    } else {
+        1
+    }
+}
