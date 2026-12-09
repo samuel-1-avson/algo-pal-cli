@@ -32,8 +32,8 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T04 | W1 | `ap-cli` + `ap-oms`: kill over daemon IPC, real `daemon stop`, restart rehydration | **done** | `2d02d16` (T04a) + `00db94b` (T04b) |
 | REM-T05 | W1 | `ap-cli`: 26 stub commands exit non-zero and report `ok: false` | **done** | `cb4f256` |
 | REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | **done** | `0005578` — 119/119, all 200 golden cases |
-| REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | todo | |
-| REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | todo | |
+| REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | **done** | `2185eec` — 153/153 |
+| REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | split | `T08a` = book wiring + worst-case pricing + atomic batch + `kill --reason`, `T08b` = bracket TP + funding + ids (D-REM-8) |
 | REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, no unbounded timeouts | todo | |
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | todo | |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | |
@@ -100,6 +100,12 @@ build is not reliable regardless of what changed.
   same one instead of getting a second, invented formula. A pure close reserves
   nothing because `opening_qty` is zero, which is why a close is not blocked by
   capital.
+- **D-REM-8 (T08 split in two).** T08 carries six findings across one crate.
+  `T08a` (book wiring, worst-case limit pricing, atomic `preview()` batch,
+  `kill --reason`) lands first because it unblocks the workspace; `T08b`
+  (bracket take-profit, funding checkpoint, monotonic ids) follows, owning the
+  same files so the two run strictly in sequence. The audit's finding count is
+  unchanged; only the delivery is.
 
 ## Found during remediation (not in the original 30)
 
@@ -145,6 +151,12 @@ build is not reliable regardless of what changed.
   that number ever reaches a human it reads as a bug rather than a refusal. The
   CLI always prints a blocked order's checks, and `ORDER_PARAMETERS` is the row
   that explains it, so this is cosmetic; an `Option<Money>` would be honest.
+- **REM-B8 — a rejected snapshot still cannot say which account.** `ValidateError`
+  names the account, book or subject and the field, but `snapshot.rs` only asks
+  `is_err()` and reports `FallbackReason::InvalidProjection`, so the detail never
+  reaches an operator. The fallback itself is right (a ledger this build cannot
+  re-check still opens by replaying); plumbing the message into the warning is a
+  follow-up for whoever owns `snapshot.rs`.
 
 ## Open questions for the human
 
