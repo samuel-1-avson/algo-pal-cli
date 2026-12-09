@@ -85,6 +85,7 @@ mod fold;
 mod portfolio;
 mod spec;
 mod state;
+mod validate;
 mod valuation;
 
 use std::collections::BTreeMap;
@@ -106,6 +107,7 @@ pub use self::state::{
     AccountState, BookState, DayState, EpochState, FillState, IntentPhase, IntentState, MarkState,
     OrderPhase, OrderState, OrderTerms, PositionState,
 };
+pub use self::validate::ValidateError;
 pub use self::valuation::{AccountValuation, PositionValuation, Valuation};
 
 /// How far, in milliseconds, a mark's `observed_at` may lie after the `at` of
@@ -300,21 +302,21 @@ impl Projection {
         &self.specs
     }
 
-    /// Re-checks every instrument spec, for a projection that did not come
-    /// from [`Projection::new`].
+    /// Re-checks every instrument spec, risk policy, budget and ledger record,
+    /// for a projection that did not come from [`Projection::new`].
     ///
-    /// `Projection` and `InstrumentSpec` deserialize without validation, so a
-    /// snapshot is never trusted until this passes (B-48): a spec with a zero
-    /// multiplier would make fills move no cash.
+    /// `Projection` and its state deserialize without validation, so a
+    /// snapshot is never trusted until this passes (B-48, P0-12): a spec with
+    /// a zero multiplier would make fills move no cash, a NaN leverage cap
+    /// would make every sizing check false, and a negative budget would limit
+    /// nothing. The fold rejects these on the way in; this is the snapshot
+    /// path's re-check.
     ///
     /// # Errors
     ///
-    /// The first [`SpecError`] of [`InstrumentSpec::validate`].
-    pub fn validate(&self) -> Result<(), SpecError> {
-        for spec in self.specs.values() {
-            spec.validate()?;
-        }
-        Ok(())
+    /// The first [`ValidateError`] the projection breaks.
+    pub fn validate(&self) -> Result<(), ValidateError> {
+        validate::check(self)
     }
 
     /// Values every book of an account at its marks, and their sum.
@@ -419,4 +421,66 @@ impl Projection {
 /// `max(peak, equity)`, starting from `equity`.
 fn raise(peak: Option<Decimal>, equity: Decimal) -> Decimal {
     peak.map_or(equity, |peak| peak.max(equity))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use ap_core::AccountId;
+    use ap_core::enums::Actor;
+    use ap_core::ledger::{Epoch, LedgerEntry, LedgerEvent};
+    use ap_core::money::{Currency, Money};
+    use ap_core::types::RiskPolicy;
+    use jiff::Timestamp;
+
+    use super::{Projection, ValidateError};
+
+    /// An open account, folded from one `ACCOUNT_OPENED`.
+    fn opened() -> (Projection, AccountId) {
+        let account = AccountId::from_parts(9, 9).expect("valid account id");
+        let mut projection = Projection::new(Vec::new()).expect("no specs is valid");
+        let entry = LedgerEntry {
+            at: Timestamp::from_millisecond(0).expect("a representable instant"),
+            actor: Actor::Operator,
+            account,
+            epoch: Epoch::FIRST,
+            correlation: None,
+            causation_seq: None,
+            event: LedgerEvent::AccountOpened {
+                currency: Currency::Usd,
+                starting_cash: Money::parse("100000", Currency::Usd).expect("valid cash"),
+                timezone: "UTC".to_owned(),
+            },
+        };
+        projection
+            .apply_entry(1, &entry)
+            .expect("the account opens");
+        (projection, account)
+    }
+
+    /// JSON has no `NaN` or infinity, so a build that wrote one can only be
+    /// reproduced by setting the policy after the fold, not by deserializing.
+    #[test]
+    fn a_non_finite_leverage_cap_is_rejected() {
+        for cap in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let (mut projection, account) = opened();
+            let policy = RiskPolicy {
+                max_leverage: cap,
+                ..RiskPolicy::default()
+            };
+            projection
+                .accounts
+                .get_mut(&account)
+                .expect("the account is open")
+                .risk_policy = Some(policy);
+            let error = projection
+                .validate()
+                .expect_err("a non-finite cap is invalid");
+            assert!(
+                matches!(&error, ValidateError::RiskPolicy { field, .. } if *field == "max_leverage"),
+                "{error}"
+            );
+        }
+    }
 }
