@@ -34,7 +34,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | **done** | `0005578` — 119/119, all 200 golden cases |
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | **done** | `2185eec` — 153/153 |
 | REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | **done** | `T08a` `71d0c87` (380/380): book wiring, worst-case pricing, atomic batch. `T08b` `4e3848e` (118/118, trio 390/390): Limit take-profit + directional brackets, accrual-before-pump on the interval grid, ids proved monotonic across reopen and snapshot restore. `kill --reason` is not here; it needs `ap-core` (REM-B1) |
-| REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, no unbounded timeouts | todo | |
+| REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, fallible REST clients | running | `deleg_e84366cc` (subagent), `-j 1` |
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | **done** | `97572ff` — 287/287, parity 6/6. Loader replaced: caps enforced while building nodes, so a bomb is refused before it expands |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | held: `ap-tui` links `ap-data`/DuckDB, and the host has ~1 GB free |
 | REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | running | `deleg_0486b771` (subagent) |
