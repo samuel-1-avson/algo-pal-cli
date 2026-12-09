@@ -8,17 +8,19 @@
 //!
 //! # Endpoint
 //!
-//! On Unix the endpoint is a domain socket path, bound with mode `0600`. On
-//! Windows it is a named pipe. Windows pipes here use the default security
-//! descriptor, which admits the owner, administrators and SYSTEM. A descriptor
-//! that admits only the current user is a follow-up, because it needs a
-//! `SECURITY_ATTRIBUTES` value and this crate forbids `unsafe`.
+//! The endpoint belongs to one ledger store: [`Endpoint::for_store`] derives it
+//! from the store path, so two stores never share one. On Unix it is a domain
+//! socket in the per-user runtime or temp directory, bound with mode `0600`. On
+//! Windows it is a named pipe. The pipe uses the default security descriptor, which admits the owner,
+//! administrators and SYSTEM. A descriptor that admits only the current user is
+//! a follow-up, because it needs a `SECURITY_ATTRIBUTES` value and this crate
+//! forbids `unsafe`.
 //!
-//! # Liveness
+//! # Ownership
 //!
-//! [`is_live`] is a synchronous probe, so the ledger commands can refuse to
-//! write while a daemon owns the store. A server that starts on an endpoint
-//! another daemon holds fails to bind, and that failure is the second guard.
+//! [`bind`] claims the endpoint and fails when another server holds it. A daemon
+//! binds before it opens the ledger, so a CLI that probes with [`is_live`] sees
+//! the claim before the daemon writes anything.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,6 +41,10 @@ pub const INVALID_PARAMS: i64 = -32602;
 
 /// A refusal or failure from the server's domain (implementation-defined).
 pub const DOMAIN_ERROR: i64 = -32000;
+
+/// Windows `ERROR_PIPE_BUSY`: every instance of the pipe is serving a client.
+#[cfg(windows)]
+const PIPE_BUSY: i32 = 231;
 
 /// A JSON-RPC error object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,26 +130,27 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// The endpoint for a data directory: `algopal.sock` inside it on Unix, and
-    /// a pipe named for a hash of the directory on Windows, so two data
-    /// directories never share a pipe.
+    /// The endpoint for the ledger at `store`.
+    ///
+    /// The name hashes the full store path, so two stores get two endpoints. On
+    /// Unix the socket lives in the per-user runtime directory, or the temporary
+    /// directory, not beside the store: a socket path is capped at about 104
+    /// bytes on macOS, and a store path under the data directory can exceed that.
     #[must_use]
-    pub fn for_data_dir(data_dir: &Path) -> Self {
+    pub fn for_store(store: &Path) -> Self {
+        let key = format!("{:016x}", fnv1a(&store.to_string_lossy()));
         if cfg!(windows) {
             Self {
-                raw: format!(r"\\.\pipe\algopal-{:016x}", fnv1a(&data_dir.to_string_lossy())),
+                raw: format!(r"\\.\pipe\algopal-{key}"),
             }
         } else {
             Self {
-                raw: data_dir.join("algopal.sock").to_string_lossy().into_owned(),
+                raw: socket_dir()
+                    .join(format!("algopal-{key}.sock"))
+                    .to_string_lossy()
+                    .into_owned(),
             }
         }
-    }
-
-    /// An endpoint from its raw spelling: a socket path or a `\\.\pipe\` name.
-    #[must_use]
-    pub fn from_raw(raw: impl Into<String>) -> Self {
-        Self { raw: raw.into() }
     }
 
     /// The raw spelling, for messages and for the platform binding.
@@ -152,14 +159,22 @@ impl Endpoint {
         &self.raw
     }
 
-    /// The socket path (Unix only meaningful; kept for symmetry).
-    #[must_use]
-    pub fn path(&self) -> PathBuf {
+    /// The socket path on Unix.
+    #[cfg(unix)]
+    fn path(&self) -> PathBuf {
         PathBuf::from(&self.raw)
     }
 }
 
-/// 64-bit FNV-1a, enough to tell data directories apart in a pipe name.
+/// The directory for Unix sockets: `$XDG_RUNTIME_DIR` when the system sets one
+/// (per user, mode `0700`), otherwise the temporary directory (per user on macOS).
+fn socket_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+/// 64-bit FNV-1a, enough to tell store paths apart in an endpoint name.
 fn fnv1a(text: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {
@@ -180,7 +195,10 @@ pub trait Handler: Send + Sync + 'static {
     fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError>;
 }
 
-/// Probes an endpoint without a request. Synchronous, for the ledger commands.
+/// Probes an endpoint without sending a request.
+///
+/// A pipe whose instances are all busy counts as live: a daemon is serving
+/// clients, and a writer that treated it as absent would race the daemon.
 #[must_use]
 pub fn is_live(endpoint: &Endpoint) -> bool {
     probe(endpoint)
@@ -193,11 +211,129 @@ fn probe(endpoint: &Endpoint) -> bool {
 
 #[cfg(windows)]
 fn probe(endpoint: &Endpoint) -> bool {
-    std::fs::OpenOptions::new()
+    match std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(endpoint.as_str())
-        .is_ok()
+    {
+        Ok(_) => true,
+        Err(error) => error.raw_os_error() == Some(PIPE_BUSY),
+    }
+}
+
+/// A bound endpoint that has not started serving yet.
+#[derive(Debug)]
+pub struct Listener {
+    #[cfg(unix)]
+    socket: tokio::net::UnixListener,
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    next: tokio::net::windows::named_pipe::NamedPipeServer,
+    #[cfg(windows)]
+    name: String,
+}
+
+/// Claims `endpoint` so that no other server can serve it.
+///
+/// # Errors
+///
+/// [`IpcError::Io`] when another server holds the endpoint or it cannot be
+/// created.
+#[cfg(unix)]
+pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = endpoint.path();
+    if is_live(endpoint) {
+        return Err(IpcError::Io {
+            message: format!("{} is already served", endpoint.as_str()),
+        });
+    }
+    // A socket file left by a killed daemon answers nothing, so it is safe to remove.
+    let _ = std::fs::remove_file(&path);
+    let socket = tokio::net::UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(Listener { socket, path })
+}
+
+/// Claims `endpoint` so that no other server can serve it.
+///
+/// # Errors
+///
+/// [`IpcError::Io`] when another server holds the endpoint or it cannot be
+/// created.
+#[cfg(windows)]
+pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let name = endpoint.as_str().to_owned();
+    let next = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&name)
+        .map_err(|error| IpcError::Io {
+            message: format!("cannot serve {name}: {error}"),
+        })?;
+    Ok(Listener { next, name })
+}
+
+#[cfg(unix)]
+impl Listener {
+    /// Serves `handler` until the listener fails.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::Io`] when accepting a connection fails.
+    pub async fn run<H: Handler>(self, handler: Arc<H>) -> Result<(), IpcError> {
+        loop {
+            let (stream, _) = self.socket.accept().await?;
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let _ = serve_connection(stream, handler).await;
+            });
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(windows)]
+impl Listener {
+    /// Serves `handler` until the listener fails.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::Io`] when a pipe instance cannot be connected or created.
+    pub async fn run<H: Handler>(self, handler: Arc<H>) -> Result<(), IpcError> {
+        use tokio::net::windows::named_pipe::ServerOptions;
+
+        let mut server = self.next;
+        loop {
+            server.connect().await?;
+            let connected = server;
+            // Create the next instance before handing this one off, so a client
+            // never finds the name without a free instance.
+            server = ServerOptions::new().create(&self.name)?;
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let _ = serve_connection(connected, handler).await;
+            });
+        }
+    }
+}
+
+/// Binds and serves `handler` on `endpoint` until the task is dropped.
+///
+/// # Errors
+///
+/// The errors of [`bind`] and [`Listener::run`].
+pub async fn serve<H: Handler>(endpoint: &Endpoint, handler: Arc<H>) -> Result<(), IpcError> {
+    bind(endpoint)?.run(handler).await
 }
 
 /// Calls one method on a daemon and returns its result.
@@ -207,28 +343,59 @@ fn probe(endpoint: &Endpoint) -> bool {
 /// [`IpcError::NotRunning`] when no daemon answers, [`IpcError::Rpc`] for an
 /// error object, and the transport errors otherwise.
 pub async fn call(endpoint: &Endpoint, method: &str, params: Value) -> Result<Value, IpcError> {
-    let stream = connect(endpoint).await?;
-    exchange(stream, method, params).await
+    let frame = request_frame(method, &params)?;
+    let line = exchange(endpoint, &frame).await?;
+    parse_response(&line)
 }
 
+/// Calls one method on a daemon from synchronous code.
+///
+/// The ledger commands are synchronous, so they use this instead of [`call`].
+///
+/// # Errors
+///
+/// The same errors as [`call`].
 #[cfg(unix)]
-async fn connect(endpoint: &Endpoint) -> Result<tokio::net::UnixStream, IpcError> {
-    tokio::net::UnixStream::connect(endpoint.path())
-        .await
-        .map_err(|_| IpcError::NotRunning {
+pub fn call_blocking(endpoint: &Endpoint, method: &str, params: &Value) -> Result<Value, IpcError> {
+    let frame = request_frame(method, params)?;
+    let mut stream = std::os::unix::net::UnixStream::connect(endpoint.path()).map_err(|_| {
+        IpcError::NotRunning {
             endpoint: endpoint.as_str().to_owned(),
-        })
+        }
+    })?;
+    std::io::Write::write_all(&mut stream, &frame)?;
+    let line = read_line_blocking(&stream)?;
+    parse_response(&line)
 }
 
+/// Calls one method on a daemon from synchronous code.
+///
+/// The ledger commands are synchronous, so they use this instead of [`call`].
+///
+/// # Errors
+///
+/// The same errors as [`call`].
 #[cfg(windows)]
-async fn connect(endpoint: &Endpoint) -> Result<tokio::net::windows::named_pipe::NamedPipeClient, IpcError> {
-    use tokio::net::windows::named_pipe::ClientOptions;
-    // ERROR_PIPE_BUSY (231): every instance is serving a client. Retry briefly.
-    for _ in 0..50 {
-        match ClientOptions::new().open(endpoint.as_str()) {
-            Ok(client) => return Ok(client),
-            Err(error) if error.raw_os_error() == Some(231) => {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+pub fn call_blocking(endpoint: &Endpoint, method: &str, params: &Value) -> Result<Value, IpcError> {
+    let frame = request_frame(method, params)?;
+    let mut pipe = open_pipe_blocking(endpoint)?;
+    std::io::Write::write_all(&mut pipe, &frame)?;
+    let line = read_line_blocking(&pipe)?;
+    parse_response(&line)
+}
+
+/// Opens a client handle on the pipe, waiting briefly while it is busy.
+#[cfg(windows)]
+fn open_pipe_blocking(endpoint: &Endpoint) -> Result<std::fs::File, IpcError> {
+    for _ in 0..200 {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(endpoint.as_str())
+        {
+            Ok(file) => return Ok(file),
+            Err(error) if error.raw_os_error() == Some(PIPE_BUSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(_) => {
                 return Err(IpcError::NotRunning {
@@ -237,16 +404,28 @@ async fn connect(endpoint: &Endpoint) -> Result<tokio::net::windows::named_pipe:
             }
         }
     }
-    Err(IpcError::NotRunning {
-        endpoint: endpoint.as_str().to_owned(),
+    Err(IpcError::Io {
+        message: format!("{} stayed busy", endpoint.as_str()),
     })
 }
 
-async fn exchange<S>(stream: S, method: &str, params: Value) -> Result<Value, IpcError>
+/// Reads one response line from a blocking handle.
+#[cfg(any(unix, windows))]
+fn read_line_blocking<R>(source: &R) -> Result<String, IpcError>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    for<'a> &'a R: std::io::Read,
 {
-    let (read, mut write) = tokio::io::split(stream);
+    let mut reader = std::io::BufReader::new(source);
+    let mut line = String::new();
+    let read = std::io::BufRead::read_line(&mut reader, &mut line)?;
+    if read == 0 {
+        return Err(IpcError::Closed);
+    }
+    Ok(line)
+}
+
+/// Builds one request frame: a JSON object followed by a newline.
+fn request_frame(method: &str, params: &Value) -> Result<Vec<u8>, IpcError> {
     let request = json!({
         "jsonrpc": JSONRPC_VERSION,
         "id": 1,
@@ -257,18 +436,20 @@ where
         message: error.to_string(),
     })?;
     frame.push(b'\n');
-    write.write_all(&frame).await?;
-    write.flush().await?;
+    Ok(frame)
+}
 
-    let mut lines = BufReader::new(read).lines();
-    let line = lines.next_line().await?.ok_or(IpcError::Closed)?;
-    let mut response: Value = serde_json::from_str(&line).map_err(|error| IpcError::Protocol {
-        message: error.to_string(),
-    })?;
-    if let Some(error) = response.get("error").cloned() {
-        let error: RpcError = serde_json::from_value(error).map_err(|error| IpcError::Protocol {
+/// Reads a response line and returns its `result`, or the error it carries.
+fn parse_response(line: &str) -> Result<Value, IpcError> {
+    let mut response: Value =
+        serde_json::from_str(line.trim_end()).map_err(|error| IpcError::Protocol {
             message: error.to_string(),
         })?;
+    if let Some(error) = response.get("error").cloned() {
+        let error: RpcError =
+            serde_json::from_value(error).map_err(|error| IpcError::Protocol {
+                message: error.to_string(),
+            })?;
         return Err(IpcError::Rpc(error));
     }
     response
@@ -279,61 +460,44 @@ where
         })
 }
 
-/// Serves `handler` on `endpoint` until the task is dropped.
-///
-/// # Errors
-///
-/// [`IpcError::Io`] when the endpoint cannot be bound, for example because
-/// another daemon already holds it.
 #[cfg(unix)]
-pub async fn serve<H: Handler>(endpoint: &Endpoint, handler: Arc<H>) -> Result<(), IpcError> {
-    use std::os::unix::fs::PermissionsExt;
-    use tokio::net::UnixListener;
-
-    let path = endpoint.path();
-    if is_live(endpoint) {
-        return Err(IpcError::Io {
-            message: format!("{} is already served", endpoint.as_str()),
-        });
-    }
-    // A stale socket file from a killed daemon is safe to remove: nothing answers on it.
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    loop {
-        let (stream, _) = listener.accept().await?;
-        let handler = Arc::clone(&handler);
-        tokio::spawn(async move {
-            let _ = serve_connection(stream, handler).await;
-        });
-    }
+async fn exchange(endpoint: &Endpoint, frame: &[u8]) -> Result<String, IpcError> {
+    let stream = tokio::net::UnixStream::connect(endpoint.path())
+        .await
+        .map_err(|_| IpcError::NotRunning {
+            endpoint: endpoint.as_str().to_owned(),
+        })?;
+    exchange_on(stream, frame).await
 }
 
-/// Serves `handler` on `endpoint` until the task is dropped.
-///
-/// # Errors
-///
-/// [`IpcError::Io`] when the pipe cannot be created, for example because
-/// another daemon already holds it.
 #[cfg(windows)]
-pub async fn serve<H: Handler>(endpoint: &Endpoint, handler: Arc<H>) -> Result<(), IpcError> {
-    use tokio::net::windows::named_pipe::ServerOptions;
+async fn exchange(endpoint: &Endpoint, frame: &[u8]) -> Result<String, IpcError> {
+    use tokio::net::windows::named_pipe::ClientOptions;
 
-    let name = endpoint.as_str();
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(name)?;
-    loop {
-        server.connect().await?;
-        let connected = server;
-        // Create the next instance before handing this one off, so a client
-        // never finds the name without a free instance.
-        server = ServerOptions::new().create(name)?;
-        let handler = Arc::clone(&handler);
-        tokio::spawn(async move {
-            let _ = serve_connection(connected, handler).await;
-        });
+    // ERROR_PIPE_BUSY: every instance is serving a client. Retry briefly.
+    for _ in 0..200 {
+        match ClientOptions::new().open(endpoint.as_str()) {
+            Ok(client) => return exchange_on(client, frame).await,
+            Err(error) if error.raw_os_error() == Some(PIPE_BUSY) => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Err(_) => break,
+        }
     }
+    Err(IpcError::NotRunning {
+        endpoint: endpoint.as_str().to_owned(),
+    })
+}
+
+async fn exchange_on<S>(stream: S, frame: &[u8]) -> Result<String, IpcError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (read, mut write) = tokio::io::split(stream);
+    write.write_all(frame).await?;
+    write.flush().await?;
+    let mut lines = BufReader::new(read).lines();
+    lines.next_line().await?.ok_or(IpcError::Closed)
 }
 
 async fn serve_connection<S, H>(stream: S, handler: Arc<H>) -> Result<(), IpcError>
@@ -367,7 +531,11 @@ async fn answer<H: Handler>(line: &str, handler: &Arc<H>) -> Value {
         }
     };
     let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let Some(method) = request.get("method").and_then(Value::as_str).map(str::to_owned) else {
+    let Some(method) = request
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
         return error_reply(&id, &RpcError::invalid_params("missing method"));
     };
     let params = request.get("params").cloned().unwrap_or(Value::Null);

@@ -5,7 +5,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ap_api::ipc::{DOMAIN_ERROR, Endpoint, Handler, IpcError, METHOD_NOT_FOUND, RpcError, call, is_live, serve};
+use ap_api::ipc::{
+    DOMAIN_ERROR, Endpoint, Handler, IpcError, METHOD_NOT_FOUND, RpcError, call, call_blocking,
+    is_live, serve,
+};
 use serde_json::{Value, json};
 
 /// Echoes `params` back, refuses `refuse`, and reports any other method as unknown.
@@ -21,15 +24,12 @@ impl Handler for Echo {
     }
 }
 
-/// A fresh endpoint for one test. Unix uses a socket inside a temp directory.
+/// A fresh endpoint for one test, derived from a unique store path so that
+/// parallel tests never share a socket or a pipe.
 fn endpoint(tag: &str) -> Endpoint {
-    if cfg!(windows) {
-        Endpoint::from_raw(format!(r"\\.\pipe\algopal-ipc-test-{}-{tag}", std::process::id()))
-    } else {
-        let dir = std::env::temp_dir().join(format!("algopal-ipc-{}-{tag}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Endpoint::for_data_dir(&dir)
-    }
+    let dir = std::env::temp_dir().join(format!("algopal-ipc-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    Endpoint::for_store(&dir.join("ledger.sqlite"))
 }
 
 /// Starts a server on `endpoint` and waits until it answers.
@@ -49,9 +49,13 @@ async fn start(endpoint: &Endpoint) {
 async fn a_call_returns_the_result() {
     let endpoint = endpoint("result");
     start(&endpoint).await;
-    let result = call(&endpoint, "echo", json!({ "symbol": "BTC/USD", "qty": "0.05" }))
-        .await
-        .unwrap();
+    let result = call(
+        &endpoint,
+        "echo",
+        json!({ "symbol": "BTC/USD", "qty": "0.05" }),
+    )
+    .await
+    .unwrap();
     assert_eq!(result, json!({ "symbol": "BTC/USD", "qty": "0.05" }));
 }
 
@@ -93,8 +97,34 @@ async fn a_second_server_on_the_same_endpoint_is_refused() {
     let endpoint = endpoint("second");
     start(&endpoint).await;
     let second = serve(&endpoint, Arc::new(Echo)).await;
-    assert!(second.is_err(), "a second server must not take the endpoint");
+    assert!(
+        second.is_err(),
+        "a second server must not take the endpoint"
+    );
     assert!(is_live(&endpoint));
+}
+
+#[tokio::test]
+async fn a_blocking_call_gets_the_same_answer_as_an_async_one() {
+    let endpoint = endpoint("blocking");
+    start(&endpoint).await;
+    let blocking_endpoint = endpoint.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        call_blocking(&blocking_endpoint, "echo", &json!({ "qty": "0.05" }))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result, json!({ "qty": "0.05" }));
+
+    let refusal =
+        tokio::task::spawn_blocking(move || call_blocking(&endpoint, "refuse", &Value::Null))
+            .await
+            .unwrap();
+    match refusal {
+        Err(IpcError::Rpc(error)) => assert_eq!(error.message, "no"),
+        other => panic!("expected an rpc error, got {other:?}"),
+    }
 }
 
 #[tokio::test]
