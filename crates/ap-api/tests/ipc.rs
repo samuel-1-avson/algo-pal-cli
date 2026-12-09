@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ap_api::ipc::{
-    DOMAIN_ERROR, Endpoint, Handler, IpcError, METHOD_NOT_FOUND, RpcError, call, call_blocking,
-    is_live, serve,
+    DOMAIN_ERROR, Endpoint, Handler, INVALID_REQUEST, IpcError, METHOD_NOT_FOUND, PARSE_ERROR,
+    RpcError, UNAUTHORIZED, bind, call, call_blocking, is_live, serve,
 };
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// Echoes `params` back, refuses `refuse`, and reports any other method as unknown.
 struct Echo;
@@ -43,6 +44,54 @@ async fn start(endpoint: &Endpoint) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the server never answered on {}", endpoint.as_str());
+}
+
+/// Reads the endpoint's auth file, as a client would.
+fn auth_file(endpoint: &Endpoint) -> String {
+    let path = endpoint.token_path();
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("no auth file at {}: {error}", path.display()))
+        .trim()
+        .to_owned()
+}
+
+#[cfg(unix)]
+async fn open_raw(endpoint: &Endpoint) -> tokio::net::UnixStream {
+    tokio::net::UnixStream::connect(endpoint.as_str())
+        .await
+        .unwrap()
+}
+
+#[cfg(windows)]
+async fn open_raw(endpoint: &Endpoint) -> tokio::net::windows::named_pipe::NamedPipeClient {
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    for _ in 0..200 {
+        match ClientOptions::new().open(endpoint.as_str()) {
+            Ok(client) => return client,
+            Err(error) if error.raw_os_error() == Some(231) => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(error) => panic!("cannot open {}: {error}", endpoint.as_str()),
+        }
+    }
+    panic!("{} stayed busy", endpoint.as_str());
+}
+
+/// Writes one raw frame and returns the decoded reply, bypassing [`call`] so a
+/// test can send frames the client would never produce.
+async fn raw_reply(endpoint: &Endpoint, frame: &str) -> Value {
+    let stream = open_raw(endpoint).await;
+    let (read, mut write) = tokio::io::split(stream);
+    let mut payload = frame.to_owned();
+    if !payload.ends_with('\n') {
+        payload.push('\n');
+    }
+    write.write_all(payload.as_bytes()).await.unwrap();
+    write.flush().await.unwrap();
+    let mut lines = BufReader::new(read).lines();
+    let line = lines.next_line().await.unwrap().expect("a reply line");
+    serde_json::from_str(&line).unwrap()
 }
 
 #[tokio::test]
@@ -135,4 +184,94 @@ async fn no_server_means_not_running() {
         Err(IpcError::NotRunning { .. }) => {}
         other => panic!("expected not running, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn a_frame_that_is_not_json_is_a_parse_error() {
+    let endpoint = endpoint("parse");
+    start(&endpoint).await;
+    let reply = raw_reply(&endpoint, "this is not JSON at all").await;
+    assert_eq!(reply["error"]["code"], json!(PARSE_ERROR));
+    assert_eq!(reply["id"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_frame_that_is_not_jsonrpc_2_0_is_an_invalid_request() {
+    let endpoint = endpoint("version");
+    start(&endpoint).await;
+    let frame = format!(
+        r#"{{"jsonrpc":"1.0","id":7,"method":"echo","params":null,"auth":"{}"}}"#,
+        auth_file(&endpoint)
+    );
+    let reply = raw_reply(&endpoint, &frame).await;
+    assert_eq!(reply["error"]["code"], json!(INVALID_REQUEST));
+    assert_eq!(reply["id"], json!(7));
+}
+
+#[tokio::test]
+async fn a_frame_without_auth_is_unauthorized_and_the_server_survives() {
+    let endpoint = endpoint("noauth");
+    start(&endpoint).await;
+    let reply = raw_reply(
+        &endpoint,
+        r#"{"jsonrpc":"2.0","id":1,"method":"echo","params":null}"#,
+    )
+    .await;
+    assert_eq!(reply["error"]["code"], json!(UNAUTHORIZED));
+
+    // The refused connection is closed, but the listener keeps serving.
+    let result = call(&endpoint, "echo", json!("still here")).await.unwrap();
+    assert_eq!(result, json!("still here"));
+}
+
+#[tokio::test]
+async fn a_frame_with_a_wrong_auth_is_unauthorized() {
+    let endpoint = endpoint("wrongauth");
+    start(&endpoint).await;
+    let frame = concat!(
+        r#"{"jsonrpc":"2.0","id":2,"method":"echo","params":null,"#,
+        r#""auth":"00000000000000000000000000000000"}"#
+    );
+    let reply = raw_reply(&endpoint, frame).await;
+    assert_eq!(reply["error"]["code"], json!(UNAUTHORIZED));
+
+    let result = call(&endpoint, "echo", json!("ok")).await.unwrap();
+    assert_eq!(result, json!("ok"));
+}
+
+#[tokio::test]
+async fn a_missing_auth_file_fails_closed() {
+    let endpoint = endpoint("nofile");
+    start(&endpoint).await;
+    std::fs::remove_file(endpoint.token_path()).unwrap();
+
+    match call(&endpoint, "echo", Value::Null).await {
+        Err(IpcError::Io { message }) => {
+            assert!(
+                message.contains("auth file"),
+                "the error should name the missing auth file, got: {message}"
+            );
+        }
+        other => panic!("expected an io error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_auth_file_lives_with_the_listener() {
+    let endpoint = endpoint("authfile");
+    let listener = bind(&endpoint).unwrap();
+
+    assert!(endpoint.token_path().exists(), "bind writes the auth file");
+    let value = auth_file(&endpoint);
+    assert_eq!(value.len(), 32, "the value is 32 hex characters");
+    assert!(
+        value.chars().all(|character| character.is_ascii_hexdigit()),
+        "the value is hex"
+    );
+
+    drop(listener);
+    assert!(
+        !endpoint.token_path().exists(),
+        "dropping the listener removes the auth file"
+    );
 }

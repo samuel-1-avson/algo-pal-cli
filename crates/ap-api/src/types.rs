@@ -22,6 +22,24 @@ use serde::{Deserialize, Serialize};
 /// schedule (`TARGET_ARCHITECTURE` §10.1).
 pub const API_VERSION: &str = "0.1.0";
 
+/// RPC method that reads or changes the daemon's kill switch.
+///
+/// The parameter document is [`KillSetParams`]: a `level` of `None` reads the
+/// current state, and `Some` sets it. Accepted levels are `"halt"` (stop
+/// opening new positions), `"flatten"` (halt and close open positions), and
+/// `"off"` (clear the switch).
+pub const METHOD_KILL_SET: &str = "kill.set";
+
+/// RPC method that reads the kill-switch state without changing it.
+///
+/// The parameter document is [`KillStatusParams`].
+pub const METHOD_KILL_STATUS: &str = "kill.status";
+
+/// RPC method that asks the daemon to stop.
+///
+/// The result document is [`DaemonStopResponse`].
+pub const METHOD_DAEMON_STOP: &str = "daemon.stop";
+
 /// Overall health reported by an API endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -360,6 +378,52 @@ pub struct SqlQueryResponse {
     pub elapsed_ms: u64,
 }
 
+/// Parameters of [`METHOD_KILL_SET`].
+///
+/// `level` is `None` when the caller only wants to read the current state. A
+/// set request uses one of the accepted values:
+///
+/// - `"halt"` stops the engine from opening new positions;
+/// - `"flatten"` halts and asks the engine to close open positions;
+/// - `"off"` clears the switch.
+///
+/// `reason` and `book` are optional context: a human-readable note and the
+/// trading book the switch applies to. The daemon records both with the state
+/// change; neither is interpreted by this crate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KillSetParams {
+    /// `None` reads the state; a set request names `"halt"`, `"flatten"`, or
+    /// `"off"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// Why the switch is being changed. Never contains secrets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Trading book the request applies to, or `None` for the whole daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<String>,
+}
+
+/// Parameters of [`METHOD_KILL_STATUS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KillStatusParams {
+    /// Trading book to report, or `None` for every book the daemon knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<String>,
+}
+
+/// Result document of [`METHOD_DAEMON_STOP`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStopResponse {
+    /// `true` once the daemon has accepted the stop request.
+    pub stopping: bool,
+    /// Process id of the daemon that will exit.
+    pub pid: u32,
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -457,5 +521,67 @@ mod tests {
             ParameterKind::from(ParamKind::Continuous),
             ParameterKind::Continuous
         );
+    }
+
+    #[test]
+    fn rpc_method_names_are_pinned() {
+        assert_eq!(METHOD_KILL_SET, "kill.set");
+        assert_eq!(METHOD_KILL_STATUS, "kill.status");
+        assert_eq!(METHOD_DAEMON_STOP, "daemon.stop");
+    }
+
+    #[test]
+    fn kill_set_params_round_trip() {
+        let params = KillSetParams {
+            level: Some("flatten".to_owned()),
+            reason: Some("manual drill".to_owned()),
+            book: Some("main".to_owned()),
+        };
+        let value = serde_json::to_value(&params).expect("serializes");
+        assert_eq!(
+            value,
+            json!({ "level": "flatten", "reason": "manual drill", "book": "main" })
+        );
+        let decoded: KillSetParams = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, params);
+
+        let read = KillSetParams::default();
+        let value = serde_json::to_value(&read).expect("serializes");
+        assert_eq!(
+            value,
+            json!({}),
+            "a read request omits every optional field"
+        );
+        let decoded: KillSetParams = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, read);
+    }
+
+    #[test]
+    fn kill_status_params_round_trip() {
+        let params = KillStatusParams {
+            book: Some("main".to_owned()),
+        };
+        let value = serde_json::to_value(&params).expect("serializes");
+        assert_eq!(value, json!({ "book": "main" }));
+        let decoded: KillStatusParams = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, params);
+
+        let all = KillStatusParams::default();
+        let value = serde_json::to_value(&all).expect("serializes");
+        assert_eq!(value, json!({}));
+        let decoded: KillStatusParams = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, all);
+    }
+
+    #[test]
+    fn daemon_stop_response_round_trips() {
+        let response = DaemonStopResponse {
+            stopping: true,
+            pid: 4_242,
+        };
+        let value = serde_json::to_value(response).expect("serializes");
+        assert_eq!(value, json!({ "stopping": true, "pid": 4242 }));
+        let decoded: DaemonStopResponse = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, response);
     }
 }

@@ -5,16 +5,52 @@
 //! One JSON object per line. A connection may carry any number of
 //! request-response pairs, answered in order. Requests run one at a time per
 //! connection, so a client that needs parallel work opens more connections.
+//! Every request object carries an `auth` member holding the endpoint's token
+//! (see below).
 //!
 //! # Endpoint
 //!
 //! The endpoint belongs to one ledger store: [`Endpoint::for_store`] derives it
 //! from the store path, so two stores never share one. On Unix it is a domain
-//! socket in the per-user runtime or temp directory, bound with mode `0600`. On
-//! Windows it is a named pipe. The pipe uses the default security descriptor, which admits the owner,
-//! administrators and SYSTEM. A descriptor that admits only the current user is
-//! a follow-up, because it needs a `SECURITY_ATTRIBUTES` value and this crate
-//! forbids `unsafe`.
+//! socket in the per-user runtime or temp directory. On Windows it is a named
+//! pipe.
+//!
+//! # Security model
+//!
+//! The transport is local-only, owner-only, and carries a shared secret.
+//!
+//! - **Unix.** The socket is bound with mode `0600`, and after `accept` the
+//!   server compares the connection's peer uid (`UnixStream::peer_cred`)
+//!   with the uid of the socket file; a mismatch is dropped before a byte is
+//!   read.
+//! - **Windows.** Every pipe instance rejects remote (SMB) clients, and the
+//!   first instance also sets `first_pipe_instance` so no other process can
+//!   preempt the name.
+//! - **Token.** [`bind`] generates a 32-hex-character token from OS-seeded
+//!   entropy, writes it to [`Endpoint::token_path`] before the endpoint can be
+//!   connected, and removes it when the [`Listener`] is dropped. Every request
+//!   object must carry it as `auth`; a missing or wrong value is refused with
+//!   [`UNAUTHORIZED`] and the connection is closed. [`call`] and
+//!   [`call_blocking`] read the file automatically and fail closed when it is
+//!   absent. The token is never logged or included in error messages.
+//!
+//! Not covered: the Windows pipe keeps the default security descriptor (owner,
+//! administrators, SYSTEM) because a descriptor limited to the current user
+//! needs `SECURITY_ATTRIBUTES` and this crate forbids `unsafe`. A process
+//! running as the same user, or an administrator, can read the token file and
+//! connect. The handshake separates users and prevents accidental
+//! connections; it does not defend against a compromised session of the same
+//! account. A crash leaves a stale token file; the next [`bind`] replaces it.
+//!
+//! # Error codes
+//!
+//! A frame `serde_json` cannot parse gets [`PARSE_ERROR`]. A parsed frame whose
+//! `jsonrpc` is not `"2.0"`, whose `id` is absent, or whose `method` is not a
+//! string gets [`INVALID_REQUEST`]. A request without the right `auth` token
+//! gets [`UNAUTHORIZED`]. Method dispatch then answers with
+//! [`INVALID_PARAMS`], [`METHOD_NOT_FOUND`], [`DOMAIN_ERROR`], or
+//! [`INTERNAL_ERROR`] (a handler panic). `-32000..=-32099` is reserved for the
+//! daemon: `-32000` is [`DOMAIN_ERROR`] and `-32001` is [`UNAUTHORIZED`].
 //!
 //! # Ownership
 //!
@@ -33,14 +69,30 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 /// The JSON-RPC protocol version every frame carries.
 pub const JSONRPC_VERSION: &str = "2.0";
 
+/// Parse error: the frame is not JSON (JSON-RPC 2.0 standard code).
+pub const PARSE_ERROR: i64 = -32700;
+
+/// Invalid request: the frame is JSON but not a JSON-RPC 2.0 request object
+/// (JSON-RPC 2.0 standard code).
+pub const INVALID_REQUEST: i64 = -32600;
+
 /// Method not found (JSON-RPC 2.0 standard code).
 pub const METHOD_NOT_FOUND: i64 = -32601;
 
 /// Invalid method parameters (JSON-RPC 2.0 standard code).
 pub const INVALID_PARAMS: i64 = -32602;
 
+/// Internal error: the handler panicked (JSON-RPC 2.0 standard code).
+pub const INTERNAL_ERROR: i64 = -32603;
+
 /// A refusal or failure from the server's domain (implementation-defined).
 pub const DOMAIN_ERROR: i64 = -32000;
+
+/// The request did not carry the endpoint's `auth` token.
+///
+/// `-32000..=-32099` is reserved for implementation-defined server errors; the
+/// daemon uses `-32000` for [`DOMAIN_ERROR`] and `-32001` here.
+pub const UNAUTHORIZED: i64 = -32001;
 
 /// Windows `ERROR_PIPE_BUSY`: every instance of the pipe is serving a client.
 #[cfg(windows)]
@@ -65,6 +117,18 @@ impl RpcError {
         }
     }
 
+    /// The frame was not JSON.
+    #[must_use]
+    pub fn parse_error(message: impl Into<String>) -> Self {
+        Self::new(PARSE_ERROR, message)
+    }
+
+    /// The frame is JSON but not a valid request object.
+    #[must_use]
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self::new(INVALID_REQUEST, message)
+    }
+
     /// The method is not served by this endpoint.
     #[must_use]
     pub fn method_not_found(method: &str) -> Self {
@@ -77,10 +141,22 @@ impl RpcError {
         Self::new(INVALID_PARAMS, message)
     }
 
+    /// The request did not carry the endpoint's token.
+    #[must_use]
+    pub fn unauthorized() -> Self {
+        Self::new(UNAUTHORIZED, "the request did not carry a valid auth token")
+    }
+
     /// The server refused or failed the call in its domain.
     #[must_use]
     pub fn domain(message: impl Into<String>) -> Self {
         Self::new(DOMAIN_ERROR, message)
+    }
+
+    /// The server itself failed, for example a panicking handler.
+    #[must_use]
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(INTERNAL_ERROR, message)
     }
 }
 
@@ -159,6 +235,26 @@ impl Endpoint {
         &self.raw
     }
 
+    /// The authentication file that guards this endpoint.
+    ///
+    /// On Unix it is the endpoint's path string with `.token` appended, so the
+    /// file sits beside the socket. On Windows it is `std::env::temp_dir()`
+    /// joined with the pipe name's last segment and `.token`. [`bind`] writes
+    /// the file before the endpoint can be connected, and [`call`] reads it
+    /// automatically.
+    #[must_use]
+    pub fn token_path(&self) -> PathBuf {
+        #[cfg(unix)]
+        {
+            PathBuf::from(format!("{}.token", self.raw))
+        }
+        #[cfg(windows)]
+        {
+            let stem = self.raw.rsplit('\\').next().unwrap_or(self.raw.as_str());
+            std::env::temp_dir().join(format!("{stem}.token"))
+        }
+    }
+
     /// The socket path on Unix.
     #[cfg(unix)]
     fn path(&self) -> PathBuf {
@@ -182,6 +278,105 @@ fn fnv1a(text: &str) -> u64 {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     hash
+}
+
+/// The shared secret a server publishes and a client presents.
+///
+/// `Debug` never prints the secret itself, so a stray log line cannot leak it.
+#[derive(Clone)]
+struct Proof(Arc<str>);
+
+impl Proof {
+    /// A fresh 32-hex-character value derived from OS-seeded hashers.
+    fn generate() -> Self {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let pid = u64::from(std::process::id());
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+
+        // `RandomState` is seeded from OS entropy and bumped per instance, so
+        // two instances over distinct inputs yield two independent values.
+        let mut first = RandomState::new().build_hasher();
+        first.write_u128(nanos);
+        first.write_u64(pid);
+        first.write_u64(counter);
+        let mut second = RandomState::new().build_hasher();
+        second.write_u64(counter);
+        second.write_u64(pid);
+        second.write_u128(nanos);
+
+        Self(format!("{:016x}{:016x}", first.finish(), second.finish()).into())
+    }
+
+    /// The secret itself, for the auth file and the server-side comparison.
+    fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Takes the secret out for one connection's request loop.
+    fn into_string(self) -> String {
+        self.0.to_string()
+    }
+}
+
+impl std::fmt::Debug for Proof {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Proof(<redacted>)")
+    }
+}
+
+/// Owns the auth file on disk and removes it when the listener goes away.
+#[derive(Debug)]
+struct ProofFile {
+    path: PathBuf,
+}
+
+impl ProofFile {
+    /// Writes `proof` to `path` and arms the cleanup guard.
+    fn create(path: &Path, proof: &str) -> Result<Self, IpcError> {
+        write_token(path, proof)?;
+        Ok(Self {
+            path: path.to_owned(),
+        })
+    }
+}
+
+impl Drop for ProofFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Writes the auth file and, on Unix, restricts it to the owner.
+fn write_token(path: &Path, proof: &str) -> Result<(), IpcError> {
+    std::fs::write(path, proof.as_bytes()).map_err(|error| token_file_error(path, &error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(path);
+            return Err(token_file_error(path, &error));
+        }
+    }
+    Ok(())
+}
+
+/// Builds an auth-file error that names the path but never the secret.
+fn token_file_error(path: &Path, error: &std::io::Error) -> IpcError {
+    IpcError::Io {
+        message: format!(
+            "cannot prepare the endpoint auth file at {}: {error}",
+            path.display()
+        ),
+    }
 }
 
 /// Answers one request. Implementations must be cheap to call from any thread:
@@ -222,6 +417,8 @@ fn probe(endpoint: &Endpoint) -> bool {
 }
 
 /// A bound endpoint that has not started serving yet.
+///
+/// Dropping it releases the socket or pipe and removes the auth file.
 #[derive(Debug)]
 pub struct Listener {
     #[cfg(unix)]
@@ -232,9 +429,16 @@ pub struct Listener {
     next: tokio::net::windows::named_pipe::NamedPipeServer,
     #[cfg(windows)]
     name: String,
+    proof: Proof,
+    /// Held only so its `Drop` removes the auth file with the listener.
+    #[expect(dead_code, reason = "held for its Drop side effect")]
+    guard: ProofFile,
 }
 
 /// Claims `endpoint` so that no other server can serve it.
+///
+/// Writes the endpoint's auth file before the socket can be connected, so a
+/// live endpoint always has a readable secret.
 ///
 /// # Errors
 ///
@@ -252,12 +456,31 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
     }
     // A socket file left by a killed daemon answers nothing, so it is safe to remove.
     let _ = std::fs::remove_file(&path);
-    let socket = tokio::net::UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(Listener { socket, path })
+
+    let proof = Proof::generate();
+    // The secret lands before the socket exists, so `is_live` implies a secret.
+    let guard = ProofFile::create(&endpoint.token_path(), proof.expose())?;
+    let socket = tokio::net::UnixListener::bind(&path).map_err(|error| IpcError::Io {
+        message: format!("cannot serve {}: {error}", endpoint.as_str()),
+    })?;
+    if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(&path);
+        return Err(IpcError::Io {
+            message: format!("cannot restrict {}: {error}", endpoint.as_str()),
+        });
+    }
+    Ok(Listener {
+        socket,
+        path,
+        proof,
+        guard,
+    })
 }
 
 /// Claims `endpoint` so that no other server can serve it.
+///
+/// Writes the endpoint's auth file before the pipe can be connected, so a live
+/// endpoint always has a readable secret.
 ///
 /// # Errors
 ///
@@ -268,28 +491,59 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
     use tokio::net::windows::named_pipe::ServerOptions;
 
     let name = endpoint.as_str().to_owned();
+    if is_live(endpoint) {
+        return Err(IpcError::Io {
+            message: format!("{name} is already served"),
+        });
+    }
+
+    let proof = Proof::generate();
+    let guard = ProofFile::create(&endpoint.token_path(), proof.expose())?;
     let next = ServerOptions::new()
+        // The pipe is a local control channel; SMB clients must not reach it.
+        .reject_remote_clients(true)
         .first_pipe_instance(true)
         .create(&name)
         .map_err(|error| IpcError::Io {
             message: format!("cannot serve {name}: {error}"),
         })?;
-    Ok(Listener { next, name })
+    Ok(Listener {
+        next,
+        name,
+        proof,
+        guard,
+    })
 }
 
 #[cfg(unix)]
 impl Listener {
     /// Serves `handler` until the listener fails.
     ///
+    /// Every accepted connection must come from the user who owns the socket
+    /// file; another user's connection is dropped before any byte is read.
+    ///
     /// # Errors
     ///
-    /// [`IpcError::Io`] when accepting a connection fails.
+    /// [`IpcError::Io`] when the socket's owner cannot be read or accepting a
+    /// connection fails.
     pub async fn run<H: Handler>(self, handler: Arc<H>) -> Result<(), IpcError> {
+        use std::os::unix::fs::MetadataExt;
+
+        let owner = std::fs::metadata(&self.path)
+            .map_err(|error| IpcError::Io {
+                message: format!("cannot read the owner of {}: {error}", self.path.display()),
+            })?
+            .uid();
         loop {
             let (stream, _) = self.socket.accept().await?;
+            if !stream.peer_cred().is_ok_and(|cred| cred.uid() == owner) {
+                // Another user reached the socket: drop the connection now.
+                continue;
+            }
             let handler = Arc::clone(&handler);
+            let proof = self.proof.clone();
             tokio::spawn(async move {
-                let _ = serve_connection(stream, handler).await;
+                let _ = serve_connection(stream, handler, proof).await;
             });
         }
     }
@@ -306,6 +560,9 @@ impl Drop for Listener {
 impl Listener {
     /// Serves `handler` until the listener fails.
     ///
+    /// Every instance rejects remote (SMB) clients, including the ones created
+    /// by this loop.
+    ///
     /// # Errors
     ///
     /// [`IpcError::Io`] when a pipe instance cannot be connected or created.
@@ -318,10 +575,13 @@ impl Listener {
             let connected = server;
             // Create the next instance before handing this one off, so a client
             // never finds the name without a free instance.
-            server = ServerOptions::new().create(&self.name)?;
+            server = ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(&self.name)?;
             let handler = Arc::clone(&handler);
+            let proof = self.proof.clone();
             tokio::spawn(async move {
-                let _ = serve_connection(connected, handler).await;
+                let _ = serve_connection(connected, handler, proof).await;
             });
         }
     }
@@ -343,8 +603,10 @@ pub async fn serve<H: Handler>(endpoint: &Endpoint, handler: Arc<H>) -> Result<(
 /// [`IpcError::NotRunning`] when no daemon answers, [`IpcError::Rpc`] for an
 /// error object, and the transport errors otherwise.
 pub async fn call(endpoint: &Endpoint, method: &str, params: Value) -> Result<Value, IpcError> {
-    let frame = request_frame(method, &params)?;
-    let line = exchange(endpoint, &frame).await?;
+    let stream = connect(endpoint).await?;
+    let presented = read_token(endpoint)?;
+    let frame = request_frame(method, &params, &presented)?;
+    let line = exchange_on(stream, &frame).await?;
     parse_response(&line)
 }
 
@@ -357,12 +619,13 @@ pub async fn call(endpoint: &Endpoint, method: &str, params: Value) -> Result<Va
 /// The same errors as [`call`].
 #[cfg(unix)]
 pub fn call_blocking(endpoint: &Endpoint, method: &str, params: &Value) -> Result<Value, IpcError> {
-    let frame = request_frame(method, params)?;
     let mut stream = std::os::unix::net::UnixStream::connect(endpoint.path()).map_err(|_| {
         IpcError::NotRunning {
             endpoint: endpoint.as_str().to_owned(),
         }
     })?;
+    let presented = read_token(endpoint)?;
+    let frame = request_frame(method, params, &presented)?;
     std::io::Write::write_all(&mut stream, &frame)?;
     let line = read_line_blocking(&stream)?;
     parse_response(&line)
@@ -377,8 +640,9 @@ pub fn call_blocking(endpoint: &Endpoint, method: &str, params: &Value) -> Resul
 /// The same errors as [`call`].
 #[cfg(windows)]
 pub fn call_blocking(endpoint: &Endpoint, method: &str, params: &Value) -> Result<Value, IpcError> {
-    let frame = request_frame(method, params)?;
     let mut pipe = open_pipe_blocking(endpoint)?;
+    let presented = read_token(endpoint)?;
+    let frame = request_frame(method, params, &presented)?;
     std::io::Write::write_all(&mut pipe, &frame)?;
     let line = read_line_blocking(&pipe)?;
     parse_response(&line)
@@ -425,18 +689,38 @@ where
 }
 
 /// Builds one request frame: a JSON object followed by a newline.
-fn request_frame(method: &str, params: &Value) -> Result<Vec<u8>, IpcError> {
+fn request_frame(method: &str, params: &Value, proof: &str) -> Result<Vec<u8>, IpcError> {
     let request = json!({
         "jsonrpc": JSONRPC_VERSION,
         "id": 1,
         "method": method,
         "params": params,
+        "auth": proof,
     });
     let mut frame = serde_json::to_vec(&request).map_err(|error| IpcError::Protocol {
         message: error.to_string(),
     })?;
     frame.push(b'\n');
     Ok(frame)
+}
+
+/// Reads the endpoint's secret, failing closed when the file is absent.
+fn read_token(endpoint: &Endpoint) -> Result<String, IpcError> {
+    let path = endpoint.token_path();
+    let presented = std::fs::read_to_string(&path).map_err(|error| IpcError::Io {
+        message: format!(
+            "the endpoint auth file at {} is not readable ({error}); is a daemon serving {}?",
+            path.display(),
+            endpoint.as_str()
+        ),
+    })?;
+    let presented = presented.trim().to_owned();
+    if presented.is_empty() {
+        return Err(IpcError::Io {
+            message: format!("the endpoint auth file at {} is empty", path.display()),
+        });
+    }
+    Ok(presented)
 }
 
 /// Reads a response line and returns its `result`, or the error it carries.
@@ -461,23 +745,24 @@ fn parse_response(line: &str) -> Result<Value, IpcError> {
 }
 
 #[cfg(unix)]
-async fn exchange(endpoint: &Endpoint, frame: &[u8]) -> Result<String, IpcError> {
-    let stream = tokio::net::UnixStream::connect(endpoint.path())
+async fn connect(endpoint: &Endpoint) -> Result<tokio::net::UnixStream, IpcError> {
+    tokio::net::UnixStream::connect(endpoint.path())
         .await
         .map_err(|_| IpcError::NotRunning {
             endpoint: endpoint.as_str().to_owned(),
-        })?;
-    exchange_on(stream, frame).await
+        })
 }
 
 #[cfg(windows)]
-async fn exchange(endpoint: &Endpoint, frame: &[u8]) -> Result<String, IpcError> {
+async fn connect(
+    endpoint: &Endpoint,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeClient, IpcError> {
     use tokio::net::windows::named_pipe::ClientOptions;
 
     // ERROR_PIPE_BUSY: every instance is serving a client. Retry briefly.
     for _ in 0..200 {
         match ClientOptions::new().open(endpoint.as_str()) {
-            Ok(client) => return exchange_on(client, frame).await,
+            Ok(client) => return Ok(client),
             Err(error) if error.raw_os_error() == Some(PIPE_BUSY) => {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
@@ -500,52 +785,103 @@ where
     lines.next_line().await?.ok_or(IpcError::Closed)
 }
 
-async fn serve_connection<S, H>(stream: S, handler: Arc<H>) -> Result<(), IpcError>
+async fn serve_connection<S, H>(stream: S, handler: Arc<H>, proof: Proof) -> Result<(), IpcError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     H: Handler,
 {
+    let proof = proof.into_string();
     let (read, mut write) = tokio::io::split(stream);
     let mut lines = BufReader::new(read).lines();
     while let Some(line) = lines.next_line().await? {
-        let reply = answer(&line, &handler).await;
+        let (reply, close) = answer(&line, &handler, &proof).await;
         let mut frame = serde_json::to_vec(&reply).map_err(|error| IpcError::Protocol {
             message: error.to_string(),
         })?;
         frame.push(b'\n');
         write.write_all(&frame).await?;
         write.flush().await?;
+        if close {
+            // A refused request ends the connection after its answer.
+            let _ = write.shutdown().await;
+            break;
+        }
     }
     Ok(())
 }
 
-/// Builds the response object for one request line.
-async fn answer<H: Handler>(line: &str, handler: &Arc<H>) -> Value {
+/// Builds the response for one request line, and whether to close afterwards.
+async fn answer<H: Handler>(line: &str, handler: &Arc<H>, expected: &str) -> (Value, bool) {
     let request: Value = match serde_json::from_str(line) {
         Ok(request) => request,
         Err(error) => {
-            return error_reply(
-                &Value::Null,
-                &RpcError::invalid_params(format!("not JSON: {error}")),
+            return (
+                error_reply(
+                    &Value::Null,
+                    &RpcError::parse_error(format!("not JSON: {error}")),
+                ),
+                false,
             );
         }
     };
     let id = request.get("id").cloned().unwrap_or(Value::Null);
+    if request.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
+        return (
+            error_reply(&id, &RpcError::invalid_request("jsonrpc must be \"2.0\"")),
+            false,
+        );
+    }
+    if request.get("id").is_none() {
+        return (
+            error_reply(&id, &RpcError::invalid_request("missing id")),
+            false,
+        );
+    }
     let Some(method) = request
         .get("method")
         .and_then(Value::as_str)
         .map(str::to_owned)
     else {
-        return error_reply(&id, &RpcError::invalid_params("missing method"));
+        return (
+            error_reply(&id, &RpcError::invalid_request("missing method")),
+            false,
+        );
     };
+    let authenticated = request
+        .get("auth")
+        .and_then(Value::as_str)
+        .is_some_and(|presented| proof_matches(presented, expected));
+    if !authenticated {
+        return (error_reply(&id, &RpcError::unauthorized()), true);
+    }
     let params = request.get("params").cloned().unwrap_or(Value::Null);
     let handler = Arc::clone(handler);
     let outcome = tokio::task::spawn_blocking(move || handler.handle(&method, params)).await;
     match outcome {
-        Ok(Ok(result)) => json!({ "jsonrpc": JSONRPC_VERSION, "id": id, "result": result }),
-        Ok(Err(error)) => error_reply(&id, &error),
-        Err(_) => error_reply(&id, &RpcError::domain("the request handler panicked")),
+        Ok(Ok(result)) => (
+            json!({ "jsonrpc": JSONRPC_VERSION, "id": id, "result": result }),
+            false,
+        ),
+        Ok(Err(error)) => (error_reply(&id, &error), false),
+        Err(_) => (
+            error_reply(&id, &RpcError::internal("the request handler panicked")),
+            false,
+        ),
     }
+}
+
+/// Compares a presented secret with the expected one without early exit.
+fn proof_matches(presented: &str, expected: &str) -> bool {
+    let presented = presented.as_bytes();
+    let expected = expected.as_bytes();
+    if presented.len() != expected.len() {
+        return false;
+    }
+    let mut differing = 0_u8;
+    for (left, right) in presented.iter().zip(expected) {
+        differing |= left ^ right;
+    }
+    differing == 0
 }
 
 fn error_reply(id: &Value, error: &RpcError) -> Value {
