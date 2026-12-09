@@ -29,7 +29,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T01 | W0 | `serde`/`serde_core`/`serde_derive`/`serde_json` off yanked + RUSTSEC advisories | **done** | `5ee9cff` |
 | REM-T02 | W0 | `[profile.dev]`/`[profile.test]` debuginfo caps for MSVC `LNK1140` | **done** | `f317f31`, D-062 |
 | REM-T03 | W1 | `ap-api`: owner-only IPC, JSON-RPC 2.0 codes, typed kill/stop params | **done** | `0f10ffb` |
-| REM-T04 | W1 | `ap-cli` + `ap-oms`: kill over daemon IPC, real `daemon stop`, restart rehydration | split | `T04a` = `ap-oms` rehydration (running), `T04b` = `ap-cli` kill/stop routing |
+| REM-T04 | W1 | `ap-cli` + `ap-oms`: kill over daemon IPC, real `daemon stop`, restart rehydration | **done** | `2d02d16` (T04a) + `00db94b` (T04b) |
 | REM-T05 | W1 | `ap-cli`: 26 stub commands exit non-zero and report `ok: false` | **done** | `cb4f256` |
 | REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | todo | |
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | todo | |
@@ -77,7 +77,36 @@ Branch: `phase-5/engine-oms-risk`.
   set `exit: 0` and `From<Outcome>` hardcoded `exit: 0`, so a per-constructor
   fix would have missed `strategy promote`, `config edit` and `secrets *`.
   Fixed in REM-T05 by deriving the exit status from the outcome.
+- **REM-B3 — rehydration re-filled the already-filled part of an order.**
+  The first implementation re-submitted the order's total quantity. The venue's
+  fill counter starts at zero, so a `PartiallyFilled` order (5 of 10 done) would
+  have filled its full 10 again and recorded 15 of 10. Caught by review, not by
+  the delivered tests, which only covered fresh orders. Fixed by submitting the
+  unfilled remainder; `e_a_partially_filled_order_re_registers_only_its_remainder`
+  now proves the total stops at the order's quantity.
+- **REM-B4 — a live GTD order cannot survive a restart.** The ledger records no
+  `expires_at`, so rehydration cannot restore the expiry and reports the order
+  as skipped instead of silently turning it into a GTC order. The consequence is
+  that such an order is dead after a restart and cannot be cancelled cleanly.
+  Trailing stops have the same gap for their distance (their trigger is
+  recoverable only when a `stop_price` was recorded). This needs a ledger-shape
+  decision, not a code patch in W1 — see the open question below.
+- **REM-B5 — the only test of the one-writer refusal was deleted.** REM-T04b
+  replaced `a_direct_write_is_refused_while_the_daemon_owns_the_store` (it used
+  `kill halt` as its example writer, i.e. it asserted the very bug T04b fixes)
+  and left the refusal in `ledger.rs` untested. Restored from the other side:
+  `a_second_daemon_cannot_own_the_same_store` proves a second daemon on an owned
+  store exits instead of writing beside the first.
 
 ## Open questions for the human
 
-None yet.
+1. **REM-B4 / ledger shape.** Should `Order` carry `expires_at` and a trailing
+   distance so a restart can restore a live GTD or trailing order exactly? That
+   is a `ap-core` ledger change with a projection/snapshot version bump, so it
+   is deliberately not part of W1. Until it lands, a daemon restart kills those
+   two order kinds and the operator is told in `rehydrated().skipped`.
+2. **`kill --reason` (REM-B1).** Should the operator's reason be persisted in
+   the `KILL_SWITCH_SET` event? That needs `set_kill_switch` to take it, which
+   is an `ap-oms` (and possibly `ap-core` event) change. Currently the event
+   records a service-invented reason and the CLI echoes the operator's.
+
