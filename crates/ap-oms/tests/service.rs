@@ -24,6 +24,12 @@
 //! - N: REM-T08a: reduce-only is book-scoped, a limit order is risked at its
 //!   worst case at preview and at confirm, and a refused preview batch writes
 //!   nothing and burns no client order id.
+//! - O-R (REM-T08b): funding is anchored to interval boundaries, so fills can
+//!   neither evade nor duplicate a boundary charge, a position closed inside an
+//!   interval pays nothing, and a reopen does not recharge a settled boundary;
+//! - S-T (REM-T08b): order ids stay strictly increasing across a store reopen
+//!   and across a snapshot restore, even when the new order reuses the earlier
+//!   instant.
 
 #![allow(
     clippy::unwrap_used,
@@ -1501,9 +1507,10 @@ fn m_funding_and_borrow_accrue_on_the_interval_boundary() {
         rate_bps: 5,
     });
 
-    let boundary = filled_at
-        .checked_add(SignedDuration::from_hours(8))
-        .expect("boundary");
+    // Funding settles on epoch-aligned interval boundaries (00:00, 08:00,
+    // 16:00 UTC for 8h), not on a fixed offset from the fill: the fill at
+    // ts(50) belongs to the interval that ends at ts(8h).
+    let boundary = ts(8 * 3_600_000);
     let just_before = boundary
         .checked_sub(SignedDuration::from_millis(1))
         .expect("before");
@@ -1572,6 +1579,449 @@ fn n_the_tape_fills_a_resting_limit_through_the_service() {
     assert!(
         kinds(service.store()).contains(&"ORDER_FILLED"),
         "the trade print fills the resting order"
+    );
+}
+
+// --- REM-T08b: funding boundary checkpoints and restart-safe ids -------------
+
+/// Refreshes the scripted quote at `mark` and records the same mark, so a
+/// preview at `at` passes the data-age rule and accrual uses that price.
+fn mark_and_quote(setup: &Setup, service: &mut OmsService, symbol: &str, mark: i64, at: Timestamp) {
+    let kind = if symbol == BTC { "PERPETUAL" } else { "SPOT" };
+    setup.quotes.set_quote(quote(symbol, kind, mark, at));
+    service
+        .update_mark(Actor::System, symbol, price(&mark.to_string()), at, at)
+        .expect("mark");
+}
+
+/// Opens a market position with a fresh quote and mark at `at`; the fill lands
+/// at the venue's accept latency after the submission, in the pump that
+/// advances past it.
+#[allow(clippy::too_many_arguments)] // one argument per order field, test-only
+fn market_fill(
+    setup: &Setup,
+    service: &mut OmsService,
+    symbol: &str,
+    mark: i64,
+    side: OrderSide,
+    qty_text: &str,
+    client: &str,
+    at: Timestamp,
+) {
+    mark_and_quote(setup, service, symbol, mark, at);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), symbol, side, qty_text, client),
+            at,
+        )
+        .expect("preview");
+    confirmed_order(service, Actor::Operator, intent.id, at);
+    // PaperVenue::DEFAULT accepts 50 ms after submission; a pump at the same
+    // instant would only schedule the acceptance.
+    service
+        .pump(
+            at.checked_add(SignedDuration::from_millis(50))
+                .expect("accept latency"),
+        )
+        .expect("pump");
+}
+
+/// Every funding event's signed cash delta for `symbol`, in `seq` order.
+fn funding_amounts(service: &OmsService, symbol: &str) -> Vec<Decimal> {
+    events(service.store())
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            LedgerEvent::FundingAccrued {
+                symbol: event_symbol,
+                cash_delta,
+                ..
+            } if event_symbol == symbol => Some(cash_delta.amount()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The manual book's signed position quantity, or `None` when flat.
+fn position_qty(service: &OmsService, account: &AccountId, symbol: &str) -> Option<Qty> {
+    service
+        .projection()
+        .account(account)
+        .and_then(|account| account.ledger.books.get(&BookId::Manual))
+        .and_then(|book| book.positions.get(symbol))
+        .map(|position| position.qty)
+}
+
+#[test]
+fn o_funding_charges_a_boundary_once_despite_micro_fills_either_side() {
+    let setup = Setup::new("o", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let interval = SignedDuration::from_hours(8);
+    // The test base is a whole UTC day, so it sits on the interval grid.
+    let boundary = ts(8 * 3_600_000);
+    let next = boundary.checked_add(interval).expect("next boundary");
+    let before = boundary
+        .checked_sub(SignedDuration::from_secs(1))
+        .expect("before the boundary");
+    let after = boundary
+        .checked_add(SignedDuration::from_secs(1))
+        .expect("after the boundary");
+
+    // The schedule comes from the model, not a hardcoded 8h constant.
+    service.set_funding_model(ap_oms::FundingModel {
+        interval,
+        rate_bps: 10,
+    });
+    // A 0.1 BTC long opens at ts(0), inside the first interval.
+    market_fill(
+        &setup,
+        &mut service,
+        BTC,
+        60_000,
+        OrderSide::Buy,
+        "0.1",
+        "o-1",
+        ts(0),
+    );
+
+    // A resting top-up fills one second before the boundary, inside the very
+    // tick that settles it: accrual must not see that fill's `updated_at`.
+    mark_and_quote(&setup, &mut service, BTC, 60_000, ts(0));
+    let top_up = service
+        .preview(
+            Actor::Operator,
+            limit_request(manual(), BTC, OrderSide::Buy, "0.1", "59000", "o-2"),
+            ts(0),
+        )
+        .expect("preview");
+    confirmed_order(&mut service, Actor::Operator, top_up.id, ts(0));
+    service
+        .pump(
+            ts(0)
+                .checked_add(SignedDuration::from_millis(50))
+                .expect("accept"),
+        )
+        .expect("accept");
+    service
+        .on_trade(&TradePrint {
+            symbol: BTC.to_owned(),
+            price: price("59000"),
+            qty: qty("1"),
+            at: before,
+        })
+        .expect("tape");
+    service.tick(boundary).expect("boundary tick");
+
+    // Charged against the pre-fill 0.1: 0.1 × 60,000 × 10 bps = 6.00.
+    assert_eq!(funding_amounts(&service, BTC), vec![dec("-6")]);
+    // The fill was still applied, after the accrual.
+    assert_eq!(
+        position_qty(&service, &setup.account, BTC),
+        Some(qty("0.2"))
+    );
+
+    // A micro-fill just after the boundary does not move the checkpoint ...
+    market_fill(
+        &setup,
+        &mut service,
+        BTC,
+        60_000,
+        OrderSide::Buy,
+        "0.1",
+        "o-3",
+        after,
+    );
+    service
+        .tick(
+            after
+                .checked_add(SignedDuration::from_millis(100))
+                .expect("same-interval tick"),
+        )
+        .expect("same-interval tick");
+    assert_eq!(funding_amounts(&service, BTC), vec![dec("-6")]);
+    // ... and the next boundary is still charged for the whole position:
+    // 0.3 × 60,000 × 10 bps = 18.00.
+    service.tick(next).expect("next boundary");
+    assert_eq!(funding_amounts(&service, BTC), vec![dec("-6"), dec("-18")]);
+}
+
+#[test]
+fn p_funding_charges_three_periods_despite_fills_inside_every_interval() {
+    let setup = Setup::new("p", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let interval = SignedDuration::from_hours(8);
+    let hours8 = 8 * 3_600_000;
+    service.set_funding_model(ap_oms::FundingModel {
+        interval,
+        rate_bps: 10,
+    });
+    market_fill(
+        &setup,
+        &mut service,
+        BTC,
+        60_000,
+        OrderSide::Buy,
+        "0.1",
+        "p-1",
+        ts(0),
+    );
+
+    let mut expected = Vec::new();
+    let mut position = dec("0.1");
+    for period in 1..=3_i64 {
+        service.tick(ts(hours8 * period)).expect("boundary tick");
+        // 10 bps of 60,000 is 6.00 per 0.1 BTC per interval.
+        expected.push(-(position * dec("60")));
+        if period < 3 {
+            // Two micro-fills a minute or two after each boundary, inside the
+            // interval that follows it.
+            market_fill(
+                &setup,
+                &mut service,
+                BTC,
+                60_000,
+                OrderSide::Buy,
+                "0.01",
+                &format!("p-{period}-a"),
+                ts(hours8 * period + 60_000),
+            );
+            market_fill(
+                &setup,
+                &mut service,
+                BTC,
+                60_000,
+                OrderSide::Buy,
+                "0.01",
+                &format!("p-{period}-b"),
+                ts(hours8 * period + 120_000),
+            );
+            position += dec("0.02");
+        }
+    }
+    assert_eq!(
+        funding_amounts(&service, BTC),
+        expected,
+        "one exact event per settled boundary"
+    );
+    assert_eq!(expected, vec![dec("-6"), dec("-7.2"), dec("-8.4")]);
+
+    // A fill after the third boundary adds no fourth charge.
+    market_fill(
+        &setup,
+        &mut service,
+        BTC,
+        60_000,
+        OrderSide::Buy,
+        "0.01",
+        "p-3-a",
+        ts(hours8 * 3 + 60_000),
+    );
+    service
+        .tick(ts(hours8 * 3 + 120_000))
+        .expect("same-interval tick");
+    assert_eq!(funding_amounts(&service, BTC), expected);
+}
+
+#[test]
+fn q_a_position_closed_inside_one_interval_accrues_nothing() {
+    let setup = Setup::new("q", &[BTC], permissive());
+    let mut service = setup.open(None);
+    service.set_funding_model(ap_oms::FundingModel {
+        interval: SignedDuration::from_hours(8),
+        rate_bps: 10,
+    });
+    // Opened at 01:00 and closed at 02:00, both inside [00:00, 08:00).
+    market_fill(
+        &setup,
+        &mut service,
+        BTC,
+        60_000,
+        OrderSide::Buy,
+        "0.1",
+        "q-1",
+        ts(3_600_000),
+    );
+    market_fill(
+        &setup,
+        &mut service,
+        BTC,
+        60_000,
+        OrderSide::Sell,
+        "0.1",
+        "q-2",
+        ts(7_200_000),
+    );
+    assert_eq!(position_qty(&service, &setup.account, BTC), None);
+    service.tick(ts(8 * 3_600_000)).expect("next boundary");
+    service
+        .tick(ts(16 * 3_600_000))
+        .expect("following boundary");
+    assert!(
+        funding_amounts(&service, BTC).is_empty(),
+        "a position closed before the next boundary accrues nothing"
+    );
+}
+
+#[test]
+fn r_a_settled_funding_boundary_is_not_recharged_after_a_reopen() {
+    let setup = Setup::new("r", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let interval = SignedDuration::from_hours(8);
+    let hours8 = 8 * 3_600_000;
+    service.set_funding_model(ap_oms::FundingModel {
+        interval,
+        rate_bps: 10,
+    });
+    market_fill(
+        &setup,
+        &mut service,
+        BTC,
+        60_000,
+        OrderSide::Buy,
+        "0.1",
+        "r-1",
+        ts(0),
+    );
+    service.tick(ts(hours8)).expect("boundary tick");
+    assert_eq!(funding_amounts(&service, BTC), vec![dec("-6")]);
+    drop(service);
+
+    let mut reopened = setup.open(None);
+    assert!(
+        matches!(reopened.restore_path(), RestorePath::Replay { .. }),
+        "{:?}",
+        reopened.restore_path()
+    );
+    // Funding models are configuration, not state: a reopened service needs
+    // them set again. The checkpoint is rebuilt from the log's
+    // FUNDING_ACCRUED entries (their settle instant floors to its boundary),
+    // so the boundary that was already settled is not charged twice.
+    reopened.set_funding_model(ap_oms::FundingModel {
+        interval,
+        rate_bps: 10,
+    });
+    reopened
+        .tick(ts(hours8 + 60_000))
+        .expect("same boundary after reopen");
+    assert_eq!(funding_amounts(&reopened, BTC), vec![dec("-6")]);
+    reopened
+        .tick(ts(2 * hours8))
+        .expect("next boundary after reopen");
+    assert_eq!(
+        funding_amounts(&reopened, BTC),
+        vec![dec("-6"), dec("-6")],
+        "the next boundary is charged once, and the settled one is not"
+    );
+}
+
+#[test]
+fn r_b_a_snapshot_restore_does_not_recharge_a_settled_boundary() {
+    let setup = Setup::new("rb", &[BTC], permissive());
+    // Snapshot after every event, so the settled funding event is only reachable
+    // through the snapshot, not through a replayed tail.
+    let mut service = setup.open(Some(1));
+    let interval = SignedDuration::from_hours(8);
+    let hours8 = 8 * 3_600_000;
+    service.set_funding_model(ap_oms::FundingModel {
+        interval,
+        rate_bps: 10,
+    });
+    market_fill(
+        &setup,
+        &mut service,
+        BTC,
+        60_000,
+        OrderSide::Buy,
+        "0.1",
+        "rb-1",
+        ts(0),
+    );
+    service.tick(ts(hours8)).expect("boundary tick");
+    assert_eq!(funding_amounts(&service, BTC), vec![dec("-6")]);
+    drop(service);
+
+    let mut reopened = setup.open(Some(1));
+    assert!(
+        matches!(reopened.restore_path(), RestorePath::Snapshot { .. }),
+        "{:?}",
+        reopened.restore_path()
+    );
+    reopened.set_funding_model(ap_oms::FundingModel {
+        interval,
+        rate_bps: 10,
+    });
+    reopened
+        .tick(ts(hours8 + 60_000))
+        .expect("same boundary after a snapshot restore");
+    assert_eq!(
+        funding_amounts(&reopened, BTC),
+        vec![dec("-6")],
+        "a settled boundary survives the snapshot restore"
+    );
+}
+
+/// Previews and confirms a market buy at `ts(0)` and returns its order id.
+fn order_at_base(service: &mut OmsService, client: &str) -> OrderId {
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", client),
+            ts(0),
+        )
+        .expect("preview");
+    let order_id = confirmed_order(service, Actor::Operator, intent.id, ts(0));
+    service.pump(ts(0)).expect("pump");
+    order_id
+}
+
+#[test]
+fn s_order_ids_stay_strictly_increasing_across_a_store_reopen() {
+    let setup = Setup::new("s", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let before = [
+        order_at_base(&mut service, "s-1"),
+        order_at_base(&mut service, "s-2"),
+    ];
+    assert!(before[0] < before[1], "ids increase within one service");
+    drop(service);
+
+    let mut reopened = setup.open(None);
+    assert!(
+        matches!(reopened.restore_path(), RestorePath::Replay { .. }),
+        "{:?}",
+        reopened.restore_path()
+    );
+    // The new order is issued at the very instant every earlier id used, so
+    // only a counter seeded from the store's head can keep the order strict.
+    let after = order_at_base(&mut reopened, "s-3");
+    let newest = before
+        .iter()
+        .copied()
+        .max()
+        .expect("ids before the restart");
+    assert!(
+        after > newest,
+        "the post-restart order id {after} must exceed every earlier id, including {newest}"
+    );
+}
+
+#[test]
+fn t_order_ids_stay_strictly_increasing_across_a_snapshot_restore() {
+    let setup = Setup::new("t", &[BTC], permissive());
+    let mut service = setup.open(Some(2));
+    let before = order_at_base(&mut service, "t-1");
+    drop(service);
+
+    let mut reopened = setup.open(Some(2));
+    assert!(
+        matches!(reopened.restore_path(), RestorePath::Snapshot { .. }),
+        "{:?}",
+        reopened.restore_path()
+    );
+    let after = order_at_base(&mut reopened, "t-2");
+    assert!(
+        after > before,
+        "the post-restore order id {after} must exceed the earlier id {before}"
     );
 }
 

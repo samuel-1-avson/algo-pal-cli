@@ -239,9 +239,16 @@ pub struct OmsService {
     /// [`flatten`](Self::flatten) that has not reached a terminal phase (B-53).
     /// In memory only; a restart forgets it, as it forgets the paper venue.
     flattening: BTreeMap<(BookId, String), OrderId>,
-    /// Last funding instant per `(book, symbol)`.
+    /// Last settled funding boundary per `(book, symbol)`.
+    ///
+    /// It never comes from a position's `updated_at`: a fill must not move the
+    /// anchor. Opening rebuilds it from the log's `FUNDING_ACCRUED` entries;
+    /// their `at` is the settle instant, which [`accrue_one`](Self::accrue_one)
+    /// reduces to its boundary index. The interval itself is not persisted, so
+    /// a restart under a changed interval re-anchors on the new grid.
     last_funding: BTreeMap<(BookId, String), Timestamp>,
-    /// Last borrow instant per `(book, symbol)`.
+    /// Last settled borrow boundary per `(book, symbol)`; same shape and same
+    /// restart rule as the funding checkpoint.
     last_borrow: BTreeMap<(BookId, String), Timestamp>,
     /// The perpetual funding schedule.
     funding_model: FundingModel,
@@ -1101,16 +1108,22 @@ impl OmsService {
         Ok(events)
     }
 
-    /// Runs the periodic work: the lazy day roll, the venue pump, and funding
-    /// and borrow accrual on interval boundaries.
+    /// Runs the periodic work: the lazy day roll, funding and borrow accrual on
+    /// interval boundaries, then the venue pump.
+    ///
+    /// Accrual is settled **before** the tick's fills are applied: a fill
+    /// rewrites the position's `updated_at`, and funding must never be anchored
+    /// to it. The checkpoint is the last boundary settled for the
+    /// `(book, symbol)` pair, initialised at `floor(opened_at / interval)` for
+    /// a new position, so fills can neither evade a boundary nor skip one.
     ///
     /// A perpetual position accrues [`funding`] once per elapsed
     /// [`FundingModel::interval`]; a negative position accrues [`borrow`] once
     /// per elapsed [`BorrowModel::interval`]. A multi-interval gap is charged
-    /// as one exact event for the whole number of intervals, and the anchor
-    /// moves to the last boundary, so no interval is charged twice. A position
-    /// without a mark is skipped (its amount cannot be computed) and retried on
-    /// the next tick.
+    /// as one exact event for the whole number of intervals, and the checkpoint
+    /// moves to the last settled boundary, so no interval is charged twice. A
+    /// position without a mark is skipped (its amount cannot be computed) and
+    /// retried on the next tick.
     ///
     /// # Errors
     ///
@@ -1121,8 +1134,9 @@ impl OmsService {
     pub fn tick(&mut self, now: Timestamp) -> Result<(), OmsError> {
         let now = truncate(now);
         self.ensure_day_rolled(now)?;
+        self.accrue(now)?;
         self.pump(now)?;
-        self.accrue(now)
+        Ok(())
     }
 
     /// Sets the effective kill switch and performs the level's obligations.
@@ -2127,23 +2141,32 @@ impl OmsService {
         for (book, symbol, position, mark, instrument_type) in work {
             if instrument_type == InstrumentType::Perpetual {
                 let draft = funding(position.qty, mark.price, &self.funding_model)?;
-                self.accrue_one(true, book, &symbol, position.updated_at, draft, now)?;
+                self.accrue_one(true, book, &symbol, position.opened_at, draft, now)?;
             }
             if position.qty.is_negative() {
                 let draft = borrow(position.qty, mark.price, &self.borrow_model)?;
-                self.accrue_one(false, book, &symbol, position.updated_at, draft, now)?;
+                self.accrue_one(false, book, &symbol, position.opened_at, draft, now)?;
             }
         }
         Ok(())
     }
 
-    /// Appends one accrual covering every whole interval since the anchor.
+    /// Appends one accrual covering every whole interval boundary at or before
+    /// `now` that this position has not been charged for yet.
+    ///
+    /// The checkpoint is the last boundary settled for the `(book, symbol)`,
+    /// never the position's last fill: a fill can never push the anchor past a
+    /// boundary and let the position evade funding. A new position is anchored
+    /// at `floor(position_opened / interval)`, so a boundary at or before the
+    /// fill that opened it is never charged retroactively, and a position
+    /// closed before the next boundary accrues nothing because it is absent
+    /// from the projection.
     fn accrue_one(
         &mut self,
         is_funding: bool,
         book: BookId,
         symbol: &str,
-        position_updated: Timestamp,
+        position_opened: Timestamp,
         per_interval: Money,
         now: Timestamp,
     ) -> Result<(), OmsError> {
@@ -2167,16 +2190,22 @@ impl OmsService {
         } else {
             self.last_borrow.get(&key).copied()
         };
-        let anchor = last.map_or(position_updated, |last| last.max(position_updated));
-        let elapsed = i128::from(now.as_millisecond())
-            .checked_sub(i128::from(anchor.as_millisecond()))
-            .ok_or(OmsError::Overflow {
-                what: "elapsed accrual time",
-            })?;
-        if elapsed < interval_ms {
+        let opened_index = boundary_index(position_opened.as_millisecond(), interval_ms);
+        let settled_index = last.map_or(opened_index, |at| {
+            boundary_index(at.as_millisecond(), interval_ms)
+        });
+        // A boundary at or before the fill that opened the position is never
+        // charged to it, whatever an earlier position left behind.
+        let checkpoint = settled_index.max(opened_index);
+        let current_index = boundary_index(now.as_millisecond(), interval_ms);
+        let Some(periods) = current_index.checked_sub(checkpoint) else {
+            return Err(OmsError::Overflow {
+                what: "accrual interval count",
+            });
+        };
+        if periods <= 0 {
             return Ok(());
         }
-        let periods = elapsed / interval_ms;
         let periods_i64 = i64::try_from(periods).map_err(|_| OmsError::Overflow {
             what: "accrual interval count",
         })?;
@@ -2188,11 +2217,8 @@ impl OmsService {
         if total.is_zero() {
             return Ok(());
         }
-        let step = interval_ms.checked_mul(periods).ok_or(OmsError::Overflow {
-            what: "accrual boundary",
-        })?;
-        let boundary_ms = i128::from(anchor.as_millisecond())
-            .checked_add(step)
+        let boundary_ms = current_index
+            .checked_mul(interval_ms)
             .ok_or(OmsError::Overflow {
                 what: "accrual boundary",
             })?;
@@ -2360,6 +2386,10 @@ impl OmsService {
                         self.orders.insert(order.id, (**order).clone());
                     }
                     LedgerEvent::FundingAccrued { book, symbol, .. } => {
+                        // The entry's `at` is the settle instant, which may sit
+                        // after the boundary it settled. `accrue_one` reduces
+                        // it to its boundary index, so a restart cannot charge
+                        // an already settled boundary again.
                         self.last_funding
                             .insert((*book, symbol.clone()), stored.entry.at);
                     }
@@ -2579,6 +2609,17 @@ fn truncate(at: Timestamp) -> Timestamp {
     Timestamp::from_millisecond(at.as_millisecond()).unwrap_or(at)
 }
 
+/// The index of the interval boundary at or before `at_ms` on a grid of
+/// `interval_ms` intervals measured from the Unix epoch.
+///
+/// `div_euclid` floors towards negative infinity, which is what a boundary
+/// checkpoint needs: an instant one millisecond before the epoch belongs to the
+/// interval that ended at the epoch, not the one after it. The caller checks
+/// that `interval_ms` is positive.
+fn boundary_index(at_ms: i64, interval_ms: i128) -> i128 {
+    i128::from(at_ms).div_euclid(interval_ms)
+}
+
 /// The quote's price when it is strictly positive.
 fn positive_price(quote: &MarketQuote) -> Option<Price> {
     quote.price.filter(Price::is_positive)
@@ -2587,10 +2628,10 @@ fn positive_price(quote: &MarketQuote) -> Option<Price> {
 /// The price a proposed order is risked at: the most it can cost (P0-3).
 ///
 /// A limit or stop-limit order can fill at its limit however far that is from
-/// the mark, so it is risked at `max(limit_price, quote_price)` — on either
-/// side, because overstating a sell's notional is conservative and never lets
-/// an order through that the caps would refuse. Every other order type is
-/// risked at the quote, as before.
+/// the mark, so it is risked at its limit — a buy can never pay more than its
+/// limit. A sell is risked at `max(limit_price, quote_price)`: a sell limit
+/// below the mark is marketable and opens at the mark, so the larger figure is
+/// the exposure it creates. Every other order type is risked at the quote.
 ///
 /// A limit-style order without a positive limit price is refused rather than
 /// risked at the mark: falling back to the quote would understate the order's

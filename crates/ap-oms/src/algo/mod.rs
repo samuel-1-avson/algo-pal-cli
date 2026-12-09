@@ -30,7 +30,7 @@ mod bracket;
 mod oco;
 mod twap;
 
-pub use bracket::{BracketPlan, ExitSpec};
+pub use bracket::{BracketPlan, ExitLeg, ExitSpec};
 pub use oco::{LegKind, OcoGroup};
 pub use twap::{Slice, TwapPlan};
 

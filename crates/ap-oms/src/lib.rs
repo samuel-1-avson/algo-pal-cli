@@ -87,7 +87,8 @@ pub mod state;
 pub mod venue;
 
 pub use algo::{
-    AlgoAction, AlgoError, BracketPlan, CancelReason, ExitSpec, LegKind, OcoGroup, Slice, TwapPlan,
+    AlgoAction, AlgoError, BracketPlan, CancelReason, ExitLeg, ExitSpec, LegKind, OcoGroup, Slice,
+    TwapPlan,
 };
 pub use borrow::{BorrowDraft, BorrowModel, borrow};
 pub use error::TransitionError;

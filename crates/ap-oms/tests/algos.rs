@@ -13,11 +13,11 @@
 )]
 
 use ap_core::OrderId;
-use ap_core::enums::OrderType;
+use ap_core::enums::{OrderSide, OrderType};
 use ap_core::money::{Currency, Money, Price, Qty};
 use ap_oms::{
-    AlgoAction, AlgoError, BracketPlan, CancelReason, ExitSpec, FeeDraft, FillDraft, LegKind,
-    Liquidity, OcoGroup, TwapPlan, VenueEvent,
+    AlgoAction, AlgoError, BracketPlan, CancelReason, ExitLeg, ExitSpec, FeeDraft, FillDraft,
+    LegKind, Liquidity, OcoGroup, TwapPlan, VenueEvent,
 };
 use jiff::Timestamp;
 
@@ -362,21 +362,55 @@ fn oco_rejects_a_group_with_fewer_than_two_legs_or_a_duplicate() {
 
 // --- bracket ------------------------------------------------------------------
 
-/// A valid stop-loss exit at 95.
-fn stop_leg(order_id: OrderId) -> ExitSpec {
-    ExitSpec::new(order_id, OrderType::StopLoss, Some(price("95")), None)
-        .expect("the stop leg is valid")
+/// The entry price every long bracket in these tests uses.
+fn entry_price() -> Price {
+    price("100")
 }
 
-/// A valid stop-limit take-profit exit at 110.
+/// A valid long stop-loss exit at 95: below the 100 entry.
+fn stop_leg(order_id: OrderId) -> ExitSpec {
+    ExitSpec::new(
+        order_id,
+        ExitLeg::Stop,
+        OrderType::StopLoss,
+        Some(price("95")),
+        None,
+    )
+    .expect("the stop leg is valid")
+}
+
+/// A valid short stop-loss exit at 105: above the 100 entry.
+fn short_stop_leg(order_id: OrderId) -> ExitSpec {
+    ExitSpec::new(
+        order_id,
+        ExitLeg::Stop,
+        OrderType::StopLoss,
+        Some(price("105")),
+        None,
+    )
+    .expect("the short stop leg is valid")
+}
+
+/// A valid long take-profit exit at 110, resting as a plain limit order: the
+/// shape a profit target actually rests in.
 fn take_profit_leg(order_id: OrderId) -> ExitSpec {
     ExitSpec::new(
         order_id,
-        OrderType::StopLimit,
-        Some(price("110")),
+        ExitLeg::TakeProfit,
+        OrderType::Limit,
+        None,
         Some(price("110")),
     )
     .expect("the take-profit leg is valid")
+}
+
+/// A valid long bracket at the 100 entry.
+fn long_bracket(
+    entry: OrderId,
+    stop: ExitSpec,
+    take_profit: ExitSpec,
+) -> Result<BracketPlan, AlgoError> {
+    BracketPlan::new(entry_price(), OrderSide::Buy, entry, stop, take_profit)
 }
 
 #[test]
@@ -384,7 +418,7 @@ fn bracket_arms_from_the_first_fill_and_amends_on_later_fills() {
     let entry = order(20);
     let stop = stop_leg(order(21));
     let take_profit = take_profit_leg(order(22));
-    let mut plan = BracketPlan::new(entry, stop, take_profit).expect("valid bracket");
+    let mut plan = long_bracket(entry, stop, take_profit).expect("valid bracket");
 
     assert_eq!(plan.entry(), entry);
     assert_eq!(plan.stop(), &stop);
@@ -439,7 +473,7 @@ fn bracket_arms_from_the_first_fill_and_amends_on_later_fills() {
 
 #[test]
 fn bracket_requires_a_positive_first_fill() {
-    let mut plan = BracketPlan::new(order(30), stop_leg(order(31)), take_profit_leg(order(32)))
+    let mut plan = long_bracket(order(30), stop_leg(order(31)), take_profit_leg(order(32)))
         .expect("valid bracket");
     assert_eq!(plan.on_entry_fill(Qty::ZERO), Err(AlgoError::NotFilled));
     assert_eq!(plan.on_entry_fill(qty("-1")), Err(AlgoError::NotFilled));
@@ -448,7 +482,7 @@ fn bracket_requires_a_positive_first_fill() {
 
 #[test]
 fn bracket_abandons_only_an_unfilled_terminal_entry() {
-    let plan = BracketPlan::new(order(40), stop_leg(order(41)), take_profit_leg(order(42)))
+    let plan = long_bracket(order(40), stop_leg(order(41)), take_profit_leg(order(42)))
         .expect("valid bracket");
 
     assert_eq!(
@@ -469,23 +503,222 @@ fn bracket_abandons_only_an_unfilled_terminal_entry() {
 }
 
 #[test]
+fn take_profit_accepts_a_limit_and_a_stop_limit_leg() {
+    // A limit target is the shape a take-profit actually rests in.
+    let limit = ExitSpec::new(
+        order(70),
+        ExitLeg::TakeProfit,
+        OrderType::Limit,
+        None,
+        Some(price("110")),
+    )
+    .expect("a limit take-profit is valid");
+    assert_eq!(limit.limit_price, Some(price("110")));
+    assert_eq!(limit.stop_price, None);
+
+    // A stop-limit target triggers at its stop; its limit may sit inside the
+    // trigger, so the stop (110) is the price judged against the entry.
+    let stop_limit = ExitSpec::new(
+        order(71),
+        ExitLeg::TakeProfit,
+        OrderType::StopLimit,
+        Some(price("110")),
+        Some(price("109.5")),
+    )
+    .expect("a stop-limit take-profit is valid");
+
+    let plan = long_bracket(order(72), stop_leg(order(73)), limit).expect("valid bracket");
+    assert_eq!(plan.take_profit().order_type, OrderType::Limit);
+    let plan = long_bracket(order(74), stop_leg(order(75)), stop_limit)
+        .expect("a stop-limit take-profit is valid in a bracket");
+    assert_eq!(plan.take_profit().order_type, OrderType::StopLimit);
+}
+
+#[test]
+fn bracket_refuses_a_take_profit_on_the_wrong_side_of_the_entry() {
+    // A long target below its entry would book a loss, not a profit.
+    let low_target = ExitSpec::new(
+        order(80),
+        ExitLeg::TakeProfit,
+        OrderType::Limit,
+        None,
+        Some(price("99")),
+    )
+    .expect("the limit fields are valid");
+    assert!(matches!(
+        long_bracket(order(81), stop_leg(order(82)), low_target),
+        Err(AlgoError::InvalidExit { leg, .. }) if leg == "take_profit"
+    ));
+
+    // A short target above its entry is the mirror.
+    let high_target = ExitSpec::new(
+        order(83),
+        ExitLeg::TakeProfit,
+        OrderType::Limit,
+        None,
+        Some(price("101")),
+    )
+    .expect("the limit fields are valid");
+    assert!(matches!(
+        BracketPlan::new(
+            entry_price(),
+            OrderSide::Sell,
+            order(84),
+            short_stop_leg(order(85)),
+            high_target,
+        ),
+        Err(AlgoError::InvalidExit { leg, .. }) if leg == "take_profit"
+    ));
+
+    // A target exactly at the entry is not a profit either.
+    let flat_target = ExitSpec::new(
+        order(86),
+        ExitLeg::TakeProfit,
+        OrderType::Limit,
+        None,
+        Some(price("100")),
+    )
+    .expect("the limit fields are valid");
+    assert!(matches!(
+        long_bracket(order(87), stop_leg(order(88)), flat_target),
+        Err(AlgoError::InvalidExit { leg, .. }) if leg == "take_profit"
+    ));
+
+    // The mirror shapes are accepted: a short target at 90 below its entry.
+    let short_target = ExitSpec::new(
+        order(89),
+        ExitLeg::TakeProfit,
+        OrderType::Limit,
+        None,
+        Some(price("90")),
+    )
+    .expect("the limit fields are valid");
+    let plan = BracketPlan::new(
+        entry_price(),
+        OrderSide::Sell,
+        order(90),
+        short_stop_leg(order(91)),
+        short_target,
+    )
+    .expect("a short bracket is valid");
+    assert_eq!(plan.stop().stop_price, Some(price("105")));
+    assert_eq!(plan.take_profit().limit_price, Some(price("90")));
+}
+
+#[test]
+fn bracket_refuses_a_stop_on_the_wrong_side_of_the_entry() {
+    // A long's stop above its entry would fire before any loss exists.
+    let high_stop = ExitSpec::new(
+        order(92),
+        ExitLeg::Stop,
+        OrderType::StopLoss,
+        Some(price("101")),
+        None,
+    )
+    .expect("the stop fields are valid");
+    assert!(matches!(
+        long_bracket(order(93), high_stop, take_profit_leg(order(94))),
+        Err(AlgoError::InvalidExit { leg, .. }) if leg == "stop"
+    ));
+
+    // A short's stop below its entry is the mirror.
+    let low_stop = ExitSpec::new(
+        order(95),
+        ExitLeg::Stop,
+        OrderType::StopLoss,
+        Some(price("99")),
+        None,
+    )
+    .expect("the stop fields are valid");
+    let short_target = ExitSpec::new(
+        order(96),
+        ExitLeg::TakeProfit,
+        OrderType::Limit,
+        None,
+        Some(price("90")),
+    )
+    .expect("the target fields are valid");
+    assert!(matches!(
+        BracketPlan::new(
+            entry_price(),
+            OrderSide::Sell,
+            order(97),
+            low_stop,
+            short_target,
+        ),
+        Err(AlgoError::InvalidExit { leg, .. }) if leg == "stop"
+    ));
+}
+
+#[test]
 fn bracket_rejects_invalid_exit_specs() {
     let id = order(50);
+    // A market exit has no price bound: refused on both legs.
     assert!(matches!(
-        ExitSpec::new(id, OrderType::Market, None, None),
-        Err(AlgoError::InvalidExit { .. })
-    ));
-    assert!(matches!(
-        ExitSpec::new(id, OrderType::Limit, None, Some(price("100"))),
-        Err(AlgoError::InvalidExit { .. })
-    ));
-    assert!(matches!(
-        ExitSpec::new(id, OrderType::StopLoss, None, None),
+        ExitSpec::new(
+            id,
+            ExitLeg::Stop,
+            OrderType::Market,
+            Some(price("95")),
+            None
+        ),
         Err(AlgoError::InvalidExit { .. })
     ));
     assert!(matches!(
         ExitSpec::new(
             id,
+            ExitLeg::TakeProfit,
+            OrderType::Market,
+            None,
+            Some(price("110"))
+        ),
+        Err(AlgoError::InvalidExit { .. })
+    ));
+    // A limit order is a take-profit leg, never a stop leg.
+    assert!(matches!(
+        ExitSpec::new(
+            id,
+            ExitLeg::Stop,
+            OrderType::Limit,
+            None,
+            Some(price("100"))
+        ),
+        Err(AlgoError::InvalidExit { .. })
+    ));
+    // A limit take-profit needs one positive limit price and no stop price.
+    assert!(matches!(
+        ExitSpec::new(id, ExitLeg::TakeProfit, OrderType::Limit, None, None),
+        Err(AlgoError::InvalidExit { .. })
+    ));
+    assert!(matches!(
+        ExitSpec::new(
+            id,
+            ExitLeg::TakeProfit,
+            OrderType::Limit,
+            Some(price("110")),
+            Some(price("110"))
+        ),
+        Err(AlgoError::InvalidExit { .. })
+    ));
+    assert!(matches!(
+        ExitSpec::new(
+            id,
+            ExitLeg::TakeProfit,
+            OrderType::Limit,
+            None,
+            Some(Price::ZERO)
+        ),
+        Err(AlgoError::InvalidExit { .. })
+    ));
+    // The stop and stop-limit field rules still hold.
+    assert!(matches!(
+        ExitSpec::new(id, ExitLeg::Stop, OrderType::StopLoss, None, None),
+        Err(AlgoError::InvalidExit { .. })
+    ));
+    assert!(matches!(
+        ExitSpec::new(
+            id,
+            ExitLeg::Stop,
             OrderType::StopLoss,
             Some(price("95")),
             Some(price("95"))
@@ -495,6 +728,7 @@ fn bracket_rejects_invalid_exit_specs() {
     assert!(matches!(
         ExitSpec::new(
             id,
+            ExitLeg::Stop,
             OrderType::StopLimit,
             Some(Price::ZERO),
             Some(price("95"))
@@ -504,6 +738,7 @@ fn bracket_rejects_invalid_exit_specs() {
     assert!(matches!(
         ExitSpec::new(
             id,
+            ExitLeg::Stop,
             OrderType::StopLimit,
             Some(price("95")),
             Some(Price::ZERO)
@@ -511,7 +746,13 @@ fn bracket_rejects_invalid_exit_specs() {
         Err(AlgoError::InvalidExit { .. })
     ));
     assert!(matches!(
-        ExitSpec::new(id, OrderType::StopLimit, Some(price("95")), None),
+        ExitSpec::new(
+            id,
+            ExitLeg::Stop,
+            OrderType::StopLimit,
+            Some(price("95")),
+            None
+        ),
         Err(AlgoError::InvalidExit { .. })
     ));
 
@@ -524,17 +765,43 @@ fn bracket_rejects_invalid_exit_specs() {
         limit_price: None,
     };
     assert!(matches!(
-        BracketPlan::new(entry, invalid, take_profit_leg(order(53))),
+        long_bracket(entry, invalid, take_profit_leg(order(53))),
         Err(AlgoError::InvalidExit { .. })
     ));
     // The two exit legs need distinct ids, and neither may reuse the entry id.
     assert!(matches!(
-        BracketPlan::new(entry, stop_leg(order(54)), take_profit_leg(order(54))),
+        long_bracket(entry, stop_leg(order(54)), take_profit_leg(order(54))),
         Err(AlgoError::InvalidExit { .. })
     ));
     assert!(matches!(
-        BracketPlan::new(entry, stop_leg(entry), take_profit_leg(order(55))),
+        long_bracket(entry, stop_leg(entry), take_profit_leg(order(55))),
         Err(AlgoError::InvalidExit { .. })
+    ));
+    assert!(matches!(
+        BracketPlan::new(
+            entry_price(),
+            OrderSide::Buy,
+            order(56),
+            stop_leg(order(57)),
+            ExitSpec {
+                order_id: order(56),
+                order_type: OrderType::Limit,
+                stop_price: None,
+                limit_price: Some(price("110")),
+            }
+        ),
+        Err(AlgoError::InvalidExit { leg, .. }) if leg == "take_profit"
+    ));
+    // A non-positive entry price is not a reference at all.
+    assert!(matches!(
+        BracketPlan::new(
+            Price::ZERO,
+            OrderSide::Buy,
+            order(58),
+            stop_leg(order(59)),
+            take_profit_leg(order(60))
+        ),
+        Err(AlgoError::InvalidPlan { .. })
     ));
 }
 
@@ -545,7 +812,7 @@ fn scripted_bracket_runs_from_partial_entry_to_oco_exit() {
     let entry = order(60);
     let stop = stop_leg(order(61));
     let take_profit = take_profit_leg(order(62));
-    let mut bracket = BracketPlan::new(entry, stop, take_profit).expect("valid bracket");
+    let mut bracket = long_bracket(entry, stop, take_profit).expect("valid bracket");
 
     // The entry fills 4 of 10: both exit legs are armed at 4.
     assert_eq!(
