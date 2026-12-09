@@ -152,7 +152,9 @@ async fn mock_status(
 
 /// An adapter pointed at `server`, with a clock frozen at `now_ms`.
 fn adapter_at(server: &MockServer, now_ms: i64) -> CoinbaseRest {
-    CoinbaseRest::with_base_url(server.uri()).with_clock(Arc::new(SimClock::fixed(instant(now_ms))))
+    CoinbaseRest::with_base_url(server.uri())
+        .expect("client builds")
+        .with_clock(Arc::new(SimClock::fixed(instant(now_ms))))
 }
 
 /// The exact query of the recorded 1 h capture.
@@ -404,7 +406,7 @@ async fn every_supported_timeframe_maps_to_its_granularity() {
 async fn backfill_rejects_unknown_symbols_and_h4_before_any_request() {
     // Port 9 (discard) is never reachable; an attempted request would surface
     // as a venue error instead of the expected invalid request.
-    let rest = CoinbaseRest::with_base_url("http://127.0.0.1:9");
+    let rest = CoinbaseRest::with_base_url("http://127.0.0.1:9").expect("client builds");
 
     for symbol in ["EUR/USD", "GBP/USD", "BTC-USD", "btc/usd", "BTC"] {
         let error = rest
@@ -446,7 +448,7 @@ async fn backfill_rejects_unknown_symbols_and_h4_before_any_request() {
 
 #[tokio::test]
 async fn backfill_rejects_a_range_that_needs_too_many_pages() {
-    let rest = CoinbaseRest::with_base_url("http://127.0.0.1:9");
+    let rest = CoinbaseRest::with_base_url("http://127.0.0.1:9").expect("client builds");
 
     let error = rest
         .candles(&BackfillRequest::new(
@@ -521,7 +523,7 @@ async fn http_failures_map_to_sanitized_venue_errors() {
 
 #[tokio::test]
 async fn capabilities_are_candles_only_and_streaming_and_book_are_unsupported() {
-    let rest = CoinbaseRest::with_base_url("http://127.0.0.1:9");
+    let rest = CoinbaseRest::with_base_url("http://127.0.0.1:9").expect("client builds");
     let capabilities = rest.capabilities();
 
     assert!(capabilities.candles);
@@ -597,9 +599,14 @@ fn every_mapped_product_is_an_online_usd_product_in_the_recorded_listing() {
 
 #[test]
 fn base_url_defaults_to_production_and_trailing_slashes_are_trimmed() {
-    assert_eq!(CoinbaseRest::new().base_url(), COINBASE_EXCHANGE);
     assert_eq!(
-        CoinbaseRest::with_base_url("http://127.0.0.1:1234/").base_url(),
+        CoinbaseRest::new().expect("client builds").base_url(),
+        COINBASE_EXCHANGE
+    );
+    assert_eq!(
+        CoinbaseRest::with_base_url("http://127.0.0.1:1234/")
+            .expect("client builds")
+            .base_url(),
         "http://127.0.0.1:1234",
         "a trailing slash is trimmed once at construction"
     );
@@ -607,9 +614,13 @@ fn base_url_defaults_to_production_and_trailing_slashes_are_trimmed() {
 
 #[test]
 fn page_delay_is_never_below_the_public_rate_limit_floor() {
-    assert_eq!(CoinbaseRest::new().page_delay(), MIN_PAGE_DELAY);
+    assert_eq!(
+        CoinbaseRest::new().expect("client builds").page_delay(),
+        MIN_PAGE_DELAY
+    );
     assert_eq!(
         CoinbaseRest::new()
+            .expect("client builds")
             .with_page_delay(Duration::ZERO)
             .page_delay(),
         MIN_PAGE_DELAY,
@@ -617,6 +628,7 @@ fn page_delay_is_never_below_the_public_rate_limit_floor() {
     );
     assert_eq!(
         CoinbaseRest::new()
+            .expect("client builds")
             .with_page_delay(Duration::from_secs(1))
             .page_delay(),
         Duration::from_secs(1)
@@ -626,7 +638,7 @@ fn page_delay_is_never_below_the_public_rate_limit_floor() {
 #[tokio::test]
 #[ignore = "queries production Coinbase; run with --run-ignored"]
 async fn live_smoke_reads_public_production_candles() {
-    let rest = CoinbaseRest::new();
+    let rest = CoinbaseRest::new().expect("client builds");
     let now = Timestamp::now();
     let start = now
         .checked_sub(SignedDuration::from_hours(6))

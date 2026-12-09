@@ -32,7 +32,7 @@ pub async fn run(args: &CandlesArgs, out: &mut Output) -> Result<Outcome, CliErr
 
     let symbol = canonical_symbol(&args.symbol);
     let provider = ProviderSet::resolve(&symbol, args.provider)?;
-    let providers = ProviderSet::from_env();
+    let providers = ProviderSet::from_env()?;
     let now = WallClock.now();
     let bars = fetch(&providers, provider, &symbol, args, timeframe, limit, now).await?;
 

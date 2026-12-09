@@ -155,7 +155,9 @@ async fn mock_status(
 
 /// An adapter pointed at `server`, with a clock frozen at `now_ms`.
 fn adapter_at(server: &MockServer, now_ms: i64) -> KrakenRest {
-    KrakenRest::with_base_url(server.uri()).with_clock(Arc::new(SimClock::fixed(instant(now_ms))))
+    KrakenRest::with_base_url(server.uri())
+        .expect("client builds")
+        .with_clock(Arc::new(SimClock::fixed(instant(now_ms))))
 }
 
 fn hourly_request(start_ms: i64, end_ms: i64) -> BackfillRequest {
@@ -571,7 +573,7 @@ async fn malformed_json_maps_to_a_protocol_error() {
 async fn unknown_symbols_fail_before_any_request_is_sent() {
     // Port 9 (discard) is never reachable in this test; an attempted request
     // would surface as a venue error instead of the expected invalid request.
-    let rest = KrakenRest::with_base_url("http://127.0.0.1:9");
+    let rest = KrakenRest::with_base_url("http://127.0.0.1:9").expect("client builds");
 
     let error = rest
         .ticker("BTCUSD")
@@ -617,7 +619,7 @@ async fn unknown_symbols_fail_before_any_request_is_sent() {
 
 #[tokio::test]
 async fn snapshot_book_rejects_depth_zero_and_depths_beyond_the_venue_cap() {
-    let rest = KrakenRest::with_base_url("http://127.0.0.1:9");
+    let rest = KrakenRest::with_base_url("http://127.0.0.1:9").expect("client builds");
 
     let error = rest
         .snapshot_book("BTC/USD", 0)
@@ -641,7 +643,7 @@ async fn snapshot_book_rejects_depth_zero_and_depths_beyond_the_venue_cap() {
 
 #[tokio::test]
 async fn subscribe_is_unsupported_because_rest_does_not_stream() {
-    let rest = KrakenRest::with_base_url("http://127.0.0.1:9");
+    let rest = KrakenRest::with_base_url("http://127.0.0.1:9").expect("client builds");
     let (sink, _events) = mpsc::channel(4);
     let (_shutdown_tx, shutdown) = watch::channel(false);
 
@@ -660,7 +662,7 @@ async fn subscribe_is_unsupported_because_rest_does_not_stream() {
 
 #[test]
 fn capabilities_report_book_and_candles_only() {
-    let capabilities = KrakenRest::new().capabilities();
+    let capabilities = KrakenRest::new().expect("client builds").capabilities();
 
     assert!(capabilities.book);
     assert!(capabilities.candles);
@@ -674,9 +676,14 @@ fn capabilities_report_book_and_candles_only() {
 
 #[test]
 fn base_url_is_the_production_public_api_and_trailing_slashes_are_trimmed() {
-    assert_eq!(KrakenRest::new().base_url(), "https://api.kraken.com");
     assert_eq!(
-        KrakenRest::with_base_url("http://127.0.0.1:1234/").base_url(),
+        KrakenRest::new().expect("client builds").base_url(),
+        "https://api.kraken.com"
+    );
+    assert_eq!(
+        KrakenRest::with_base_url("http://127.0.0.1:1234/")
+            .expect("client builds")
+            .base_url(),
         "http://127.0.0.1:1234",
         "a trailing slash is trimmed once at construction"
     );
@@ -741,7 +748,7 @@ fn every_internal_symbol_maps_to_a_unique_recorded_asset_pairs_entry() {
 #[tokio::test]
 #[ignore = "queries production Kraken; run with --run-ignored"]
 async fn live_smoke_reads_public_production_data() {
-    let rest = KrakenRest::new();
+    let rest = KrakenRest::new().expect("client builds");
 
     let tick = rest.ticker("PAXG/USD").await.expect("live ticker");
     assert_eq!(tick.venue, ProviderId::Kraken);

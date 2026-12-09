@@ -276,6 +276,65 @@ impl HistoryQuery {
     }
 }
 
+/// Builds the `DuckDB` bootstrap that materializes the `candles` and `bars`
+/// temporary tables from the history parts.
+///
+/// An empty store still gets empty, correctly typed tables so caller SQL sees a
+/// stable schema. `glob` is a validated store-internal pattern; quotes are
+/// escaped regardless, because the SQL string literal must stay well-formed.
+fn history_setup_sql(glob: Option<&str>) -> String {
+    match glob {
+        Some(pattern) => {
+            let escaped = pattern.replace('\'', "''");
+            format!(
+                "CREATE TEMP TABLE candles AS \
+                 SELECT DISTINCT \
+                     symbol, \
+                     venue, \
+                     timeframe, \
+                     open_time_ms, \
+                     to_timestamp(open_time_ms / 1000.0) AS open_time, \
+                     CAST(open AS DOUBLE) AS open, \
+                     CAST(high AS DOUBLE) AS high, \
+                     CAST(low AS DOUBLE) AS low, \
+                     CAST(close AS DOUBLE) AS close, \
+                     CAST(volume AS DOUBLE) AS volume, \
+                     open AS open_exact, \
+                     high AS high_exact, \
+                     low AS low_exact, \
+                     close AS close_exact, \
+                     volume AS volume_exact, \
+                     trades, \
+                     received_at_ms \
+                 FROM read_parquet('{escaped}', hive_partitioning = false); \
+                 CREATE TEMP TABLE bars AS SELECT * FROM candles;"
+            )
+        }
+        None => "CREATE TEMP TABLE candles AS \
+                 SELECT \
+                     CAST(NULL AS VARCHAR) AS symbol, \
+                     CAST(NULL AS VARCHAR) AS venue, \
+                     CAST(NULL AS VARCHAR) AS timeframe, \
+                     CAST(NULL AS BIGINT) AS open_time_ms, \
+                     CAST(NULL AS TIMESTAMP) AS open_time, \
+                     CAST(NULL AS DOUBLE) AS open, \
+                     CAST(NULL AS DOUBLE) AS high, \
+                     CAST(NULL AS DOUBLE) AS low, \
+                     CAST(NULL AS DOUBLE) AS close, \
+                     CAST(NULL AS DOUBLE) AS volume, \
+                     CAST(NULL AS VARCHAR) AS open_exact, \
+                     CAST(NULL AS VARCHAR) AS high_exact, \
+                     CAST(NULL AS VARCHAR) AS low_exact, \
+                     CAST(NULL AS VARCHAR) AS close_exact, \
+                     CAST(NULL AS VARCHAR) AS volume_exact, \
+                     CAST(NULL AS UINTEGER) AS trades, \
+                     CAST(NULL AS BIGINT) AS received_at_ms \
+                 WHERE 1 = 0; \
+                 CREATE TEMP TABLE bars AS SELECT * FROM candles;"
+            .to_owned(),
+    }
+}
+
 /// A partitioned Parquet store for closed bars.
 ///
 /// Cloning is cheap: the store is only a root path and all state lives on disk.
@@ -398,11 +457,16 @@ impl HistoryStore {
 
     /// Runs a validated read-only `DuckDB` SQL query over the store's Parquet data.
     ///
-    /// Exposes temporary views `candles` and `bars` backed by all Parquet parts in
+    /// Exposes temporary tables `candles` and `bars` backed by all Parquet parts in
     /// the store (with `DOUBLE` numeric OHLCV columns `open`, `high`, `low`,
     /// `close`, `volume`, exact string `*_exact` columns, `open_time_ms`, and
     /// `TIMESTAMP` `open_time`). Only single-statement `SELECT` / `WITH` queries
     /// are permitted.
+    ///
+    /// The connection is sandboxed before `sql` runs: the history parts are
+    /// materialized first (binding them needs local file access), then external
+    /// access is disabled and the configuration is locked, so caller SQL can
+    /// never read another local file or list the filesystem.
     ///
     /// # Errors
     ///
@@ -420,57 +484,13 @@ impl HistoryStore {
         let glob = self.glob_pattern()?;
 
         let connection = Connection::open_in_memory()?;
-        let setup_sql = match glob {
-            Some(pattern) => {
-                let escaped = pattern.replace('\'', "''");
-                format!(
-                    "CREATE TEMP VIEW candles AS \
-                     SELECT DISTINCT \
-                         symbol, \
-                         venue, \
-                         timeframe, \
-                         open_time_ms, \
-                         to_timestamp(open_time_ms / 1000.0) AS open_time, \
-                         CAST(open AS DOUBLE) AS open, \
-                         CAST(high AS DOUBLE) AS high, \
-                         CAST(low AS DOUBLE) AS low, \
-                         CAST(close AS DOUBLE) AS close, \
-                         CAST(volume AS DOUBLE) AS volume, \
-                         open AS open_exact, \
-                         high AS high_exact, \
-                         low AS low_exact, \
-                         close AS close_exact, \
-                         volume AS volume_exact, \
-                         trades, \
-                         received_at_ms \
-                     FROM read_parquet('{escaped}', hive_partitioning = false); \
-                     CREATE TEMP VIEW bars AS SELECT * FROM candles;"
-                )
-            }
-            None => "CREATE TEMP VIEW candles AS \
-                     SELECT \
-                         CAST(NULL AS VARCHAR) AS symbol, \
-                         CAST(NULL AS VARCHAR) AS venue, \
-                         CAST(NULL AS VARCHAR) AS timeframe, \
-                         CAST(NULL AS BIGINT) AS open_time_ms, \
-                         CAST(NULL AS TIMESTAMP) AS open_time, \
-                         CAST(NULL AS DOUBLE) AS open, \
-                         CAST(NULL AS DOUBLE) AS high, \
-                         CAST(NULL AS DOUBLE) AS low, \
-                         CAST(NULL AS DOUBLE) AS close, \
-                         CAST(NULL AS DOUBLE) AS volume, \
-                         CAST(NULL AS VARCHAR) AS open_exact, \
-                         CAST(NULL AS VARCHAR) AS high_exact, \
-                         CAST(NULL AS VARCHAR) AS low_exact, \
-                         CAST(NULL AS VARCHAR) AS close_exact, \
-                         CAST(NULL AS VARCHAR) AS volume_exact, \
-                         CAST(NULL AS UINTEGER) AS trades, \
-                         CAST(NULL AS BIGINT) AS received_at_ms \
-                     WHERE 1 = 0; \
-                     CREATE TEMP VIEW bars AS SELECT * FROM candles;"
-                .to_owned(),
-        };
-        connection.execute_batch(&setup_sql)?;
+        connection.execute_batch(&history_setup_sql(glob.as_deref()))?;
+
+        // The history parts are materialized above, so the rest of the
+        // connection can be sealed: no file systems, no globbing, and no
+        // configuration changes that could re-open either.
+        connection
+            .execute_batch("SET enable_external_access = false; SET lock_configuration = true;")?;
 
         let wrapped = format!(
             "SELECT * FROM ({normalized}) AS _ap_query LIMIT {}",
@@ -1326,6 +1346,109 @@ mod sql_tests {
                 "42".to_owned(),
             ]]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Creates a unique temporary store root for one test.
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "ap-history-sql-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ))
+    }
+
+    #[test]
+    fn query_sql_sandbox_rejects_local_file_reads_and_globs() {
+        let dir = temp_root("sandbox");
+        let store = HistoryStore::new(&dir);
+
+        // The guard is in force on the very connection the caller's SQL sees.
+        let settings = store
+            .query_sql(
+                "SELECT current_setting('enable_external_access') AS external, \
+                 current_setting('lock_configuration') AS locked",
+                1,
+            )
+            .expect("the sandbox settings are queryable");
+        assert_eq!(
+            settings.rows,
+            vec![vec!["false".to_owned(), "true".to_owned()]],
+            "external access must be off and the configuration locked before caller SQL"
+        );
+
+        let hostile = [
+            "SELECT * FROM read_text('Cargo.toml')",
+            "SELECT * FROM read_csv('Cargo.toml')",
+            "SELECT * FROM read_parquet('Cargo.toml')",
+            "SELECT * FROM glob('*')",
+            "SELECT COUNT(*) AS n FROM glob('/**/*.parquet')",
+        ];
+        for sql in hostile {
+            let error = store
+                .query_sql(sql, 10)
+                .expect_err("the sandbox must reject a filesystem read");
+            let text = error.to_string().to_ascii_lowercase();
+            // DuckDB reports the sandbox breach as either a permission error on
+            // external access or, when an extension still has to autoload, as a
+            // configuration-disabled filesystem error. Both are rejections.
+            assert!(
+                text.contains("external access")
+                    || text.contains("permission")
+                    || text.contains("disabled")
+                    || text.contains("cannot access"),
+                "unexpected sandbox error for {sql}: {text}"
+            );
+        }
+
+        // The same sandboxed connection still serves the curated tables.
+        let table = store
+            .query_sql("SELECT COUNT(*) AS n FROM bars", 10)
+            .expect("a normal bars query must still succeed");
+        assert_eq!(table.rows, vec![vec!["0".to_owned()]]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_sql_sandbox_survives_connection_reuse_and_still_returns_rows() {
+        let dir = temp_root("reuse");
+        let store = HistoryStore::new(&dir);
+        let bar = Bar {
+            symbol: "BTC-USD".to_owned(),
+            venue: ProviderId::Hyperliquid,
+            timeframe: Timeframe::H1,
+            open_time: Timestamp::from_millisecond(1_735_689_600_000).expect("valid ts"),
+            open: Price::from_str("95000.5").expect("open"),
+            high: Price::from_str("95500").expect("high"),
+            low: Price::from_str("94900").expect("low"),
+            close: Price::from_str("95250").expect("close"),
+            volume: Qty::from_str("12.5").expect("vol"),
+            trades: Some(42),
+            received_at: Timestamp::from_millisecond(1_735_693_200_000).expect("recv"),
+        };
+        store.append(&[bar]).expect("append bar");
+
+        // First checkout is hostile; the sandbox must hold.
+        assert!(
+            store
+                .query_sql("SELECT * FROM read_text('Cargo.toml')", 10)
+                .is_err()
+        );
+
+        // Every query_sql call opens a fresh in-memory connection, so the guard
+        // is applied per checkout rather than once per cached connection.
+        let first = store
+            .query_sql("SELECT close_exact FROM bars", 10)
+            .expect("bars query after a rejected query");
+        assert_eq!(first.rows, vec![vec!["95250".to_owned()]]);
+
+        let second = store
+            .query_sql("SELECT close_exact FROM bars", 10)
+            .expect("bars query on a fresh sandboxed connection");
+        assert_eq!(second.rows, vec![vec!["95250".to_owned()]]);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

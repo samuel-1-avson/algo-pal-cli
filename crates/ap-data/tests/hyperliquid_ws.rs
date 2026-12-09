@@ -912,6 +912,7 @@ async fn rest_resync_publishes_a_fresh_book_and_drops_older_websocket_images() {
         .mount(&rest_server)
         .await;
     let rest = HyperliquidRest::with_base_url(rest_server.uri())
+        .expect("client builds")
         .with_clock(Arc::new(SimClock::fixed(instant(CLOCK_MS))));
 
     let (listener, url) = local_listener().await;
@@ -1206,6 +1207,7 @@ async fn with_a_rest_adapter_history_and_snapshots_delegate() {
         .await;
 
     let rest = HyperliquidRest::with_base_url(server.uri())
+        .expect("client builds")
         .with_clock(Arc::new(SimClock::fixed(instant(CANDLE_END_MS))));
     let ws = HyperliquidWs::with_url("ws://127.0.0.1:9").with_rest(Arc::new(rest));
 

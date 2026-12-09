@@ -74,6 +74,9 @@ pub const YAHOO_USER_AGENT: &str = "algopal/0.1";
 /// Per-request timeout. Every external call needs one.
 pub const YAHOO_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// TCP/TLS connect timeout, shorter than the whole-request budget.
+const YAHOO_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Minimum spacing between request starts, in addition to serialization.
 pub const DEFAULT_MIN_SPACING: Duration = Duration::from_millis(500);
 
@@ -570,20 +573,27 @@ struct Gate {
 
 impl YahooChart {
     /// Creates an adapter for the production chart endpoint.
-    #[must_use]
-    pub fn new() -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Venue`] when the HTTP client cannot be constructed
+    /// (for example a broken TLS backend).
+    pub fn new() -> Result<Self, DataError> {
         Self::with_base_url(YAHOO_BASE)
     }
 
     /// Creates an adapter for `base_url`, used by tests and by configuration.
     ///
     /// A trailing `/` is trimmed so the chart path is built once.
-    #[must_use]
-    pub fn with_base_url(base_url: impl Into<String>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Venue`] when the HTTP client cannot be constructed.
+    pub fn with_base_url(base_url: impl Into<String>) -> Result<Self, DataError> {
         warn_once();
-        Self {
+        Ok(Self {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
-            client: build_client(),
+            client: build_client()?,
             clock: Arc::new(WallClock),
             pacing: YahooPacing::default(),
             gate: Mutex::new(Gate {
@@ -591,7 +601,7 @@ impl YahooChart {
                 throttle_streak: 0,
                 disabled: false,
             }),
-        }
+        })
     }
 
     /// Replaces the clock; the seam tests use to pin `now`.
@@ -782,13 +792,6 @@ impl YahooChart {
             .base_backoff
             .saturating_mul(factor)
             .min(self.pacing.max_backoff)
-    }
-}
-
-impl Default for YahooChart {
-    /// Same as [`YahooChart::new`]: the production chart endpoint.
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1270,16 +1273,24 @@ impl ChartQuery {
     }
 }
 
-/// Builds the shared client: 10 s timeout, neutral user agent, no auth.
-fn build_client() -> Client {
+/// Builds the shared client: 5 s connect and 10 s request timeouts, neutral
+/// user agent, no auth.
+///
+/// # Errors
+///
+/// Returns [`DataError::Venue`] when the builder fails (typically TLS backend
+/// initialization). The message omits the builder detail so environment-derived
+/// text such as a proxy URL can never leak.
+fn build_client() -> Result<Client, DataError> {
     Client::builder()
+        .connect_timeout(YAHOO_CONNECT_TIMEOUT)
         .timeout(YAHOO_REQUEST_TIMEOUT)
         .user_agent(YAHOO_USER_AGENT)
         .build()
-        // A builder failure means TLS initialization failed; the default client
-        // still enforces the transport, and every request maps a transport
-        // failure to `DataError::Venue`.
-        .unwrap_or_default()
+        .map_err(|_| DataError::Venue {
+            venue: ProviderId::YahooFinance,
+            message: "HTTP client construction failed".to_owned(),
+        })
 }
 
 /// Emits the unofficial-source warning once per process.
@@ -1480,7 +1491,7 @@ mod tests {
 
     #[test]
     fn backoff_doubles_and_caps() {
-        let chart = YahooChart::with_base_url("http://127.0.0.1:1");
+        let chart = YahooChart::with_base_url("http://127.0.0.1:1").expect("client builds");
         assert_eq!(chart.backoff(0), Duration::from_secs(1));
         assert_eq!(chart.backoff(1), Duration::from_secs(2));
         assert_eq!(chart.backoff(5), Duration::from_secs(30));

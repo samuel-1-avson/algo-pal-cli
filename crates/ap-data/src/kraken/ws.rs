@@ -1786,6 +1786,12 @@ impl RawValue {
     }
 }
 
+/// Hard cap on JSON nesting in one websocket frame.
+///
+/// A frame deeper than this is rejected with [`DataError::Protocol`] instead of
+/// recursing until the stack overflows.
+const MAX_JSON_DEPTH: usize = 64;
+
 /// A recursive-descent JSON reader that preserves number text.
 struct RawReader<'a> {
     bytes: &'a [u8],
@@ -1803,7 +1809,7 @@ impl<'a> RawReader<'a> {
 
     /// Parses exactly one JSON value and rejects trailing content.
     fn parse_frame(mut self) -> Result<RawValue, DataError> {
-        let value = self.parse_value()?;
+        let value = self.parse_value(0)?;
         self.skip_whitespace();
         if self.pos != self.bytes.len() {
             return Err(protocol(format!(
@@ -1850,12 +1856,20 @@ impl<'a> RawReader<'a> {
         }
     }
 
-    /// Parses one JSON value.
-    fn parse_value(&mut self) -> Result<RawValue, DataError> {
+    /// Parses one JSON value at `depth`.
+    ///
+    /// The depth is checked at entry, before any recursion, so a payload nested
+    /// thousands of levels deep fails without growing the stack past the cap.
+    fn parse_value(&mut self, depth: usize) -> Result<RawValue, DataError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(protocol(format!(
+                "websocket frame exceeds the maximum JSON nesting depth of {MAX_JSON_DEPTH}"
+            )));
+        }
         self.skip_whitespace();
         match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
+            Some(b'{') => self.parse_object(depth),
+            Some(b'[') => self.parse_array(depth),
             Some(b'"') => Ok(RawValue::Text(self.parse_text()?)),
             Some(b't') => {
                 self.expect_keyword(b"true")?;
@@ -1878,8 +1892,8 @@ impl<'a> RawReader<'a> {
         }
     }
 
-    /// Parses `{...}`.
-    fn parse_object(&mut self) -> Result<RawValue, DataError> {
+    /// Parses `{...}` at `depth`.
+    fn parse_object(&mut self, depth: usize) -> Result<RawValue, DataError> {
         self.expect(b'{')?;
         let mut fields = Vec::new();
         self.skip_whitespace();
@@ -1891,7 +1905,7 @@ impl<'a> RawReader<'a> {
             self.skip_whitespace();
             let name = self.parse_text()?;
             self.expect(b':')?;
-            let value = self.parse_value()?;
+            let value = self.parse_value(depth + 1)?;
             fields.push((name, value));
             self.skip_whitespace();
             match self.bump() {
@@ -1908,8 +1922,8 @@ impl<'a> RawReader<'a> {
         }
     }
 
-    /// Parses `[...]`.
-    fn parse_array(&mut self) -> Result<RawValue, DataError> {
+    /// Parses `[...]` at `depth`.
+    fn parse_array(&mut self, depth: usize) -> Result<RawValue, DataError> {
         self.expect(b'[')?;
         let mut items = Vec::new();
         self.skip_whitespace();
@@ -1918,7 +1932,7 @@ impl<'a> RawReader<'a> {
             return Ok(RawValue::Array(items));
         }
         loop {
-            items.push(self.parse_value()?);
+            items.push(self.parse_value(depth + 1)?);
             self.skip_whitespace();
             match self.bump() {
                 Some(b',') => {}
@@ -2105,4 +2119,43 @@ fn entropy_from(clock: &dyn Clock) -> f64 {
     let nanos = clock.now().as_nanosecond();
     let fraction = nanos.rem_euclid(1_000_000);
     fraction as f64 / 1_000_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn rejects_a_payload_nested_far_past_the_depth_cap() {
+        // 10,000 levels: without a depth guard this overflows the stack.
+        let payload = format!("{}1{}", "[".repeat(10_000), "]".repeat(10_000));
+        let error = RawReader::new(&payload)
+            .parse_frame()
+            .expect_err("deep nesting must be rejected");
+
+        assert!(matches!(error, DataError::Protocol { .. }));
+        assert!(
+            error.to_string().contains("nesting depth"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn accepts_nesting_at_the_cap_and_rejects_one_level_past_it() {
+        let at_cap = format!(
+            "{}1{}",
+            "[".repeat(MAX_JSON_DEPTH),
+            "]".repeat(MAX_JSON_DEPTH)
+        );
+        assert!(RawReader::new(&at_cap).parse_frame().is_ok());
+
+        let over = format!(
+            "{}1{}",
+            "[".repeat(MAX_JSON_DEPTH + 1),
+            "]".repeat(MAX_JSON_DEPTH + 1)
+        );
+        assert!(RawReader::new(&over).parse_frame().is_err());
+    }
 }

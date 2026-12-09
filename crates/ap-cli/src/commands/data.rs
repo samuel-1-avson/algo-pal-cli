@@ -46,14 +46,14 @@ async fn backfill_history(args: &BackfillArgs, out: &mut Output) -> Result<Outco
 
     let symbol = canonical_symbol(&args.symbol);
     let provider = ProviderSet::resolve(&symbol, args.provider)?;
-    let providers = ProviderSet::from_env();
+    let providers = ProviderSet::from_env()?;
     let request = BackfillRequest::new(symbol, timeframe, start, end);
     let bars = providers
         .backfill_paged(provider, request, backfill_page(timeframe))
         .await?;
 
     let paths = AppPaths::discover()?;
-    let root = paths.data_dir.join("history");
+    let root = paths.history_dir.clone();
     let store = HistoryStore::new(root.clone());
     let rows = bars;
     let count = spawn_blocking(move || store.append(&rows))

@@ -108,6 +108,7 @@ async fn mock_meta() -> MockServer {
 /// An adapter pointed at `server`, with a clock frozen at `now_ms`.
 fn adapter_at(server: &MockServer, now_ms: i64) -> HyperliquidRest {
     HyperliquidRest::with_base_url(server.uri())
+        .expect("client builds")
         .with_clock(Arc::new(SimClock::fixed(instant(now_ms))))
 }
 
@@ -207,7 +208,7 @@ async fn backfill_keeps_the_most_recent_bars_when_max_bars_is_set() {
 async fn backfill_rejects_unknown_symbols_and_reversed_ranges_without_the_network() {
     // Port 9 (discard) is never reachable in this test; an attempted request
     // would surface as a venue error instead of the expected invalid request.
-    let rest = HyperliquidRest::with_base_url("http://127.0.0.1:9");
+    let rest = HyperliquidRest::with_base_url("http://127.0.0.1:9").expect("client builds");
 
     let error = rest
         .backfill(&BackfillRequest::new(
@@ -299,7 +300,7 @@ async fn snapshot_book_rejects_empty_and_crossed_books_as_protocol_errors() {
 
 #[tokio::test]
 async fn snapshot_book_rejects_zero_depth_and_unmapped_symbols() {
-    let rest = HyperliquidRest::with_base_url("http://127.0.0.1:9");
+    let rest = HyperliquidRest::with_base_url("http://127.0.0.1:9").expect("client builds");
 
     let error = rest
         .snapshot_book("BTC/USD", 0)
@@ -469,7 +470,7 @@ async fn malformed_json_maps_to_a_protocol_error() {
 
 #[tokio::test]
 async fn subscribe_is_unsupported_because_rest_does_not_stream() {
-    let rest = HyperliquidRest::with_base_url("http://127.0.0.1:9");
+    let rest = HyperliquidRest::with_base_url("http://127.0.0.1:9").expect("client builds");
     let (sink, _events) = mpsc::channel(4);
     let (_shutdown_tx, shutdown) = watch::channel(false);
 
@@ -487,7 +488,9 @@ async fn subscribe_is_unsupported_because_rest_does_not_stream() {
 
 #[test]
 fn capabilities_report_book_candles_funding_and_open_interest_only() {
-    let capabilities = HyperliquidRest::new().capabilities();
+    let capabilities = HyperliquidRest::new()
+        .expect("client builds")
+        .capabilities();
 
     assert!(capabilities.book);
     assert!(capabilities.candles);
@@ -549,10 +552,20 @@ fn every_mapped_coin_appears_in_the_recorded_meta_universe() {
 
 #[test]
 fn base_urls_point_at_the_right_network() {
-    assert_eq!(HyperliquidRest::new().base_url(), HYPERLIQUID_MAINNET);
-    assert!(HyperliquidRest::testnet().base_url().contains("-testnet"));
     assert_eq!(
-        HyperliquidRest::with_base_url("http://127.0.0.1:1234/").base_url(),
+        HyperliquidRest::new().expect("client builds").base_url(),
+        HYPERLIQUID_MAINNET
+    );
+    assert!(
+        HyperliquidRest::testnet()
+            .expect("client builds")
+            .base_url()
+            .contains("-testnet")
+    );
+    assert_eq!(
+        HyperliquidRest::with_base_url("http://127.0.0.1:1234/")
+            .expect("client builds")
+            .base_url(),
         "http://127.0.0.1:1234",
         "a trailing slash is trimmed once at construction"
     );

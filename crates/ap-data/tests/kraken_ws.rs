@@ -1057,6 +1057,7 @@ async fn with_a_rest_adapter_history_and_snapshots_delegate() {
         .await;
 
     let rest = KrakenRest::with_base_url(server.uri())
+        .expect("client builds")
         .with_clock(Arc::new(SimClock::fixed(instant(REST_NOW_MS))));
     let ws = KrakenWs::with_url("ws://127.0.0.1:9").with_rest(Arc::new(rest));
 

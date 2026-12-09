@@ -245,7 +245,7 @@ pub fn discover_history_root() -> Result<PathBuf, CliError> {
     }
     let paths = AppPaths::discover()
         .map_err(|error| CliError::new(ErrorKind::Config, error.to_string()))?;
-    Ok(paths.data_dir.join("history"))
+    Ok(paths.history_dir)
 }
 
 /// Phase in which a stubbed noun becomes functional.
@@ -332,32 +332,46 @@ pub struct ProviderSet {
 
 impl ProviderSet {
     /// Builds the production adapters, honoring the base-URL overrides.
-    #[must_use]
-    pub fn from_env() -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns a config error when an adapter's HTTP client cannot be built
+    /// (for example a broken TLS backend). A missing client is never replaced by
+    /// one without timeouts.
+    pub fn from_env() -> Result<Self, CliError> {
         let kraken = base_url(ENV_KRAKEN_BASE_URL).unwrap_or_else(|| KRAKEN_PUBLIC.to_owned());
         let hyperliquid =
             base_url(ENV_HYPERLIQUID_BASE_URL).unwrap_or_else(|| HYPERLIQUID_MAINNET.to_owned());
         let coinbase =
             base_url(ENV_COINBASE_BASE_URL).unwrap_or_else(|| COINBASE_EXCHANGE.to_owned());
-        Self::with_base_urls(kraken, hyperliquid).with_coinbase_base_url(coinbase)
+        Self::with_base_urls(kraken, hyperliquid)?.with_coinbase_base_url(coinbase)
     }
 
     /// Builds Kraken and Hyperliquid adapters for explicit base URLs; the seam
     /// wiremock uses. Coinbase keeps its production base URL.
-    #[must_use]
-    pub fn with_base_urls(kraken: impl Into<String>, hyperliquid: impl Into<String>) -> Self {
-        Self {
-            kraken: KrakenRest::with_base_url(kraken),
-            hyperliquid: HyperliquidRest::with_base_url(hyperliquid),
-            coinbase: CoinbaseRest::new(),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns a config error when an adapter's HTTP client cannot be built.
+    pub fn with_base_urls(
+        kraken: impl Into<String>,
+        hyperliquid: impl Into<String>,
+    ) -> Result<Self, CliError> {
+        Ok(Self {
+            kraken: KrakenRest::with_base_url(kraken).map_err(data_error)?,
+            hyperliquid: HyperliquidRest::with_base_url(hyperliquid).map_err(data_error)?,
+            coinbase: CoinbaseRest::new().map_err(data_error)?,
+        })
     }
 
     /// Replaces the Coinbase base URL, the seam the Coinbase CLI tests use.
-    #[must_use]
-    pub fn with_coinbase_base_url(mut self, coinbase: impl Into<String>) -> Self {
-        self.coinbase = CoinbaseRest::with_base_url(coinbase);
-        self
+    ///
+    /// # Errors
+    ///
+    /// Returns a config error when the Coinbase HTTP client cannot be built.
+    pub fn with_coinbase_base_url(mut self, coinbase: impl Into<String>) -> Result<Self, CliError> {
+        self.coinbase = CoinbaseRest::with_base_url(coinbase).map_err(data_error)?;
+        Ok(self)
     }
 
     /// Resolves the provider for `symbol`.
@@ -538,13 +552,6 @@ impl ProviderSet {
             }
             Provider::Yahoo => Err(yahoo_unavailable(&request.symbol)),
         }
-    }
-}
-
-impl Default for ProviderSet {
-    /// Same as [`ProviderSet::from_env`].
-    fn default() -> Self {
-        Self::from_env()
     }
 }
 

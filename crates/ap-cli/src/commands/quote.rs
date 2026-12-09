@@ -20,7 +20,7 @@ use crate::output::{Outcome, Output};
 /// Returns a typed error for an unknown symbol or provider, and the mapped
 /// venue error when the public endpoint fails.
 pub async fn run(args: &QuoteArgs, out: &mut Output) -> Result<Outcome, CliError> {
-    let providers = ProviderSet::from_env();
+    let providers = ProviderSet::from_env()?;
     let mut rows: Vec<QuoteRow> = Vec::with_capacity(args.symbols.len());
     let mut kraken_calls: usize = 0;
 

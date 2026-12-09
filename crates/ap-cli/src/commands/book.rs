@@ -27,7 +27,7 @@ pub async fn run(args: &BookArgs, out: &mut Output) -> Result<Outcome, CliError>
 
     let symbol = canonical_symbol(&args.symbol);
     let provider = ProviderSet::resolve(&symbol, args.provider)?;
-    let providers = ProviderSet::from_env();
+    let providers = ProviderSet::from_env()?;
     let book = providers.book(provider, &symbol, depth).await?;
 
     out.text(&format!(

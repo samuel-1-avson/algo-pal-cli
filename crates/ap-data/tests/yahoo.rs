@@ -75,6 +75,7 @@ fn client_at(server: &MockServer, clock: &Arc<SimClock>) -> YahooChart {
     let concrete: Arc<SimClock> = Arc::clone(clock);
     let clock: Arc<dyn Clock> = concrete;
     YahooChart::with_base_url(server.uri())
+        .expect("client builds")
         .with_clock(clock)
         .with_pacing(fast_pacing())
 }
@@ -87,6 +88,7 @@ fn client_with_pacing(
     let concrete: Arc<SimClock> = Arc::clone(clock);
     let clock: Arc<dyn Clock> = concrete;
     YahooChart::with_base_url(server.uri())
+        .expect("client builds")
         .with_clock(clock)
         .with_pacing(pacing)
 }
@@ -1210,7 +1212,7 @@ fn fixtures_have_the_documented_wire_shape() {
 #[tokio::test]
 #[ignore = "hits the live Yahoo chart endpoint; run with --ignored"]
 async fn live_smoke_reads_public_chart_data() {
-    let chart = YahooChart::new();
+    let chart = YahooChart::new().expect("client builds");
     let end = Timestamp::now();
     let start = end
         .checked_sub(jiff::SignedDuration::from_hours(24 * 5))

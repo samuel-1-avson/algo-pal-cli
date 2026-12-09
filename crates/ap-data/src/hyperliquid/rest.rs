@@ -90,6 +90,9 @@ const INFO_PATH: &str = "/info";
 /// Per-request timeout. Every external call needs one (rust-engineering §4).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// TCP/TLS connect timeout, shorter than the whole-request budget.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Neutral user agent; the adapter identifies itself and no one else.
 const USER_AGENT: &str = "algopal/0.1";
 
@@ -140,8 +143,12 @@ pub struct HyperliquidRest {
 
 impl HyperliquidRest {
     /// Creates an adapter for Hyperliquid mainnet.
-    #[must_use]
-    pub fn new() -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Venue`] when the HTTP client cannot be constructed
+    /// (for example a broken TLS backend).
+    pub fn new() -> Result<Self, DataError> {
         Self::with_base_url(HYPERLIQUID_MAINNET)
     }
 
@@ -149,22 +156,28 @@ impl HyperliquidRest {
     ///
     /// The host contains `-testnet`, which `tests/hyperliquid_rest.rs` asserts so
     /// a mainnet default can never be mistaken for the testnet.
-    #[must_use]
-    pub fn testnet() -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Venue`] when the HTTP client cannot be constructed.
+    pub fn testnet() -> Result<Self, DataError> {
         Self::with_base_url(HYPERLIQUID_TESTNET)
     }
 
     /// Creates an adapter for `base_url`, used by tests and by configuration.
     ///
     /// A trailing `/` is trimmed so `{base}/info` is built once, consistently.
-    #[must_use]
-    pub fn with_base_url(base_url: impl Into<String>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Venue`] when the HTTP client cannot be constructed.
+    pub fn with_base_url(base_url: impl Into<String>) -> Result<Self, DataError> {
         let base_url = base_url.into();
-        Self {
+        Ok(Self {
             base_url: base_url.trim_end_matches('/').to_owned(),
-            client: build_client(),
+            client: build_client()?,
             clock: Arc::new(WallClock),
-        }
+        })
     }
 
     /// Replaces the clock; the seam tests use to pin `now`.
@@ -294,13 +307,6 @@ impl HyperliquidRest {
     /// Absolute URL of the info endpoint.
     fn info_url(&self) -> String {
         format!("{}{INFO_PATH}", self.base_url)
-    }
-}
-
-impl Default for HyperliquidRest {
-    /// Same as [`HyperliquidRest::new`]: Hyperliquid mainnet.
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -461,16 +467,24 @@ const fn interval_for(timeframe: Timeframe) -> Option<&'static str> {
     }
 }
 
-/// Builds the shared client: 10 s timeout, neutral user agent, no auth.
-fn build_client() -> Client {
+/// Builds the shared client: 5 s connect and 10 s request timeouts, neutral
+/// user agent, no auth.
+///
+/// # Errors
+///
+/// Returns [`DataError::Venue`] when the builder fails (typically TLS backend
+/// initialization). The message omits the builder detail so environment-derived
+/// text such as a proxy URL can never leak.
+fn build_client() -> Result<Client, DataError> {
     Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .user_agent(USER_AGENT)
         .build()
-        // A builder failure means TLS initialization failed; the default client
-        // still enforces the transport, and every request path maps a transport
-        // failure to `DataError::Venue`.
-        .unwrap_or_default()
+        .map_err(|_| DataError::Venue {
+            venue: ProviderId::Hyperliquid,
+            message: "HTTP client construction failed".to_owned(),
+        })
 }
 
 /// Maps a transport failure to a venue error without a URL, headers, or body.

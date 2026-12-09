@@ -86,6 +86,9 @@ pub const REPORTING_QUOTES: [Currency; 3] = [Currency::Eur, Currency::Gbp, Curre
 /// Per-request timeout. Every external call needs one (rust-engineering §4).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// TCP/TLS connect timeout, shorter than the whole-request budget.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Neutral user agent; the adapter identifies itself and no one else.
 const USER_AGENT: &str = "algopal/0.1";
 
@@ -407,22 +410,32 @@ pub struct FxClient {
 
 impl FxClient {
     /// Creates a client for the production providers.
-    #[must_use]
-    pub fn new() -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Venue`] when the HTTP client cannot be constructed
+    /// (for example a broken TLS backend).
+    pub fn new() -> Result<Self, DataError> {
         Self::with_base_urls(FRANKFURTER_BASE_URL, OPEN_ER_API_BASE_URL)
     }
 
     /// Creates a client pointed at `frankfurter` and `open_er`, used by tests
     /// and by future configuration. A trailing `/` is trimmed.
-    #[must_use]
-    pub fn with_base_urls(frankfurter: impl Into<String>, open_er: impl Into<String>) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Venue`] when the HTTP client cannot be constructed.
+    pub fn with_base_urls(
+        frankfurter: impl Into<String>,
+        open_er: impl Into<String>,
+    ) -> Result<Self, DataError> {
+        Ok(Self {
             frankfurter_base: frankfurter.into().trim_end_matches('/').to_owned(),
             open_er_base: open_er.into().trim_end_matches('/').to_owned(),
-            client: build_client(),
+            client: build_client()?,
             clock: Arc::new(WallClock),
             cache: FxCache::new(),
-        }
+        })
     }
 
     /// Replaces the clock; the seam tests use to pin `fetched_at` and age.
@@ -591,13 +604,6 @@ impl FxClient {
     }
 }
 
-impl Default for FxClient {
-    /// Same as [`FxClient::new`]: the production providers.
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Why one provider attempt failed, and whether the pinned order allows the
 /// next provider to run.
 #[derive(Debug)]
@@ -618,16 +624,24 @@ impl AttemptFailure {
     }
 }
 
-/// Builds the shared client: 10 s timeout, neutral user agent, no auth.
-fn build_client() -> Client {
+/// Builds the shared client: 5 s connect and 10 s request timeouts, neutral
+/// user agent, no auth.
+///
+/// # Errors
+///
+/// Returns [`DataError::Venue`] when the builder fails (typically TLS backend
+/// initialization). The message omits the builder detail so environment-derived
+/// text such as a proxy URL can never leak.
+fn build_client() -> Result<Client, DataError> {
     Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .user_agent(USER_AGENT)
         .build()
-        // A builder failure means TLS initialization failed; the default client
-        // still enforces the transport, and every request path maps a transport
-        // failure to a typed error.
-        .unwrap_or_default()
+        .map_err(|_| DataError::Venue {
+            venue: ProviderId::EcbFrankfurter,
+            message: "HTTP client construction failed".to_owned(),
+        })
 }
 
 /// `429` and `5xx` are retryable on the fallback; other `4xx` are not.

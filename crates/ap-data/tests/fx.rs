@@ -142,7 +142,9 @@ async fn mount_open_er(server: &MockServer, status: u16, body: &'static str, tim
 fn client_at(server: &MockServer, clock: &Arc<SimClock>) -> FxClient {
     let concrete: Arc<SimClock> = Arc::clone(clock);
     let clock: Arc<dyn Clock> = concrete;
-    FxClient::with_base_urls(server.uri(), server.uri()).with_clock(clock)
+    FxClient::with_base_urls(server.uri(), server.uri())
+        .expect("client builds")
+        .with_clock(clock)
 }
 
 /// Fetches the live Frankfurter fixture through a mock server.
@@ -642,7 +644,7 @@ fn provider_and_status_names_are_stable() {
 #[tokio::test]
 #[ignore = "hits the public FX reference-rate providers"]
 async fn live_smoke_reads_public_reference_rates() {
-    let client = FxClient::new();
+    let client = FxClient::new().expect("client builds");
 
     let snapshot = client.fetch().await.expect("a public provider answers");
 
