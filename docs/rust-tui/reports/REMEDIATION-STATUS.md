@@ -31,7 +31,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T03 | W1 | `ap-api`: owner-only IPC, JSON-RPC 2.0 codes, typed kill/stop params | **done** | `0f10ffb` |
 | REM-T04 | W1 | `ap-cli` + `ap-oms`: kill over daemon IPC, real `daemon stop`, restart rehydration | **done** | `2d02d16` (T04a) + `00db94b` (T04b) |
 | REM-T05 | W1 | `ap-cli`: 26 stub commands exit non-zero and report `ok: false` | **done** | `cb4f256` |
-| REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | todo | |
+| REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | **done** | `0005578` — 119/119, all 200 golden cases |
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | todo | |
 | REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | todo | |
 | REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, no unbounded timeouts | todo | |
@@ -84,6 +84,22 @@ build is not reliable regardless of what changed.
   not between tasks. A defaulted field was rejected: a caller that forgot to
   scope the position would silently get the account-wide behaviour back, which
   is exactly P0-2.
+- **D-REM-6 (two codes, one reference code).** The frozen reference has a single
+  `REDUCE_ONLY_FLAG` for both "no position" and "too big". The port reports
+  `REDUCE_ONLY_NO_POSITION` and `REDUCE_ONLY_EXCEEDS_POSITION` instead, because
+  an operator who sent the wrong size should not be told they have no position.
+  This is the one intentional parity difference in `ap-risk`: the golden replay
+  relabels those two rows back to `REDUCE_ONLY_FLAG` before the byte comparison.
+  The comparison still checks `approved` and the full row set exactly, so a
+  changed verdict or a missing/extra row still fails — only the wording is
+  normalised. Revert to one code if the reference vocabulary is preferred.
+- **D-REM-7 (margin is the opening notional).** AVAILABLE_CAPITAL reserves
+  `opening_notional + fee`, where `opening_notional` is
+  `opening_qty x price x contract_multiplier`. That is the formula the long side
+  already used; short-opening orders and the opening leg of a flip now use the
+  same one instead of getting a second, invented formula. A pure close reserves
+  nothing because `opening_qty` is zero, which is why a close is not blocked by
+  capital.
 
 ## Found during remediation (not in the original 30)
 
@@ -116,6 +132,19 @@ build is not reliable regardless of what changed.
   and left the refusal in `ledger.rs` untested. Restored from the other side:
   `a_second_daemon_cannot_own_the_same_store` proves a second daemon on an owned
   store exits instead of writing beside the first.
+- **REM-B6 — liquidation distance is still account-blended.** `post_trade_entry`
+  in `corrected.rs` (the only consumer is `LIQUIDATION_DISTANCE`) derives the
+  entry price from the account's summed position and cost, across books. It is
+  not a reducing decision, so it was left alone in REM-T06 rather than changing
+  a golden-visible number without being asked. It is the last per-position figure
+  in `ap-risk` computed from the account sum, and it should move to the book's
+  own row when someone owns that change.
+- **REM-B7 — an unvalued order reports `Decimal::MAX`.** When the contract
+  multiplier is invalid, `estimated_notional_usd` is the largest representable
+  decimal so that every cap blocks it. Fails closed, which is the point, but if
+  that number ever reaches a human it reads as a bug rather than a refusal. The
+  CLI always prints a blocked order's checks, and `ORDER_PARAMETERS` is the row
+  that explains it, so this is cosmetic; an `Option<Money>` would be honest.
 
 ## Open questions for the human
 
