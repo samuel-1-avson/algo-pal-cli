@@ -44,7 +44,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | todo | |
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | **done** | `ff99183` — `unmaintained = "all"` plus one time-bounded ignore (D-063); 17 duplicates are upstream-pinned, none dedupe-able. Workspace nextest deferred to the T22 gate (no code changed here) |
-| REM-T19 | W6 | `ap-oms`: split `service/` into modules | todo | |
+| REM-T19 | W6 | `ap-oms`: split `service/` into modules | running | `deleg_9118a935` (subagent) |
 | REM-T20 | W6 | `ap-data`: split crate, DuckDB feature ADR | todo | |
 | REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | todo | |
 | REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | todo | |
