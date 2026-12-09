@@ -145,15 +145,23 @@ pub struct DaemonArgs {
 #[derive(Debug, Subcommand)]
 pub enum DaemonCommand {
     /// Run the daemon in the foreground.
-    Run,
+    Run(DaemonStoreArgs),
     /// Start the daemon in the background.
     Start,
     /// Stop a running daemon.
     Stop,
     /// Report daemon health.
-    Status,
+    Status(DaemonStoreArgs),
     /// Print or follow the daemon log.
     Logs(DaemonLogsArgs),
+}
+
+/// Options of `daemon run` and `daemon status`.
+#[derive(Debug, Args)]
+pub struct DaemonStoreArgs {
+    /// Event store the daemon owns; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// Options of `daemon logs`.

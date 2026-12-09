@@ -37,6 +37,7 @@ mod calendar;
 mod candles;
 mod completions;
 mod config;
+mod daemon;
 mod data;
 mod doctor;
 mod kill;
@@ -196,6 +197,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Strategy(args)) => strategy::run(args, out).await.map(Dispatched::from),
         Some(Command::Scan(args)) => scan::run(args, out).await.map(Dispatched::from),
         Some(Command::Sql(args)) => sql::run(args, out).await.map(Dispatched::from),
+        Some(Command::Daemon(args)) => daemon::run(args, out).await,
         Some(Command::Order(args)) => order::run(args, out),
         Some(Command::Risk(args)) => risk::run(args, out),
         Some(Command::Kill(args)) => kill::run(args, out),

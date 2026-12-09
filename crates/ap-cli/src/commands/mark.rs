@@ -4,11 +4,17 @@
 //! risk checks read the latest mark from the store, so until the engine feeds
 //! marks (B-52) this is how a paper order gets a price it can be confirmed at.
 //!
+//! When a daemon owns the store the write is sent to it, and the daemon records
+//! the mark in its own quote source so the next preview sees the new price.
+//!
 //! The write goes through [`OmsService::update_mark`](ap_oms::OmsService::update_mark),
 //! which refuses an unknown instrument and a price that is not strictly
 //! positive. The symbol accepts the short form (`BTC`), like `order preview`,
 //! and the price is an exact decimal, never a float.
 
+use ap_core::money::Price;
+use ap_oms::OmsService;
+use jiff::Timestamp;
 use serde_json::json;
 
 use crate::cli::{MarkArgs, MarkCommand, MarkSetArgs};
@@ -16,6 +22,7 @@ use crate::error::CliError;
 use crate::output::Output;
 
 use super::Dispatched;
+use super::daemon;
 use super::ledger::{
     LedgerContext, cli_actor, now_ms, oms_failure, open_service, path_text, store_error,
 };
@@ -33,15 +40,42 @@ pub fn run(args: &MarkArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     }
 }
 
-/// Record one mark and report it with the sequence number it was written at.
+/// Record one mark, or hand it to the daemon that owns the store.
 fn set(args: &MarkSetArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
     let symbol = super::canonical_symbol(&args.symbol);
     let price = parse_price(&args.price)?;
+    if daemon::is_running(&context) {
+        return daemon::route(
+            &context,
+            "mark.set",
+            &json!({ "symbol": symbol, "price": price.to_string() }),
+            out,
+        );
+    }
     let mut service = open_service(&context, None)?;
-    let now = now_ms();
+    mark_set_in(&mut service, &context, &symbol, price, now_ms(), out)
+}
 
-    if let Err(error) = service.update_mark(cli_actor(), &symbol, price, now, now) {
+/// Record one mark through `service` and report it with the sequence number it
+/// was written at.
+///
+/// The direct command and the daemon both call this, so both write the same
+/// entry for the same request.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the store cannot be read after the write, or when
+/// the printed line cannot be written.
+pub fn mark_set_in(
+    service: &mut OmsService,
+    context: &LedgerContext,
+    symbol: &str,
+    price: Price,
+    now: Timestamp,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    if let Err(error) = service.update_mark(cli_actor(), symbol, price, now, now) {
         let (error, exit) = oms_failure(error);
         return Ok(Dispatched::failure(error, exit));
     }

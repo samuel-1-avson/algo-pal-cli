@@ -138,6 +138,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -160,6 +161,7 @@ name = "ap-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ap-api",
  "ap-backtest",
  "ap-config",
  "ap-core",

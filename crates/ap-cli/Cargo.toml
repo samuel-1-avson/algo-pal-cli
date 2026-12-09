@@ -11,6 +11,7 @@ name = "algopal"
 path = "src/main.rs"
 
 [dependencies]
+ap-api = { path = "../ap-api" }
 ap-backtest = { path = "../ap-backtest" }
 ap-core = { path = "../ap-core" }
 ap-config = { path = "../ap-config" }

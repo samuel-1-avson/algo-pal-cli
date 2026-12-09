@@ -1,8 +1,10 @@
 //! Shared ledger plumbing for the in-process CLI commands (P5-T15).
 //!
-//! Until the P5b daemon exists, `audit`, `risk`, `order` and `kill` open the
-//! same SQLite event store the engine will own (`<data dir>/ledger.sqlite`,
-//! overridable with `--store`) and run in the CLI process. This module is the
+//! The ledger commands open the SQLite event store the daemon owns
+//! (`<data dir>/ledger.sqlite`, overridable with `--store`). While a daemon
+//! listens on that store, `mark set`, `order preview` and `order confirm` are
+//! routed to it, and every other writer refuses (see
+//! [`refuse_while_daemon_owns`]). Without a daemon they run in the CLI process. This module is the
 //! single place that decides which store, account and configuration those
 //! commands use, and the single place that constructs an [`OmsService`], so a
 //! command cannot invent a second writer or a second policy.
@@ -28,8 +30,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use ap_api::ipc::{self, Endpoint};
 use ap_config::{AppConfig, AppPaths, Mode, load, to_policy};
 use ap_core::enums::Actor;
 use ap_core::enums::{FeedStatus, MarketSessionState};
@@ -240,7 +243,47 @@ pub fn registry_specs(registry: &InstrumentRegistry) -> Result<Vec<InstrumentSpe
         .collect()
 }
 
-/// Open the one writing [`OmsService`] for `context`.
+/// Open the one writing [`OmsService`] for `context`, unless a daemon owns the
+/// store.
+///
+/// This is the door every direct ledger write goes through, so the check
+/// against a live daemon lives here: a command that was not routed to the
+/// daemon refuses while the daemon runs, rather than writing beside it.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when a daemon owns the store, or as
+/// [`open_service_with_quotes`] does.
+pub fn open_service(
+    context: &LedgerContext,
+    override_quote: Option<(&str, Price)>,
+) -> Result<OmsService, CliError> {
+    refuse_while_daemon_owns(context)?;
+    open_service_with_quotes(context, override_quote).map(|(service, _)| service)
+}
+
+/// Refuse a direct ledger write while a daemon listens on `context`'s store.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] naming the store when a daemon is listening on it.
+pub fn refuse_while_daemon_owns(context: &LedgerContext) -> Result<(), CliError> {
+    if ipc::is_live(&Endpoint::for_store(&context.store_path)) {
+        return Err(CliError::new(
+            ErrorKind::Config,
+            format!(
+                "a daemon owns {}; stop it, or run this command through it",
+                path_text(&context.store_path)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Open the service and its quote source, without the daemon check.
+///
+/// The daemon calls this after it has bound its endpoint, and keeps the quote
+/// source so that marks it writes are visible to the next preview.
 ///
 /// The store's parent directory is created, the projection is restored once to
 /// seed [`StoreQuotes`] from the account's latest marks, and the service is
@@ -253,10 +296,10 @@ pub fn registry_specs(registry: &InstrumentRegistry) -> Result<Vec<InstrumentSpe
 /// Returns a [`CliError`] when the parent directory cannot be created, the
 /// registry or store cannot be read, the projection rejects the log, or
 /// [`OmsService::open`] refuses the account, snapshot cadence or history.
-pub fn open_service(
+pub fn open_service_with_quotes(
     context: &LedgerContext,
     override_quote: Option<(&str, Price)>,
-) -> Result<OmsService, CliError> {
+) -> Result<(OmsService, Arc<StoreQuotes>), CliError> {
     ensure_parent(&context.store_path)?;
     let registry = InstrumentRegistry::load().map_err(|error| {
         CliError::new(ErrorKind::Config, format!("instrument registry: {error}"))
@@ -277,51 +320,44 @@ pub fn open_service(
     ));
 
     let policy = context.policy_for(None);
-    OmsService::open(
+    let service = OmsService::open(
         EventStore::open(&context.store_path).map_err(store_error)?,
         specs,
         registry,
         policy,
         PaperVenue::default(),
-        quotes,
+        quotes.clone(),
         OmsConfig::new(
             context.account,
             context.timezone.clone(),
             context.snapshot_every,
         ),
     )
-    .map_err(|error| oms_failure(error).0)
+    .map_err(|error| oms_failure(error).0)?;
+    Ok((service, quotes))
 }
 
-/// The latest stored mark for `symbol` in `context`'s account.
+/// A [`QuoteSource`] backed by the account's marks in the ledger.
 ///
-/// # Errors
+/// The one-shot CLI builds the source when its service opens, so the marks it
+/// sees cannot change during one invocation. The daemon keeps the source for
+/// its whole life and calls [`record_mark`](Self::record_mark) after every mark
+/// it writes, so the next preview or confirm sees the new price.
 ///
-/// Returns a [`CliError`] when the store cannot be opened or the projection
-/// rejects the log. A missing mark is `Ok(None)`, never a guessed price.
-pub fn last_mark(context: &LedgerContext, symbol: &str) -> Result<Option<Price>, CliError> {
-    let registry = InstrumentRegistry::load().map_err(|error| {
-        CliError::new(ErrorKind::Config, format!("instrument registry: {error}"))
-    })?;
-    let specs = registry_specs(&registry)?;
-    let store = EventStore::open(&context.store_path).map_err(store_error)?;
-    let restored = store.restore(specs).map_err(projection_error)?;
-    Ok(restored
-        .projection
-        .account(&context.account)
-        .and_then(|account| account.marks.get(symbol))
-        .map(|mark| mark.price))
-}
-
-/// A [`QuoteSource`] backed by the account's latest marks in the ledger.
-///
-/// The source is built once when the service opens. Marks are account state,
-/// not streamed quotes, so they cannot change between two reads in one CLI
-/// invocation; a process restart rebuilds the source from the newer mark.
-#[derive(Debug)]
+/// An override replaces one symbol's quote without touching its mark.
+/// `order preview --price` uses one, and the daemon sets and clears one around
+/// each preview it runs.
+#[derive(Debug, Default)]
 pub struct StoreQuotes {
+    table: RwLock<QuoteTable>,
+}
+
+/// The quotes, books and overrides behind [`StoreQuotes`].
+#[derive(Debug, Default)]
+struct QuoteTable {
     quotes: BTreeMap<String, MarketQuote>,
     books: BTreeMap<String, L2Book>,
+    overrides: BTreeMap<String, (MarketQuote, L2Book)>,
 }
 
 impl StoreQuotes {
@@ -329,25 +365,24 @@ impl StoreQuotes {
     ///
     /// `override_quote` replaces `(symbol, price)` with a quote stamped at
     /// `now`, used by `order preview --price`.
-    fn from_projection(
+    pub fn from_projection(
         projection: &Projection,
         account: AccountId,
         registry: &InstrumentRegistry,
         override_quote: Option<(&str, Price)>,
         now: Timestamp,
     ) -> Self {
-        let mut quotes = BTreeMap::new();
-        let mut books = BTreeMap::new();
+        let mut table = QuoteTable::default();
         if let Some(state) = projection.account(&account) {
             for (symbol, mark) in &state.marks {
                 let Some(instrument) = registry.get(symbol) else {
                     continue;
                 };
-                quotes.insert(
+                table.quotes.insert(
                     symbol.clone(),
                     market_quote(instrument, mark.price, mark.observed_at),
                 );
-                books.insert(
+                table.books.insert(
                     symbol.clone(),
                     synthetic_book(instrument, mark.price, mark.observed_at),
                 );
@@ -356,21 +391,81 @@ impl StoreQuotes {
         if let Some((symbol, price)) = override_quote
             && let Some(instrument) = registry.get(symbol)
         {
-            quotes.insert(symbol.to_owned(), market_quote(instrument, price, now));
-            books.insert(symbol.to_owned(), synthetic_book(instrument, price, now));
+            table.overrides.insert(
+                symbol.to_owned(),
+                (
+                    market_quote(instrument, price, now),
+                    synthetic_book(instrument, price, now),
+                ),
+            );
         }
-        Self { quotes, books }
+        Self {
+            table: RwLock::new(table),
+        }
+    }
+
+    /// Record `price` as the mark of `instrument`, observed at `at`.
+    pub fn record_mark(&self, instrument: &Instrument, price: Price, at: Timestamp) {
+        let mut table = write_table(&self.table);
+        table.quotes.insert(
+            instrument.symbol.clone(),
+            market_quote(instrument, price, at),
+        );
+        table.books.insert(
+            instrument.symbol.clone(),
+            synthetic_book(instrument, price, at),
+        );
+    }
+
+    /// Replace the quote of `instrument` with `price`, stamped at `at`, until
+    /// [`clear_override`](Self::clear_override) removes it.
+    pub fn set_override(&self, instrument: &Instrument, price: Price, at: Timestamp) {
+        write_table(&self.table).overrides.insert(
+            instrument.symbol.clone(),
+            (
+                market_quote(instrument, price, at),
+                synthetic_book(instrument, price, at),
+            ),
+        );
+    }
+
+    /// Remove the override of `symbol`, if there is one.
+    pub fn clear_override(&self, symbol: &str) {
+        write_table(&self.table).overrides.remove(symbol);
     }
 }
 
 impl QuoteSource for StoreQuotes {
     fn quote(&self, symbol: &str) -> Result<Option<MarketQuote>, QuoteError> {
-        Ok(self.quotes.get(symbol).cloned())
+        let table = read_table(&self.table);
+        Ok(table
+            .overrides
+            .get(symbol)
+            .map(|(quote, _)| quote.clone())
+            .or_else(|| table.quotes.get(symbol).cloned()))
     }
 
     fn book(&self, symbol: &str) -> Result<Option<L2Book>, QuoteError> {
-        Ok(self.books.get(symbol).cloned())
+        let table = read_table(&self.table);
+        Ok(table
+            .overrides
+            .get(symbol)
+            .map(|(_, book)| book.clone())
+            .or_else(|| table.books.get(symbol).cloned()))
     }
+}
+
+/// Shared read access to the quote table.
+///
+/// A poisoned lock still holds plain maps, and each entry is written whole, so
+/// reading through it cannot observe a half-written quote.
+fn read_table(lock: &RwLock<QuoteTable>) -> RwLockReadGuard<'_, QuoteTable> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Exclusive access to the quote table, with the same poisoning rule.
+fn write_table(lock: &RwLock<QuoteTable>) -> RwLockWriteGuard<'_, QuoteTable> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The quote the risk checks see for one mark.

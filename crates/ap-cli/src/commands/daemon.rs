@@ -1,0 +1,455 @@
+//! `algopal daemon run|status`: the process that owns the ledger (P5b).
+//!
+//! `daemon run` binds the store's endpoint, opens the one [`OmsService`] for the
+//! store with its paper venue, and advances the venue on a fixed cadence. It
+//! answers JSON-RPC requests from the CLI: `mark.set`, `order.preview` and
+//! `order.confirm` run the same bodies the direct commands run, so both paths
+//! write the same events.
+//!
+//! # Durability
+//!
+//! Every acknowledged write is an appended event, so a `SIGKILL` loses no event
+//! that a reply reported. The paper venue is in memory. An order that was
+//! accepted but not filled when the daemon died stays `SUBMITTED` in the
+//! ledger: nothing reconciles open orders on restart yet.
+//!
+//! # Wire contract
+//!
+//! The routed methods reply with an envelope rather than a JSON-RPC error for
+//! every outcome the command itself reports: `outcome` (`done`, `blocked` or
+//! `failure`), `exit`, `text` (the lines a direct command would print), `data`
+//! and `error`. A JSON-RPC error means the request itself was malformed.
+
+use std::io::Write;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use ap_api::ipc::{self, Endpoint, Handler, IpcError, RpcError};
+use ap_core::instruments::InstrumentRegistry;
+use ap_oms::OmsService;
+use jiff::Timestamp;
+use serde_json::{Value, json};
+
+use crate::cli::{DaemonArgs, DaemonCommand, DaemonStoreArgs};
+use crate::error::{CliError, ErrorKind};
+use crate::output::{Outcome, Output};
+
+use super::Dispatched;
+use super::ledger::{
+    EXIT_STATE, LedgerContext, StoreQuotes, ensure_parent, now_ms, open_service_with_quotes,
+    path_text,
+};
+use super::mark::mark_set_in;
+use super::order::{PreviewInput, confirm_in, parse_intent_id, parse_price, preview_in};
+
+/// How often the venue advances when no request is in flight.
+const PUMP_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Run a `daemon` subcommand.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the endpoint cannot be claimed, the ledger cannot
+/// be opened, or the configuration does not load.
+pub async fn run(args: &DaemonArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    match &args.command {
+        DaemonCommand::Run(args) => serve_store(args, out).await,
+        DaemonCommand::Status(args) => status(args, out),
+        DaemonCommand::Start | DaemonCommand::Stop | DaemonCommand::Logs(_) => {
+            Ok(Dispatched::stub(super::phase::ENGINE))
+        }
+    }
+}
+
+/// Whether a daemon currently listens on `context`'s store.
+#[must_use]
+pub fn is_running(context: &LedgerContext) -> bool {
+    ipc::is_live(&endpoint_for(context))
+}
+
+/// Send one routed command to the daemon and replay what it printed here.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the daemon cannot be reached or answers with a
+/// malformed envelope, or when a printed line cannot be written.
+pub fn route(
+    context: &LedgerContext,
+    method: &str,
+    params: &Value,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    let reply = ipc::call_blocking(&endpoint_for(context), method, params).map_err(transport)?;
+    replay(&reply, out)
+}
+
+/// The endpoint of the daemon that owns `context`'s store.
+fn endpoint_for(context: &LedgerContext) -> Endpoint {
+    Endpoint::for_store(&context.store_path)
+}
+
+/// Own the store until the process ends: claim the endpoint, open the ledger,
+/// pump the venue, and serve requests.
+async fn serve_store(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let context = LedgerContext::resolve(args.store.as_deref())?;
+    ensure_parent(&context.store_path)?;
+    let endpoint = endpoint_for(&context);
+
+    // Claim the endpoint before the ledger is opened. Once it is ours, a CLI that
+    // probes it sees a daemon and routes to it instead of writing beside us.
+    let listener = ipc::bind(&endpoint).map_err(|error| {
+        CliError::new(
+            ErrorKind::Config,
+            format!("the daemon cannot take its endpoint: {error}"),
+        )
+    })?;
+    let (service, quotes) = open_service_with_quotes(&context, None)?;
+    let registry = InstrumentRegistry::load().map_err(|error| {
+        CliError::new(ErrorKind::Config, format!("instrument registry: {error}"))
+    })?;
+
+    out.text(&format!(
+        "algopal daemon listening on {} for {}",
+        endpoint.as_str(),
+        path_text(&context.store_path)
+    ))?;
+    let core = Arc::new(Core::new(service, quotes, registry, context, endpoint));
+    tokio::spawn(pump(Arc::clone(&core)));
+    listener.run(core).await.map_err(|error| {
+        CliError::new(ErrorKind::Config, format!("the daemon stopped: {error}"))
+    })?;
+    Ok(Dispatched::done(json!({ "stopped": true })))
+}
+
+/// Advance the venue on a fixed cadence until the process ends.
+async fn pump(core: Arc<Core>) {
+    let mut ticker = tokio::time::interval(PUMP_INTERVAL);
+    loop {
+        ticker.tick().await;
+        let worker = Arc::clone(&core);
+        // A panicked tick surfaces as a join error; the next tick still runs.
+        let _ = tokio::task::spawn_blocking(move || worker.tick_once(now_ms())).await;
+    }
+}
+
+/// The state a running daemon shares between the pump and the connections.
+#[derive(Debug)]
+pub struct Core {
+    service: Mutex<OmsService>,
+    quotes: Arc<StoreQuotes>,
+    registry: InstrumentRegistry,
+    context: LedgerContext,
+    endpoint: Endpoint,
+    started_at: Timestamp,
+    health: Mutex<Health>,
+}
+
+/// Counters the health reply reports.
+#[derive(Debug, Default)]
+struct Health {
+    pumps: u64,
+    events: u64,
+    last_pump_error: Option<String>,
+}
+
+impl Core {
+    fn new(
+        service: OmsService,
+        quotes: Arc<StoreQuotes>,
+        registry: InstrumentRegistry,
+        context: LedgerContext,
+        endpoint: Endpoint,
+    ) -> Self {
+        Self {
+            service: Mutex::new(service),
+            quotes,
+            registry,
+            context,
+            endpoint,
+            started_at: now_ms(),
+            health: Mutex::new(Health::default()),
+        }
+    }
+
+    /// The service, or a refusal when its lock was poisoned by a panic.
+    fn lock_service(&self) -> Result<MutexGuard<'_, OmsService>, RpcError> {
+        self.service.lock().map_err(|_| {
+            RpcError::domain("the daemon's ledger lock is poisoned; restart the daemon")
+        })
+    }
+
+    /// Advance the venue once, drain what it produced, and count the outcome.
+    fn tick_once(&self, now: Timestamp) {
+        let (result, drained) = match self.service.lock() {
+            Ok(mut service) => {
+                let result = service.tick(now).map_err(|error| error.to_string());
+                // Drain so the service's buffer does not grow for the life of the process.
+                let drained = service.drain_events().len();
+                (result, drained)
+            }
+            Err(_) => (Err("the ledger lock is poisoned".to_owned()), 0),
+        };
+        let mut health = lock_health(&self.health);
+        health.pumps += 1;
+        health.events += u64::try_from(drained).unwrap_or(u64::MAX);
+        health.last_pump_error = result.err();
+    }
+
+    fn health_json(&self) -> Value {
+        let health = lock_health(&self.health);
+        json!({
+            "ok": true,
+            "pid": std::process::id(),
+            "endpoint": self.endpoint.as_str(),
+            "store": path_text(&self.context.store_path),
+            "account": self.context.account.to_string(),
+            "startedAt": self.started_at.as_millisecond(),
+            "pumps": health.pumps,
+            "events": health.events,
+            "lastPumpError": health.last_pump_error,
+        })
+    }
+
+    fn mark_set(&self, params: &Value) -> Result<Value, RpcError> {
+        let symbol = super::canonical_symbol(wire_text(params, "symbol")?);
+        let price = parse_price(wire_text(params, "price")?)
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let now = now_ms();
+        let mut service = self.lock_service()?;
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = mark_set_in(&mut service, &self.context, &symbol, price, now, &mut out);
+        // Only a written mark reaches the quote source, so a refused write leaves prices alone.
+        if matches!(
+            result,
+            Ok(Dispatched {
+                outcome: Outcome::Done { .. },
+                ..
+            })
+        ) && let Some(instrument) = self.registry.get(&symbol)
+        {
+            self.quotes.record_mark(instrument, price, now);
+        }
+        Ok(envelope(&capture, result))
+    }
+
+    fn order_preview(&self, params: &Value) -> Result<Value, RpcError> {
+        let input = PreviewInput::from_wire(params)
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let mut service = self.lock_service()?;
+        let capture = Capture::default();
+        let mut out = capture.output();
+        // `--price` replaces the quote for this preview only. Set it under the
+        // lock and clear it afterwards, so no other request sees it.
+        let overridden = match (input.price, self.registry.get(&input.symbol)) {
+            (Some(price), Some(instrument)) => {
+                self.quotes.set_override(instrument, price, now_ms());
+                true
+            }
+            _ => false,
+        };
+        let result = preview_in(&mut service, &self.context, &input, &mut out);
+        if overridden {
+            self.quotes.clear_override(&input.symbol);
+        }
+        Ok(envelope(&capture, result))
+    }
+
+    fn order_confirm(&self, params: &Value) -> Result<Value, RpcError> {
+        let intent_id = parse_intent_id(wire_text(params, "intentId")?)
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let mut service = self.lock_service()?;
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = confirm_in(&mut service, &self.context, intent_id, &mut out);
+        Ok(envelope(&capture, result))
+    }
+}
+
+impl Handler for Core {
+    fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match method {
+            "system.health" => Ok(self.health_json()),
+            "mark.set" => self.mark_set(&params),
+            "order.preview" => self.order_preview(&params),
+            "order.confirm" => self.order_confirm(&params),
+            other => Err(RpcError::method_not_found(other)),
+        }
+    }
+}
+
+/// Report whether the daemon is up, with its health counters.
+fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let context = LedgerContext::resolve(args.store.as_deref())?;
+    let endpoint = endpoint_for(&context);
+    if !ipc::is_live(&endpoint) {
+        return Ok(Dispatched::failure(
+            CliError::new(
+                ErrorKind::Config,
+                format!("no daemon owns {}", path_text(&context.store_path)),
+            ),
+            EXIT_STATE,
+        ));
+    }
+    let health = ipc::call_blocking(&endpoint, "system.health", &json!({})).map_err(transport)?;
+    out.text(&format!(
+        "daemon running on {}  pid {}",
+        endpoint.as_str(),
+        health["pid"]
+    ))?;
+    out.text(&format!(
+        "pumps {}  events {}",
+        health["pumps"], health["events"]
+    ))?;
+    if let Some(error) = health["lastPumpError"].as_str() {
+        out.text(&format!("last pump error: {error}"))?;
+    }
+    Ok(Dispatched::done(health))
+}
+
+/// Lock the health counters. They are plain numbers, so a poisoned lock is still
+/// readable.
+fn lock_health(lock: &Mutex<Health>) -> MutexGuard<'_, Health> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Collects what a direct command would print, so the daemon can return it.
+#[derive(Clone, Debug, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl Capture {
+    /// An output sink that writes into this capture, in human mode.
+    fn output(&self) -> Output {
+        Output::new(false, Box::new(self.clone()))
+    }
+
+    /// The printed lines so far.
+    fn lines(&self) -> Vec<String> {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        text.lines().map(str::to_owned).collect()
+    }
+}
+
+impl Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The reply to a routed command: the lines it printed and its outcome.
+fn envelope(capture: &Capture, result: Result<Dispatched, CliError>) -> Value {
+    let dispatched = result.unwrap_or_else(|error| Dispatched::failure(error, 1));
+    let exit = dispatched.exit;
+    let (name, data, error) = match dispatched.outcome {
+        Outcome::Done { data } => ("done", data, Value::Null),
+        Outcome::Blocked { data } => ("blocked", data, Value::Null),
+        Outcome::Failure { error } => ("failure", Value::Null, error.to_json()),
+        Outcome::Stub { phase } => (
+            "failure",
+            Value::Null,
+            CliError::new(
+                ErrorKind::Config,
+                format!("internal: the daemon ran a stub for phase {phase}"),
+            )
+            .to_json(),
+        ),
+    };
+    json!({
+        "outcome": name,
+        "exit": exit,
+        "text": capture.lines(),
+        "data": data,
+        "error": error,
+    })
+}
+
+/// Replay a routed reply: print its lines, then return its outcome.
+fn replay(reply: &Value, out: &mut Output) -> Result<Dispatched, CliError> {
+    for line in reply
+        .get("text")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = line.as_str() {
+            out.text(text)?;
+        }
+    }
+    let exit = reply
+        .get("exit")
+        .and_then(Value::as_u64)
+        .and_then(|code| u8::try_from(code).ok())
+        .unwrap_or(1);
+    let data = reply.get("data").cloned().unwrap_or(Value::Null);
+    let dispatched = match reply.get("outcome").and_then(Value::as_str) {
+        Some("done") => Dispatched::done(data),
+        Some("blocked") => Dispatched::blocked(data),
+        Some("failure") => Dispatched::failure(error_from_wire(reply.get("error")), exit),
+        _ => {
+            return Err(CliError::new(
+                ErrorKind::Config,
+                "the daemon answered with an unknown outcome",
+            ));
+        }
+    };
+    Ok(dispatched.with_exit(exit))
+}
+
+/// Rebuild a [`CliError`] from its wire form.
+fn error_from_wire(value: Option<&Value>) -> CliError {
+    let kind = value
+        .and_then(|value| value.get("kind"))
+        .and_then(Value::as_str)
+        .map_or(ErrorKind::Config, kind_from_wire);
+    let message = value
+        .and_then(|value| value.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("the daemon refused the command")
+        .to_owned();
+    match value
+        .and_then(|value| value.get("field"))
+        .and_then(Value::as_str)
+    {
+        Some(field) => CliError::validation(field, message),
+        None => CliError::new(kind, message),
+    }
+}
+
+/// The error kind named by its wire form.
+fn kind_from_wire(name: &str) -> ErrorKind {
+    match name {
+        "validation" => ErrorKind::Validation,
+        "paths" => ErrorKind::Paths,
+        "output" => ErrorKind::Output,
+        _ => ErrorKind::Config,
+    }
+}
+
+/// A transport failure, phrased for the person who ran the command.
+fn transport(error: IpcError) -> CliError {
+    match error {
+        IpcError::Rpc(error) => CliError::new(ErrorKind::Config, error.message),
+        IpcError::NotRunning { .. } => CliError::new(
+            ErrorKind::Config,
+            "the daemon stopped before the command reached it; run the command again",
+        ),
+        other => CliError::new(ErrorKind::Config, other.to_string()),
+    }
+}
+
+/// A string parameter of a request, or an invalid-params refusal.
+fn wire_text<'a>(params: &'a Value, key: &str) -> Result<&'a str, RpcError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params(format!("missing string parameter `{key}`")))
+}

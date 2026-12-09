@@ -9,12 +9,17 @@
 //!
 //! # Where the price comes from
 //!
-//! There is no market feed in this process. The service's quote source answers
-//! from the account's latest `MARK_UPDATED` entry (see
-//! [`super::ledger::StoreQuotes`]). `order preview --price` (alias `--limit`)
-//! replaces that mark for the preview only, which is how an operator tests an
-//! intended limit price before the feed exists; `order confirm` always re-reads
-//! the store, exactly like the engine will.
+//! The service's quote source answers from the account's latest `MARK_UPDATED`
+//! entry (see [`super::ledger::StoreQuotes`]). `order preview --price` (alias
+//! `--limit`) replaces that mark for the preview only, which is how an operator
+//! tests an intended limit price before the feed exists; `order confirm` always
+//! re-reads the store, exactly like the engine will.
+//!
+//! # Routing
+//!
+//! When a daemon owns the store, both commands are sent to it. The daemon runs
+//! [`preview_in`] and [`confirm_in`], the same bodies the direct path runs, so
+//! the printed lines and the JSON payload are the same either way.
 //!
 //! # Exit status
 //!
@@ -24,8 +29,8 @@
 
 use ap_core::enums::{OrderSide, OrderType, TimeInForce};
 use ap_core::money::{Price, Qty};
-use ap_core::{IntentId, OrderId};
-use ap_oms::{ConfirmOutcome, OmsError, PreviewRequest};
+use ap_core::{BookId, IntentId, OrderId};
+use ap_oms::{ConfirmOutcome, OmsError, OmsService, PreviewRequest};
 use serde_json::{Value, json};
 
 use crate::cli::{OrderArgs, OrderCommand, OrderKind, OrderPreviewArgs, Side};
@@ -33,9 +38,10 @@ use crate::error::CliError;
 use crate::output::Output;
 
 use super::Dispatched;
+use super::daemon;
 use super::ledger::LedgerContext;
 use super::ledger::{
-    cli_actor, last_mark, now_ms, oms_failure, open_service, parse_book, path_text,
+    cli_actor, now_ms, oms_failure, open_service, parse_book, path_text, store_error,
 };
 
 /// Run an `order` subcommand.
@@ -51,45 +57,161 @@ pub fn run(args: &OrderArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     }
 }
 
+/// One preview request in the domain types that both the CLI and the daemon use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewInput {
+    /// The book the intent is recorded under.
+    pub book: BookId,
+    /// Canonical symbol.
+    pub symbol: String,
+    /// Buy or sell.
+    pub side: OrderSide,
+    /// Market or limit.
+    pub order_type: OrderType,
+    /// Strictly positive quantity.
+    pub qty: Qty,
+    /// The limit price, or the reference price override for this preview.
+    pub price: Option<Price>,
+    /// Whether the order may only reduce a position.
+    pub reduce_only: bool,
+}
+
+impl PreviewInput {
+    /// Build the request from parsed command-line arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation [`CliError`] for an unknown book, a non-positive
+    /// quantity or price, or an order type this build does not preview.
+    pub fn from_args(args: &OrderPreviewArgs) -> Result<Self, CliError> {
+        Ok(Self {
+            book: parse_book(&args.book)?,
+            symbol: super::canonical_symbol(&args.symbol),
+            side: order_side(args.side),
+            order_type: order_type(args.order_type)?,
+            qty: positive_qty(&args.qty)?,
+            price: args.price.as_deref().map(parse_price).transpose()?,
+            reduce_only: args.reduce_only,
+        })
+    }
+
+    /// The request as the JSON-RPC parameters the daemon accepts.
+    #[must_use]
+    pub fn to_wire(&self) -> Value {
+        json!({
+            "book": self.book.to_string(),
+            "symbol": self.symbol,
+            "side": wire_side(self.side),
+            "orderType": wire_order_type(self.order_type),
+            "qty": self.qty.to_string(),
+            "price": self.price.map(|price| price.to_string()),
+            "reduceOnly": self.reduce_only,
+        })
+    }
+
+    /// Parse the JSON-RPC parameters the daemon receives.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation [`CliError`] naming the field that does not parse.
+    pub fn from_wire(params: &Value) -> Result<Self, CliError> {
+        let side = match wire_text(params, "side")? {
+            "buy" => OrderSide::Buy,
+            "sell" => OrderSide::Sell,
+            other => {
+                return Err(CliError::validation(
+                    "side",
+                    format!("expected buy or sell, got {other:?}"),
+                ));
+            }
+        };
+        let order_type = match wire_text(params, "orderType")? {
+            "market" => OrderType::Market,
+            "limit" => OrderType::Limit,
+            other => {
+                return Err(CliError::validation(
+                    "orderType",
+                    format!("expected market or limit, got {other:?}"),
+                ));
+            }
+        };
+        let price = match params.get("price") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(parse_price(text)?),
+            Some(_) => {
+                return Err(CliError::validation("price", "must be a decimal string"));
+            }
+        };
+        Ok(Self {
+            book: parse_book(wire_text(params, "book")?)?,
+            symbol: super::canonical_symbol(wire_text(params, "symbol")?),
+            side,
+            order_type,
+            qty: positive_qty(wire_text(params, "qty")?)?,
+            price,
+            reduce_only: params
+                .get("reduceOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+}
+
 /// Evaluate one intent through the OMS, print it, and append the attempt.
-#[allow(clippy::too_many_lines)]
 fn preview(args: &OrderPreviewArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
-    let book = parse_book(&args.book)?;
-    let symbol = super::canonical_symbol(&args.symbol);
-    let side = order_side(args.side);
-    let qty = positive_qty(&args.qty)?;
-    let order_type = order_type(args.order_type)?;
-    let override_price = args.price.as_deref().map(parse_price).transpose()?;
+    let input = PreviewInput::from_args(args)?;
+    if daemon::is_running(&context) {
+        return daemon::route(&context, "order.preview", &input.to_wire(), out);
+    }
+    let override_quote = input.price.map(|price| (input.symbol.as_str(), price));
+    let mut service = open_service(&context, override_quote)?;
+    preview_in(&mut service, &context, &input, out)
+}
+
+/// Evaluate `input` through `service`, print the verdict, and record the attempt.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the store cannot be read after the attempt, when
+/// a limit order has no price and no mark, or when a line cannot be printed.
+#[allow(clippy::too_many_lines)]
+pub fn preview_in(
+    service: &mut OmsService,
+    context: &LedgerContext,
+    input: &PreviewInput,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    let now = now_ms();
 
     // A limit order needs a price even when the quote comes from the store;
     // using the latest mark is the only non-invented default.
-    let limit_price = if order_type == OrderType::Limit && override_price.is_none() {
-        Some(last_mark(&context, &symbol)?.ok_or_else(|| {
+    let limit_price = if input.order_type == OrderType::Limit && input.price.is_none() {
+        Some(mark_of(service, context, &input.symbol).ok_or_else(|| {
             CliError::validation(
                 "price",
-                format!("{symbol} has no mark in the ledger; pass --price for a limit order"),
+                format!(
+                    "{} has no mark in the ledger; pass --price for a limit order",
+                    input.symbol
+                ),
             )
         })?)
     } else {
-        override_price
+        input.price
     };
 
-    let now = now_ms();
-    let override_quote = override_price.map(|price| (symbol.as_str(), price));
-    let mut service = open_service(&context, override_quote)?;
     let request = PreviewRequest {
-        book,
-        symbol: symbol.clone(),
-        side,
-        order_type,
-        qty,
+        book: input.book,
+        symbol: input.symbol.clone(),
+        side: input.side,
+        order_type: input.order_type,
+        qty: input.qty,
         limit_price,
         stop_price: None,
         trailing: None,
         time_force: Some(TimeInForce::Gtc),
         expires_at: None,
-        reduce_only: args.reduce_only,
+        reduce_only: input.reduce_only,
         client_order_id: client_order_id(now),
     };
 
@@ -97,15 +219,12 @@ fn preview(args: &OrderPreviewArgs, out: &mut Output) -> Result<Dispatched, CliE
         Ok(intent) => intent,
         Err(error) => return Ok(failure_from_oms(error)),
     };
-    let seq = service
-        .store()
-        .head()
-        .map_err(super::ledger::store_error)?
-        .seq;
+    let seq = service.store().head().map_err(store_error)?.seq;
 
     out.text(&format!(
-        "intent {}  {book}  {} {} {}",
+        "intent {}  {}  {} {} {}",
         intent.id,
+        input.book,
         intent.symbol,
         side_name(intent.side),
         order_type_name(intent.order_type)
@@ -148,7 +267,7 @@ fn preview(args: &OrderPreviewArgs, out: &mut Output) -> Result<Dispatched, CliE
     let data = json!({
         "store": path_text(&context.store_path),
         "account": context.account.to_string(),
-        "book": book.to_string(),
+        "book": input.book.to_string(),
         "intentId": intent.id.to_string(),
         "clientOrderId": intent.client_order_id,
         "symbol": intent.symbol,
@@ -183,21 +302,44 @@ fn preview(args: &OrderPreviewArgs, out: &mut Output) -> Result<Dispatched, CliE
 fn confirm(args: &crate::cli::OrderConfirmArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
     let intent_id = parse_intent_id(&args.intent_id)?;
+    if daemon::is_running(&context) {
+        return daemon::route(
+            &context,
+            "order.confirm",
+            &json!({ "intentId": intent_id.to_string() }),
+            out,
+        );
+    }
     let mut service = open_service(&context, None)?;
+    confirm_in(&mut service, &context, intent_id, out)
+}
+
+/// Confirm `intent_id` through `service` and print the order or the reasons.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when a line cannot be printed. OMS refusals are
+/// returned as a [`Dispatched`] with their own exit status.
+pub fn confirm_in(
+    service: &mut OmsService,
+    context: &LedgerContext,
+    intent_id: IntentId,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
     let now = now_ms();
 
     match service.confirm(cli_actor(), intent_id, now) {
         Ok(ConfirmOutcome::Order(order_id)) => {
-            let data = order_payload(&context, &service, intent_id, order_id, "submitted");
-            print_order(out, &service, &context, intent_id, order_id, "submitted")?;
+            let data = order_payload(context, service, intent_id, order_id, "submitted");
+            print_order(out, service, context, intent_id, order_id, "submitted")?;
             Ok(Dispatched::done(data))
         }
         Ok(ConfirmOutcome::AlreadyConfirmed(order_id)) => {
-            let data = order_payload(&context, &service, intent_id, order_id, "already-confirmed");
+            let data = order_payload(context, service, intent_id, order_id, "already-confirmed");
             print_order(
                 out,
-                &service,
-                &context,
+                service,
+                context,
                 intent_id,
                 order_id,
                 "already confirmed",
@@ -229,10 +371,20 @@ fn confirm(args: &crate::cli::OrderConfirmArgs, out: &mut Output) -> Result<Disp
     }
 }
 
+/// The latest mark of `symbol` in `context`'s account, from the service's own
+/// projection, so a limit order can default to it without a second store read.
+fn mark_of(service: &OmsService, context: &LedgerContext, symbol: &str) -> Option<Price> {
+    service
+        .projection()
+        .account(&context.account)
+        .and_then(|account| account.marks.get(symbol))
+        .map(|mark| mark.price)
+}
+
 /// Print the confirmed order's identity and state.
 fn print_order(
     out: &mut Output,
-    service: &ap_oms::OmsService,
+    service: &OmsService,
     context: &LedgerContext,
     intent_id: IntentId,
     order_id: OrderId,
@@ -258,7 +410,7 @@ fn print_order(
 /// The machine payload of a confirm success.
 fn order_payload(
     context: &LedgerContext,
-    service: &ap_oms::OmsService,
+    service: &OmsService,
     intent_id: IntentId,
     order_id: OrderId,
     outcome: &str,
@@ -278,7 +430,7 @@ fn order_payload(
 
 /// One order from the service's live projection, if it is there.
 fn order_state(
-    service: &ap_oms::OmsService,
+    service: &OmsService,
     context: &LedgerContext,
     order_id: OrderId,
 ) -> Option<ap_store::projection::OrderState> {
@@ -295,7 +447,11 @@ fn failure_from_oms(error: OmsError) -> Dispatched {
 }
 
 /// Parse the intent id printed by `order preview`.
-fn parse_intent_id(text: &str) -> Result<IntentId, CliError> {
+///
+/// # Errors
+///
+/// Returns a validation error when the text is not an intent id.
+pub fn parse_intent_id(text: &str) -> Result<IntentId, CliError> {
     text.trim()
         .parse::<IntentId>()
         .map_err(|error| CliError::validation("intent-id", format!("{text:?}: {error}")))
@@ -314,8 +470,13 @@ fn positive_qty(text: &str) -> Result<Qty, CliError> {
     Ok(qty)
 }
 
-/// Parse a `--price` / `--limit` override and require a positive price.
-/// Parses an exact, strictly positive decimal price. Shared with `mark set`.
+/// Parses an exact, strictly positive decimal price. Shared with `mark set` and
+/// the daemon's JSON-RPC parameters.
+///
+/// # Errors
+///
+/// Returns a validation error naming `price` when the text is not a positive
+/// decimal.
 pub fn parse_price(text: &str) -> Result<Price, CliError> {
     let price = Price::try_from(text)
         .map_err(|error| CliError::validation("price", format!("{text:?}: {error}")))?;
@@ -337,6 +498,32 @@ fn order_type(kind: OrderKind) -> Result<OrderType, CliError> {
             "type",
             "order preview supports market and limit orders; stop prices are not wired yet",
         )),
+    }
+}
+
+/// A string field of the JSON-RPC parameters.
+fn wire_text<'a>(params: &'a Value, key: &str) -> Result<&'a str, CliError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| CliError::validation(key, format!("missing string parameter `{key}`")))
+}
+
+/// Wire name of a side in the JSON-RPC parameters.
+const fn wire_side(side: OrderSide) -> &'static str {
+    match side {
+        OrderSide::Buy => "buy",
+        OrderSide::Sell => "sell",
+        _ => "unsupported",
+    }
+}
+
+/// Wire name of an order type in the JSON-RPC parameters.
+const fn wire_order_type(order_type: OrderType) -> &'static str {
+    match order_type {
+        OrderType::Market => "market",
+        OrderType::Limit => "limit",
+        _ => "unsupported",
     }
 }
 
