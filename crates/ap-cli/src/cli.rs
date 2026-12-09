@@ -149,7 +149,7 @@ pub enum DaemonCommand {
     /// Start the daemon in the background.
     Start,
     /// Stop a running daemon.
-    Stop,
+    Stop(DaemonStoreArgs),
     /// Report daemon health.
     Status(DaemonStoreArgs),
     /// Print or follow the daemon log.

@@ -8,10 +8,17 @@
 //! config's static limits and the recorded level are separate facts, and the
 //! ledger is the auditable one (D-035).
 //!
-//! The level is account-wide (D-049 (5)). `--book` selects the book reported by
-//! the command; the service's `FLATTEN` obligation still closes every book,
-//! which is what the level means. The returned order ids are grouped by their
-//! real book rather than silently attributed to the requested one.
+//! When a daemon owns the store it also owns the kill switch: `halt`,
+//! `flatten`, `off` and `status` are sent to it over IPC (`kill.set`,
+//! `kill.status`) and its reply is replayed here, so the printed lines, the
+//! `--json` payload and the exit status are the ones the direct path produces.
+//! Without a daemon the command writes the store itself.
+//!
+//! The level is account-wide (D-049 (5), D-REM-2). `--book` selects the book
+//! reported by the command and never narrows what the level does; the service's
+//! `FLATTEN` obligation still closes every book, which is what the level means.
+//! The returned order ids are grouped by their real book rather than silently
+//! attributed to the requested one.
 //!
 //! The store has no kind index yet, so `status` scans the log in batches and
 //! keeps the last `KILL_SWITCH_SET` it sees. That is linear in the log size, on
@@ -23,7 +30,10 @@
 
 use std::path::Path;
 
-use ap_core::{KillSwitchLevel, LedgerEvent, OrderId};
+use ap_api::ipc::{self, Endpoint};
+use ap_api::{METHOD_KILL_SET, METHOD_KILL_STATUS};
+use ap_core::{BookId, KillSwitchLevel, LedgerEvent, OrderId};
+use ap_oms::OmsService;
 use ap_store::{EventStore, StoredEvent};
 use serde_json::{Value, json};
 
@@ -32,6 +42,7 @@ use crate::error::CliError;
 use crate::output::Output;
 
 use super::Dispatched;
+use super::daemon;
 use super::ledger::{
     LedgerContext, cli_actor, now_ms, oms_failure, open_service, parse_book, path_text, store_error,
 };
@@ -69,9 +80,40 @@ pub fn level_name(level: Option<KillSwitchLevel>) -> &'static str {
     }
 }
 
+/// Parse the wire spelling of a kill-switch level; `off` clears the switch.
+///
+/// This is the inverse of [`level_name`] for the three words the CLI accepts.
+/// `disconnect` is not settable from the command line, so it is refused here
+/// rather than folded into another level.
+///
+/// # Errors
+///
+/// Returns a validation error naming `level` for a word this build does not
+/// accept.
+pub fn parse_level(raw: &str) -> Result<Option<KillSwitchLevel>, CliError> {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "off" => Ok(None),
+        "halt" => Ok(Some(KillSwitchLevel::HaltNew)),
+        "flatten" => Ok(Some(KillSwitchLevel::Flatten)),
+        _ => Err(CliError::validation(
+            "level",
+            format!("expected `halt`, `flatten` or `off`, got {trimmed:?}"),
+        )),
+    }
+}
+
 /// Print the level recorded by the last `KILL_SWITCH_SET`, or `off`.
+///
+/// A live daemon owns the store it is reading, so the answer comes from it. The
+/// endpoint is derived from the store path alone: `status` stays readable
+/// without loading the configuration, exactly as it is today.
 fn status(store: Option<&Path>, out: &mut Output) -> Result<Dispatched, CliError> {
     let path = super::ledger::resolve_store_path(store)?;
+    let endpoint = Endpoint::for_store(&path);
+    if ipc::is_live(&endpoint) {
+        return daemon::route_to(&endpoint, METHOD_KILL_STATUS, &json!({}), out);
+    }
     if !path.exists() {
         out.text(&format!("no ledger at {}", path.display()))?;
         out.text("kill switch: off")?;
@@ -85,7 +127,24 @@ fn status(store: Option<&Path>, out: &mut Output) -> Result<Dispatched, CliError
     }
 
     let event_store = EventStore::open(&path).map_err(store_error)?;
-    let last = last_kill_switch(&event_store)?;
+    status_in(&event_store, &path, out)
+}
+
+/// Report the level recorded in `store`, the log the daemon owns while it runs.
+///
+/// The direct command and the daemon both call this, so both print the same
+/// lines for the same ledger.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the log cannot be read or a printed line cannot
+/// be written.
+pub fn status_in(
+    store: &EventStore,
+    path: &Path,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    let last = last_kill_switch(store)?;
     if let Some(event) = &last {
         let (level, reason) = kill_switch_facts(event);
         out.text(&format!("kill switch: {}", level_name(level)))?;
@@ -94,7 +153,7 @@ fn status(store: Option<&Path>, out: &mut Output) -> Result<Dispatched, CliError
             event.seq, event.entry.at
         ))?;
         Ok(Dispatched::done(json!({
-            "store": path_text(&path),
+            "store": path_text(path),
             "present": true,
             "level": level_name(level),
             "reason": reason,
@@ -104,7 +163,7 @@ fn status(store: Option<&Path>, out: &mut Output) -> Result<Dispatched, CliError
         out.text("kill switch: off")?;
         out.text(&format!("no kill-switch event in {}", path.display()))?;
         Ok(Dispatched::done(json!({
-            "store": path_text(&path),
+            "store": path_text(path),
             "present": true,
             "level": "off",
             "reason": null,
@@ -113,7 +172,7 @@ fn status(store: Option<&Path>, out: &mut Output) -> Result<Dispatched, CliError
     }
 }
 
-/// Drive the OMS kill switch and report the new level plus any flatten orders.
+/// Drive the OMS kill switch, or hand the request to the daemon that owns it.
 fn set(
     level: Option<KillSwitchLevel>,
     args: &KillSetArgs,
@@ -121,7 +180,49 @@ fn set(
 ) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
     let requested_book = parse_book(&args.book)?;
+    if daemon::is_running(&context) {
+        return daemon::route(
+            &context,
+            METHOD_KILL_SET,
+            &json!({
+                "level": level_name(level),
+                "reason": args.reason.as_str(),
+                "book": requested_book.to_string(),
+            }),
+            out,
+        );
+    }
     let mut service = open_service(&context, None)?;
+    set_in(
+        &mut service,
+        &context,
+        level,
+        &args.reason,
+        requested_book,
+        out,
+    )
+}
+
+/// Set the level through `service` and report the new level plus any flatten
+/// orders.
+///
+/// The direct command and the daemon both call this, so both append the same
+/// entry for the same request. The level is account-wide (D-REM-2); `book` only
+/// labels the report.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the store cannot be read after the write, or
+/// when a printed line cannot be written. An OMS refusal is returned as a
+/// [`Dispatched::failure`] with its own exit status, not as an error.
+pub fn set_in(
+    service: &mut OmsService,
+    context: &LedgerContext,
+    level: Option<KillSwitchLevel>,
+    reason: &str,
+    book: BookId,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
     let now = now_ms();
 
     let order_ids = match service.set_kill_switch(cli_actor(), level, now) {
@@ -137,11 +238,10 @@ fn set(
         .map_err(super::ledger::store_error)?
         .seq;
 
-    let orders = flatten_orders(&service, &context, &order_ids);
+    let orders = flatten_orders(service, context, &order_ids);
     out.text(&format!(
-        "kill switch: {} (reason: {}; recorded as seq {seq})",
-        level_name(level),
-        args.reason
+        "kill switch: {} (reason: {reason}; recorded as seq {seq})",
+        level_name(level)
     ))?;
     for order in &orders {
         out.text(&format!(
@@ -150,15 +250,15 @@ fn set(
         ))?;
     }
     if level == Some(KillSwitchLevel::Flatten) && orders.is_empty() {
-        out.text(&format!("no open position on {requested_book} to flatten"))?;
+        out.text(&format!("no open position on {book} to flatten"))?;
     }
 
     Ok(Dispatched::done(json!({
         "store": path_text(&context.store_path),
         "account": context.account.to_string(),
         "level": level_name(level),
-        "reason": args.reason,
-        "book": requested_book.to_string(),
+        "reason": reason,
+        "book": book.to_string(),
         "seq": seq,
         "orderIds": order_ids.iter().map(ToString::to_string).collect::<Vec<String>>(),
         "orders": orders.iter().map(FlattenOrder::to_json).collect::<Vec<Value>>(),
@@ -187,7 +287,7 @@ impl FlattenOrder {
 
 /// Look up the book, symbol and side of every submitted flatten order.
 fn flatten_orders(
-    service: &ap_oms::OmsService,
+    service: &OmsService,
     context: &LedgerContext,
     order_ids: &[OrderId],
 ) -> Vec<FlattenOrder> {
@@ -249,7 +349,7 @@ fn kill_switch_facts(event: &StoredEvent) -> (Option<KillSwitchLevel>, String) {
 mod tests {
     use ap_core::KillSwitchLevel;
 
-    use super::level_name;
+    use super::{level_name, parse_level};
 
     #[test]
     fn every_level_has_a_stable_cli_label() {
@@ -257,5 +357,24 @@ mod tests {
         assert_eq!(level_name(Some(KillSwitchLevel::HaltNew)), "halt");
         assert_eq!(level_name(Some(KillSwitchLevel::Flatten)), "flatten");
         assert_eq!(level_name(Some(KillSwitchLevel::Disconnect)), "disconnect");
+    }
+
+    #[test]
+    fn the_wire_level_round_trips_through_its_label() {
+        for level in [
+            Some(KillSwitchLevel::HaltNew),
+            Some(KillSwitchLevel::Flatten),
+            None,
+        ] {
+            assert_eq!(parse_level(level_name(level)).unwrap(), level);
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_missing_level_is_refused() {
+        for word in ["", "disconnect", "halt-now", "halt new"] {
+            let error = parse_level(word).unwrap_err();
+            assert_eq!(error.field(), Some("level"), "{word:?} names the field");
+        }
     }
 }

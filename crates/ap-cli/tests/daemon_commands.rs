@@ -212,20 +212,68 @@ fn a_routed_order_fills_through_the_daemon() {
 }
 
 #[test]
-fn a_direct_write_is_refused_while_the_daemon_owns_the_store() {
+fn a_kill_halt_is_routed_to_the_owning_daemon() {
     let sandbox = Sandbox::new("refuse");
     let store = sandbox.store_arg();
     let _daemon = sandbox.start_daemon();
 
-    let output = sandbox.run(&["kill", "halt", "--store", store]);
-    let combined = text(&output);
+    // The daemon owns the ledger, so the safety control must go through it
+    // rather than being refused while the platform runs (REM-T04b).
+    let (output, halt) = sandbox.json(&["kill", "halt", "--store", store]);
     assert!(
-        !output.status.success(),
-        "a direct write must not succeed while a daemon owns the store: {combined}"
+        output.status.success(),
+        "kill halt must be routed to the daemon: {}",
+        text(&output)
     );
+    assert_eq!(halt["data"]["level"], "halt", "{halt}");
+
+    let (output, status) = sandbox.json(&["kill", "status", "--store", store]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(status["data"]["level"], "halt", "{status}");
+}
+
+#[test]
+fn a_second_daemon_cannot_own_the_same_store() {
+    let sandbox = Sandbox::new("second-owner");
+    let store = sandbox.store_arg();
+    let _first = sandbox.start_daemon();
+
+    // One writer is the rule the whole ledger rests on: a second daemon on the
+    // same ledger must exit, not run beside the first and interleave writes.
+    let log = File::create(sandbox.root.join("second-daemon.log")).unwrap();
+    let errors = log.try_clone().unwrap();
+    let mut command = sandbox.command(&["daemon", "run", "--store", store]);
+    command.stdout(log).stderr(errors).stdin(Stdio::null());
+    let mut second = command.spawn().unwrap();
+
+    let mut status = None;
+    let exited = wait_until(READY_TIMEOUT, || {
+        status = second.try_wait().unwrap();
+        status.is_some()
+    });
+    if !exited {
+        let _ = second.kill();
+        let _ = second.wait();
+    }
+    let second_log =
+        std::fs::read_to_string(sandbox.root.join("second-daemon.log")).unwrap_or_default();
     assert!(
-        combined.contains("owns"),
-        "the refusal should name the daemon: {combined}"
+        exited,
+        "a second daemon kept running beside the first; its log:\n{second_log}"
+    );
+    let status = status.expect("the second daemon's exit status");
+    assert!(
+        !status.success(),
+        "a second daemon must not own a store another daemon owns; its log:\n{second_log}"
+    );
+
+    // The first daemon is unharmed.
+    assert!(
+        sandbox
+            .run(&["daemon", "status", "--store", store])
+            .status
+            .success(),
+        "the first daemon stopped answering"
     );
 }
 

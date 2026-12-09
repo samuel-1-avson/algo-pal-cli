@@ -1,10 +1,23 @@
-//! `algopal daemon run|status`: the process that owns the ledger (P5b).
+//! `algopal daemon run|status|stop`: the process that owns the ledger (P5b).
 //!
 //! `daemon run` binds the store's endpoint, opens the one [`OmsService`] for the
-//! store with its paper venue, and advances the venue on a fixed cadence. It
-//! answers JSON-RPC requests from the CLI: `mark.set`, `order.preview` and
-//! `order.confirm` run the same bodies the direct commands run, so both paths
-//! write the same events.
+//! store with its paper venue, and advances the venue on a fixed cadence. While
+//! it runs it owns the ledger **and the kill switch**: `mark set`,
+//! `order preview`, `order confirm`, `kill halt|flatten|off|status` and
+//! `daemon stop` are routed to it over IPC and run the same bodies the direct
+//! commands run, so both paths write the same events. A direct writer that was
+//! not routed refuses rather than writing beside it (see `super::ledger`).
+//!
+//! The kill switch stays account-wide while the daemon owns it (D-REM-2):
+//! `--book` labels the report and never narrows what the level does. The reason
+//! a caller passes is echoed back but is not persisted yet (finding REM-B1).
+//!
+//! # Shutdown
+//!
+//! `daemon stop` answers [`DaemonStopResponse`] and then raises a stop flag; the
+//! venue pump honours the flag one interval later. That interval is deliberate:
+//! the reply is written by the connection task, so the listener must outlive it
+//! by at least one pump tick before the process exits and releases the endpoint.
 //!
 //! # Durability
 //!
@@ -18,26 +31,35 @@
 //! The routed methods reply with an envelope rather than a JSON-RPC error for
 //! every outcome the command itself reports: `outcome` (`done`, `blocked` or
 //! `failure`), `exit`, `text` (the lines a direct command would print), `data`
-//! and `error`. A JSON-RPC error means the request itself was malformed.
+//! and `error`. A domain refusal is that envelope with a non-zero `exit`, so the
+//! CLI exits the way the direct path would; a JSON-RPC error means the request
+//! itself was malformed.
 
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ap_api::ipc::{self, Endpoint, Handler, IpcError, RpcError};
+use ap_api::{
+    DaemonStopResponse, KillSetParams, KillStatusParams, METHOD_DAEMON_STOP, METHOD_KILL_SET,
+    METHOD_KILL_STATUS,
+};
 use ap_core::instruments::InstrumentRegistry;
 use ap_oms::OmsService;
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::cli::{DaemonArgs, DaemonCommand, DaemonStoreArgs};
 use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
 
 use super::Dispatched;
+use super::kill::{parse_level, set_in, status_in};
 use super::ledger::{
     EXIT_STATE, LedgerContext, StoreQuotes, ensure_parent, now_ms, open_service_with_quotes,
-    path_text,
+    parse_book, path_text,
 };
 use super::mark::mark_set_in;
 use super::order::{PreviewInput, confirm_in, parse_intent_id, parse_price, preview_in};
@@ -55,9 +77,8 @@ pub async fn run(args: &DaemonArgs, out: &mut Output) -> Result<Dispatched, CliE
     match &args.command {
         DaemonCommand::Run(args) => serve_store(args, out).await,
         DaemonCommand::Status(args) => status(args, out),
-        DaemonCommand::Start | DaemonCommand::Stop | DaemonCommand::Logs(_) => {
-            Ok(Dispatched::stub(super::phase::ENGINE))
-        }
+        DaemonCommand::Stop(args) => stop(args, out),
+        DaemonCommand::Start | DaemonCommand::Logs(_) => Ok(Dispatched::stub(super::phase::ENGINE)),
     }
 }
 
@@ -79,7 +100,24 @@ pub fn route(
     params: &Value,
     out: &mut Output,
 ) -> Result<Dispatched, CliError> {
-    let reply = ipc::call_blocking(&endpoint_for(context), method, params).map_err(transport)?;
+    route_to(&endpoint_for(context), method, params, out)
+}
+
+/// Send one routed command to `endpoint` and replay what the daemon printed.
+///
+/// `kill status` uses this directly: it derives the endpoint from the store
+/// path, so it does not have to load the configuration to ask a daemon.
+///
+/// # Errors
+///
+/// The same errors as [`route`].
+pub(crate) fn route_to(
+    endpoint: &Endpoint,
+    method: &str,
+    params: &Value,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    let reply = ipc::call_blocking(endpoint, method, params).map_err(transport)?;
     replay(&reply, out)
 }
 
@@ -113,19 +151,69 @@ async fn serve_store(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatc
         endpoint.as_str(),
         path_text(&context.store_path)
     ))?;
-    let core = Arc::new(Core::new(service, quotes, registry, context, endpoint));
+    let shutdown = Arc::new(Shutdown::default());
+    let core = Arc::new(Core::new(
+        service,
+        quotes,
+        registry,
+        context,
+        endpoint,
+        Arc::clone(&shutdown),
+    ));
     tokio::spawn(pump(Arc::clone(&core)));
-    listener.run(core).await.map_err(|error| {
-        CliError::new(ErrorKind::Config, format!("the daemon stopped: {error}"))
-    })?;
+
+    // The pump raises `reached` one interval after a `daemon.stop` reply, so the
+    // listener is only dropped once that reply has left the socket.
+    let stopped = shutdown.reached.notified();
+    tokio::pin!(stopped);
+    tokio::select! {
+        served = listener.run(Arc::clone(&core)) => {
+            served.map_err(|error| {
+                CliError::new(ErrorKind::Config, format!("the daemon stopped: {error}"))
+            })?;
+        }
+        () = &mut stopped => {
+            out.text("daemon stopped")?;
+        }
+    }
     Ok(Dispatched::done(json!({ "stopped": true })))
 }
 
-/// Advance the venue on a fixed cadence until the process ends.
+/// The one-way stop signal that `daemon.stop` raises and the pump observes.
+///
+/// A handler only sets [`requested`](Self::requested); the pump turns that into
+/// [`reached`](Self::reached) one pump interval later. Splitting the two is what
+/// keeps the stop reply on the wire: the handler returns before the reply is
+/// written, so tearing the listener down at request time could cut it off.
+#[derive(Debug, Default)]
+struct Shutdown {
+    requested: AtomicBool,
+    reached: Notify,
+}
+
+impl Shutdown {
+    /// Record that a clean shutdown was asked for.
+    fn request(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a clean shutdown was asked for.
+    fn requested(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+    }
+}
+
+/// Advance the venue on a fixed cadence until a `daemon.stop` request lands.
 async fn pump(core: Arc<Core>) {
     let mut ticker = tokio::time::interval(PUMP_INTERVAL);
     loop {
         ticker.tick().await;
+        if core.shutdown.requested() {
+            // Grace for the reply that asked to stop, then release the endpoint.
+            tokio::time::sleep(PUMP_INTERVAL).await;
+            core.shutdown.reached.notify_one();
+            return;
+        }
         let worker = Arc::clone(&core);
         // A panicked tick surfaces as a join error; the next tick still runs.
         let _ = tokio::task::spawn_blocking(move || worker.tick_once(now_ms())).await;
@@ -142,6 +230,7 @@ pub struct Core {
     endpoint: Endpoint,
     started_at: Timestamp,
     health: Mutex<Health>,
+    shutdown: Arc<Shutdown>,
 }
 
 /// Counters the health reply reports.
@@ -159,6 +248,7 @@ impl Core {
         registry: InstrumentRegistry,
         context: LedgerContext,
         endpoint: Endpoint,
+        shutdown: Arc<Shutdown>,
     ) -> Self {
         Self {
             service: Mutex::new(service),
@@ -168,6 +258,7 @@ impl Core {
             endpoint,
             started_at: now_ms(),
             health: Mutex::new(Health::default()),
+            shutdown,
         }
     }
 
@@ -264,6 +355,55 @@ impl Core {
         let result = confirm_in(&mut service, &self.context, intent_id, &mut out);
         Ok(envelope(&capture, result))
     }
+
+    /// Change the kill switch through the same body `kill halt` runs.
+    ///
+    /// The level is account-wide (D-REM-2): `book` only labels the report, and
+    /// the OMS closes every book on `flatten` regardless of it.
+    fn kill_set(&self, params: &Value) -> Result<Value, RpcError> {
+        let request: KillSetParams = serde_json::from_value(params.clone())
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let Some(raw_level) = request.level.as_deref() else {
+            return Err(RpcError::invalid_params(
+                "missing string parameter `level`: expected `halt`, `flatten` or `off`",
+            ));
+        };
+        let level =
+            parse_level(raw_level).map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        // The CLI always sends both; a raw caller that omits them gets the CLI's
+        // own defaults so the report reads the same as the direct path's.
+        let reason = request.reason.unwrap_or_else(|| "cli".to_owned());
+        let book = parse_book(request.book.as_deref().unwrap_or("manual"))
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+
+        let mut service = self.lock_service()?;
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = set_in(&mut service, &self.context, level, &reason, book, &mut out);
+        Ok(envelope(&capture, result))
+    }
+
+    /// Report the kill switch from the ledger this daemon owns.
+    fn kill_status(&self, params: &Value) -> Result<Value, RpcError> {
+        // Accepted for forward compatibility; the level is account-wide (D-REM-2).
+        serde_json::from_value::<KillStatusParams>(params.clone())
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let service = self.lock_service()?;
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = status_in(service.store(), &self.context.store_path, &mut out);
+        Ok(envelope(&capture, result))
+    }
+
+    /// Accept a clean shutdown. The pump drops the listener one interval later.
+    fn daemon_stop(&self) -> Result<Value, RpcError> {
+        self.shutdown.request();
+        serde_json::to_value(DaemonStopResponse {
+            stopping: true,
+            pid: std::process::id(),
+        })
+        .map_err(|error| RpcError::domain(format!("cannot encode the stop reply: {error}")))
+    }
 }
 
 impl Handler for Core {
@@ -273,6 +413,9 @@ impl Handler for Core {
             "mark.set" => self.mark_set(&params),
             "order.preview" => self.order_preview(&params),
             "order.confirm" => self.order_confirm(&params),
+            METHOD_KILL_SET => self.kill_set(&params),
+            METHOD_KILL_STATUS => self.kill_status(&params),
+            METHOD_DAEMON_STOP => self.daemon_stop(),
             other => Err(RpcError::method_not_found(other)),
         }
     }
@@ -305,6 +448,41 @@ fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         out.text(&format!("last pump error: {error}"))?;
     }
     Ok(Dispatched::done(health))
+}
+
+/// Ask a live daemon to exit, and report the process that will.
+///
+/// The reply is the daemon's acknowledgement, not its death: the daemon drops
+/// its listener one pump interval later, which is why the message says it is
+/// stopping rather than stopped.
+fn stop(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let context = LedgerContext::resolve(args.store.as_deref())?;
+    let endpoint = endpoint_for(&context);
+    if !ipc::is_live(&endpoint) {
+        return Ok(Dispatched::failure(
+            CliError::new(
+                ErrorKind::Config,
+                format!("no daemon owns {}", path_text(&context.store_path)),
+            ),
+            EXIT_STATE,
+        ));
+    }
+    let reply = ipc::call_blocking(&endpoint, METHOD_DAEMON_STOP, &json!({})).map_err(transport)?;
+    let response: DaemonStopResponse = serde_json::from_value(reply).map_err(|error| {
+        CliError::new(
+            ErrorKind::Config,
+            format!("the daemon answered with a malformed stop reply: {error}"),
+        )
+    })?;
+    out.text(&format!(
+        "daemon stopping on {}  pid {}",
+        endpoint.as_str(),
+        response.pid
+    ))?;
+    Ok(Dispatched::done(json!({
+        "stopping": response.stopping,
+        "pid": response.pid,
+    })))
 }
 
 /// Lock the health counters. They are plain numbers, so a poisoned lock is still
@@ -373,7 +551,7 @@ fn envelope(capture: &Capture, result: Result<Dispatched, CliError>) -> Value {
 }
 
 /// Replay a routed reply: print its lines, then return its outcome.
-fn replay(reply: &Value, out: &mut Output) -> Result<Dispatched, CliError> {
+pub(crate) fn replay(reply: &Value, out: &mut Output) -> Result<Dispatched, CliError> {
     for line in reply
         .get("text")
         .and_then(Value::as_array)
@@ -435,7 +613,7 @@ fn kind_from_wire(name: &str) -> ErrorKind {
 }
 
 /// A transport failure, phrased for the person who ran the command.
-fn transport(error: IpcError) -> CliError {
+pub(crate) fn transport(error: IpcError) -> CliError {
     match error {
         IpcError::Rpc(error) => CliError::new(ErrorKind::Config, error.message),
         IpcError::NotRunning { .. } => CliError::new(
