@@ -33,7 +33,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T05 | W1 | `ap-cli`: 26 stub commands exit non-zero and report `ok: false` | **done** | `cb4f256` |
 | REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | **done** | `0005578` — 119/119, all 200 golden cases |
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | **done** | `2185eec` — 153/153 |
-| REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | split | `T08a` = book wiring + worst-case pricing + atomic batch + `kill --reason`, `T08b` = bracket TP + funding + ids (D-REM-8) |
+| REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | split | `T08a` **done** `71d0c87` (380/380): book wiring, worst-case pricing, atomic batch. `T08b` = bracket TP + funding + ids (D-REM-8). `kill --reason` is not here; it needs `ap-core` (REM-B1) |
 | REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, no unbounded timeouts | todo | |
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | todo | |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | |
@@ -106,6 +106,17 @@ build is not reliable regardless of what changed.
   (bracket take-profit, funding checkpoint, monotonic ids) follows, owning the
   same files so the two run strictly in sequence. The audit's finding count is
   unchanged; only the delivery is.
+- **D-REM-9 (worst-case price is side-dependent, correcting the plan).** The
+  remediation plan said `max(limit, mark)` for both sides. That is wrong for a
+  buy: a bid resting below the mark can never pay the mark, so charging it the
+  mark refuses orders that cannot spend that much — a bot laddering bids would
+  have its orders silently refused whenever the market ran away from them. The
+  rule is now: a buy is risked at its limit (the most it can pay); a sell at
+  `max(limit, mark)` (a sell limit below the mark is marketable and opens at
+  the mark, so the larger figure is the exposure created). Both arms are upper
+  bounds, so nothing is understated. `a_resting_buy_below_the_mark_is_risked_at_its_limit`
+  pins it; the confirm re-check test was retargeted to a market order, which is
+  the case where a moved mark really does change the risk.
 
 ## Found during remediation (not in the original 30)
 
