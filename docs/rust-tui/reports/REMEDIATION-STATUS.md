@@ -35,7 +35,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | **done** | `2185eec` — 153/153 |
 | REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | split | `T08a` **done** `71d0c87` (380/380): book wiring, worst-case pricing, atomic batch. `T08b` = bracket TP + funding + ids (D-REM-8). `kill --reason` is not here; it needs `ap-core` (REM-B1) |
 | REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, no unbounded timeouts | todo | |
-| REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | running | `deleg_88b86c60` (subagent) |
+| REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | **done** | `97572ff` — 287/287, parity 6/6. Loader replaced: caps enforced while building nodes, so a bomb is refused before it expands |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | held: `ap-tui` links `ap-data`/DuckDB, and the host has ~1 GB free |
 | REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | running | `deleg_0486b771` (subagent) |
 | REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | todo | |
@@ -171,6 +171,16 @@ build is not reliable regardless of what changed.
   reaches an operator. The fallback itself is right (a ledger this build cannot
   re-check still opens by replaying); plumbing the message into the warning is a
   follow-up for whoever owns `snapshot.rs`.
+- **REM-B9 — an alias to a name that was never anchored becomes `BadValue`.** The
+  new bounded loader leaves the node as `Yaml::BadValue` and counts one node,
+  where a stricter parser would call it a syntax error. Every schema check
+  downstream rejects `BadValue` where a string, number or sequence is wanted, so
+  it fails closed; the diagnostic says "expected a mapping" rather than "unknown
+  anchor". Worth a typed `UnknownAlias` if anyone hits it. Two related notes on
+  the same loader: an anchored subtree is also retained for later aliases, so
+  peak memory is about 2× the node cap (bounded and documented), and the repo
+  has no DSL v2 fixture *files* — the fixture check covers the 13 v1 files plus
+  the canonical v2 document, which is a gap in the test corpus, not in the fix.
 
 ## Open questions for the human
 
