@@ -12,6 +12,8 @@
 
 use std::fmt;
 
+use crate::dsl::limits::ResourceLimitExceeded;
+
 /// A half-open byte range in an expression source, with a 1-based line and
 /// column for display.
 ///
@@ -107,6 +109,11 @@ pub enum DslV2ErrorCode {
     SourceTooLarge,
     /// The raw document nests brackets more deeply than the parser tolerates.
     SourceTooDeep,
+    /// The document exceeds a hard resource cap: input bytes, structural
+    /// nesting depth, alias expansions, or expanded nodes.
+    ///
+    /// The structured payload is in [`DslV2Error::limit`].
+    ResourceLimitExceeded,
     /// The YAML document or an expression is empty.
     SourceEmpty,
     /// The YAML parser rejected the document.
@@ -188,6 +195,7 @@ impl DslV2ErrorCode {
         match self {
             Self::SourceTooLarge => "source_too_large",
             Self::SourceTooDeep => "source_too_deep",
+            Self::ResourceLimitExceeded => "resource_limit_exceeded",
             Self::SourceEmpty => "source_empty",
             Self::YamlSyntax => "yaml_syntax",
             Self::Schema => "schema",
@@ -245,6 +253,9 @@ pub struct DslV2Error {
     pub span: Option<Span>,
     /// YAML path, when the error is document-local.
     pub path: Option<String>,
+    /// Structured payload when [`DslV2Error::code`] is
+    /// [`DslV2ErrorCode::ResourceLimitExceeded`].
+    pub limit: Option<ResourceLimitExceeded>,
 }
 
 impl DslV2Error {
@@ -256,6 +267,20 @@ impl DslV2Error {
             message: message.into(),
             span: None,
             path: None,
+            limit: None,
+        }
+    }
+
+    /// Builds a [`DslV2ErrorCode::ResourceLimitExceeded`] diagnostic from the
+    /// structured refusal of the bounded YAML loader.
+    #[must_use]
+    pub(crate) fn resource_limit(exceeded: ResourceLimitExceeded) -> Self {
+        Self {
+            code: DslV2ErrorCode::ResourceLimitExceeded,
+            message: format!("YAML document {exceeded}"),
+            span: None,
+            path: None,
+            limit: Some(exceeded),
         }
     }
 
@@ -313,6 +338,7 @@ mod tests {
         let codes = [
             DslV2ErrorCode::SourceTooLarge,
             DslV2ErrorCode::SourceTooDeep,
+            DslV2ErrorCode::ResourceLimitExceeded,
             DslV2ErrorCode::SourceEmpty,
             DslV2ErrorCode::YamlSyntax,
             DslV2ErrorCode::Schema,

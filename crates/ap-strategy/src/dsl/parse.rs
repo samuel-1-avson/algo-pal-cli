@@ -9,15 +9,20 @@
 //! 4. normalize and validate `entry.conditions` and `exit.conditions`;
 //! 5. clamp `risk` into the conservative paper-trading envelope.
 //!
+//! YAML parsing is bounded by [`super::limits`]: 1 MiB of input, 32 levels of
+//! nesting, 256 alias expansions, and 10,000 expanded nodes. A document over a
+//! cap is refused with a resource-limit error instead of being expanded in
+//! memory (an alias bomb would otherwise exhaust it before validation runs).
+//!
 //! Validation collects every error instead of stopping at the first, so a user
 //! sees all the problems in one pass. A strategy is only returned when the
 //! error list is empty; warnings are carried on the strategy.
 
 use serde::{Deserialize, Serialize};
 use yaml_rust2::Yaml;
-use yaml_rust2::YamlLoader;
 use yaml_rust2::yaml::Hash;
 
+use super::limits::{DslYamlError, check_yaml_bytes, load_yaml_document};
 use super::predicate::{is_valid_condition, normalize_condition};
 use super::value::{
     as_hash, js_string, map_get, number_or, number_to_fixed_2, optional_number, truncate_utf16,
@@ -190,6 +195,11 @@ pub fn parse_and_validate_yaml_strategy(source: &str) -> YamlStrategyParse {
     if source.is_empty() || utf16_len(source.trim()) < MIN_TRIMMED_LEN {
         return YamlStrategyParse::invalid(vec![EMPTY_SOURCE.to_owned()]);
     }
+    // Hard byte cap first: a multi-megabyte source is refused before its
+    // characters are counted or the YAML scanner sees it.
+    if let Err(error) = check_yaml_bytes(source) {
+        return YamlStrategyParse::invalid(vec![format!("YAML strategy {error}")]);
+    }
     if utf16_len(source) > MAX_YAML_SOURCE_LEN {
         return YamlStrategyParse::invalid(vec![OVERSIZE_SOURCE.to_owned()]);
     }
@@ -284,17 +294,26 @@ pub fn parse_and_validate_yaml_strategy(source: &str) -> YamlStrategyParse {
     })
 }
 
-/// Parses exactly one YAML document, mapping parser failures onto the
-/// reference's `YAML syntax error: ...` shape.
+/// Loads exactly one YAML document under the crate-wide hard resource caps.
+///
+/// The reference strings are preserved: an empty source still yields
+/// `Yaml::Null` (and therefore the top-level-mapping error), a multi-document
+/// source still reports the frozen multiple-document message, and a scanner
+/// failure keeps the [`SYNTAX_ERROR_PREFIX`]. A resource-limit refusal is a
+/// strategy error rather than a syntax error, and carries the measured value
+/// and cap so the caller can tell what was too large.
 fn load_document(source: &str) -> Result<Yaml, String> {
-    let documents = YamlLoader::load_from_str(source)
-        .map_err(|error| format!("{SYNTAX_ERROR_PREFIX}{error}"))?;
-    if documents.len() > 1 {
-        return Err(format!(
+    match load_yaml_document(source) {
+        Ok(document) => Ok(document),
+        Err(DslYamlError::Empty) => Ok(Yaml::Null),
+        Err(DslYamlError::MultipleDocuments) => Err(format!(
             "{SYNTAX_ERROR_PREFIX}Source contains multiple documents; please use YAML.parseAllDocuments()."
-        ));
+        )),
+        Err(DslYamlError::Syntax(message)) => Err(format!("{SYNTAX_ERROR_PREFIX}{message}")),
+        Err(DslYamlError::ResourceLimitExceeded(exceeded)) => {
+            Err(format!("YAML strategy {exceeded}"))
+        }
     }
-    Ok(documents.into_iter().next().unwrap_or(Yaml::Null))
 }
 
 /// Reads and normalizes `conditions` from an `entry` or `exit` block.

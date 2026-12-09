@@ -11,14 +11,15 @@
 //! possible before a strategy can reach an evaluator.
 //!
 //! Document-level limits: [`MAX_SOURCE_BYTES`], [`MAX_CONDITIONS`],
-//! [`MAX_PARAMS`], [`MAX_UNIVERSE`], and [`MAX_YAML_NESTING`] brackets. Every
-//! limit returns a typed error; no input panics.
+//! [`MAX_PARAMS`], [`MAX_UNIVERSE`], and [`MAX_YAML_NESTING`] brackets. The
+//! shared loader in [`crate::dsl::limits`] additionally enforces a 1 MiB input
+//! cap, 32 levels of structural nesting, 256 alias expansions, and 10,000
+//! expanded nodes. Every limit returns a typed error; no input panics.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ap_core::enums::Timeframe;
 use yaml_rust2::Yaml;
-use yaml_rust2::YamlLoader;
 use yaml_rust2::yaml::Hash;
 
 use super::compile::Compiler;
@@ -28,6 +29,11 @@ use super::model::{
 };
 use super::parser::parse_expression;
 use super::timeframe::parse_timeframe;
+use crate::dsl::limits::{DslYamlError, check_yaml_bytes, load_yaml_document};
+
+pub use crate::dsl::limits::{
+    MAX_ALIAS_EXPANSIONS, MAX_YAML_BYTES, MAX_YAML_DEPTH, MAX_YAML_NODES,
+};
 
 /// Longest accepted YAML document, in bytes.
 pub const MAX_SOURCE_BYTES: usize = 16_384;
@@ -180,6 +186,9 @@ fn load_document(source: &str) -> Result<Yaml, Vec<DslV2Error>> {
             "YAML strategy definition is empty",
         )]);
     }
+    // The 1 MiB hard cap is checked before the smaller document cap so that a
+    // multi-megabyte source is refused without scanning it as YAML.
+    check_yaml_bytes(source).map_err(|error| vec![load_error(error)])?;
     if source.len() > MAX_SOURCE_BYTES {
         return Err(vec![DslV2Error::new(
             DslV2ErrorCode::SourceTooLarge,
@@ -190,27 +199,25 @@ fn load_document(source: &str) -> Result<Yaml, Vec<DslV2Error>> {
         )]);
     }
     check_nesting(source)?;
-    let documents = YamlLoader::load_from_str(source).map_err(|error| {
-        vec![DslV2Error::new(
-            DslV2ErrorCode::YamlSyntax,
-            format!("YAML syntax error: {error}"),
-        )]
-    })?;
-    match documents.len() {
-        0 => Err(vec![DslV2Error::new(
+    load_yaml_document(source).map_err(|error| vec![load_error(error)])
+}
+
+/// Maps a bounded-loader refusal onto the DSL v2 error type.
+fn load_error(error: DslYamlError) -> DslV2Error {
+    match error {
+        DslYamlError::Empty => DslV2Error::new(
             DslV2ErrorCode::SourceEmpty,
             "YAML strategy definition is empty",
-        )]),
-        1 => documents.into_iter().next().ok_or_else(|| {
-            vec![DslV2Error::new(
-                DslV2ErrorCode::SourceEmpty,
-                "YAML strategy definition is empty",
-            )]
-        }),
-        _ => Err(vec![DslV2Error::new(
+        ),
+        DslYamlError::MultipleDocuments => DslV2Error::new(
             DslV2ErrorCode::YamlSyntax,
             "YAML strategy must contain exactly one document",
-        )]),
+        ),
+        DslYamlError::Syntax(message) => DslV2Error::new(
+            DslV2ErrorCode::YamlSyntax,
+            format!("YAML syntax error: {message}"),
+        ),
+        DslYamlError::ResourceLimitExceeded(exceeded) => DslV2Error::resource_limit(exceeded),
     }
 }
 

@@ -86,6 +86,8 @@
 //!
 //! - document: 16 KiB, 128 conditions, 32 parameters, 4 higher timeframes,
 //!   64 nested programs, 64 brackets of YAML nesting;
+//! - YAML resource caps shared with DSL v1: 1 MiB of input, 32 levels of
+//!   structural nesting, 256 alias expansions, 10,000 expanded nodes;
 //! - expression: 4 KiB, 512 tokens, 32 levels of nesting;
 //! - 256 distinct series per timeframe, periods `1..=1000`, multipliers
 //!   `0.1..=10.0`.
@@ -120,7 +122,8 @@ pub use self::model::{
 };
 pub use self::parser::parse_expression;
 pub use self::yaml::{
-    MAX_CONDITIONS, MAX_PARAMS, MAX_SOURCE_BYTES, MAX_UNIVERSE, MAX_YAML_NESTING, parse_dsl_v2,
+    MAX_ALIAS_EXPANSIONS, MAX_CONDITIONS, MAX_PARAMS, MAX_SOURCE_BYTES, MAX_UNIVERSE,
+    MAX_YAML_BYTES, MAX_YAML_DEPTH, MAX_YAML_NESTING, MAX_YAML_NODES, parse_dsl_v2,
     parse_dsl_v2_with_options,
 };
 

@@ -48,6 +48,7 @@
 //! enable leverage or reach a live venue.
 
 pub mod eval;
+pub mod limits;
 pub mod parse;
 pub mod predicate;
 pub mod serialize;
@@ -57,6 +58,10 @@ mod value;
 
 pub use self::eval::{
     EVALUATION_WARMUP_BARS, eval_single_condition, evaluate_yaml_strategy_at_bar,
+};
+pub use self::limits::{
+    DslYamlError, DslYamlLimit, MAX_ALIAS_EXPANSIONS, MAX_YAML_BYTES, MAX_YAML_DEPTH,
+    MAX_YAML_NODES, ResourceLimitExceeded, check_yaml_bytes, load_yaml_document,
 };
 pub use self::parse::{
     MAX_YAML_SOURCE_LEN, ParsedYamlStrategy, SYNTAX_ERROR_PREFIX, YamlStrategyParse,
