@@ -154,27 +154,28 @@ fn completions_are_available_as_json_too() {
 }
 
 #[test]
-fn unimplemented_command_reports_the_phase_and_exits_zero() {
+fn unimplemented_command_reports_the_phase_and_exits_unavailable() {
     let root = temp_root("unimplemented");
 
     let output = algopal(&root, &["--json", "bots", "list"]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(69));
     let value = json_stdout(&output);
 
     assert_eq!(value["schema"], "algopal.cli.v1");
     assert_eq!(value["command"], "bots list");
     assert_eq!(value["status"], "unimplemented");
     assert_eq!(value["availableIn"], "Phase 5");
+    assert_eq!(value["ok"], false, "a stub must never report success");
+    assert_eq!(value["error"]["kind"], "unimplemented");
     assert!(value.get("data").is_none());
-    assert!(value.get("error").is_none());
 }
 
 #[test]
-fn unimplemented_human_message_names_the_phase() {
+fn unimplemented_human_message_names_the_phase_and_exits_unavailable() {
     let root = temp_root("unimplemented-human");
 
     let output = algopal(&root, &["bots", "list"]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(69));
 
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
@@ -196,11 +197,11 @@ fn order_confirm_without_a_known_intent_fails_closed() {
 }
 
 #[test]
-fn secrets_commands_never_echo_a_value() {
+fn secrets_commands_never_echo_a_value_and_exit_unavailable() {
     let root = temp_root("secrets");
 
     let output = algopal(&root, &["secrets", "set", "anthropic"]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(69));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         "secrets set is available in Phase 6."

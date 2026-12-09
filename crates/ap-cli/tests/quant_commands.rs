@@ -705,13 +705,14 @@ fn strategy_promote_is_a_phase_five_stub() {
         &[],
         &["--json", "strategy", "promote", "ema_crossover"],
     );
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(69));
     let value = json_stdout(&output);
 
     assert_eq!(value["schema"], "algopal.cli.v1");
     assert_eq!(value["command"], "strategy promote");
     assert_eq!(value["status"], "unimplemented");
     assert_eq!(value["availableIn"], "Phase 5");
+    assert_eq!(value["ok"], false);
     assert!(value.get("data").is_none());
 }
 

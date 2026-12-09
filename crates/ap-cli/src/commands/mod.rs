@@ -68,6 +68,14 @@ use serde_json::Value;
 
 use crate::cli::{Command, ProviderChoice};
 use crate::error::{CliError, ErrorKind};
+
+/// Exit status for a command this build does not implement (sysexits
+/// `EX_UNAVAILABLE`).
+///
+/// A stub performs no work, so it must not exit `0`. Scripts that probe a
+/// command's availability can test this status instead of parsing the
+/// envelope.
+pub const EXIT_UNAVAILABLE: u8 = 69;
 use crate::output::{Outcome, Output};
 
 /// Environment variable overriding the Kraken public REST base URL.
@@ -155,11 +163,14 @@ impl Dispatched {
     }
 
     /// A command planned for a later phase.
+    ///
+    /// Exits [`EXIT_UNAVAILABLE`], not `0`: a command that does nothing must
+    /// never look like a success to a script.
     #[must_use]
     pub const fn stub(phase: u8) -> Self {
         Self {
             outcome: Outcome::Stub { phase },
-            exit: 0,
+            exit: EXIT_UNAVAILABLE,
         }
     }
 
@@ -173,7 +184,13 @@ impl Dispatched {
 
 impl From<Outcome> for Dispatched {
     fn from(outcome: Outcome) -> Self {
-        Self { outcome, exit: 0 }
+        // A stub did no work, so it must not exit zero, however it was built.
+        let exit = if matches!(outcome, Outcome::Stub { .. }) {
+            EXIT_UNAVAILABLE
+        } else {
+            0
+        };
+        Self { outcome, exit }
     }
 }
 
@@ -182,9 +199,9 @@ impl From<Outcome> for Dispatched {
 /// # Errors
 ///
 /// Returns a [`CliError`] when the command fails. Unimplemented commands are
-/// not errors: they return [`Outcome::Stub`] and exit zero. Ledger commands
-/// return non-zero [`Dispatched::exit`] values for a refusal or a state error
-/// without turning the answer into a transport failure.
+/// not errors: they return [`Outcome::Stub`] and exit [`EXIT_UNAVAILABLE`].
+/// Ledger commands return non-zero [`Dispatched::exit`] values for a refusal or
+/// a state error without turning the answer into a transport failure.
 pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dispatched, CliError> {
     match command {
         None | Some(Command::Tui(_) | Command::Live(_)) => Ok(Dispatched::stub(phase::TUI)),

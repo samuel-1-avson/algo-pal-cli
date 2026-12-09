@@ -141,11 +141,16 @@ impl Output {
             Outcome::Failure { error } => self.fail(command, &error),
             Outcome::Stub { phase } => {
                 if self.json {
-                    let mut envelope = envelope(command, "unimplemented", true);
+                    let message = format!("{command} is available in Phase {phase}.");
+                    let mut error = Map::new();
+                    error.insert("kind".to_owned(), Value::String("unimplemented".to_owned()));
+                    error.insert("message".to_owned(), Value::String(message));
+                    let mut envelope = envelope(command, "unimplemented", false);
                     envelope.insert(
                         "availableIn".to_owned(),
                         Value::String(format!("Phase {phase}")),
                     );
+                    envelope.insert("error".to_owned(), Value::Object(error));
                     self.emit(&Value::Object(envelope))
                 } else {
                     closed_pipe_is_ok(writeln!(
@@ -269,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn stub_reports_unimplemented_in_json_mode() {
+    fn stub_reports_unimplemented_and_not_ok_in_json_mode() {
         let text = render(true, "quote", Outcome::Stub { phase: 2 });
         let value: Value = serde_json::from_str(text.trim()).unwrap();
 
@@ -277,6 +282,9 @@ mod tests {
         assert_eq!(value["command"], "quote");
         assert_eq!(value["status"], "unimplemented");
         assert_eq!(value["availableIn"], "Phase 2");
+        assert_eq!(value["ok"], false, "a stub must never report success");
+        assert_eq!(value["error"]["kind"], "unimplemented");
+        assert_eq!(value["error"]["message"], "quote is available in Phase 2.");
         assert!(value.get("data").is_none());
     }
 
