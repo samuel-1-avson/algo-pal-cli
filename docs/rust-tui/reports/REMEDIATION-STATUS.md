@@ -40,7 +40,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | **done** | `16f9e42` — 68/68. Zone check delegates to `jiff::tz::TimeZone::get` (D-REM-11); `0600` compiles for Linux but cannot be proven on this host |
 | REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | todo | |
 | REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | todo | |
-| REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | running | `deleg_111e2f5b` (subagent) |
+| REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | **done** | `8b579ec` — 86/86, parity 6/6. Warmup was already identical; the batch's *non-causal* length guard is the only divergence |
 | REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | todo | |
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | todo | |
@@ -144,8 +144,29 @@ build is not reliable regardless of what changed.
   consequences worth knowing: the match is case-insensitive, so
   `america/new_york` is accepted, and on Unix the database is the system tzdata,
   so a host without tzdata fails at startup instead of at the first day roll.
+- **D-REM-12 (two sum policies, because CCI is not SMA).** `SmaCore` rebuilds its
+  window sum from the ring buffer every 256 full updates, so a 100k-bar
+  `SmaStream`/`BollingerStream` stays within 1e-12 of an exact sum instead of
+  drifting linearly. `CciStream` keeps the reference's `sum += value; if full {
+  sum -= oldest }` order: CCI divides by a mean deviation, which amplifies ulp
+  differences, and rebuilding its mean moved CCI(4) by 2.9e-10 and broke golden
+  parity. The trade is explicit — the plain averages are drift-free, the one
+  indicator whose denominator magnifies last bits is bit-parity instead. Note
+  the consequence: beyond 256 updates `SmaStream` is more accurate than
+  `trend::sma`, not bit-identical to it. Every golden fixture is shorter than
+  that, so parity is unaffected today.
 
 ## Found during remediation (not in the original 30)
+
+- **REM-B11 — the ADX warm-up divergence was a misreading, and the batch is
+  right.** The audit said `AdxStream` seeds over its first `2*period` bars
+  differently from batch `adx`. It does not: the seeding is algebraically
+  identical. The only difference is the batch's length guard — `candles.len() <
+  2*period + 1` answers `None` for *every* index of a short series. A causal
+  stream cannot reproduce that, because it has no idea how long the series will
+  turn out to be; it emits at those indices the value the batch would give for
+  that index on any longer series. Tests now pin both facts rather than
+  pretending the stream can match a non-causal guard.
 
 - **REM-B10 — two empty-variable policies for the history dir.** `discover_history_root`
   treats `ALGOPAL_HISTORY_DIR=""` as a validation error naming the variable;
