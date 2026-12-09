@@ -20,7 +20,10 @@
 //! - J: a sub-millisecond instant is stored truncated;
 //! - K: a projection rejection leaves the store's head unchanged;
 //! - L: a restart restores byte-equal state, through a snapshot when due;
-//! - M: funding and borrow accrue exactly on the interval boundary.
+//! - M: funding and borrow accrue exactly on the interval boundary;
+//! - N: REM-T08a: reduce-only is book-scoped, a limit order is risked at its
+//!   worst case at preview and at confirm, and a refused preview batch writes
+//!   nothing and burns no client order id.
 
 #![allow(
     clippy::unwrap_used,
@@ -656,11 +659,13 @@ fn g_a_reduce_only_flatten_survives_a_negative_equity() {
     let setup = Setup::new("g", &[PAXG], permissive());
     let mut service = setup.open(None);
     let entry = ts(0);
-    // Short 100 PAXG at 2,000: cash 100,000 + 200,000 = 300,000.
+    // Short 25 PAXG at 2,000. REM-T06 made AVAILABLE_CAPITAL reserve the opening
+    // notional of a short, not only of a long, so the order must fit inside the
+    // 100,000 cash: 50,000 of notional plus a 20 fee.
     let intent = service
         .preview(
             Actor::Operator,
-            market_request(manual(), PAXG, OrderSide::Sell, "100", "g-1"),
+            market_request(manual(), PAXG, OrderSide::Sell, "25", "g-1"),
             entry,
         )
         .expect("preview");
@@ -672,14 +677,14 @@ fn g_a_reduce_only_flatten_survives_a_negative_equity() {
     confirmed_order(&mut service, Actor::Operator, intent.id, entry);
     service.pump(ts(50)).expect("pump");
     let filled_at = ts(50);
-    // Mark and quote at 4,000: equity 300,000 - 400,000 - fees < 0.
+    // Mark and quote at 6,500: equity 149,955.01 - 162,500 < 0.
     service
-        .update_mark(Actor::System, PAXG, price("4000"), filled_at, filled_at)
+        .update_mark(Actor::System, PAXG, price("6500"), filled_at, filled_at)
         .expect("mark");
     setup
         .quotes
-        .set_quote(quote(PAXG, "SPOT", 4_000, filled_at));
-    setup.quotes.set_book(book(PAXG, 3_999, 4_000, filled_at));
+        .set_quote(quote(PAXG, "SPOT", 6_500, filled_at));
+    setup.quotes.set_book(book(PAXG, 6_499, 6_500, filled_at));
     assert!(
         service
             .projection()
@@ -703,8 +708,8 @@ fn g_a_reduce_only_flatten_survives_a_negative_equity() {
         !book_state.positions.contains_key(PAXG),
         "flat after flatten"
     );
-    // 100,000 + 100 × 1,999 - 79.96 - 100 × 4,000 - 160.
-    assert_eq!(book_state.cash, dec("-100339.96"));
+    // 100,000 + 25 × 1,999 - 19.99 - 25 × 6,500 - 65.
+    assert_eq!(book_state.cash, dec("-12609.99"));
 
     // New exposure is refused once equity is negative.
     let refused = service.preview(
@@ -1568,4 +1573,348 @@ fn n_the_tape_fills_a_resting_limit_through_the_service() {
         kinds(service.store()).contains(&"ORDER_FILLED"),
         "the trade print fills the resting order"
     );
+}
+
+// --- REM-T08a: the submitting book's position, worst-case limit pricing and
+// the atomic preview commit --------------------------------------------------
+//
+// P0-2: the exemption a reduce-only order receives is decided by the position of
+// the book that would take the risk, never by the account-wide net.
+// P0-3: a limit-style order is risked at `max(limit_price, quote)`, and confirm
+// re-applies the same rule to the quote as it is when the order is created.
+// P0-11: `INTENT_CREATED` and its single outcome event are one append_batch, so
+// neither can exist without the other and a refused batch writes nothing.
+
+/// P0-2 end to end. Before REM-T08a the projection's account-wide sum decided
+/// whether an order reduced: a flat bot's reduce-only sell was measured against
+/// the manual book's long, passed, and opened a short in the bot's own book.
+#[test]
+fn a_reduce_only_order_from_a_flat_book_is_refused_when_another_book_holds_the_position() {
+    let setup = Setup::new("p0-2", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let entry = ts(0);
+    // The manual book goes long 0.2 BTC at 60,000.
+    let opened = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.2", "p02-1"),
+            entry,
+        )
+        .expect("preview");
+    assert!(
+        opened.risk_evaluation.approved,
+        "{:?}",
+        opened.risk_evaluation
+    );
+    confirmed_order(&mut service, Actor::Operator, opened.id, entry);
+    service.pump(ts(50)).expect("pump");
+    // A close is valued against the position's mark, as in case G.
+    service
+        .update_mark(Actor::System, BTC, price("60000"), ts(50), ts(50))
+        .expect("mark");
+
+    // The bot's book is flat, though the account is long through the manual
+    // book. Its reduce-only sell has nothing of its own to reduce.
+    let flat = bot(31);
+    let refused = service
+        .preview(
+            Actor::Bot(flat),
+            reduce_only(market_request(
+                BookId::Bot(flat),
+                BTC,
+                OrderSide::Sell,
+                "0.1",
+                "p02-2",
+            )),
+            ts(60),
+        )
+        .expect("the refusal is recorded in the returned intent");
+    assert!(
+        !refused.risk_evaluation.approved,
+        "{:?}",
+        refused.risk_evaluation
+    );
+    assert!(
+        refused
+            .risk_evaluation
+            .blocked_reasons
+            .iter()
+            .any(|reason| reason.starts_with("REDUCE_ONLY_NO_POSITION")),
+        "{:?}",
+        refused.risk_evaluation
+    );
+
+    // The same order from the book that holds the position is approved, so the
+    // refusal above is book scoping rather than a blanket refusal.
+    let reduced = service
+        .preview(
+            Actor::Operator,
+            reduce_only(market_request(
+                manual(),
+                BTC,
+                OrderSide::Sell,
+                "0.1",
+                "p02-3",
+            )),
+            ts(60),
+        )
+        .expect("preview");
+    assert!(
+        reduced.risk_evaluation.approved,
+        "{:?}",
+        reduced.risk_evaluation
+    );
+}
+
+/// P0-3. 0.4 BTC at the 60,000 mark is $24,000 and passes the $25,000 cap; at a
+/// 100,000 limit the order can cost $40,000 and must not pass.
+#[test]
+fn a_buy_limit_above_market_is_risked_at_the_limit_price() {
+    let setup = Setup::new("p0-3", &[BTC], tight_notional());
+    let mut service = setup.open(None);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            limit_request(manual(), BTC, OrderSide::Buy, "0.4", "100000", "p03-1"),
+            ts(0),
+        )
+        .expect("preview");
+    assert!(
+        !intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    assert!(
+        intent
+            .risk_evaluation
+            .blocked_reasons
+            .iter()
+            .any(|reason| reason.starts_with("MAX_ORDER_NOTIONAL")),
+        "{:?}",
+        intent.risk_evaluation
+    );
+    // The recorded intent agrees with the verdict it carries.
+    assert_eq!(intent.reference_price, price("100000"));
+    assert_eq!(intent.risk_evaluation.estimated_notional_usd, dec("40000"));
+    assert_eq!(kinds(service.store()).last(), Some(&"INTENT_REJECTED"));
+}
+
+/// A buy's worst case is its limit, not the mark: the order cannot transact
+/// above the limit, so a mark that runs away must not refuse it.
+#[test]
+fn a_resting_buy_below_the_mark_is_risked_at_its_limit() {
+    let setup = Setup::new("p0-3c", &[BTC], tight_notional());
+    let mut service = setup.open(None);
+    // The mark is 60,000, but a bid at 50,000 can never pay more than 50,000:
+    // 0.4 BTC risks $20,000 against the $25,000 cap. Charging it the mark
+    // would refuse an order that cannot spend that much.
+    let intent = service
+        .preview(
+            Actor::Operator,
+            limit_request(manual(), BTC, OrderSide::Buy, "0.4", "50000", "p03c-1"),
+            ts(0),
+        )
+        .expect("preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    assert_eq!(intent.reference_price, price("50000"));
+    assert_eq!(intent.risk_evaluation.estimated_notional_usd, dec("20000"));
+
+    // A mark that doubles does not change what the order can spend.
+    setup
+        .quotes
+        .set_quote(quote(BTC, "PERPETUAL", 100_000, ts(1_000)));
+    setup.quotes.set_book(book(BTC, 99_999, 100_000, ts(1_000)));
+    let again = service
+        .preview(
+            Actor::Operator,
+            limit_request(manual(), BTC, OrderSide::Buy, "0.4", "50000", "p03c-2"),
+            ts(1_000),
+        )
+        .expect("preview");
+    assert!(
+        again.risk_evaluation.approved,
+        "{:?}",
+        again.risk_evaluation
+    );
+    assert_eq!(again.risk_evaluation.estimated_notional_usd, dec("20000"));
+}
+
+/// P0-3 at confirm: the same worst-case rule is applied to the quote as it is
+/// when the order would be created, and a refusal creates nothing.
+#[test]
+fn a_confirm_refuses_when_the_quote_moves_past_the_caps() {
+    let setup = Setup::new("p0-3b", &[BTC], tight_notional());
+    let mut service = setup.open(None);
+    // A market buy of 0.4 BTC at the 60,000 mark is $24,000, inside the
+    // $25,000 cap. A market order has no limit to bound it, so the mark is
+    // what confirm re-checks.
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.4", "p03b-1"),
+            ts(0),
+        )
+        .expect("preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+
+    // The mark doubles before the confirmation: the order now risks $40,000
+    // against the $25,000 cap.
+    setup
+        .quotes
+        .set_quote(quote(BTC, "PERPETUAL", 100_000, ts(1_000)));
+    setup.quotes.set_book(book(BTC, 99_999, 100_000, ts(1_000)));
+    match service
+        .confirm(Actor::Operator, intent.id, ts(1_000))
+        .expect("confirm")
+    {
+        ConfirmOutcome::Rejected { reasons } => assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.starts_with("MAX_ORDER_NOTIONAL")),
+            "{reasons:?}"
+        ),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    service.pump(ts(1_050)).expect("pump");
+    assert_eq!(kinds(service.store()).last(), Some(&"INTENT_REJECTED"));
+    assert!(
+        !kinds(service.store())
+            .iter()
+            .any(|kind| kind.starts_with("ORDER_")),
+        "a refused confirmation creates no order"
+    );
+}
+
+/// P0-3 fails closed: a limit order with no limit price is refused at preview
+/// rather than risked at the mark.
+#[test]
+fn a_missing_limit_price_on_a_limit_order_is_refused() {
+    let setup = Setup::new("p0-3c", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let mut request = limit_request(manual(), BTC, OrderSide::Buy, "0.1", "50000", "p03c-1");
+    request.limit_price = None;
+    let refused = service.preview(Actor::Operator, request, ts(0));
+    assert!(
+        matches!(refused, Err(OmsError::InvalidOrder { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        kinds(service.store()),
+        ["ACCOUNT_OPENED"],
+        "a malformed limit order writes nothing"
+    );
+}
+
+/// P0-11. `ap-store` exposes no failure injection point, so the crash atomicity
+/// itself is a property of the single `append_batch` call; what this asserts is
+/// everything that is observable: a refused batch writes no event, leaves no
+/// intent, and does not burn the client order id.
+#[test]
+fn a_failed_preview_batch_leaves_no_intent_and_no_registered_client_order_id() {
+    // ETH exists in the registry and the quote source but has no spec in the
+    // projection, so the ledger refuses the batch (as in case K).
+    let setup = Setup::new("p0-11", &[BTC], permissive());
+    setup
+        .quotes
+        .set_quote(quote(ETH, "PERPETUAL", 3_000, ts(1_000)));
+    setup.quotes.set_book(book(ETH, 2_999, 3_000, ts(1_000)));
+    let mut service = setup.open(None);
+    // Roll the day first, so the failed preview below is the only change.
+    service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "p011-0"),
+            ts(0),
+        )
+        .expect("the day must roll first");
+    let head = service.store().head().expect("head");
+    let intents = service
+        .projection()
+        .account(&setup.account)
+        .expect("account")
+        .ledger
+        .intents
+        .len();
+
+    let failed = service.preview(
+        Actor::Operator,
+        market_request(manual(), ETH, OrderSide::Buy, "0.1", "p011-1"),
+        ts(1_000),
+    );
+    assert!(matches!(failed, Err(OmsError::Ledger { .. })), "{failed:?}");
+    assert_eq!(
+        service.store().head().expect("head"),
+        head,
+        "a refused batch writes no event"
+    );
+    assert_eq!(
+        service
+            .projection()
+            .account(&setup.account)
+            .expect("account")
+            .ledger
+            .intents
+            .len(),
+        intents,
+        "no intent survives a refused batch"
+    );
+
+    // The id was never registered: reusing it for another symbol is accepted,
+    // where a registration left behind by the failed preview would be a
+    // fingerprint conflict.
+    let accepted = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "p011-1"),
+            ts(1_100),
+        )
+        .expect("a failed preview must not reserve its client order id");
+    assert_eq!(accepted.client_order_id, "p011-1");
+    assert!(
+        accepted.risk_evaluation.approved,
+        "{:?}",
+        accepted.risk_evaluation
+    );
+}
+
+/// P0-3 both ways: what preview records as the reference price is what confirm
+/// risks and what the resting order carries.
+#[test]
+fn preview_and_confirm_agree_on_the_reference_price_for_a_limit_order() {
+    let setup = Setup::new("p0-3d", &[BTC], tight_notional());
+    let mut service = setup.open(None);
+    // 0.2 BTC at a 100,000 limit is $20,000; at the 60,000 mark it is $12,000.
+    let intent = service
+        .preview(
+            Actor::Operator,
+            limit_request(manual(), BTC, OrderSide::Buy, "0.2", "100000", "p03d-1"),
+            ts(0),
+        )
+        .expect("preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    assert_eq!(intent.reference_price, price("100000"));
+    assert_eq!(intent.risk_evaluation.estimated_notional_usd, dec("20000"));
+
+    confirmed_order(&mut service, Actor::Operator, intent.id, ts(0));
+    let submitted = events(service.store())
+        .into_iter()
+        .find_map(|stored| match stored.event {
+            LedgerEvent::OrderSubmitted { order, .. } => Some(*order),
+            _ => None,
+        })
+        .expect("the order is submitted");
+    assert_eq!(submitted.requested_price, price("100000"));
+    assert_eq!(submitted.qty, qty("0.2"));
 }

@@ -556,12 +556,20 @@ impl OmsService {
         check_kill_switch(&policy, request.reduce_only)?;
         self.ensure_day_rolled(now)?;
         let quote = self.fetch_quote(&request.symbol)?;
-        let reference_price = positive_price(&quote).ok_or_else(|| OmsError::NoQuote {
-            symbol: request.symbol.clone(),
-        })?;
+        // P0-3: a limit-style order is risked at its worst case, not at the
+        // mark, so the caps see the most the order can cost and the recorded
+        // intent agrees with the verdict it carries.
+        let reference_price = risk_price(
+            request.order_type,
+            request.limit_price,
+            request.side,
+            &quote,
+        )?;
         let lifecycle = IntentLifecycle::created(now)?;
         let intent_id = self.new_intent_id(now)?;
+        // P0-2: "is this reducing?" is answered by the submitting book alone.
         let portfolio = self.portfolio_for_risk(
+            request.book,
             &request.symbol,
             request.side,
             request.qty,
@@ -608,20 +616,54 @@ impl OmsService {
             created_at: now,
             expires_at: lifecycle.expires_at,
         };
-        let created_seq = self.append(
+        // P0-11: the creation and its single outcome event are committed in one
+        // store transaction. A crash can then never leave an intent with no
+        // terminal or approval event and burn its client order id, and a batch
+        // the projection refuses writes nothing at all.
+        let created = self.prepare(
             actor,
             request.book,
             LedgerEvent::IntentCreated {
                 book: request.book,
                 intent: Box::new(intent.clone()),
             },
+            None,
             now,
         )?;
-        if let Registration::Existing(existing_id) = self.client_order_ids.register(
-            &request.client_order_id,
-            fingerprint_of(&request),
-            intent_id,
-        )? {
+        let created_seq = self
+            .projection
+            .last_seq()
+            .checked_add(1)
+            .ok_or(OmsError::Overflow { what: "seq" })?;
+        let mut batch = vec![created];
+        if !intent.risk_evaluation.approved {
+            let reason = intent.risk_evaluation.blocked_reasons.join("; ");
+            batch.push(self.prepare(
+                actor,
+                request.book,
+                LedgerEvent::IntentRejected { intent_id, reason },
+                Some(created_seq),
+                now,
+            )?);
+        } else if intent.status == IntentStatus::PendingApproval {
+            // The proposer cannot ask for its own approval; the service records
+            // the request, and an operator decides (D-056).
+            batch.push(self.prepare(
+                Actor::System,
+                request.book,
+                LedgerEvent::IntentApprovalRequested { intent_id },
+                None,
+                now,
+            )?);
+        }
+        self.commit_batch(&batch)?;
+        // The id is registered only once its intent is durable: a failed batch
+        // leaves no intent on disk, so burning the id would refuse a retry that
+        // has nothing to collide with.
+        if let Registration::Existing(existing_id) =
+            self.client_order_ids
+                .register(&request.client_order_id, fingerprint, intent_id)?
+        {
             // Single writer, so this cannot race: the earlier lookup found no
             // entry. Report it rather than leave two intents claiming one id.
             return Err(OmsError::InvalidOrder {
@@ -630,27 +672,6 @@ impl OmsService {
                     request.client_order_id
                 ),
             });
-        }
-        if !intent.risk_evaluation.approved {
-            let reason = intent.risk_evaluation.blocked_reasons.join("; ");
-            let entry = self.prepare(
-                actor,
-                request.book,
-                LedgerEvent::IntentRejected { intent_id, reason },
-                Some(created_seq),
-                now,
-            )?;
-            self.commit(&entry)?;
-        }
-        if intent.status == IntentStatus::PendingApproval {
-            // The proposer cannot ask for its own approval; the service records
-            // the request, and an operator decides (D-056).
-            self.append(
-                Actor::System,
-                request.book,
-                LedgerEvent::IntentApprovalRequested { intent_id },
-                now,
-            )?;
         }
         self.intents.insert(intent_id, intent.clone());
         Ok(intent)
@@ -812,13 +833,21 @@ impl OmsService {
 
         let policy = self.effective_policy()?;
         let quote = self.fetch_quote(&intent.symbol)?;
-        let reference_price = positive_price(&quote).ok_or_else(|| OmsError::NoQuote {
-            symbol: intent.symbol.clone(),
-        })?;
+        // P0-3: confirm re-risks at the same worst-case price as preview, and
+        // against the quote as it is now. If the market has moved past the caps
+        // the evaluation below refuses, and no order is created.
+        let reference_price =
+            risk_price(intent.order_type, intent.limit_price, intent.side, &quote)?;
         self.feed_book(&intent.symbol)?;
         self.ensure_day_rolled(now)?;
-        let portfolio =
-            self.portfolio_for_risk(&intent.symbol, intent.side, intent.qty, intent.reduce_only)?;
+        // P0-2: the submitting book's own position decides "reducing".
+        let portfolio = self.portfolio_for_risk(
+            book,
+            &intent.symbol,
+            intent.side,
+            intent.qty,
+            intent.reduce_only,
+        )?;
         let instrument =
             self.instruments
                 .get(&intent.symbol)
@@ -1636,9 +1665,11 @@ impl OmsService {
         context: &EvalContext,
         actor: Actor,
     ) -> Result<RiskEvaluation, OmsError> {
-        let order_price = positive_price(quote).ok_or_else(|| OmsError::NoQuote {
-            symbol: request.symbol.clone(),
-        })?;
+        let order_price = risk_price(request.order_type, request.limit_price, request.side, quote)?;
+        // P0-2: the book that would take the risk answers whether the order
+        // reduces; never the account-wide net, which lets one book's position
+        // buy cover for another's.
+        let book_position_qty = self.book_position(request.book, &request.symbol)?;
         let pre_trade = PreTradeRequest {
             instrument,
             quote,
@@ -1649,6 +1680,7 @@ impl OmsService {
             order_price,
             spread_bps: quote_spread_bps(quote),
             reduce_only: request.reduce_only,
+            book_position_qty,
             requested_mode: RequestedMode::Paper,
         };
         // A reduce-only order only closes exposure, so budgets do not gate it.
@@ -1759,8 +1791,13 @@ impl OmsService {
 
     /// The portfolio the evaluator reads, with the reduce-only fallback of
     /// D-049 (4) when the ratio denominators are not positive.
+    ///
+    /// The fallback is allowed only for an order that strictly reduces the
+    /// *submitting book's* own position (P0-2): an account the projection cannot
+    /// value must not let a flat book buy cover for another book's exposure.
     fn portfolio_for_risk(
         &self,
+        book: BookId,
         symbol: &str,
         side: OrderSide,
         qty: Qty,
@@ -1769,7 +1806,7 @@ impl OmsService {
         match self.projection.to_portfolio_state(&self.config.account) {
             Ok(portfolio) => Ok(portfolio),
             Err(ProjectionError::UndefinedRatio { .. })
-                if reduce_only && self.strictly_reduces(symbol, side, qty)? =>
+                if reduce_only && self.strictly_reduces(book, symbol, side, qty)? =>
             {
                 self.fallback_portfolio()
             }
@@ -1777,20 +1814,46 @@ impl OmsService {
         }
     }
 
-    /// Whether `side`/`qty` strictly reduces the account's aggregate position
-    /// in `symbol`, using the evaluator's exact definition.
-    fn strictly_reduces(&self, symbol: &str, side: OrderSide, qty: Qty) -> Result<bool, OmsError> {
+    /// The submitting book's own signed position in `symbol` (P0-2).
+    ///
+    /// Only this book's `(book, symbol)` row is read; another book's position is
+    /// never summed in, because the book that would take the risk is the only
+    /// one that can answer whether an order reduces it. A book that is present
+    /// with no row for the symbol is flat.
+    ///
+    /// The projection writes a book's row with the first flow, fill, funding or
+    /// borrow that lands on it — its fold models an absent row as an empty book —
+    /// so an absent *bot* row is an empty book and reads as [`Qty::ZERO`]. The
+    /// manual book is written when the epoch opens and can never be absent; if
+    /// it is, the epoch is corrupt and the order is refused rather than risked
+    /// against a position the ledger does not hold.
+    fn book_position(&self, book: BookId, symbol: &str) -> Result<Qty, OmsError> {
         let account = self.account_state()?;
-        let mut current = Decimal::ZERO;
-        for book in account.ledger.books.values() {
-            if let Some(position) = book.positions.get(symbol) {
-                current = current
-                    .checked_add(position.qty.amount())
-                    .ok_or(OmsError::Overflow {
-                        what: "position quantity",
-                    })?;
-            }
+        match account.ledger.books.get(&book) {
+            Some(state) => Ok(state
+                .positions
+                .get(symbol)
+                .map_or(Qty::ZERO, |position| position.qty)),
+            None if matches!(book, BookId::Bot(_)) => Ok(Qty::ZERO),
+            None => Err(OmsError::InvalidOrder {
+                reason: format!(
+                    "the {book} book has no row in this epoch, so the position in {symbol} is unknown"
+                ),
+            }),
         }
+    }
+
+    /// Whether `side`/`qty` strictly reduces `book`'s own position in `symbol`,
+    /// using the evaluator's exact definition. Positions of other books are
+    /// never summed in (P0-2).
+    fn strictly_reduces(
+        &self,
+        book: BookId,
+        symbol: &str,
+        side: OrderSide,
+        qty: Qty,
+    ) -> Result<bool, OmsError> {
+        let current = self.book_position(book, symbol)?.amount();
         let delta = match side {
             OrderSide::Buy => qty.amount(),
             OrderSide::Sell => {
@@ -2521,6 +2584,59 @@ fn positive_price(quote: &MarketQuote) -> Option<Price> {
     quote.price.filter(Price::is_positive)
 }
 
+/// The price a proposed order is risked at: the most it can cost (P0-3).
+///
+/// A limit or stop-limit order can fill at its limit however far that is from
+/// the mark, so it is risked at `max(limit_price, quote_price)` — on either
+/// side, because overstating a sell's notional is conservative and never lets
+/// an order through that the caps would refuse. Every other order type is
+/// risked at the quote, as before.
+///
+/// A limit-style order without a positive limit price is refused rather than
+/// risked at the mark: falling back to the quote would understate the order's
+/// worst case, which is exactly the hole this closes.
+///
+/// # Errors
+///
+/// [`OmsError::NoQuote`] when the quote has no positive price;
+/// [`OmsError::InvalidOrder`] for a limit-style order with no positive limit
+/// price.
+fn risk_price(
+    order_type: OrderType,
+    limit_price: Option<Price>,
+    side: OrderSide,
+    quote: &MarketQuote,
+) -> Result<Price, OmsError> {
+    let quote_price = positive_price(quote).ok_or_else(|| OmsError::NoQuote {
+        symbol: quote.symbol.clone(),
+    })?;
+    match order_type {
+        OrderType::Limit | OrderType::StopLimit => {
+            let limit = limit_price
+                .filter(Price::is_positive)
+                .ok_or_else(|| OmsError::InvalidOrder {
+                    reason: format!(
+                        "a {order_type:?} order must carry a positive limit price to be risked at its worst case, got {}",
+                        limit_price.map_or_else(|| "no limit price".to_owned(), |price| price.to_string())
+                    ),
+                })?;
+            // A buy can never pay more than its limit, so the limit is its worst
+            // cost even when the mark is higher: a bid resting below the market
+            // cannot fill at the mark, and charging it the mark would refuse
+            // orders that can never spend that much. A sell is the other way
+            // round: a sell limit below the mark is marketable and opens at the
+            // mark, so the larger figure is the exposure it creates. `OrderSide`
+            // is non-exhaustive, so anything not a buy takes the cautious arm.
+            Ok(if side == OrderSide::Buy {
+                limit
+            } else {
+                core::cmp::max(limit, quote_price)
+            })
+        }
+        _ => Ok(quote_price),
+    }
+}
+
 /// The quoted spread in basis points, when both sides are usable.
 fn quote_spread_bps(quote: &MarketQuote) -> Option<f64> {
     let bid = quote.bid.filter(Price::is_positive)?;
@@ -2575,10 +2691,30 @@ const fn bot_of(book: BookId) -> Option<BotId> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{quote_spread_bps, truncate};
+    use super::{OmsError, quote_spread_bps, risk_price, truncate};
+    use ap_core::enums::{OrderSide, OrderType};
     use ap_core::money::Price;
     use ap_core::types::MarketQuote;
     use jiff::{SignedDuration, Timestamp};
+    use rust_decimal::Decimal;
+
+    /// A BTC quote at `price` with a one-unit spread around it.
+    fn quote_at(price: i64) -> MarketQuote {
+        serde_json::from_value(serde_json::json!({
+            "ask": price + 1, "assetClass": "CRYPTO", "bid": price - 1,
+            "change24h": 0, "changePct24h": 0.0, "dataQualityScore": 99,
+            "exchange": "Hyperliquid", "instrumentType": "PERPETUAL", "latencyMs": 1,
+            "name": "BTC/USD", "prevClose": price, "price": price,
+            "provider": "HYPERLIQUID", "receivedAt": 1_767_225_600_000_i64,
+            "sessionState": "OPEN_24_7", "status": "LIVE", "symbol": "BTC/USD",
+            "timestamp": 1_767_225_600_000_i64, "tradableInPaper": true
+        }))
+        .expect("quote")
+    }
+
+    fn price(amount: i64) -> Price {
+        Price::new(Decimal::from(amount)).expect("price")
+    }
 
     #[test]
     fn truncation_drops_sub_millisecond_digits() {
@@ -2592,18 +2728,91 @@ mod tests {
 
     #[test]
     fn spread_uses_the_mid_price() {
-        let quote: MarketQuote = serde_json::from_value(serde_json::json!({
-            "ask": 101, "assetClass": "CRYPTO", "bid": 99, "change24h": 0,
-            "changePct24h": 0.0, "dataQualityScore": 99, "exchange": "Hyperliquid",
-            "instrumentType": "PERPETUAL", "latencyMs": 1, "name": "BTC/USD",
-            "prevClose": 100, "price": 100, "provider": "HYPERLIQUID",
-            "receivedAt": 1_767_225_600_000_i64, "sessionState": "OPEN_24_7",
-            "status": "LIVE", "symbol": "BTC/USD", "timestamp": 1_767_225_600_000_i64,
-            "tradableInPaper": true
-        }))
-        .expect("quote");
+        let quote = quote_at(100);
         let bps = quote_spread_bps(&quote).expect("spread");
         assert!((bps - 200.0).abs() < 1e-9, "got {bps}");
         let _ = Price::ZERO;
+    }
+
+    #[test]
+    fn a_limit_order_is_risked_at_the_worst_price_it_can_transact_at() {
+        let quote = quote_at(60_000);
+        // A buy can never pay more than its limit. A bid resting below the mark
+        // is still charged the limit: the mark is a price it cannot pay, and
+        // charging it would refuse an order that can never spend that much.
+        assert_eq!(
+            risk_price(
+                OrderType::Limit,
+                Some(price(100_000)),
+                OrderSide::Buy,
+                &quote
+            )
+            .expect("price"),
+            price(100_000)
+        );
+        assert_eq!(
+            risk_price(
+                OrderType::Limit,
+                Some(price(50_000)),
+                OrderSide::Buy,
+                &quote
+            )
+            .expect("price"),
+            price(50_000)
+        );
+        // A sell limit below the mark is marketable and opens at the mark, so
+        // the larger figure is the exposure it creates; one above the mark can
+        // only fill at its limit, which is larger still.
+        assert_eq!(
+            risk_price(
+                OrderType::Limit,
+                Some(price(50_000)),
+                OrderSide::Sell,
+                &quote
+            )
+            .expect("price"),
+            price(60_000)
+        );
+        assert_eq!(
+            risk_price(
+                OrderType::Limit,
+                Some(price(90_000)),
+                OrderSide::Sell,
+                &quote
+            )
+            .expect("price"),
+            price(90_000)
+        );
+        // A stop-limit follows the same rule; every other type risks the mark.
+        assert_eq!(
+            risk_price(
+                OrderType::StopLimit,
+                Some(price(70_000)),
+                OrderSide::Buy,
+                &quote
+            )
+            .expect("price"),
+            price(70_000)
+        );
+        assert_eq!(
+            risk_price(OrderType::Market, None, OrderSide::Buy, &quote).expect("price"),
+            price(60_000)
+        );
+    }
+
+    #[test]
+    fn a_limit_order_without_a_positive_limit_price_is_refused() {
+        let quote = quote_at(60_000);
+        for limit_price in [None, Some(Price::ZERO), Some(price(-1))] {
+            let refused = risk_price(OrderType::Limit, limit_price, OrderSide::Buy, &quote);
+            assert!(
+                matches!(refused, Err(OmsError::InvalidOrder { .. })),
+                "{refused:?}"
+            );
+        }
+        assert!(matches!(
+            risk_price(OrderType::StopLimit, None, OrderSide::Sell, &quote),
+            Err(OmsError::InvalidOrder { .. })
+        ));
     }
 }
