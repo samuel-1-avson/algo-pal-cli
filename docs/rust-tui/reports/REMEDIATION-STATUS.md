@@ -34,7 +34,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | **done** | `0005578` — 119/119, all 200 golden cases |
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | **done** | `2185eec` — 153/153 |
 | REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | **done** | `T08a` `71d0c87` (380/380): book wiring, worst-case pricing, atomic batch. `T08b` `4e3848e` (118/118, trio 390/390): Limit take-profit + directional brackets, accrual-before-pump on the interval grid, ids proved monotonic across reopen and snapshot restore. `kill --reason` is not here; it needs `ap-core` (REM-B1) |
-| REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, fallible REST clients | running | `deleg_e84366cc` (subagent), `-j 1` |
+| REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, fallible REST clients | **done** | `ce94315` — 294/294, clippy `ap-data`+`ap-cli` 0, parity 6/6 |
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | **done** | `97572ff` — 287/287, parity 6/6. Loader replaced: caps enforced while building nodes, so a bomb is refused before it expands |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | held: `ap-tui` links `ap-data`/DuckDB, and the host has ~1 GB free |
 | REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | **done** | `16f9e42` — 68/68. Zone check delegates to `jiff::tz::TimeZone::get` (D-REM-11); `0600` compiles for Linux but cannot be proven on this host |
@@ -167,6 +167,25 @@ build is not reliable regardless of what changed.
   turn out to be; it emits at those indices the value the batch would give for
   that index on any longer series. Tests now pin both facts rather than
   pretending the stream can match a non-causal guard.
+- **REM-B12 — the SQL sandbox buys its guarantee with a full materialization.**
+  `HistoryStore::query_sql` now copies the store's Parquet into `TEMP TABLE
+  candles`/`bars` on every call, because `enable_external_access` is enforced at
+  *file-open* time: a `TEMP VIEW` would reopen the parts when the caller's query
+  runs, i.e. after the seal, and fail (or, worse, would have to run before it).
+  The guarantee is sound and tested on the caller's own connection. The cost is
+  real: memory and time scale with the whole store, not with `max_rows`, on every
+  `algopal data sql`. A cheaper shape exists — DuckDB's `allowed_directories`
+  (1.1+) restricts file access to one root and would let the views stay lazy —
+  but it changes the sandbox model and was not evaluated here. Recorded so the
+  next person sees a deliberate trade, not an oversight.
+- **REM-B13 — five REST constructors became fallible, and `Default` was
+  removed.** `CoinbaseRest::new`, `FxClient::new`, `KrakenRest::new`,
+  `HyperliquidRest::new`/`testnet`, `YahooChart::new` and their `with_base_url*`
+  variants return `Result<Self, DataError>` with a 5 s connect and 10 s request
+  budget. A `Default` cannot report a failed TLS backend, so it is gone rather
+  than kept as a silent no-timeout fallback. Every in-repo caller is updated
+  (`ProviderSet::from_env()?` → `CliError`); out-of-tree `::default()` users
+  would need `new()?`.
 
 - **REM-B10 — two empty-variable policies for the history dir.** `discover_history_root`
   treats `ALGOPAL_HISTORY_DIR=""` as a validation error naming the variable;
