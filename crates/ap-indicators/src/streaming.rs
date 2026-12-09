@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use ap_core::types::Candle;
 
 use crate::CandleView;
+use crate::stats::clamp_correlation;
 use crate::trend::TrendDirection;
 
 /// A stateful indicator that consumes closed candles one at a time.
@@ -110,7 +111,7 @@ impl SmaStream {
     #[must_use]
     pub fn new(period: usize) -> Self {
         Self {
-            core: SmaCore::new(period),
+            core: SmaCore::rebuilt(period),
         }
     }
 }
@@ -123,38 +124,98 @@ impl StreamingIndicator for SmaStream {
     }
 }
 
+/// Number of sliding-window updates between exact rebuilds of a running sum.
+///
+/// Every incremental update adds rounding error, and a long stream lets it
+/// accumulate without bound. Rebuilding every 256 updates keeps the worst-case
+/// relative drift at a few dozen ulps while recomputation stays negligible.
+const SUM_RECOMPUTE_INTERVAL: usize = 256;
+
 /// Running-sum simple moving average shared by the other windowed streams.
+///
+/// The sum is maintained incrementally, but with [`SumPolicy::Rebuilt`] it is
+/// rebuilt from the ring buffer every `SUM_RECOMPUTE_INTERVAL` updates. A pure
+/// subtract-then-add update rounds twice per bar, and the error accumulates
+/// linearly: over 100k bars it can dwarf the true sum, especially once a large
+/// value leaves a window of much smaller ones. Rebuilding bounds the drift to
+/// a single interval of roundings while keeping the per-bar cost `O(1)`
+/// amortised.
 #[derive(Debug, Clone)]
 struct SmaCore {
     period: usize,
     divisor: f64,
     sum: f64,
     window: Ring<f64>,
+    updates_since_recompute: usize,
+    policy: SumPolicy,
+}
+
+/// How a [`SmaCore`] maintains its running sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SumPolicy {
+    /// Reproduce the reference's `sum += value; if full { sum -= oldest }`
+    /// accumulation order exactly. Required where an ulp-level difference is
+    /// amplified downstream: CCI divides by the mean deviation, which can
+    /// approach zero, so its mean must be bit-identical to `crate::trend::sma`.
+    ReferenceOrder,
+    /// Rebuild the sum from the ring buffer every `SUM_RECOMPUTE_INTERVAL`
+    /// updates. Used where the mean is emitted (or feeds a band) directly, so
+    /// drift would show up in the result but no denominator can amplify it.
+    Rebuilt,
 }
 
 impl SmaCore {
-    fn new(period: usize) -> Self {
+    fn reference(period: usize) -> Self {
+        Self::with_policy(period, SumPolicy::ReferenceOrder)
+    }
+
+    fn rebuilt(period: usize) -> Self {
+        Self::with_policy(period, SumPolicy::Rebuilt)
+    }
+
+    fn with_policy(period: usize, policy: SumPolicy) -> Self {
         Self {
             period,
             divisor: period_f64(period),
             sum: 0.0,
             window: Ring::new(period),
+            updates_since_recompute: 0,
+            policy,
         }
     }
 
     /// Matches the reference's `sum += value; if full { sum -= oldest }`
     /// accumulation order, which keeps the floating-point result identical.
+    ///
+    /// A [`SumPolicy::Rebuilt`] core rebuilds the sum at the first full window
+    /// and then every `SUM_RECOMPUTE_INTERVAL` updates, trading a few ulps of
+    /// agreement with the reference's running sum for a bounded distance from
+    /// the exact window sum.
     fn push(&mut self, value: f64) -> Option<f64> {
         if self.period == 0 {
             return None;
         }
+        let was_full = self.window.is_full();
         self.sum += value;
-        if self.window.is_full()
-            && let Some(oldest) = self.window.front().copied()
-        {
+        if was_full && let Some(oldest) = self.window.front().copied() {
             self.sum -= oldest;
         }
         self.window.push(value);
+
+        if self.policy == SumPolicy::Rebuilt {
+            if !was_full {
+                // Warm-up appends values in the same order an exact sum would,
+                // so the running sum is exact; the recompute countdown starts
+                // once the window is full.
+                self.updates_since_recompute = 0;
+            } else if self.updates_since_recompute + 1 >= SUM_RECOMPUTE_INTERVAL {
+                self.sum = self.window.iter().sum();
+                self.updates_since_recompute = 0;
+            } else {
+                self.updates_since_recompute += 1;
+            }
+        }
+
         if self.window.is_full() {
             Some(self.sum / self.divisor)
         } else {
@@ -616,7 +677,7 @@ impl BollingerStream {
         Self {
             period,
             multiplier: std_dev_multiplier,
-            mean: SmaCore::new(period),
+            mean: SmaCore::rebuilt(period),
             window: Ring::new(period),
         }
     }
@@ -1190,7 +1251,10 @@ impl CciStream {
     pub fn new(period: usize) -> Self {
         Self {
             period,
-            mean: SmaCore::new(period),
+            // CCI divides by the mean deviation, which can approach zero; its
+            // mean must therefore reproduce the reference's running sum
+            // bit-for-bit instead of rebuilding it.
+            mean: SmaCore::reference(period),
             typical_window: Ring::new(period),
         }
     }
@@ -1548,8 +1612,9 @@ impl StreamingIndicator for CmfStream {
 /// Mirrors [`crate::stats::pearson_correlation`] with a numerically stable
 /// online covariance (Welford's update). The reference aligns the common tail
 /// of two series; a stream sees equally long prefixes, so the aligned window is
-/// always the whole prefix. Fewer than five pairs yields `None`, and a flat
-/// pair yields `0.0`, matching the reference's sentinels.
+/// always the whole prefix. Fewer than five pairs yields `None`, a flat pair
+/// yields `0.0`, and a finite result is clamped to `[-1, 1]`, matching the
+/// reference's sentinels.
 #[derive(Debug, Clone)]
 pub struct PearsonStream {
     count: usize,
@@ -1592,11 +1657,12 @@ impl PearsonStream {
             return None;
         }
         let denominator = (self.squared_first * self.squared_second).sqrt();
-        Some(if denominator > 0.0 {
+        let correlation = if denominator > 0.0 {
             self.co_moment / denominator
         } else {
             0.0
-        })
+        };
+        Some(clamp_correlation(correlation))
     }
 }
 

@@ -44,11 +44,27 @@ pub fn pearson_correlation(first: &[f64], second: &[f64]) -> Option<f64> {
     }
 
     let denominator = (sum_squared_x * sum_squared_y).sqrt();
-    Some(if denominator > 0.0 {
+    Some(clamp_correlation(if denominator > 0.0 {
         numerator / denominator
     } else {
         0.0
-    })
+    }))
+}
+
+/// Clamps a finite correlation coefficient to the closed interval `[-1, 1]`.
+///
+/// Rounding can leave a perfectly collinear pair a few ulps outside the
+/// interval (`1.0000000000000009`), which callers that treat the coefficient as
+/// a bounded score must never see. Non-finite values pass through unchanged:
+/// folding a `NaN` or an infinity into `1.0` would hide an overflow instead of
+/// reporting it.
+#[must_use]
+pub(crate) fn clamp_correlation(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        value
+    }
 }
 
 /// Natural-log returns of consecutive closes.
@@ -65,4 +81,25 @@ pub fn log_returns(closes: &[f64]) -> Vec<f64> {
         }
     }
     returns
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::float_cmp)]
+
+    use super::clamp_correlation;
+
+    #[test]
+    fn clamp_correlation_bounds_finite_values() {
+        assert_eq!(clamp_correlation(1.000_000_000_000_000_2), 1.0);
+        assert_eq!(clamp_correlation(-1.0 - f64::EPSILON), -1.0);
+        assert_eq!(clamp_correlation(0.25), 0.25);
+    }
+
+    #[test]
+    fn clamp_correlation_leaves_non_finite_values_alone() {
+        assert!(clamp_correlation(f64::NAN).is_nan());
+        assert_eq!(clamp_correlation(f64::INFINITY), f64::INFINITY);
+        assert_eq!(clamp_correlation(f64::NEG_INFINITY), f64::NEG_INFINITY);
+    }
 }

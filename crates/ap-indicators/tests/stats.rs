@@ -193,6 +193,41 @@ fn pearson_correlation_handles_anticorrelation() {
 }
 
 #[test]
+fn pearson_correlation_clamps_collinear_rounding_to_the_unit_interval() {
+    // Thirty points on an exact line. The raw ratio rounds to
+    // 1.0000000000000009 (and -1.0000000000000004 for the negation), which a
+    // caller treating the coefficient as a bounded score must never see.
+    let first: Vec<f64> = (0..30).map(|index| 3.3 + f64::from(index)).collect();
+    let second: Vec<f64> = first.iter().map(|value| 0.3 + 0.001 * value).collect();
+    let positive = pearson_correlation(&first, &second).expect("thirty points");
+    assert_eq!(
+        positive, 1.0,
+        "collinear input must clamp to exactly 1.0, got {positive:?}"
+    );
+
+    let negated: Vec<f64> = second.iter().map(|value| -value).collect();
+    let negative = pearson_correlation(&first, &negated).expect("thirty points");
+    assert_eq!(
+        negative, -1.0,
+        "anticollinear input must clamp to exactly -1.0, got {negative:?}"
+    );
+}
+
+#[test]
+fn pearson_correlation_preserves_non_finite_results() {
+    // Squaring ±1e308 overflows to infinity, so the ratio is inf / inf = NaN.
+    // The clamp must leave that NaN alone rather than folding it into a number.
+    let huge: Vec<f64> = (0..6)
+        .map(|index| if index % 2 == 0 { 1e308 } else { -1e308 })
+        .collect();
+    let correlation = pearson_correlation(&huge, &huge).expect("six points");
+    assert!(
+        correlation.is_nan(),
+        "an overflowed correlation must stay NaN, got {correlation:?}"
+    );
+}
+
+#[test]
 fn log_returns_is_empty_for_short_series() {
     assert!(log_returns(&[]).is_empty());
     assert!(log_returns(&[100.0]).is_empty());

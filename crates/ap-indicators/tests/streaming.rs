@@ -8,6 +8,7 @@
 //! that no stream peeks at future bars.
 
 #![allow(
+    clippy::cast_precision_loss,
     clippy::expect_used,
     clippy::float_cmp,
     clippy::panic,
@@ -18,6 +19,7 @@
 use std::fmt::Debug;
 
 use ap_core::types::Candle;
+use ap_core::{Price, Qty};
 use ap_indicators::streaming::{
     AdxStream, AtrStream, BollingerStream, CciStream, CmfStream, DonchianStream, EmaStream,
     HmaStream, IchimokuStream, KeltnerStream, LogReturnsStream, MacdStream, MfiStream, ObvStream,
@@ -26,6 +28,8 @@ use ap_indicators::streaming::{
 };
 use ap_indicators::{CandleView, momentum, stats, trend, volatility, volume};
 use ap_testkit::{CandleDataset, DATASET_IDS, DatasetFixtures};
+use proptest::prelude::*;
+use rust_decimal::Decimal;
 
 /// Prefix length used by the causality test.
 const PREFIX_BARS: usize = 1_500;
@@ -872,4 +876,236 @@ fn statistical_streams_are_prefix_causal() {
             dataset.id
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// ADX warm-up parity
+// ---------------------------------------------------------------------------
+
+/// Narrows a test-local index or residue, panicking if it would not fit.
+fn narrow<T: TryFrom<usize>>(value: usize) -> T {
+    T::try_from(value)
+        .ok()
+        .expect("test value fits the target type")
+}
+
+/// One frozen candle reused as a timestamp source by the synthetic series.
+fn template_candle() -> Candle {
+    static TEMPLATE: std::sync::OnceLock<Candle> = std::sync::OnceLock::new();
+    *TEMPLATE.get_or_init(|| {
+        DatasetFixtures::new()
+            .load("btc_1h")
+            .expect("frozen dataset loads")
+            .candles[0]
+    })
+}
+
+/// Builds a candle whose OHLC are integer two-decimal ticks.
+fn synthetic_candle(open: i64, high: i64, low: i64, close: i64) -> Candle {
+    let price = |ticks: i64| Price::new(Decimal::new(ticks, 2)).expect("two-decimal price");
+    let mut candle = template_candle();
+    candle.open = price(open);
+    candle.high = price(high);
+    candle.low = price(low);
+    candle.close = price(close);
+    candle.volume = Qty::new(Decimal::new(1_000, 2)).expect("two-decimal volume");
+    candle.trades = None;
+    candle
+}
+
+/// A random OHLC bar: `(base, upper wick, lower wick, close drift)`.
+fn bar_spec() -> impl Strategy<Value = (i64, u32, u32, i32)> {
+    (
+        1_000_i64..=1_000_000,
+        0_u32..=500,
+        0_u32..=500,
+        -300_i32..=300,
+    )
+}
+
+/// Turns one bar spec into a candle with a valid `low <= open, close <= high`.
+fn candle_from_spec((base, upper, lower, drift): (i64, u32, u32, i32)) -> Candle {
+    let close = base + i64::from(drift);
+    synthetic_candle(
+        base,
+        base.max(close) + i64::from(upper),
+        base.min(close) - i64::from(lower),
+        close,
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// Streaming ADX must equal batch ADX at *every* index, including every
+    /// warm-up slot (`None` in both) and the first value at `2 * period - 1`.
+    #[test]
+    fn adx_stream_matches_batch_at_every_index_including_warmup(
+        period in 1_usize..=12,
+        specs in prop::collection::vec(bar_spec(), 1..=200),
+    ) {
+        prop_assume!(specs.len() > period * 2);
+        let candles: Vec<Candle> = specs.into_iter().map(candle_from_spec).collect();
+        let expected = volatility::adx(&candles, period);
+        let actual = series(AdxStream::new(period), &candles);
+        prop_assert_eq!(actual.len(), expected.len());
+        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            match (actual, expected) {
+                (None, None) => {}
+                (Some(actual), Some(expected)) => prop_assert!(
+                    (actual - expected).abs() <= 1e-12,
+                    "adx({}) at index {}: stream {:?} batch {:?}",
+                    period,
+                    index,
+                    actual,
+                    expected
+                ),
+                _ => prop_assert!(
+                    false,
+                    "adx({}) null mismatch at index {}: stream {:?} batch {:?}",
+                    period,
+                    index,
+                    actual,
+                    expected
+                ),
+            }
+        }
+    }
+}
+
+/// The batch `adx` drops a whole series shorter than `2 * period + 1`, while
+/// the causal stream emits its first value at `2 * period - 1` regardless. That
+/// length guard is the only streaming/batch difference; this test pins both
+/// halves of it: the guard's all-`None` answer, and that the stream's earlier
+/// value is exactly the value the batch reports for the same index once the
+/// series is one bar longer.
+#[test]
+fn adx_stream_warmup_diverges_from_batch_only_at_the_length_guard() {
+    let period = 14;
+    let first_value = period * 2 - 1;
+    let candles: Vec<Candle> = (0..=period * 2)
+        .map(|index| {
+            let base = 10_000 + (narrow::<i64>(index) * 37) % 500;
+            candle_from_spec((
+                base,
+                narrow::<u32>(index % 9) * 10,
+                narrow::<u32>(index % 7) * 10,
+                narrow::<i32>(index * 11) % 200 - 100,
+            ))
+        })
+        .collect();
+
+    let long_batch = volatility::adx(&candles, period);
+    assert!(
+        long_batch[..first_value].iter().all(Option::is_none),
+        "adx({period}) must stay `None` through the warm-up"
+    );
+    let expected_first = long_batch[first_value].expect("a long series emits its first value");
+
+    // Two bars short of the guard, the batch drops the whole series.
+    let mut short = candles.clone();
+    short.truncate(period * 2);
+    assert!(
+        volatility::adx(&short, period).iter().all(Option::is_none),
+        "adx({period}) drops any series shorter than 2 * period + 1"
+    );
+
+    let streamed = series(AdxStream::new(period), &short);
+    assert!(
+        streamed[..first_value].iter().all(Option::is_none),
+        "adx({period}) stream must stay `None` through the warm-up"
+    );
+    let emitted = streamed[first_value].expect("the stream emits the causal first value");
+    assert!(
+        (emitted - expected_first).abs() <= 1e-12,
+        "the stream's warm-up-end value {emitted:?} must equal the batch value {expected_first:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rolling-sum drift
+// ---------------------------------------------------------------------------
+
+/// 100k bars whose close decays from 1e6 to 1e-6 (twelve orders of magnitude).
+///
+/// The wide range is what exposes the incremental sum: an absolute error sized
+/// by the early ~1e6 values survives while the true window sum falls towards
+/// 1e-6, so an unbounded running sum drifts far past any reasonable tolerance.
+fn wide_dynamic_range_candles(bars: usize) -> Vec<Candle> {
+    let mut candles = Vec::with_capacity(bars);
+    for index in 0..bars {
+        let progress = index as f64 / (bars - 1) as f64;
+        let close = 1e6 * (-progress * 1e12_f64.ln()).exp();
+        let price = Price::try_from(format!("{close:.12}").as_str()).expect("valid price");
+        let mut candle = template_candle();
+        candle.open = price;
+        candle.high = price;
+        candle.low = price;
+        candle.close = price;
+        candle.volume = Qty::new(Decimal::new(1_000, 2)).expect("two-decimal volume");
+        candle.trades = None;
+        candles.push(candle);
+    }
+    candles
+}
+
+/// Exact left-to-right sum of `closes[start..=end]`.
+fn exact_window_sum(closes: &[f64], start: usize, end: usize) -> f64 {
+    closes[start..=end].iter().sum()
+}
+
+/// Relative difference between a streamed SMA and the exact same-window mean.
+fn relative_sma_error(value: f64, exact: f64) -> f64 {
+    (value - exact).abs() / value.abs().max(exact.abs())
+}
+
+#[test]
+fn sma_stream_sum_stays_exact_over_100k_bars() {
+    const PERIOD: usize = 20;
+    const BARS: usize = 100_000;
+
+    let candles = wide_dynamic_range_candles(BARS);
+    let closes = closes_of(&candles);
+    let divisor = PERIOD as f64;
+    let streamed = series(SmaStream::new(PERIOD), &candles);
+
+    let mut worst = 0.0_f64;
+    let mut worst_index = 0;
+    for (index, value) in streamed.iter().enumerate().skip(PERIOD - 1) {
+        let value = value.expect("SMA is available once the window is full");
+        let exact = exact_window_sum(&closes, index + 1 - PERIOD, index) / divisor;
+        let relative = relative_sma_error(value, exact);
+        if relative > worst {
+            worst = relative;
+            worst_index = index;
+        }
+    }
+    assert_eq!(
+        streamed.len(),
+        BARS,
+        "sma({PERIOD}) must emit one value per bar"
+    );
+    assert!(
+        worst <= 1e-12,
+        "sma({PERIOD}) drifted {worst:e} from the exact window sum at index {worst_index}"
+    );
+
+    // The fixture must be sensitive: a plain subtract-then-add sum drifts well
+    // past the tolerance, which is exactly what the periodic rebuild bounds.
+    let mut naive = 0.0_f64;
+    let mut naive_worst = 0.0_f64;
+    for (index, close) in closes.iter().enumerate() {
+        naive += *close;
+        if index >= PERIOD {
+            naive -= closes[index - PERIOD];
+        }
+        if index >= PERIOD - 1 {
+            let exact = exact_window_sum(&closes, index + 1 - PERIOD, index) / divisor;
+            naive_worst = naive_worst.max(relative_sma_error(naive / divisor, exact));
+        }
+    }
+    assert!(
+        naive_worst > 1e-12,
+        "the 100k-bar fixture does not expose rolling-sum drift (worst {naive_worst:e})"
+    );
 }
