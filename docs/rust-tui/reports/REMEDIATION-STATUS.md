@@ -44,7 +44,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | todo | |
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | **done** | `ff99183` — `unmaintained = "all"` plus one time-bounded ignore (D-063); 17 duplicates are upstream-pinned, none dedupe-able. Workspace nextest deferred to the T22 gate (no code changed here) |
-| REM-T19 | W6 | `ap-oms`: split `service/` into modules | gate | subagent done: 2,859 → 292 lines + 12 modules; my gate running |
+| REM-T19 | W6 | `ap-oms`: split `service/` into modules | **done** | `89eeea5` — 2,859 → 292-line facade + 12 modules (max 452). Provable move: fn-name multiset and `pub fn` surface identical to HEAD, no new `pub` item. 118+135+390 tests, clippy 0 |
 | REM-T20 | W6 | `ap-data`: split crate, DuckDB feature ADR | todo | |
 | REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | todo | |
 | REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | todo | |
@@ -178,6 +178,15 @@ build is not reliable regardless of what changed.
   (1.1+) restricts file access to one root and would let the views stay lazy —
   but it changes the sandbox model and was not evaluated here. Recorded so the
   next person sees a deliberate trade, not an oversight.
+- **REM-B14 — how a "mechanical move" was verified, since tests alone cannot prove it.**
+  The split of `service/mod.rs` was checked three ways before it was committed: the
+  multiset of function names in the new module set must equal the old file's
+  (it did), the `pub fn` surface must be identical (it was), and no new bare
+  `pub` item may appear (only `pub(super)` widenings, 27 of them, none exported).
+  A whitespace-normalised line diff was also run: every line present in the old
+  file and absent from the new one is accounted for by a `use` statement split
+  across modules or by three signatures re-wrapped across lines — no statement
+  vanished. That is the evidence a move did not become a rewrite.
 - **REM-B13 — five REST constructors became fallible, and `Default` was
   removed.** `CoinbaseRest::new`, `FxClient::new`, `KrakenRest::new`,
   `HyperliquidRest::new`/`testnet`, `YahooChart::new` and their `with_base_url*`
