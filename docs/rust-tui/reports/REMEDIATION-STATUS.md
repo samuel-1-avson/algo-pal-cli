@@ -37,7 +37,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, fallible REST clients | running | `deleg_e84366cc` (subagent), `-j 1` |
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | **done** | `97572ff` — 287/287, parity 6/6. Loader replaced: caps enforced while building nodes, so a bomb is refused before it expands |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | held: `ap-tui` links `ap-data`/DuckDB, and the host has ~1 GB free |
-| REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | running | `deleg_0486b771` (subagent) |
+| REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | **done** | `16f9e42` — 68/68. Zone check delegates to `jiff::tz::TimeZone::get` (D-REM-11); `0600` compiles for Linux but cannot be proven on this host |
 | REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | todo | |
 | REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | todo | |
 | REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | todo | |
@@ -133,8 +133,31 @@ build is not reliable regardless of what changed.
   never charged twice. The interval is not persisted, so a restart under a
   changed interval re-anchors on the new grid — the alternative is storing the
   interval in the event, which is a ledger-shape change.
+- **D-REM-11 (timezone validation calls the runtime, it does not copy it).** The
+  task said to validate with `jiff::tz::TimeZone::get`, but `ap-config` did not
+  depend on jiff, so the work came back with a 598-name table generated from
+  `jiff-tzdb`. That table is the same list `ap-risk` resolves against *today*,
+  which is exactly the problem: upgrade jiff and the copy silently disagrees
+  with the runtime, so a config validates and then cannot roll its trading day.
+  `ap-config` now depends on `jiff` (already in the workspace and the lock, nine
+  crates deep) and `is_iana_time_zone` is `TimeZone::get(name).is_ok()`. Two
+  consequences worth knowing: the match is case-insensitive, so
+  `america/new_york` is accepted, and on Unix the database is the system tzdata,
+  so a host without tzdata fails at startup instead of at the first day roll.
 
 ## Found during remediation (not in the original 30)
+
+- **REM-B10 — two empty-variable policies for the history dir.** `discover_history_root`
+  treats `ALGOPAL_HISTORY_DIR=""` as a validation error naming the variable;
+  `backtest::history_root` treats the same empty value as "unset" and falls back
+  to the default. Neither is wrong, but a user who exports an empty value gets a
+  different answer from `data backfill` than from `backtest`. One of the two
+  should adopt the other's rule; it is a UX decision, not a bug in the fix.
+  Related: `ap-cli` kept its own `ENV_HISTORY_DIR` literal until this task — it
+  now re-exports `ap_config::paths::ENV_HISTORY_DIR`, and the three sites that
+  derived `<data_dir>/history` by hand `data.rs`, `backtest.rs` and
+  `commands/mod.rs` use `AppPaths::history_dir`, so the writer and the reader
+  cannot disagree about where history lives.
 
 - **REM-B1 — `kill --reason` never reaches the ledger.** `kill::set` prints
   `args.reason` but never passes it to `OmsService::set_kill_switch`, which has
