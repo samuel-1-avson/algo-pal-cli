@@ -69,7 +69,20 @@ feature-depth = 1
 #db-urls = ["https://github.com/rustsec/advisory-db"]
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.
+# Policy: vulnerabilities and yanked crates get no ignore -- fix those by
+# updating. Unmaintained advisories are checked for every crate
+# (`unmaintained = "all"`), and exactly one time-bounded ignore follows, with its
+# reason and review date. `cargo audit` is run alongside and does NOT ignore it,
+# so the warning still prints on every CI run (D-063 in docs/rust-tui/PROGRESS.md).
+unmaintained = "all"
 ignore = [
+    # Time-bounded, audited 2026-12-09, review no later than 2027-03-31 (D-063).
+    # chrono is unmaintained (RUSTSEC-2026-0543) and has no fixed upgrade. It is
+    # not a workspace dependency: it arrives through arrow (arrow-arith,
+    # arrow-array) and duckdb. Nothing in this repository can remove it; jiff is
+    # the workspace's own time library. Remove this entry the moment arrow or
+    # duckdb drop chrono -- `cargo tree -i chrono` is the check.
+    { id = "RUSTSEC-2026-0543", reason = "transitive through arrow and duckdb; no upstream fix; review 2027-03-31" },
     #"RUSTSEC-0000-0000",
     #{ id = "RUSTSEC-0000-0000", reason = "you can specify a reason the advisory is ignored" },
     #"a-crate-that-is-yanked@0.1.1", # you can also ignore yanked crate versions if you wish
