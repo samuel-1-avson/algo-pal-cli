@@ -35,9 +35,9 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | **done** | `2185eec` — 153/153 |
 | REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | split | `T08a` **done** `71d0c87` (380/380): book wiring, worst-case pricing, atomic batch. `T08b` = bracket TP + funding + ids (D-REM-8). `kill --reason` is not here; it needs `ap-core` (REM-B1) |
 | REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, no unbounded timeouts | todo | |
-| REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | todo | |
-| REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | |
-| REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | todo | |
+| REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | running | `deleg_88b86c60` (subagent) |
+| REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | held: `ap-tui` links `ap-data`/DuckDB, and the host has ~1 GB free |
+| REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | running | `deleg_0486b771` (subagent) |
 | REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | todo | |
 | REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | todo | |
 | REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | todo | |
