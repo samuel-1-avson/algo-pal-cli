@@ -33,7 +33,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T05 | W1 | `ap-cli`: 26 stub commands exit non-zero and report `ok: false` | **done** | `cb4f256` |
 | REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | **done** | `0005578` — 119/119, all 200 golden cases |
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | **done** | `2185eec` — 153/153 |
-| REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | split | `T08a` **done** `71d0c87` (380/380): book wiring, worst-case pricing, atomic batch. `T08b` = bracket TP + funding + ids (D-REM-8). `kill --reason` is not here; it needs `ap-core` (REM-B1) |
+| REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | **done** | `T08a` `71d0c87` (380/380): book wiring, worst-case pricing, atomic batch. `T08b` `4e3848e` (118/118, trio 390/390): Limit take-profit + directional brackets, accrual-before-pump on the interval grid, ids proved monotonic across reopen and snapshot restore. `kill --reason` is not here; it needs `ap-core` (REM-B1) |
 | REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, no unbounded timeouts | todo | |
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | **done** | `97572ff` — 287/287, parity 6/6. Loader replaced: caps enforced while building nodes, so a bomb is refused before it expands |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | held: `ap-tui` links `ap-data`/DuckDB, and the host has ~1 GB free |
@@ -118,6 +118,21 @@ build is not reliable regardless of what changed.
   bounds, so nothing is understated. `a_resting_buy_below_the_mark_is_risked_at_its_limit`
   pins it; the confirm re-check test was retargeted to a market order, which is
   the case where a moved mark really does change the risk.
+- **D-REM-10 (funding is anchored to the interval grid, and settles before the
+  fill).** The old anchor was `max(last_checkpoint, position.updated_at)`, and
+  `tick` pumped fills before accruing — so every fill pushed the anchor forward
+  and a position that traded at least once per interval never paid funding, while
+  one that traded just after a boundary skipped it. Accrual now runs before the
+  pump, and the anchor is only ever a grid index: `checkpoint =
+  max(floor(opened_at/interval), floor(last_settled/interval))`, charged for
+  `floor(now/interval) − checkpoint` periods. Consequences, all intended: a
+  position opened mid-interval pays at the next boundary; one opened exactly on
+  a boundary is not charged for it; a position closed inside an interval pays
+  nothing; a reopen replays the log's `FUNDING_ACCRUED`/`BORROW_CHARGED` entries
+  and floors their `at` back to the settled boundary, so a settled boundary is
+  never charged twice. The interval is not persisted, so a restart under a
+  changed interval re-anchors on the new grid — the alternative is storing the
+  interval in the event, which is a ledger-shape change.
 
 ## Found during remediation (not in the original 30)
 
