@@ -247,6 +247,7 @@ dependencies = [
  "ap-testkit",
  "criterion",
  "num-traits",
+ "proptest",
  "rust_decimal",
  "serde_json",
 ]
