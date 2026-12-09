@@ -112,8 +112,10 @@ build is not reliable regardless of what changed.
 - **REM-B1 — `kill --reason` never reaches the ledger.** `kill::set` prints
   `args.reason` but never passes it to `OmsService::set_kill_switch`, which has
   no reason parameter; the `KILL_SWITCH_SET` event therefore records whatever
-  reason the service invents. Fixing it needs an `ap-oms` signature change, so
-  it belongs with REM-T08 rather than W1.
+  reason the service invents. Deferred twice now, deliberately: the fix is not
+  an `ap-oms` signature change as first thought, it needs a new field on the
+  `KILL_SWITCH_SET` event in `ap-core` plus a projection/snapshot compatibility
+  path, so it goes to W6 (T22) with the other ledger-shape work, not into T08.
 - **REM-B2 — `Outcome::Stub` had two construction paths.** `Dispatched::stub()`
   set `exit: 0` and `From<Outcome>` hardcoded `exit: 0`, so a per-constructor
   fix would have missed `strategy promote`, `config edit` and `secrets *`.
