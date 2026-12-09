@@ -54,6 +54,15 @@ Branch: `phase-5/engine-oms-risk`.
 | Wave | Gate | Result |
 | --- | --- | --- |
 | W0 | `cargo deny check`, `cargo audit`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace` | **PASS** 2026-12-09: deny `advisories ok, bans ok, licenses ok, sources ok`; audit clean except the tracked `chrono` advisory; fmt 0; clippy 0; nextest 1788 passed, 8 skipped, 0 failed |
+| W1 | fmt + clippy + `cargo nextest run --workspace`, plus a live daemon smoke test of the W1 control path | **PASS** 2026-12-09: fmt 0; clippy 0; nextest 1809 passed, 8 skipped, 0 failed. Smoke: daemon up -> `kill halt` 0 -> a new order refused by `HaltNew` before the quote check (exit 2) -> `kill off` 0 -> the same order passes the kill switch -> `daemon stop` 0, child exits 0, pipe released, `kill status` still readable directly |
+
+The first W1 workspace run failed for an environmental reason, not a code one:
+`rustc` died with `STATUS_STACK_BUFFER_OVERRUN` (0xC0000409) on five
+`ap-data`/`ap-tui` units while the host had 1.7 GB of 15.2 GB RAM free
+(`vmmemWSL` holding 7.6 GB of commit), so `ap-tui` then reported a phantom
+`can't find crate for ratatui`. Re-run with `CARGO_BUILD_JOBS=1` and `-j 2`:
+green. The workspace gate on this host needs a serial build; a default-parallel
+build is not reliable regardless of what changed.
 
 ## Deviations from the written plan
 
@@ -61,10 +70,20 @@ Branch: `phase-5/engine-oms-risk`.
   This run executes each wave sequentially (see "How this run is orchestrated")
   because one shared build directory and the crate dependency edges make
   parallel builds unsafe, not merely slow. No task's acceptance criteria change.
+  The W1 gate added a second, harder reason: with ~1.7 GB of RAM free, a
+  default-parallel codegen run kills `rustc` outright (`0xC0000409`), so every
+  build in this program runs with `CARGO_BUILD_JOBS=1` and `nextest -j 2`.
 - **D-REM-2 (`kill --book`).** The plan text says to make `--book` scope the
   kill switch. D-049 (5) makes the level account-wide on purpose. The fix will
   keep the account-wide safety semantics and make the command's reporting
   honest about what it halted, rather than narrowing a safety control.
+- **D-REM-5 (W2 is deliberately red until T08).** `REM-T06` adds a required field
+  to `ap_risk::PreTradeRequest`, which only `ap-oms` constructs. Between T06 and
+  T08 the *workspace* does not compile; each crate's own acceptance commands
+  still do (`-p ap-risk`, `-p ap-store`). The W2 gate therefore runs after T08,
+  not between tasks. A defaulted field was rejected: a caller that forgot to
+  scope the position would silently get the account-wide behaviour back, which
+  is exactly P0-2.
 
 ## Found during remediation (not in the original 30)
 
