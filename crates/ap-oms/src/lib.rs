@@ -98,7 +98,8 @@ pub use intent::{
 };
 pub use paper::{BookStore, FEE_SCALE, FeeSchedule, LatencyModel, PaperVenue, SETTLEMENT_CURRENCY};
 pub use service::{
-    ConfirmOutcome, DEFAULT_STARTING_CASH_USD, OmsConfig, OmsService, PreviewRequest,
+    ConfirmOutcome, DEFAULT_STARTING_CASH_USD, OmsConfig, OmsService, PreviewRequest, Rehydrated,
+    SkippedOrder,
     error::OmsError,
     quote::{BlackoutError, BlackoutSource, NoBlackout, NoCalendar, QuoteError, QuoteSource},
 };

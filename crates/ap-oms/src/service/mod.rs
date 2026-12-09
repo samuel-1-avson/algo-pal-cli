@@ -59,6 +59,9 @@
 
 pub mod error;
 pub mod quote;
+mod rehydrate;
+
+pub use self::rehydrate::{Rehydrated, SkippedOrder};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -251,6 +254,8 @@ pub struct OmsService {
     /// Venue events already mapped to ledger entries, for
     /// [`drain_events`](Self::drain_events).
     buffered: Vec<VenueEvent>,
+    /// What [`open`](Self::open) re-registered with the venue (REM-T04a).
+    rehydrated: Rehydrated,
 }
 
 impl OmsService {
@@ -267,6 +272,16 @@ impl OmsService {
     /// only the tail after it, so tamper detection is an explicit step: run
     /// `algopal audit verify` after an unclean stop, and before a restored
     /// account is trusted (B-58 (e)).
+    ///
+    /// # Rehydration
+    ///
+    /// The paper venue is in memory, so after a restart it has never seen the
+    /// orders the restored projection still calls live. Opening therefore
+    /// re-submits every such order to the venue, stamped with its original
+    /// `created_at` so the accept action is already due, and records the
+    /// outcome in [`rehydrated`](Self::rehydrated). The step writes no ledger
+    /// events — the log already records these orders — and a venue refusal
+    /// never fails the open; it is reported in the summary instead (REM-T04a).
     ///
     /// # Errors
     ///
@@ -326,6 +341,7 @@ impl OmsService {
             restore_path: restored.path,
             next_id: 1,
             buffered: Vec::new(),
+            rehydrated: Rehydrated::default(),
         };
         if service.projection.last_seq() == 0 {
             let at = truncate(service.config.opened_at.unwrap_or_else(Timestamp::now));
@@ -350,6 +366,7 @@ impl OmsService {
             .ok_or(OmsError::Overflow {
                 what: "identifier counter",
             })?;
+        service.rehydrated = service.rehydrate()?;
         Ok(service)
     }
 
@@ -375,6 +392,18 @@ impl OmsService {
     #[must_use]
     pub const fn restore_path(&self) -> RestorePath {
         self.restore_path
+    }
+
+    /// What [`open`](Self::open) re-registered with the venue (REM-T04a).
+    ///
+    /// The paper venue is in memory, so a restarted service cannot rely on it
+    /// to still hold the orders the log calls live. Opening submits each of
+    /// them to the venue again and records the outcome here. A skipped order
+    /// stays exactly as the log recorded it: rehydration writes no ledger
+    /// events, and a venue refusal never fails the open.
+    #[must_use]
+    pub const fn rehydrated(&self) -> &Rehydrated {
+        &self.rehydrated
     }
 
     /// Takes the venue events mapped to ledger entries since the last call.
@@ -1873,15 +1902,24 @@ impl OmsService {
                 at,
             } => {
                 let book = self.order_book(*order_id)?;
-                self.append(
-                    Actor::System,
-                    book,
-                    LedgerEvent::OrderAccepted {
-                        order_id: *order_id,
-                        venue_order_id: Some(venue_order_id.clone()),
-                    },
-                    *at,
-                )?;
+                // A reopened service re-registers still-live orders with the
+                // venue (REM-T04a), so the first pump after a restart carries
+                // their accept acknowledgement again. The log already recorded
+                // it, and a second ORDER_ACCEPTED would be an invalid
+                // Submitted -> Accepted transition, so the acknowledgement is
+                // absorbed. The venue's new identifier is not persisted: the
+                // ledger keeps the one it accepted originally.
+                if self.order_state(*order_id)?.phase == OrderPhase::Submitted {
+                    self.append(
+                        Actor::System,
+                        book,
+                        LedgerEvent::OrderAccepted {
+                            order_id: *order_id,
+                            venue_order_id: Some(venue_order_id.clone()),
+                        },
+                        *at,
+                    )?;
+                }
             }
             VenueEvent::Fill(draft) => self.apply_fill(draft)?,
             VenueEvent::Canceled { order_id, at } => {
