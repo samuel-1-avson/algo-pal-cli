@@ -40,7 +40,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | **done** | `16f9e42` — 68/68. Zone check delegates to `jiff::tz::TimeZone::get` (D-REM-11); `0600` compiles for Linux but cannot be proven on this host |
 | REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | todo | |
 | REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | todo | |
-| REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | todo | |
+| REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | running | `deleg_111e2f5b` (subagent) |
 | REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | todo | |
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | todo | |
