@@ -77,13 +77,14 @@ build is not reliable regardless of what changed.
   kill switch. D-049 (5) makes the level account-wide on purpose. The fix will
   keep the account-wide safety semantics and make the command's reporting
   honest about what it halted, rather than narrowing a safety control.
-- **D-REM-5 (W2 is deliberately red until T08).** `REM-T06` adds a required field
-  to `ap_risk::PreTradeRequest`, which only `ap-oms` constructs. Between T06 and
-  T08 the *workspace* does not compile; each crate's own acceptance commands
-  still do (`-p ap-risk`, `-p ap-store`). The W2 gate therefore runs after T08,
-  not between tasks. A defaulted field was rejected: a caller that forgot to
-  scope the position would silently get the account-wide behaviour back, which
-  is exactly P0-2.
+- **D-REM-5 (W2 was deliberately red between T06 and T08a).** `REM-T06` added a
+  required field to `ap_risk::PreTradeRequest`, which only `ap-oms` constructs.
+  Between T06 and T08a the *workspace* did not compile; each crate's own
+  acceptance commands still did (`-p ap-risk`, `-p ap-store`, `-p ap-oms` via
+  its tests). **Closed by T08a**: `cargo check --workspace --all-targets` is
+  green (41m49s serial, exit 0). A defaulted field was rejected: a caller that
+  forgot to scope the position would silently get the account-wide behaviour
+  back, which is exactly P0-2.
 - **D-REM-6 (two codes, one reference code).** The frozen reference has a single
   `REDUCE_ONLY_FLAG` for both "no position" and "too big". The port reports
   `REDUCE_ONLY_NO_POSITION` and `REDUCE_ONLY_EXCEEDS_POSITION` instead, because
