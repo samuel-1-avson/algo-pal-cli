@@ -28,9 +28,9 @@ Branch: `phase-5/engine-oms-risk`.
 | --- | --- | --- | --- | --- |
 | REM-T01 | W0 | `serde`/`serde_core`/`serde_derive`/`serde_json` off yanked + RUSTSEC advisories | **done** | `5ee9cff` |
 | REM-T02 | W0 | `[profile.dev]`/`[profile.test]` debuginfo caps for MSVC `LNK1140` | **done** | `f317f31`, D-062 |
-| REM-T03 | W1 | `ap-api`: owner-only IPC, JSON-RPC 2.0 codes, typed kill/stop params | in progress | |
-| REM-T04 | W1 | `ap-cli` + `ap-oms`: kill over daemon IPC, real `daemon stop`, restart rehydration | todo | |
-| REM-T05 | W1 | `ap-cli`: 26 stub commands exit non-zero and report `ok: false` | todo | |
+| REM-T03 | W1 | `ap-api`: owner-only IPC, JSON-RPC 2.0 codes, typed kill/stop params | **done** | `0f10ffb` |
+| REM-T04 | W1 | `ap-cli` + `ap-oms`: kill over daemon IPC, real `daemon stop`, restart rehydration | split | `T04a` = `ap-oms` rehydration (running), `T04b` = `ap-cli` kill/stop routing |
+| REM-T05 | W1 | `ap-cli`: 26 stub commands exit non-zero and report `ok: false` | **done** | `cb4f256` |
 | REM-T06 | W2 | `ap-risk`: per-book `reduce_only` isolation, `contract_multiplier`, short margin | todo | |
 | REM-T07 | W2 | `ap-store`: risk policy + book budget enforced in `Projection::validate` | todo | |
 | REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | todo | |
@@ -65,6 +65,18 @@ Branch: `phase-5/engine-oms-risk`.
   kill switch. D-049 (5) makes the level account-wide on purpose. The fix will
   keep the account-wide safety semantics and make the command's reporting
   honest about what it halted, rather than narrowing a safety control.
+
+## Found during remediation (not in the original 30)
+
+- **REM-B1 — `kill --reason` never reaches the ledger.** `kill::set` prints
+  `args.reason` but never passes it to `OmsService::set_kill_switch`, which has
+  no reason parameter; the `KILL_SWITCH_SET` event therefore records whatever
+  reason the service invents. Fixing it needs an `ap-oms` signature change, so
+  it belongs with REM-T08 rather than W1.
+- **REM-B2 — `Outcome::Stub` had two construction paths.** `Dispatched::stub()`
+  set `exit: 0` and `From<Outcome>` hardcoded `exit: 0`, so a per-constructor
+  fix would have missed `strategy promote`, `config edit` and `secrets *`.
+  Fixed in REM-T05 by deriving the exit status from the outcome.
 
 ## Open questions for the human
 
