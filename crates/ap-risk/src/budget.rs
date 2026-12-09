@@ -37,7 +37,10 @@
 //! A risk-reducing order is exempt from `BUDGET_NOTIONAL` and
 //! `BUDGET_ORDERS_PER_DAY`: those rows are absent, not passing, exactly as the
 //! exposure rules are absent in [`crate::evaluate_corrected`]. Blocking a close
-//! because the bot has used its order allowance would trap the position. It is
+//! because the bot has used its order allowance would trap the position. The
+//! verdict comes from `OrderFacts` and is book-scoped (P0-2): the caller passes
+//! the submitting book's own reducing verdict, so a book with no position of
+//! its own never spends another book's exemption. It is
 //! **not** exempt from `BUDGET_LOSS_PER_DAY` or `BUDGET_EXPIRED`: a bot whose
 //! daily loss is exhausted, or whose budget has expired, must not trade at all,
 //! including adding to or rearranging a losing book. Closing the whole book is

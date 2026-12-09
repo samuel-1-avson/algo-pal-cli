@@ -136,6 +136,9 @@ struct Scenario {
     reduce_only: bool,
     requested_mode: RequestedMode,
     now: Timestamp,
+    /// Override for the submitting book's own position. `None` means "these
+    /// fixtures model one book", so the book holds the account's net position.
+    book_position_qty: Option<Qty>,
 }
 
 impl Scenario {
@@ -152,6 +155,7 @@ impl Scenario {
             reduce_only: false,
             requested_mode: RequestedMode::Paper,
             now: at(FROZEN_NOW_MS),
+            book_position_qty: None,
         }
     }
 
@@ -160,6 +164,7 @@ impl Scenario {
             instrument: &self.instrument,
             quote: &self.quote,
             portfolio: &self.portfolio,
+            book_position_qty: self.book_position_qty(),
             policy: &self.policy,
             side: self.side,
             qty: self.qty,
@@ -168,6 +173,23 @@ impl Scenario {
             reduce_only: self.reduce_only,
             requested_mode: self.requested_mode,
         }
+    }
+
+    /// The submitting book's own signed position in the instrument.
+    ///
+    /// These fixtures model a single book, so unless a test overrides it the
+    /// book holds the account's net position for the symbol. P0-2 is what makes
+    /// the two different; the multi-book tests override it.
+    fn book_position_qty(&self) -> Qty {
+        self.book_position_qty.unwrap_or_else(|| {
+            self.portfolio
+                .positions
+                .iter()
+                .filter(|position| position.symbol == self.instrument.symbol)
+                .fold(Qty::ZERO, |total, position| {
+                    total.checked_add(position.qty).unwrap_or(total)
+                })
+        })
     }
 
     fn context(&self) -> EvalContext {
@@ -713,16 +735,19 @@ fn a_symbol_held_in_two_books_is_one_exposure_for_the_concentration_cap() {
 }
 
 #[test]
-fn a_reduce_against_two_book_rows_is_seen_as_a_reduction() {
-    // Manual holds 2 BTC and BOT:B holds 8, both long. BOT:B sells 3, which takes
-    // the account from 10 to 7: a reduction. Reading only the first row saw 2,
-    // which is not enough to cover 3, so REDUCE_ONLY_FLAG blocked a valid close.
+fn a_reduce_is_scoped_to_the_submitting_book_not_the_account() {
+    // Manual holds 2 BTC and BOT:B holds 8, both long, so the account net is 10.
+    // BOT:B sells 3, which is inside its own 8 and therefore a reduction.
+    // P0-2: the verdict comes from the book's row, not from the account sum —
+    // the same trade sent by a flat book must not be exempted just because
+    // Manual is long (see `tests/book_scope.rs` for that half).
     let rows = vec![
         position("BTC/USD", "2", 60_000, 60_000),
         position("BTC/USD", "8", 60_000, 60_000),
     ];
     let scenario = Scenario {
         portfolio: holding(rows),
+        book_position_qty: Some(qty("8")),
         side: OrderSide::Sell,
         qty: qty("3"),
         reduce_only: true,

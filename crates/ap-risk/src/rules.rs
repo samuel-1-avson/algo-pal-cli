@@ -4,16 +4,23 @@ use std::fmt;
 
 /// One pre-trade risk rule, in evaluation order.
 ///
-/// Sixteen of the twenty-four variants are the reference's, in the order of
+/// Eighteen of the twenty-six variants are the reference's, in the order of
 /// `lib/engine/risk.ts`; [`crate::evaluate_pre_trade`] emits exactly those
-/// sixteen and [`RiskRule::as_str`] is the identifier stored in
+/// eighteen and [`RiskRule::as_str`] is the identifier stored in
 /// [`ap_core::types::RiskCheckItem::rule`]. The other eight are Phase 5
 /// additions: the four `BUDGET_*` rules, inserted directly after
 /// `GLOBAL_KILL_SWITCH`, and the four gross/net leverage and perpetual margin
 /// rules, inserted between `LEVERAGE_AND_SHORT_POLICY` and
-/// `POSITION_CONCENTRATION`. The reference's sixteen keep their relative order
+/// `POSITION_CONCENTRATION`. The reference's eighteen keep their relative order
 /// around those inserts. Not every rule runs for every order; see the
 /// evaluators for when each one is present.
+///
+/// Two of the eighteen are refinements of `REDUCE_ONLY_FLAG` (P0-2): a
+/// reduce-only order that fails to reduce is reported as
+/// `REDUCE_ONLY_NO_POSITION` when the submitting book holds nothing at all, and
+/// as `REDUCE_ONLY_EXCEEDS_POSITION` when it holds a position smaller than the
+/// order. `REDUCE_ONLY_FLAG` itself still covers the "position on the wrong
+/// side" case, which is what the reference's message describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum RiskRule {
@@ -34,6 +41,11 @@ pub enum RiskRule {
     ReduceOnlyGuard,
     /// An order flagged reduce-only must reduce an open position.
     ReduceOnlyFlag,
+    /// A reduce-only order from a book holding no position in the instrument.
+    ReduceOnlyNoPosition,
+    /// A reduce-only order larger than the book's own position, so part of it
+    /// would open new risk.
+    ReduceOnlyExceedsPosition,
     /// New risk is blocked around high-impact macro releases.
     EconomicBlackoutWindow,
     /// The instrument must be tradable in paper mode.
@@ -70,7 +82,7 @@ pub enum RiskRule {
 
 impl RiskRule {
     /// Every rule, in evaluation order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::LiveExecutionLock,
         Self::GlobalKillSwitch,
         Self::BudgetNotional,
@@ -79,6 +91,8 @@ impl RiskRule {
         Self::BudgetExpired,
         Self::ReduceOnlyGuard,
         Self::ReduceOnlyFlag,
+        Self::ReduceOnlyNoPosition,
+        Self::ReduceOnlyExceedsPosition,
         Self::EconomicBlackoutWindow,
         Self::InstrumentEligibility,
         Self::OrderParameters,
@@ -109,6 +123,8 @@ impl RiskRule {
             Self::BudgetExpired => "BUDGET_EXPIRED",
             Self::ReduceOnlyGuard => "REDUCE_ONLY_GUARD",
             Self::ReduceOnlyFlag => "REDUCE_ONLY_FLAG",
+            Self::ReduceOnlyNoPosition => "REDUCE_ONLY_NO_POSITION",
+            Self::ReduceOnlyExceedsPosition => "REDUCE_ONLY_EXCEEDS_POSITION",
             Self::EconomicBlackoutWindow => "ECONOMIC_BLACKOUT_WINDOW",
             Self::InstrumentEligibility => "INSTRUMENT_ELIGIBILITY",
             Self::OrderParameters => "ORDER_PARAMETERS",
@@ -145,7 +161,7 @@ mod tests {
     fn every_rule_has_a_unique_reference_identifier_in_order() {
         let names: Vec<&str> = RiskRule::ALL.iter().map(|rule| rule.as_str()).collect();
         let unique: BTreeSet<&str> = names.iter().copied().collect();
-        assert_eq!(unique.len(), 24);
+        assert_eq!(unique.len(), 26);
         assert!(RiskRule::ALL.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(RiskRule::MaxOrderNotional.to_string(), "MAX_ORDER_NOTIONAL");
         // The four budget rules sit directly after the kill switch, where

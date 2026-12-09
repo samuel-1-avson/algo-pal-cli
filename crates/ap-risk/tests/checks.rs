@@ -105,6 +105,9 @@ struct Scenario {
     requested_mode: RequestedMode,
     now: Timestamp,
     blackout: Option<BlackoutStatus>,
+    /// Override for the submitting book's own position. `None` means "these
+    /// fixtures model one book", so the book holds the account's net position.
+    book_position_qty: Option<Qty>,
 }
 
 impl Scenario {
@@ -122,6 +125,7 @@ impl Scenario {
             requested_mode: RequestedMode::Paper,
             now: at(FROZEN_NOW_MS),
             blackout: None,
+            book_position_qty: None,
         }
     }
 
@@ -136,11 +140,29 @@ impl Scenario {
         }
     }
 
+    /// The submitting book's own signed position in the instrument.
+    ///
+    /// These fixtures model a single book, so unless a test overrides it the
+    /// book holds the account's net position for the symbol. P0-2 is what makes
+    /// the two different; a multi-book test passes `book_position_qty` instead.
+    fn book_position_qty(&self) -> Qty {
+        self.book_position_qty.unwrap_or_else(|| {
+            self.portfolio
+                .positions
+                .iter()
+                .filter(|position| position.symbol == self.instrument.symbol)
+                .fold(Qty::ZERO, |total, position| {
+                    total.checked_add(position.qty).unwrap_or(total)
+                })
+        })
+    }
+
     fn evaluate(&self) -> RiskEvaluation {
         let request = PreTradeRequest {
             instrument: &self.instrument,
             quote: &self.quote,
             portfolio: &self.portfolio,
+            book_position_qty: self.book_position_qty(),
             policy: &self.policy,
             side: self.side,
             qty: self.qty,
@@ -320,20 +342,46 @@ fn reduce_only_guard_admits_a_close_up_to_the_position_size_and_no_more() {
 }
 
 #[test]
-fn reduce_only_flag_requires_an_opposite_position_to_reduce() {
+fn reduce_only_flag_requires_the_books_own_position_to_reduce() {
+    // P0-2: the verdict reads the submitting book, so the cases are three-way:
+    // the exact close passes and the two ways of missing it have their own codes.
     let exact_close = Scenario::btc_close("0.1", "0.1");
-    let oversized = Scenario::btc_close("0.1", "0.1001");
-    assert_boundary(RiskRule::ReduceOnlyFlag, &exact_close, &oversized);
+    let evaluation = exact_close.evaluate();
+    assert!(
+        check(&evaluation, RiskRule::ReduceOnlyFlag).passed,
+        "{evaluation:#?}"
+    );
 
+    // Selling more than the book holds is not a reduction: the excess opens new
+    // risk, so the order is refused rather than silently trimmed.
+    let oversized = Scenario::btc_close("0.1", "0.1001");
+    let evaluation = oversized.evaluate();
+    let item = check(&evaluation, RiskRule::ReduceOnlyExceedsPosition);
+    assert!(!item.passed, "{evaluation:#?}");
+    assert_eq!(
+        item.detail,
+        "Reduce-only order exceeds the submitting book's 0.1 position by 0.0001; \
+         the excess is new risk, not a reduction."
+    );
+    assert!(find(&evaluation, RiskRule::ReduceOnlyFlag).is_none());
+
+    // A flat book has nothing to reduce, even when the account holds the symbol
+    // through another book.
     let no_position = Scenario {
         portfolio: flat_portfolio(),
         ..Scenario::btc_close("0.1", "0.1")
     };
+    let evaluation = no_position.evaluate();
     assert_eq!(
-        check(&no_position.evaluate(), RiskRule::ReduceOnlyFlag).detail,
-        "Reduce-only specified, but no matching opposite position exists to reduce."
+        check(&evaluation, RiskRule::ReduceOnlyNoPosition).detail,
+        "Reduce-only specified, but the submitting book holds no position in the \
+         instrument to reduce."
     );
-    assert!(find(&Scenario::btc_buy().evaluate(), RiskRule::ReduceOnlyFlag).is_none());
+
+    let not_reduce_only = Scenario::btc_buy().evaluate();
+    assert!(find(&not_reduce_only, RiskRule::ReduceOnlyFlag).is_none());
+    assert!(find(&not_reduce_only, RiskRule::ReduceOnlyNoPosition).is_none());
+    assert!(find(&not_reduce_only, RiskRule::ReduceOnlyExceedsPosition).is_none());
 }
 
 #[test]
@@ -559,7 +607,8 @@ fn available_capital_requires_notional_plus_fee_in_cash() {
         "Insufficient cash: available $6002.39, required $6002.40"
     );
 
-    // A sell never needs cash.
+    // A sell from a flat book opens a short and reserves the same initial margin
+    // a buy would (P1-6); it is no longer free because it is not a buy.
     let sell = Scenario {
         side: OrderSide::Sell,
         policy: RiskPolicy {
@@ -568,7 +617,11 @@ fn available_capital_requires_notional_plus_fee_in_cash() {
         },
         ..with_cash("0")
     };
-    assert!(check(&sell.evaluate(), RiskRule::AvailableCapital).passed);
+    let evaluation = sell.evaluate();
+    assert_eq!(
+        check(&evaluation, RiskRule::AvailableCapital).detail,
+        "Insufficient cash: available $0.00, required $6002.40"
+    );
 }
 
 #[test]

@@ -20,9 +20,12 @@
 //!
 //! Whether an order reduces risk is [`OrderFacts`]' verdict, the same one the
 //! evaluators use: an order strictly reduces when it moves against an existing
-//! position and is no larger than it. The `reduceOnly` flag refines the wording
-//! of the detail, not the decision; a strictly reducing close that did not set
-//! the flag still de-risks the book.
+//! position and is no larger than it. That position is the submitting book's
+//! own ([`crate::PreTradeRequest::book_position_qty`], P0-2): a stop at
+//! `HALT_NEW` must let a book that is closing out through, and must not let a
+//! book with nothing on borrow another book's position to pass as a close. The
+//! `reduceOnly` flag refines the wording of the detail, not the decision; a
+//! strictly reducing close that did not set the flag still de-risks the book.
 
 use ap_core::ledger::KillSwitchLevel;
 

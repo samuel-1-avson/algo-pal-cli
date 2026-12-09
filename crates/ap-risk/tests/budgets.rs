@@ -447,6 +447,8 @@ impl Scenario {
             instrument: &self.instrument,
             quote: &self.quote,
             portfolio: &self.portfolio,
+            // The fixtures hold no positions, so the book is flat (P0-2).
+            book_position_qty: Qty::ZERO,
             policy: &self.policy,
             side: OrderSide::Buy,
             qty: Qty::try_from("0.1").unwrap(),

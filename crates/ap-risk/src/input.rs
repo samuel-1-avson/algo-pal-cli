@@ -39,6 +39,21 @@ pub struct PreTradeRequest<'a> {
     pub quote: &'a MarketQuote,
     /// Portfolio the order would change.
     pub portfolio: &'a PortfolioState,
+    /// The submitting book's own signed open position in `instrument.symbol`:
+    /// positive long, negative short, zero flat (P0-2, D-REM-5).
+    ///
+    /// Required, with no default and no fallback. [`portfolio`] carries one row
+    /// per `(book, symbol)` and the evaluator still sums those rows for the
+    /// account-level exposure caps, but "is this order reducing?" must be
+    /// answered by the book that would take the risk: a book holding nothing
+    /// must not read another book's long as cover for its own short.
+    ///
+    /// The type is [`Qty`] rather than `Decimal` because `Qty` is this
+    /// workspace's signed quantity newtype: negative values *are* short
+    /// positions (`Qty::is_negative` documents it), so the sign convention is
+    /// carried by the type instead of a comment, and a scale that `Qty` would
+    /// refuse cannot enter the position arithmetic.
+    pub book_position_qty: Qty,
     /// Limits to enforce.
     pub policy: &'a RiskPolicy,
     /// Order direction.

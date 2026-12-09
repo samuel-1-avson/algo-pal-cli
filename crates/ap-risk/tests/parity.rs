@@ -93,6 +93,36 @@ fn round_estimate(value: Decimal) -> Decimal {
     value.round_dp_with_strategy(ESTIMATE_DP, RoundingStrategy::MidpointAwayFromZero)
 }
 
+/// The reference's `REDUCE_ONLY_FLAG` failure text (`lib/engine/risk.ts`).
+const REFERENCE_REDUCE_ONLY_FAILURE: &str =
+    "Reduce-only specified, but no matching opposite position exists to reduce.";
+
+/// Rewrites the book-scoped reduce-only codes (P0-2) into the reference's one
+/// `REDUCE_ONLY_FLAG` row.
+///
+/// The frozen reference models a single book per account, so it cannot tell a
+/// book with no position from a book holding the wrong side: both fail
+/// `REDUCE_ONLY_FLAG` with one message. This port distinguishes them on purpose
+/// (`REDUCE_ONLY_NO_POSITION` / `REDUCE_ONLY_EXCEEDS_POSITION`, D-REM-6), and
+/// the golden cases that hit the flat-book case need the reference's vocabulary
+/// back to be comparable at all. Only the *actual* evaluation is normalised, so
+/// the new codes are still asserted for real in `tests/book_scope.rs`.
+fn as_reference_reduce_only(mut evaluation: RiskEvaluation) -> RiskEvaluation {
+    for check in &mut evaluation.checks {
+        if check.rule == "REDUCE_ONLY_NO_POSITION" || check.rule == "REDUCE_ONLY_EXCEEDS_POSITION" {
+            "REDUCE_ONLY_FLAG".clone_into(&mut check.rule);
+            REFERENCE_REDUCE_ONLY_FAILURE.clone_into(&mut check.detail);
+        }
+    }
+    evaluation.blocked_reasons = evaluation
+        .checks
+        .iter()
+        .filter(|item| !item.passed)
+        .map(|item| format!("{}: {}", item.rule, item.detail))
+        .collect();
+    evaluation
+}
+
 /// Names the first field where `actual` differs from `expected`, or `None`.
 fn first_difference(actual: &RiskEvaluation, expected: &RiskEvaluation) -> Option<String> {
     if actual.approved != expected.approved {
@@ -194,10 +224,23 @@ fn compat_evaluator_matches_all_200_golden_risk_cases() {
             .get(&input.instrument_symbol)
             .unwrap_or_else(|| panic!("{case_id}: unknown instrument {}", input.instrument_symbol));
 
+        // P0-2: the golden reference models a single book per account, and its
+        // portfolio carries one row per instrument, so the account net is the
+        // submitting book's position. A multi-book case would have to say which
+        // row it came from; the fixture cannot express one.
+        let book_position_qty = input
+            .portfolio
+            .positions
+            .iter()
+            .filter(|position| position.symbol == input.instrument_symbol)
+            .fold(Qty::ZERO, |total, position| {
+                total.checked_add(position.qty).unwrap_or(total)
+            });
         let request = PreTradeRequest {
             instrument,
             quote: &input.quote,
             portfolio: &input.portfolio,
+            book_position_qty,
             policy: &input.policy,
             side: input.side,
             qty: input.qty,
@@ -208,7 +251,7 @@ fn compat_evaluator_matches_all_200_golden_risk_cases() {
         };
         let blackout = BlackoutStatus::for_policy(&input.policy, input.evaluated_at, &calendar);
         let context = EvalContext::new(input.evaluated_at, blackout);
-        let actual = evaluate_pre_trade(&request, &context);
+        let actual = as_reference_reduce_only(evaluate_pre_trade(&request, &context));
 
         if let Some(difference) = first_difference(&actual, &expected) {
             eprintln!("risk parity mismatch: {case_id}: {difference}");

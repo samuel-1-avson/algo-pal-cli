@@ -74,6 +74,25 @@
 //! the mark, because the unrealized gain it creates is not yet in equity. A
 //! quote without a positive price blocks, so exposure is never valued at zero.
 //!
+//! # Book scope and the contract multiplier (P0-2, P1-6)
+//!
+//! "Is this order reducing?" is answered by
+//! [`PreTradeRequest::book_position_qty`] — the submitting book's own signed
+//! position — not by the account net. Every exemption that follows from it
+//! (the skipped exposure block, the kill-switch and budget exits, the short
+//! gate, the reduce-only admission) therefore belongs to the book that would
+//! take the risk, and a flat book cannot borrow another book's position to
+//! unlock them. The caps themselves stay account-level: `GROSS_LEVERAGE_CAP`,
+//! `NET_LEVERAGE_CAP`, `POSITION_CONCENTRATION`, `MAX_OPEN_POSITIONS`,
+//! `AVAILABLE_CAPITAL` and `PERP_MARGIN` value the whole account.
+//!
+//! Every order notional here carries the instrument's contract multiplier,
+//! applied by [`OrderFacts::contract_value_at`]: the two caps, `PERP_MARGIN`
+//! and the compat `MAX_ORDER_NOTIONAL`, `POSITION_CONCENTRATION` and
+//! `AVAILABLE_CAPITAL` rows all read figures computed there. `PERP_MARGIN` and
+//! `AVAILABLE_CAPITAL` reserve the *opening* part of the order, so a flip is
+//! charged for its excess over the position and a pure close for nothing.
+//!
 //! # Undefined exposure
 //!
 //! A position whose mark is zero or negative makes its exposure undefined, so
@@ -358,10 +377,13 @@ fn live_execution_lock(request: &PreTradeRequest<'_>) -> Outcome {
 
 /// `LEVERAGE_AND_SHORT_POLICY`, corrected: shorting is its own policy flag, and
 /// `max_leverage` no longer implies permission to short (audit M6/M7).
+///
+/// The short is the submitting book's (P0-2): another book's long cannot mask
+/// this book opening one.
 fn leverage_and_short_policy(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outcome {
     let allow_shorting = request.policy.allow_shorting;
-    let resulting = decimal_to_fixed(facts.resulting_qty, 4);
-    if facts.resulting_qty < Decimal::ZERO {
+    let resulting = decimal_to_fixed(facts.book_resulting_qty, 4);
+    if facts.book_resulting_qty < Decimal::ZERO {
         let detail = if allow_shorting {
             format!(
                 "Resulting qty {resulting} is a short permitted by policy (allowShorting = true)."
@@ -406,7 +428,8 @@ fn gross_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outc
     }
     // B-34: the order's own instrument counts at its resulting quantity valued
     // at the quote's price, not at the order price, so a limit order cannot
-    // understate exposure and a shrinking flip is not overstated.
+    // understate exposure and a shrinking flip is not overstated. P1-6: the
+    // instrument's contract multiplier is part of that valuation.
     let mark = match order_mark(request) {
         Ok(mark) => mark,
         Err(detail) => return Outcome::new(false, detail),
@@ -416,7 +439,7 @@ fn gross_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outc
             Ok(gross) => gross,
             Err(detail) => return Outcome::new(false, detail),
         };
-    gross = gross.saturating_add(facts.resulting_qty.abs().saturating_mul(mark));
+    gross = gross.saturating_add(facts.contract_value_at(facts.resulting_qty, mark).abs());
     let ratio = gross.checked_div(equity).unwrap_or(Decimal::MAX);
     let ratio_f64 = decimal_to_f64(ratio);
     Outcome::new(
@@ -462,7 +485,7 @@ fn net_leverage_cap(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Outcom
         Err(detail) => return Outcome::new(false, detail),
     };
     let net = others
-        .saturating_add(facts.resulting_qty.saturating_mul(mark))
+        .saturating_add(facts.contract_value_at(facts.resulting_qty, mark))
         .abs();
     let ratio = net.checked_div(equity).unwrap_or(Decimal::MAX);
     let ratio_f64 = decimal_to_f64(ratio);
@@ -494,11 +517,15 @@ fn invalid_cap(name: &str, limit: f64) -> Option<String> {
     }
 }
 
-/// `PERP_MARGIN`: a perpetual order needs `notional / instrument.max_leverage`
-/// of initial margin, covered by equity that is not already locked.
+/// `PERP_MARGIN`: a perpetual order needs `opening notional /
+/// instrument.max_leverage` of initial margin, covered by equity that is not
+/// already locked.
 ///
 /// Only the margin this order adds is compared, because margin already held for
-/// an open position is part of [`PortfolioState::locked_margin_usd`]. The rule
+/// an open position is part of [`PortfolioState::locked_margin_usd`]. The
+/// opening notional is the part that adds risk: a flip is charged for its
+/// excess over the book's position and a pure close is charged nothing (P0-2,
+/// D-REM-7), and the figure carries the contract multiplier (P1-6). The rule
 /// applies to perpetuals and dated futures (B-32) and is absent for every
 /// non-margined instrument.
 fn perp_margin(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Option<Outcome> {
@@ -514,7 +541,10 @@ fn perp_margin(request: &PreTradeRequest<'_>, facts: &OrderFacts) -> Option<Outc
             ),
         ));
     };
-    let required = facts.notional.checked_div(leverage).unwrap_or(Decimal::MAX);
+    let required = facts
+        .opening_notional
+        .checked_div(leverage)
+        .unwrap_or(Decimal::MAX);
     let free = request
         .portfolio
         .equity_usd
@@ -661,6 +691,12 @@ fn position_notional(position: &Position) -> Result<Decimal, String> {
 
 /// `Σ |qty × mark|` over the open positions, in USD, skipping `exclude` when it
 /// is given (the order's own instrument, which the caller values separately).
+///
+/// The request carries no instrument metadata for these rows, so they are
+/// valued at their own mark without a contract multiplier; the order's own
+/// instrument — the only one whose multiplier the request knows — is added by
+/// the caller through [`OrderFacts::contract_value_at`], which does apply it
+/// (P1-6). Every registry instrument carries a multiplier of one today.
 ///
 /// # Errors
 ///
