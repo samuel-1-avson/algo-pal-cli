@@ -47,7 +47,7 @@ use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
 
 /// Environment variable that overrides the history store root.
-pub const ENV_HISTORY_DIR: &str = "ALGOPAL_HISTORY_DIR";
+pub use ap_config::paths::ENV_HISTORY_DIR;
 
 /// Starting cash of a CLI backtest, matching the reference web app.
 pub const REFERENCE_INITIAL_CAPITAL: f64 = 100_000.0;
@@ -232,7 +232,7 @@ pub fn history_root() -> Result<PathBuf, CliError> {
             return Ok(path);
         }
     }
-    Ok(AppPaths::discover()?.data_dir.join("history"))
+    Ok(AppPaths::discover()?.history_dir)
 }
 
 /// Closed bars plus their candle projection for one symbol and timeframe.

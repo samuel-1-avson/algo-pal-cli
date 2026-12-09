@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use ap_api::ipc::{self, Endpoint};
-use ap_config::{AppConfig, AppPaths, Mode, load, to_policy};
+use ap_config::{AppConfig, AppPaths, Mode, load, to_policy_for};
 use ap_core::enums::Actor;
 use ap_core::enums::{FeedStatus, MarketSessionState};
 use ap_core::instruments::InstrumentRegistry;
@@ -113,12 +113,13 @@ impl LedgerContext {
 
     /// The effective risk policy: the ledger's `RISK_POLICY_SET` when one was
     /// recorded, otherwise the configuration's limits mapped by
-    /// [`ap_config::to_policy`].
+    /// [`ap_config::to_policy_for`], so the configured IANA zone reaches the
+    /// trading-day roll instead of the UTC default.
     #[must_use]
     pub fn policy_for(&self, stored: Option<&RiskPolicy>) -> RiskPolicy {
         stored
             .cloned()
-            .unwrap_or_else(|| to_policy(&self.config.risk))
+            .unwrap_or_else(|| to_policy_for(&self.config))
     }
 }
 
