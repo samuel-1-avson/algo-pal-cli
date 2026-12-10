@@ -38,8 +38,8 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | **done** | `97572ff` — 287/287, parity 6/6. Loader replaced: caps enforced while building nodes, so a bomb is refused before it expands |
 | REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | todo | held: `ap-tui` links `ap-data`/DuckDB, and the host has ~1 GB free |
 | REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | **done** | `16f9e42` — 68/68. Zone check delegates to `jiff::tz::TimeZone::get` (D-REM-11); `0600` compiles for Linux but cannot be proven on this host |
-| REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | running | `deleg_f9c0fe1f` |
-| REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | running | `deleg_f9c0fe1f` |
+| REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | **done** | `74916ac` — 298/298, clippy 0, parity 6/6 |
+| REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | **done** | `a25297b` — 136/136 incl. the lifecycle e2e, trio 390/390 |
 | REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | **done** | `8b579ec` — 86/86, parity 6/6. Warmup was already identical; the batch's *non-causal* length guard is the only divergence |
 | REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | todo | |
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
@@ -178,6 +178,25 @@ build is not reliable regardless of what changed.
   (1.1+) restricts file access to one root and would let the views stay lazy —
   but it changes the sandbox model and was not evaluated here. Recorded so the
   next person sees a deliberate trade, not an oversight.
+- **REM-B15 — the Windows replace has a non-atomic fallback.** `publish_part`
+  tries `fs::rename` first, which on Windows already replaces an existing file
+  (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`), so the normal path is atomic.
+  If that fails — a reader, OneDrive or an AV scanner holding the target — it
+  falls back to remove-then-rename behind a bounded retry, and a crash inside
+  that window loses the part. The destructive path only proceeds when the delete
+  succeeds, which means nothing holds the file, so the exposure is narrow; it is
+  still a durability gap, not an atomic replace. `ReplaceFileW` (which keeps a
+  backup) is the correct fix if history durability ever becomes load-bearing.
+- **REM-B16 — the lifecycle e2e leaves one empty shared parent dir.** Each run's
+  sandbox is removed on drop and no daemon survives the run (checked with
+  `tasklist`), but `%TEMP%\algopal-lifecycle-tests` itself is created once and
+  never removed. Harmless, but it is a leak across runs.
+- **REM-B17 — `risk show` on a fresh store is computed, not persisted.** The
+  baseline uses the same `ap_risk::day_roll::roll` the OMS would use, so it
+  cannot disagree, and the command writes nothing. The trade-off: the reported
+  baseline trading day advances with the wall clock, so two `risk show` calls on
+  either side of a session boundary disagree — correctly, but it is an answer
+  about a day the store has not recorded yet.
 - **REM-B14 — how a "mechanical move" was verified, since tests alone cannot prove it.**
   The split of `service/mod.rs` was checked three ways before it was committed: the
   multiset of function names in the new module set must equal the old file's
