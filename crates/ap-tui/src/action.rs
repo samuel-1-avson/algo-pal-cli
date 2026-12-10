@@ -190,6 +190,13 @@ pub enum Action {
         /// Its last known health.
         health: FeedHealth,
     },
+    /// Record that the live feed promoted `to` because `from` stopped delivering.
+    SetFeedFailover {
+        /// The member that failed.
+        from: FeedProvider,
+        /// The member now serving.
+        to: FeedProvider,
+    },
     /// The terminal changed size; the next frame must redraw.
     Resize,
     /// The mouse wheel scrolled up.

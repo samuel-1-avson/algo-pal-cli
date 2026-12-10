@@ -6,11 +6,16 @@
 //! keys, no account subscriptions, and no order placement paths exist here.
 
 use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
 
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_data::hyperliquid::{HyperliquidWs, WsChannels as HyperliquidChannels};
 use ap_data::kraken::KrakenWs;
-use ap_data::{MarketDataSource, MarketEvent};
+use ap_data::{
+    ChainMember, DataError, FailoverPolicy, FailoverSource, MarketDataSource, MarketEvent,
+    SwitchReason,
+};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -96,6 +101,9 @@ impl fmt::Display for LiveVenue {
 pub struct LiveFeedConfig {
     /// Target public WebSocket venue.
     pub venue: LiveVenue,
+    /// Members to promote to, in order, when [`Self::venue`] stops delivering.
+    /// Empty means the preview has no failover (the historical behaviour).
+    pub failover: Vec<LiveVenue>,
     /// Normalized internal symbols to stream (e.g. `["BTC/USD", "ETH/USD", "SOL/USD"]`).
     pub symbols: Vec<String>,
     /// Book levels per side requested from the venue adapter.
@@ -126,10 +134,30 @@ impl LiveFeedConfig {
         };
         Self {
             venue,
+            failover: Vec::new(),
             symbols,
             depth: DEFAULT_LIVE_BOOK_DEPTH,
             candle_timeframe: DEFAULT_LIVE_CANDLE_TIMEFRAME,
         }
+    }
+
+    /// Sets the venues to promote to, in order, after [`Self::venue`].
+    #[must_use]
+    pub fn with_failover(mut self, venues: Vec<LiveVenue>) -> Self {
+        self.failover = venues;
+        self
+    }
+
+    /// The full chain, primary first, without repeats.
+    #[must_use]
+    pub fn chain(&self) -> Vec<LiveVenue> {
+        let mut chain = vec![self.venue];
+        for venue in &self.failover {
+            if !chain.contains(venue) {
+                chain.push(*venue);
+            }
+        }
+        chain
     }
 }
 
@@ -163,88 +191,267 @@ pub fn spawn_live_feed(
     actions: mpsc::Sender<Action>,
     shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let feed_provider = config.venue.feed_provider();
-        let _ = actions
-            .send(Action::EnableLiveFeed(config.venue.provider_id()))
-            .await;
-        let _ = actions
-            .send(Action::SetFeedHealth {
-                provider: feed_provider,
-                health: FeedHealth::Stale,
-            })
-            .await;
-        let _ = actions
-            .send(Action::Notify {
-                severity: ToastSeverity::Info,
-                message: format!(
-                    "Live WS preview connecting to {} ({})…",
-                    config.venue.label(),
-                    config.symbols.join(", ")
-                ),
-            })
-            .await;
+    tokio::spawn(run_chain(config, actions, shutdown))
+}
 
-        let (inner_tx, mut inner_rx) = mpsc::channel::<MarketEvent>(256);
-        let symbols = config.symbols.clone();
-        let venue = config.venue;
-        let candle_tf = config.candle_timeframe;
-        let sub_shutdown = shutdown.clone();
+/// The task body: announce the chain, subscribe through it, and report every
+/// promotion the supervisor makes.
+async fn run_chain(
+    config: LiveFeedConfig,
+    actions: mpsc::Sender<Action>,
+    shutdown: watch::Receiver<bool>,
+) {
+    let venues = config.chain();
+    let primary = venues[0];
+    announce_start(&config, &venues, &actions).await;
 
-        let source_task = tokio::spawn(async move {
-            match venue {
-                LiveVenue::Hyperliquid => {
-                    let channels = HyperliquidChannels::defaults().with_candle(candle_tf);
-                    let ws = HyperliquidWs::new().with_channels(channels);
-                    ws.subscribe(&symbols, inner_tx, sub_shutdown).await
-                }
-                LiveVenue::HyperliquidTestnet => {
-                    let channels = HyperliquidChannels::defaults().with_candle(candle_tf);
-                    let ws = HyperliquidWs::testnet().with_channels(channels);
-                    ws.subscribe(&symbols, inner_tx, sub_shutdown).await
-                }
-                LiveVenue::Kraken => {
-                    let ws = KrakenWs::new();
-                    ws.subscribe(&symbols, inner_tx, sub_shutdown).await
-                }
-            }
-        });
-
-        let mut marked_live = false;
-        while let Some(event) = inner_rx.recv().await {
-            if !marked_live {
-                marked_live = true;
-                let _ = actions
-                    .send(Action::SetFeedHealth {
-                        provider: feed_provider,
-                        health: FeedHealth::Live,
-                    })
-                    .await;
-            }
-            if actions
-                .send(Action::LiveMarketEvent(Box::new(event)))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-
-        if let Ok(Err(err)) = source_task.await
-            && !*shutdown.borrow()
-        {
-            let _ = actions
-                .send(Action::SetFeedHealth {
-                    provider: feed_provider,
-                    health: FeedHealth::Down,
-                })
-                .await;
+    let policy = FailoverPolicy {
+        boundary: boundary_for(config.candle_timeframe),
+        ..FailoverPolicy::streaming()
+    };
+    let members = venues
+        .iter()
+        .map(|venue| ChainMember {
+            venue: venue.provider_id(),
+            source: live_source(*venue, config.candle_timeframe),
+        })
+        .collect();
+    let chain = match FailoverSource::new(members, policy) {
+        Ok(chain) => chain,
+        Err(error) => {
             let _ = actions
                 .send(Action::Notify {
-                    severity: ToastSeverity::Warning,
-                    message: format!("Live WS feed disconnected: {err}"),
+                    severity: ToastSeverity::Error,
+                    message: format!("Live WS feed not started: {error}"),
                 })
                 .await;
+            return;
         }
-    })
+    };
+    let mut state = chain.state();
+
+    let (inner_tx, mut inner_rx) = mpsc::channel::<MarketEvent>(256);
+    let symbols = config.symbols.clone();
+    let sub_shutdown = shutdown.clone();
+
+    let source_task =
+        tokio::spawn(async move { chain.subscribe(&symbols, inner_tx, sub_shutdown).await });
+
+    let mut active = primary;
+    let mut marked_live = false;
+    loop {
+        // The select keeps the borrow of `state` inside the future, so the
+        // branch only decides *what* woke the loop.
+        let wake = tokio::select! {
+            event = inner_rx.recv() => Wake::Event(event),
+            changed = state.changed() => {
+                let _ = changed;
+                Wake::State
+            }
+        };
+
+        match wake {
+            Wake::Event(Some(event)) => {
+                if !marked_live {
+                    marked_live = true;
+                    let _ = actions
+                        .send(Action::SetFeedHealth {
+                            provider: active.feed_provider(),
+                            health: FeedHealth::Live,
+                        })
+                        .await;
+                }
+                if actions
+                    .send(Action::LiveMarketEvent(Box::new(event)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Wake::Event(None) => break,
+            Wake::State => {
+                let now = *state.borrow_and_update();
+                let Some(reason) = now.reason else { continue };
+                let Some(next) = venues.get(now.active).copied() else {
+                    continue;
+                };
+                if next == active {
+                    continue;
+                }
+                announce_promotion(active, next, reason, &actions).await;
+                active = next;
+                marked_live = false;
+            }
+        }
+    }
+
+    if let Ok(Err(err)) = source_task.await
+        && !*shutdown.borrow()
+    {
+        announce_disconnect(&err, active, &actions).await;
+    }
+}
+
+/// Announces the chain the task is about to run.
+async fn announce_start(
+    config: &LiveFeedConfig,
+    venues: &[LiveVenue],
+    actions: &mpsc::Sender<Action>,
+) {
+    let primary = venues[0];
+    let _ = actions
+        .send(Action::EnableLiveFeed(primary.provider_id()))
+        .await;
+    let _ = actions
+        .send(Action::SetFeedHealth {
+            provider: primary.feed_provider(),
+            health: FeedHealth::Stale,
+        })
+        .await;
+    let failover_note = if venues.len() > 1 {
+        format!(
+            ", failing over to {}",
+            venues[1..]
+                .iter()
+                .map(|venue| venue.label())
+                .collect::<Vec<_>>()
+                .join(" then ")
+        )
+    } else {
+        String::new()
+    };
+    let _ = actions
+        .send(Action::Notify {
+            severity: ToastSeverity::Info,
+            message: format!(
+                "Live WS preview connecting to {} ({}){failover_note}…",
+                primary.label(),
+                config.symbols.join(", ")
+            ),
+        })
+        .await;
+}
+
+/// Reports one promotion: the status pair, the chip, and the reason.
+async fn announce_promotion(
+    from: LiveVenue,
+    to: LiveVenue,
+    reason: SwitchReason,
+    actions: &mpsc::Sender<Action>,
+) {
+    let _ = actions
+        .send(Action::SetFeedFailover {
+            from: from.feed_provider(),
+            to: to.feed_provider(),
+        })
+        .await;
+    let _ = actions.send(Action::EnableLiveFeed(to.provider_id())).await;
+    let _ = actions
+        .send(Action::SetFeedHealth {
+            provider: to.feed_provider(),
+            health: FeedHealth::Stale,
+        })
+        .await;
+    let _ = actions
+        .send(Action::Notify {
+            severity: ToastSeverity::Warning,
+            message: format!(
+                "Live WS feed failed over to {} ({})",
+                to.label(),
+                switch_reason_text(reason)
+            ),
+        })
+        .await;
+}
+
+/// Reports the chain ending while the session is still running.
+async fn announce_disconnect(error: &DataError, active: LiveVenue, actions: &mpsc::Sender<Action>) {
+    let _ = actions
+        .send(Action::SetFeedHealth {
+            provider: active.feed_provider(),
+            health: FeedHealth::Down,
+        })
+        .await;
+    let _ = actions
+        .send(Action::Notify {
+            severity: ToastSeverity::Warning,
+            message: format!("Live WS feed disconnected: {error}"),
+        })
+        .await;
+}
+
+/// What woke the feed loop.
+enum Wake {
+    /// A market event arrived, or the stream closed.
+    Event(Option<MarketEvent>),
+    /// The chain reported a promotion.
+    State,
+}
+/// Builds the adapter for one chain member.
+fn live_source(venue: LiveVenue, candle_timeframe: Timeframe) -> Arc<dyn MarketDataSource> {
+    match venue {
+        LiveVenue::Hyperliquid => {
+            let channels = HyperliquidChannels::defaults().with_candle(candle_timeframe);
+            Arc::new(HyperliquidWs::new().with_channels(channels))
+        }
+        LiveVenue::HyperliquidTestnet => {
+            let channels = HyperliquidChannels::defaults().with_candle(candle_timeframe);
+            Arc::new(HyperliquidWs::testnet().with_channels(channels))
+        }
+        LiveVenue::Kraken => Arc::new(KrakenWs::new()),
+    }
+}
+
+/// The bar grid a silent-but-alive member may finish on before it is dropped.
+fn boundary_for(timeframe: Timeframe) -> Option<Duration> {
+    let millis = ap_data::types::timeframe_millis(timeframe);
+    if millis <= 0 || millis == i64::MAX {
+        return None;
+    }
+    Some(Duration::from_millis(u64::try_from(millis).ok()?))
+}
+
+/// One readable clause per switch reason, for the toast.
+fn switch_reason_text(reason: SwitchReason) -> String {
+    match reason {
+        SwitchReason::Died(venue) => format!("{venue:?} closed the stream"),
+        SwitchReason::Silent(venue) => format!("{venue:?} went silent"),
+        SwitchReason::Exhausted(venue) => format!("{venue:?} was the last member"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn the_chain_starts_at_the_primary_and_drops_repeats() {
+        let config = LiveFeedConfig::for_venue(LiveVenue::Kraken, Vec::new()).with_failover(vec![
+            LiveVenue::Hyperliquid,
+            LiveVenue::Kraken,
+            LiveVenue::Hyperliquid,
+        ]);
+        assert_eq!(
+            config.chain(),
+            vec![LiveVenue::Kraken, LiveVenue::Hyperliquid],
+            "the primary leads and no venue appears twice"
+        );
+    }
+
+    #[test]
+    fn a_venue_without_failover_is_a_chain_of_one() {
+        let config = LiveFeedConfig::for_venue(LiveVenue::HyperliquidTestnet, Vec::new());
+        assert!(config.failover.is_empty());
+        assert_eq!(config.chain(), vec![LiveVenue::HyperliquidTestnet]);
+    }
+
+    #[test]
+    fn the_boundary_follows_the_subscribed_timeframe() {
+        assert_eq!(boundary_for(Timeframe::M1), Some(Duration::from_mins(1)));
+        assert_eq!(boundary_for(Timeframe::H1), Some(Duration::from_hours(1)));
+        assert_eq!(boundary_for(Timeframe::D1), Some(Duration::from_hours(24)));
+    }
 }

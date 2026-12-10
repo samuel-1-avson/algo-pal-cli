@@ -21,6 +21,8 @@ use figment::value::{Dict, Map, Value};
 use figment::{Error as FigmentError, Figment, Metadata, Profile, Provider};
 use serde::{Deserialize, Serialize};
 
+use ap_core::enums::ProviderId;
+
 use crate::paths::AppPaths;
 use crate::validate::{ValidationError, validate};
 
@@ -193,6 +195,73 @@ pub struct McpClientConfig {
     pub expires: String,
 }
 
+/// Market-data provider policy: which source serves which plane.
+///
+/// A chain is tried in order, so `["HYPERLIQUID", "KRAKEN"]` streams from
+/// Hyperliquid and falls back to Kraken. Defaults reproduce the pre-chain
+/// behaviour exactly, so an existing `config.toml` keeps working unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DataConfig {
+    /// Ordered providers for the live stream: trades, book and candles.
+    pub streaming: Vec<ProviderId>,
+    /// Ordered providers for REST history seeding. Pinned to one provider by
+    /// default: a series must never mix two venues, so a resume is only ever
+    /// taken from the venue that seeded the series.
+    pub history: Vec<ProviderId>,
+    /// Per-symbol overrides, keyed by the internal symbol (`BTC/USD`).
+    ///
+    /// The key is the internal spelling, not a venue spelling: `BTC/USD` is
+    /// Kraken spot or Hyperliquid perp depending on the chain, and the
+    /// instrument-family rule refuses a chain that mixes the two.
+    pub symbols: BTreeMap<String, SymbolProviders>,
+}
+
+impl DataConfig {
+    /// Streaming chain for `symbol`, honouring a symbol override.
+    #[must_use]
+    pub fn streaming_for(&self, symbol: &str) -> &[ProviderId] {
+        self.symbols
+            .get(symbol)
+            .and_then(|entry| entry.streaming.as_deref())
+            .unwrap_or(&self.streaming)
+    }
+
+    /// History chain for `symbol`, honouring a symbol override.
+    #[must_use]
+    pub fn history_for(&self, symbol: &str) -> &[ProviderId] {
+        self.symbols
+            .get(symbol)
+            .and_then(|entry| entry.history.as_deref())
+            .unwrap_or(&self.history)
+    }
+}
+
+impl Default for DataConfig {
+    fn default() -> Self {
+        Self {
+            // The live feed has always opened on Hyperliquid.
+            streaming: vec![ProviderId::Hyperliquid],
+            // `ProviderSet::resolve` has always preferred Kraken for symbols it
+            // maps, and Hyperliquid otherwise (D-070).
+            history: vec![ProviderId::Kraken, ProviderId::Hyperliquid],
+            symbols: BTreeMap::new(),
+        }
+    }
+}
+
+/// Per-symbol provider override; `None` inherits the global chain.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SymbolProviders {
+    /// Override of [`DataConfig::streaming`] for this symbol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streaming: Option<Vec<ProviderId>>,
+    /// Override of [`DataConfig::history`] for this symbol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<Vec<ProviderId>>,
+}
+
 /// Fully resolved configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -206,6 +275,8 @@ pub struct AppConfig {
     pub reporting_currency: Currency,
     /// Risk limits.
     pub risk: RiskConfig,
+    /// Market-data provider policy.
+    pub data: DataConfig,
     /// AI agent settings.
     pub ai: AiConfig,
     /// MCP server settings.
@@ -219,6 +290,7 @@ impl Default for AppConfig {
             timezone: "UTC".to_owned(),
             reporting_currency: Currency::Usd,
             risk: RiskConfig::default(),
+            data: DataConfig::default(),
             ai: AiConfig::default(),
             mcp: McpConfig::default(),
         }
@@ -469,6 +541,7 @@ mod tests {
         load_from_with_overrides, validate,
     };
     use crate::paths::AppPaths;
+    use ap_core::enums::ProviderId;
 
     /// Paths under the system temp directory; never the real user directories.
     fn temp_paths(name: &str) -> AppPaths {
@@ -774,5 +847,82 @@ reporting_currency = "EUR"
         assert!(!paths.cache_dir.exists());
         assert!(!paths.log_dir.exists());
         assert!(!paths.history_dir.exists());
+    }
+
+    #[test]
+    fn data_defaults_reproduce_the_pre_chain_provider_order() {
+        let config = AppConfig::default();
+
+        // The live feed has always opened on Hyperliquid, and `ProviderSet::resolve`
+        // has always preferred Kraken for the symbols it maps (D-070).
+        assert_eq!(config.data.streaming, vec![ProviderId::Hyperliquid]);
+        assert_eq!(
+            config.data.history,
+            vec![ProviderId::Kraken, ProviderId::Hyperliquid]
+        );
+        assert!(config.data.symbols.is_empty());
+        assert_eq!(
+            config.data.streaming_for("BTC/USD"),
+            [ProviderId::Hyperliquid]
+        );
+        assert_eq!(
+            config.data.history_for("BTC/USD"),
+            [ProviderId::Kraken, ProviderId::Hyperliquid]
+        );
+    }
+
+    #[test]
+    fn a_data_section_sets_the_chains_and_symbol_overrides() {
+        let paths = temp_paths("data-chains");
+        let toml = concat!(
+            "[data]\n",
+            "streaming = [\"HYPERLIQUID\", \"KRAKEN\"]\n",
+            "history = [\"KRAKEN\"]\n",
+            "\n",
+            "[data.symbols.\"SPY\"]\n",
+            "streaming = [\"YAHOO_FINANCE\"]\n",
+        );
+
+        let config = load_from(&paths, Some(toml), &empty_env()).unwrap();
+
+        assert_eq!(
+            config.data.streaming,
+            vec![ProviderId::Hyperliquid, ProviderId::Kraken]
+        );
+        assert_eq!(config.data.history, vec![ProviderId::Kraken]);
+        // The override applies to its own symbol only, and only to the plane it names.
+        assert_eq!(config.data.streaming_for("SPY"), [ProviderId::YahooFinance]);
+        assert_eq!(config.data.history_for("SPY"), [ProviderId::Kraken]);
+        assert_eq!(
+            config.data.streaming_for("BTC/USD"),
+            [ProviderId::Hyperliquid, ProviderId::Kraken]
+        );
+    }
+
+    #[test]
+    fn an_unknown_provider_name_is_a_load_error() {
+        let paths = temp_paths("data-unknown");
+
+        let error = load_from(
+            &paths,
+            Some("[data]\nstreaming = [\"BINANCE\"]\n"),
+            &empty_env(),
+        )
+        .unwrap_err();
+
+        let text = error.to_string();
+        assert!(
+            text.contains("BINANCE"),
+            "the error must name the provider: {text}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_under_data_is_a_load_error() {
+        let paths = temp_paths("data-typo");
+
+        let error = load_from(&paths, Some("[data]\nstreamingg = []\n"), &empty_env()).unwrap_err();
+
+        assert!(error.to_string().contains("streamingg"), "{error}");
     }
 }

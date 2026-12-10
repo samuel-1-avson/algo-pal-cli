@@ -17,10 +17,15 @@
 //!   (`keyring:<name>` or `env:<VAR>`), never inline values.
 //! - an enabled MCP HTTP transport binds a loopback address; `0.0.0.0` and
 //!   `::` are rejected even when the transport is disabled.
+//! - `data.*` provider chains name at least one provider and no provider
+//!   twice, globally and in every per-symbol override. An unknown provider
+//!   name is rejected at parse time, because [`ProviderId`] is an enum.
 
 use std::net::SocketAddr;
 
-use crate::config::{AiConfig, AppConfig, Currency, McpConfig, Mode, RiskConfig};
+use ap_core::enums::ProviderId;
+
+use crate::config::{AiConfig, AppConfig, Currency, DataConfig, McpConfig, Mode, RiskConfig};
 use crate::policy::to_policy_for;
 use crate::timezone::is_iana_time_zone;
 
@@ -69,6 +74,7 @@ pub fn validate(config: &AppConfig) -> Result<(), ValidationError> {
     check_timezone(&config.timezone)?;
     check_currency(config.reporting_currency)?;
     check_risk(&config.risk)?;
+    check_data(&config.data)?;
     check_policy(config)?;
     check_ai(&config.ai)?;
     check_mcp(&config.mcp)?;
@@ -161,6 +167,44 @@ fn check_percentage(field: &str, value: f64) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Provider chains must name at least one provider and no provider twice.
+///
+/// An unknown provider name never reaches this function: `ProviderId` is an
+/// enum, so deserialization rejects it and the loader reports the key path.
+/// What is left is the shape of the chain itself, which is what a supervisor
+/// would otherwise discover at runtime as "no member to promote to".
+fn check_data(data: &DataConfig) -> Result<(), ValidationError> {
+    check_chain("data.streaming", &data.streaming)?;
+    check_chain("data.history", &data.history)?;
+    for (symbol, entry) in &data.symbols {
+        if let Some(chain) = &entry.streaming {
+            check_chain(&format!("data.symbols.{symbol}.streaming"), chain)?;
+        }
+        if let Some(chain) = &entry.history {
+            check_chain(&format!("data.symbols.{symbol}.history"), chain)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_chain(field: &str, chain: &[ProviderId]) -> Result<(), ValidationError> {
+    if chain.is_empty() {
+        return Err(ValidationError::new(
+            field,
+            "must name at least one provider; an empty chain has nothing to fall back to",
+        ));
+    }
+    for (index, provider) in chain.iter().enumerate() {
+        if chain[..index].contains(provider) {
+            return Err(ValidationError::new(
+                field,
+                format!("lists `{provider:?}` more than once"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_ai(ai: &AiConfig) -> Result<(), ValidationError> {
     if ai.monthly_budget_usd < 0 {
         return Err(ValidationError::new(
@@ -219,7 +263,10 @@ fn check_mcp(mcp: &McpConfig) -> Result<(), ValidationError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use crate::config::{AiProviderConfig, AppConfig, Currency, McpHttpConfig, Mode, RiskConfig};
+    use crate::config::{
+        AiProviderConfig, AppConfig, Currency, DataConfig, McpHttpConfig, Mode, RiskConfig,
+        SymbolProviders,
+    };
 
     use super::validate;
 
@@ -231,6 +278,70 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         validate(&AppConfig::default()).unwrap();
+    }
+
+    #[test]
+    fn rejects_an_empty_streaming_chain() {
+        let base = AppConfig::default();
+        let config = AppConfig {
+            data: DataConfig {
+                streaming: Vec::new(),
+                ..base.data
+            },
+            ..base
+        };
+        assert_field(&config, "data.streaming");
+    }
+
+    #[test]
+    fn rejects_an_empty_history_chain() {
+        let base = AppConfig::default();
+        let config = AppConfig {
+            data: DataConfig {
+                history: Vec::new(),
+                ..base.data
+            },
+            ..base
+        };
+        assert_field(&config, "data.history");
+    }
+
+    #[test]
+    fn rejects_a_provider_listed_twice() {
+        let base = AppConfig::default();
+        let config = AppConfig {
+            data: DataConfig {
+                streaming: vec![
+                    ap_core::enums::ProviderId::Hyperliquid,
+                    ap_core::enums::ProviderId::Kraken,
+                    ap_core::enums::ProviderId::Hyperliquid,
+                ],
+                ..base.data
+            },
+            ..base
+        };
+        assert_field(&config, "data.streaming");
+    }
+
+    #[test]
+    fn rejects_an_empty_symbol_override() {
+        let base = AppConfig::default();
+        let mut symbols = std::collections::BTreeMap::new();
+        symbols.insert(
+            "SPY".to_owned(),
+            SymbolProviders {
+                streaming: Some(Vec::new()),
+                history: None,
+            },
+        );
+        let config = AppConfig {
+            data: DataConfig {
+                symbols,
+                ..base.data
+            },
+            ..base
+        };
+        assert_field(&config, "data.symbols.SPY.streaming");
     }
 
     #[test]

@@ -465,6 +465,7 @@ fn action_label(action: &Action) -> &'static str {
         Action::Tick => "tick",
         Action::SetClock(_) => "set_clock",
         Action::SetFeedHealth { .. } => "set_feed_health",
+        Action::SetFeedFailover { .. } => "set_feed_failover",
         Action::Resize | Action::ResizeTo { .. } => "resize",
         Action::ScrollUp => "scroll_up",
         Action::ScrollDown => "scroll_down",

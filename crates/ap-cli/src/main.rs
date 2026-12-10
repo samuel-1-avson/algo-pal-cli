@@ -16,6 +16,8 @@ mod output;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use ap_config::{AppPaths, load as load_config};
+use ap_core::enums::ProviderId;
 use ap_tui::preset::LayoutPreset;
 use ap_tui::theme::ThemeName;
 use ap_tui::{
@@ -78,7 +80,7 @@ fn run() -> anyhow::Result<ExitCode> {
         None => {
             let startup = build_startup(
                 cli.live,
-                &cli.venue,
+                cli.venue.as_deref(),
                 cli.symbol.map(|s| vec![s]).unwrap_or_default(),
                 cli.mtf,
                 cli.preset.as_deref(),
@@ -114,7 +116,7 @@ fn run() -> anyhow::Result<ExitCode> {
 fn launch_tui_from_args(plain: bool, args: &TuiArgs) -> anyhow::Result<ExitCode> {
     let startup = build_startup(
         args.live,
-        &args.venue,
+        args.venue.as_deref(),
         args.symbol
             .as_ref()
             .map(|s| vec![s.clone()])
@@ -129,7 +131,7 @@ fn launch_tui_from_args(plain: bool, args: &TuiArgs) -> anyhow::Result<ExitCode>
 fn launch_live_from_args(plain: bool, args: &LiveArgs) -> anyhow::Result<ExitCode> {
     let startup = build_startup(
         true,
-        &args.venue,
+        args.venue.as_deref(),
         args.symbols.clone(),
         args.mtf,
         args.preset.as_deref(),
@@ -140,12 +142,19 @@ fn launch_live_from_args(plain: bool, args: &LiveArgs) -> anyhow::Result<ExitCod
 
 fn build_startup(
     live: bool,
-    venue: &str,
+    venue: Option<&str>,
     symbols: Vec<String>,
     mtf: bool,
     preset: Option<&str>,
     theme: Option<&str>,
 ) -> anyhow::Result<StartupOptions> {
+    // `algopal live` with no symbols streams the documented trio; an empty
+    // subscription would open a chart with nothing behind it.
+    let symbols = if live && symbols.is_empty() {
+        default_live_symbols()
+    } else {
+        symbols
+    };
     let canonical_symbols: Vec<String> = symbols
         .into_iter()
         .map(|s| commands::canonical_symbol(&s))
@@ -157,11 +166,12 @@ fn build_startup(
         .map(|raw| raw.parse::<ThemeName>().map_err(anyhow::Error::msg))
         .transpose()?;
     let live_config = if live {
-        let parsed_venue = LiveVenue::parse_id(venue).map_err(anyhow::Error::msg)?;
-        Some(LiveFeedConfig::for_venue(
-            parsed_venue,
-            canonical_symbols.clone(),
-        ))
+        let chain = resolve_live_chain(venue, &canonical_symbols)?;
+        let primary = chain.first().copied().unwrap_or_default();
+        Some(
+            LiveFeedConfig::for_venue(primary, canonical_symbols.clone())
+                .with_failover(chain.iter().skip(1).copied().collect()),
+        )
     } else {
         None
     };
@@ -186,6 +196,56 @@ fn build_startup(
         // default glyph set for the interactive path.
         ascii: false,
     })
+}
+
+/// The chain a live preview should run: the explicit `--venue` alone, or the
+/// configured `[data].streaming` order for the first symbol.
+///
+/// A missing or unreadable config is not fatal here: the preview falls back to
+/// the default venue rather than refusing to start, and `config validate`
+/// remains the place that reports a broken file.
+fn resolve_live_chain(
+    explicit: Option<&str>,
+    symbols: &[String],
+) -> anyhow::Result<Vec<LiveVenue>> {
+    if let Some(raw) = explicit {
+        let venue = LiveVenue::parse_id(raw).map_err(anyhow::Error::msg)?;
+        return Ok(vec![venue]);
+    }
+    let configured = AppPaths::discover()
+        .ok()
+        .and_then(|paths| load_config(&paths).ok())
+        .map(|config| {
+            config
+                .data
+                .streaming_for(symbols.first().map_or("", String::as_str))
+                .to_vec()
+        })
+        .unwrap_or_default();
+    let chain: Vec<LiveVenue> = configured
+        .iter()
+        .filter_map(|provider| live_venue_for(*provider))
+        .collect();
+    if chain.is_empty() {
+        Ok(vec![LiveVenue::default()])
+    } else {
+        Ok(chain)
+    }
+}
+
+/// The symbols a live session streams when the user names none, matching
+/// `algopal live --help`.
+fn default_live_symbols() -> Vec<String> {
+    ["BTC", "ETH", "SOL"].map(str::to_owned).to_vec()
+}
+
+/// The preview venue that speaks for `provider`, when one exists.
+const fn live_venue_for(provider: ProviderId) -> Option<LiveVenue> {
+    match provider {
+        ProviderId::Hyperliquid => Some(LiveVenue::Hyperliquid),
+        ProviderId::Kraken => Some(LiveVenue::Kraken),
+        _ => None,
+    }
 }
 
 fn launch_tui(plain: bool, startup: StartupOptions, backfill: bool) -> anyhow::Result<ExitCode> {
@@ -253,7 +313,7 @@ fn command_path(matches: &ArgMatches) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{build_startup, exit_code};
+    use super::{LiveVenue, build_startup, exit_code};
 
     #[test]
     fn exit_codes_follow_clap() {
@@ -263,8 +323,8 @@ mod tests {
 
     #[test]
     fn a_live_startup_without_a_symbol_opens_the_feeds_first_instrument() {
-        let startup =
-            build_startup(true, "hyperliquid", Vec::new(), false, None, None).expect("startup");
+        let startup = build_startup(true, Some("hyperliquid"), Vec::new(), false, None, None)
+            .expect("startup");
         assert_eq!(
             startup.symbol.as_deref(),
             Some("BTC/USD"),
@@ -274,9 +334,45 @@ mod tests {
     }
 
     #[test]
-    fn an_offline_startup_without_a_symbol_opens_no_chart() {
+    fn an_explicit_venue_wins_and_keeps_a_single_member_chain() {
+        let startup = build_startup(
+            true,
+            Some("kraken"),
+            vec!["BTC".to_owned()],
+            false,
+            None,
+            None,
+        )
+        .expect("startup");
+        let live = startup.live.expect("live config");
+        assert_eq!(live.venue, LiveVenue::Kraken);
+        assert!(
+            live.failover.is_empty(),
+            "an explicit --venue must not be silently extended"
+        );
+    }
+
+    #[test]
+    fn a_live_startup_without_symbols_streams_the_documented_trio() {
         let startup =
-            build_startup(false, "hyperliquid", Vec::new(), false, None, None).expect("startup");
+            build_startup(true, Some("kraken"), Vec::new(), false, None, None).expect("startup");
+        let live = startup.live.expect("live config");
+        assert_eq!(
+            live.symbols,
+            vec![
+                "BTC/USD".to_owned(),
+                "ETH/USD".to_owned(),
+                "SOL/USD".to_owned()
+            ],
+            "the help promises BTC ETH SOL; an empty subscription would show nothing"
+        );
+        assert_eq!(startup.symbol.as_deref(), Some("BTC/USD"));
+    }
+
+    #[test]
+    fn an_offline_startup_without_a_symbol_opens_no_chart() {
+        let startup = build_startup(false, Some("hyperliquid"), Vec::new(), false, None, None)
+            .expect("startup");
         assert_eq!(startup.symbol, None);
         assert!(startup.live.is_none());
     }

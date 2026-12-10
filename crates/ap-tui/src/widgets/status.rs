@@ -819,6 +819,13 @@ fn feeds_segment(status: &StatusState, theme: &ResolvedTheme, full: bool) -> Seg
             on_bar(theme, theme.style(feed.health.role())),
         ));
     }
+    if full && let Some((from, to)) = status.failover {
+        spans.push(Span::styled(" ", theme.surface_alt_style()));
+        spans.push(Span::styled(
+            format!("{}->{}", from.tag(), to.tag()),
+            on_bar(theme, theme.style(ColorRole::Warn)),
+        ));
+    }
     Segment::new(spans)
 }
 
@@ -934,6 +941,19 @@ mod tests {
         assert_eq!(UtcClock::new(24, 0, 0), None);
         assert_eq!(UtcClock::new(0, 60, 0), None);
         assert_eq!(UtcClock::from_seconds_of_day(86_400), None);
+    }
+
+    #[test]
+    fn a_switch_appears_on_the_bar_as_from_then_to() {
+        let mut state = AppState::new();
+        state.set_feed_health(FeedProvider::Hyperliquid, FeedHealth::Down);
+        state.set_feed_health(FeedProvider::Kraken, FeedHealth::Live);
+        state.set_feed_failover(FeedProvider::Hyperliquid, FeedProvider::Kraken);
+        let text = text_of(&StatusBar::new(&state).line(200));
+        assert!(
+            text.contains("HL->KR"),
+            "the bar must name the pair that switched: {text}"
+        );
     }
 
     #[test]

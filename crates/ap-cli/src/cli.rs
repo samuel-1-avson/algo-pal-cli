@@ -44,8 +44,9 @@ pub struct Cli {
     pub live: bool,
 
     /// Venue for `--live` WebSocket preview (`hyperliquid`, `hl-testnet`, `kraken`).
-    #[arg(long, default_value = "hyperliquid")]
-    pub venue: String,
+    /// Without it, the configured `[data].streaming` chain is used, in order.
+    #[arg(long)]
+    pub venue: Option<String>,
 
     /// Symbol to focus on TUI startup (for example `BTC` or `BTC/USD`).
     #[arg(short = 's', long)]
@@ -900,8 +901,9 @@ pub struct TuiArgs {
     pub live: bool,
 
     /// Venue for `--live` WebSocket preview (`hyperliquid`, `hl-testnet`, `kraken`).
-    #[arg(long, default_value = "hyperliquid")]
-    pub venue: String,
+    /// Without it, the configured `[data].streaming` chain is used, in order.
+    #[arg(long)]
+    pub venue: Option<String>,
 
     /// Symbol to focus on TUI startup (for example `BTC` or `BTC/USD`).
     #[arg(short = 's', long)]
@@ -927,9 +929,10 @@ pub struct LiveArgs {
     #[arg(value_name = "SYMBOL")]
     pub symbols: Vec<String>,
 
-    /// WebSocket venue (`hyperliquid`, `hl-testnet`, `kraken`).
-    #[arg(long, default_value = "hyperliquid")]
-    pub venue: String,
+    /// WebSocket venue (`hyperliquid`, `hl-testnet`, `kraken`). Without it, the
+    /// configured `[data].streaming` chain is used, in order.
+    #[arg(long)]
+    pub venue: Option<String>,
 
     /// Open the 2×2 synchronized MTF chart grid alongside the live stream.
     #[arg(long)]
@@ -1014,6 +1017,27 @@ mod tests {
         let mut raw = vec!["algopal"];
         raw.extend_from_slice(args);
         Cli::try_parse_from(raw).unwrap()
+    }
+
+    #[test]
+    fn the_live_venue_is_optional_so_the_chain_comes_from_config() {
+        let cli = parse(&["live", "BTC/USD"]);
+        assert!(
+            matches!(&cli.command, Some(Command::Live(live)) if live.venue.is_none()),
+            "omitting --venue must leave the chain to [data].streaming"
+        );
+
+        let cli = parse(&["live", "BTC/USD", "--venue", "kraken"]);
+        assert!(
+            matches!(&cli.command, Some(Command::Live(live)) if live.venue.as_deref() == Some("kraken")),
+            "an explicit --venue must survive parsing"
+        );
+
+        let cli = parse(&["tui", "--live"]);
+        assert!(
+            matches!(&cli.command, Some(Command::Tui(tui)) if tui.venue.is_none()),
+            "the TUI's --live must follow the same rule"
+        );
     }
 
     #[test]
@@ -1178,6 +1202,8 @@ mod tests {
             &["tui", "--live", "--mtf", "-s", "BTC", "-p", "scalping"],
             &["ui", "--theme", "cyber"],
             &["live", "BTC", "ETH", "--venue", "kraken"],
+            &["live", "BTC"],
+            &["tui", "--live"],
             &["sql"],
             &["sql", "SELECT COUNT(*) FROM candles", "--limit", "50"],
             &["query", "SELECT * FROM bars LIMIT 5"],

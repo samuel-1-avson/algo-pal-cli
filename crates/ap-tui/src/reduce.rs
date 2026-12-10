@@ -407,6 +407,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.set_feed_health(provider, health);
             Vec::new()
         }
+        Action::SetFeedFailover { from, to } => {
+            state.set_feed_failover(from, to);
+            Vec::new()
+        }
         Action::Resize => {
             state.mark_dirty();
             Vec::new()

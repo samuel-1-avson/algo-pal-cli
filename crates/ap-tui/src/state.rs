@@ -361,6 +361,9 @@ pub struct StatusState {
     pub message: String,
     /// Health of every market-data provider, in display order.
     pub feeds: Vec<FeedStatus>,
+    /// The most recent provider switch, as `(from, to)`, when the live feed is
+    /// running a chain and had to promote a fallback.
+    pub failover: Option<(FeedProvider, FeedProvider)>,
     /// The UTC clock the shell last injected. Rendering never reads one.
     pub clock: Option<UtcClock>,
 }
@@ -373,6 +376,7 @@ impl Default for StatusState {
             api_version: None,
             message: "starting".to_owned(),
             feeds: FeedStatus::unknown_all(),
+            failover: None,
             clock: None,
         }
     }
@@ -746,6 +750,24 @@ pub struct LiveOrderBook {
 }
 
 impl LiveOrderBook {
+    /// An empty ladder attributed to `venue`.
+    #[must_use]
+    pub fn empty(symbol: &str, venue: ProviderId) -> Self {
+        Self {
+            symbol: symbol.to_owned(),
+            venue,
+            bids: Vec::new(),
+            asks: Vec::new(),
+            sequence: None,
+        }
+    }
+
+    /// Whether this ladder has a snapshot to apply deltas to.
+    #[must_use]
+    pub fn has_baseline(&self) -> bool {
+        self.sequence.is_some() || !self.bids.is_empty() || !self.asks.is_empty()
+    }
+
     /// Replaces both sides from a validated [`BookSnapshot`].
     pub fn apply_snapshot(&mut self, snapshot: &BookSnapshot) {
         self.venue = snapshot.venue;
@@ -1487,6 +1509,15 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// Records that the live feed left `from` and promoted `to`.
+    pub(crate) fn set_feed_failover(&mut self, from: FeedProvider, to: FeedProvider) {
+        if self.status.failover == Some((from, to)) {
+            return;
+        }
+        self.status.failover = Some((from, to));
+        self.dirty = true;
+    }
+
     /// Scrolls the help overlay, clamped to its last content line.
     pub(crate) fn scroll_help(&mut self, delta: i16) {
         let max = help::max_scroll();
@@ -2207,35 +2238,18 @@ impl AppState {
             }
             MarketEvent::BookSnapshot(snapshot) => {
                 self.data.live.venue = Some(snapshot.venue);
-                let book = self
-                    .data
-                    .live
-                    .books
-                    .entry(snapshot.symbol.clone())
-                    .or_insert_with(|| LiveOrderBook {
-                        symbol: snapshot.symbol.clone(),
-                        venue: snapshot.venue,
-                        bids: Vec::new(),
-                        asks: Vec::new(),
-                        sequence: None,
-                    });
-                book.apply_snapshot(snapshot);
+                live_book(&mut self.data.live.books, &snapshot.symbol, snapshot.venue)
+                    .apply_snapshot(snapshot);
             }
             MarketEvent::BookDelta(delta) => {
                 self.data.live.venue = Some(delta.venue);
-                let book = self
-                    .data
-                    .live
-                    .books
-                    .entry(delta.symbol.clone())
-                    .or_insert_with(|| LiveOrderBook {
-                        symbol: delta.symbol.clone(),
-                        venue: delta.venue,
-                        bids: Vec::new(),
-                        asks: Vec::new(),
-                        sequence: None,
-                    });
-                book.apply_delta(delta);
+                let book = live_book(&mut self.data.live.books, &delta.symbol, delta.venue);
+                // A delta needs a baseline. After a promotion the ladder is
+                // empty until the new venue's snapshot lands, so dropping the
+                // delta here is the only way two tapes' levels stay apart.
+                if book.has_baseline() {
+                    book.apply_delta(delta);
+                }
             }
             MarketEvent::Bar(bar) => {
                 self.data.live.venue = Some(bar.venue);
@@ -2633,6 +2647,22 @@ impl Default for AppState {
     }
 }
 
+/// Returns the live book for `symbol`, replacing a ladder that another venue
+/// left behind so a promotion never merges two tapes' levels.
+fn live_book<'a>(
+    books: &'a mut BTreeMap<String, LiveOrderBook>,
+    symbol: &str,
+    venue: ProviderId,
+) -> &'a mut LiveOrderBook {
+    let book = books
+        .entry(symbol.to_owned())
+        .or_insert_with(|| LiveOrderBook::empty(symbol, venue));
+    if book.venue != venue {
+        *book = LiveOrderBook::empty(symbol, venue);
+    }
+    book
+}
+
 /// Updates a watchlist live quote entry with an observed exact price.
 fn record_live_price(
     quotes: &mut BTreeMap<String, LiveQuote>,
@@ -2760,6 +2790,8 @@ fn panes_for(workspace: Workspace) -> Vec<PaneState> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
     use super::*;
 
     #[test]
@@ -2819,6 +2851,49 @@ mod tests {
         assert_eq!(
             state.frame_regions().telemetry,
             Some(Rect::new(0, 1, 200, 1))
+        );
+    }
+
+    #[test]
+    fn a_ladder_left_by_the_old_venue_is_not_merged_with_the_new_one() {
+        let mut state = AppState::new();
+        let at = Timestamp::from_millisecond(1_800_000_000_000).expect("timestamp");
+        let level = |price: &str, qty: &str| {
+            BookLevel::new(
+                price.parse::<Price>().expect("price"),
+                qty.parse::<ap_core::Qty>().expect("qty"),
+            )
+        };
+        state.apply_live_event(&MarketEvent::BookSnapshot(BookSnapshot::new(
+            "BTC/USD",
+            ProviderId::Hyperliquid,
+            vec![level("60000", "1")],
+            vec![level("60001", "1")],
+            Some(at),
+            at,
+            Some(7),
+        )));
+        let book = &state.data.live.books["BTC/USD"];
+        assert_eq!(book.venue, ProviderId::Hyperliquid);
+        assert_eq!(book.sequence, Some(7));
+
+        // A delta from another tape arrives after the promotion. It must not
+        // land on the old venue's ladder: the levels are reset, the delta is
+        // dropped until the promoted venue sends its own snapshot.
+        state.apply_live_event(&MarketEvent::BookDelta(BookDelta {
+            symbol: "BTC/USD".to_owned(),
+            venue: ProviderId::Kraken,
+            bids: vec![level("59999", "2")],
+            asks: Vec::new(),
+            venue_time: Some(at),
+            received_at: at,
+            sequence: Some(8),
+        }));
+        let book = &state.data.live.books["BTC/USD"];
+        assert_eq!(book.venue, ProviderId::Kraken);
+        assert!(
+            book.bids.is_empty() && book.asks.is_empty(),
+            "the outgoing venue's levels must not survive a promotion"
         );
     }
 }

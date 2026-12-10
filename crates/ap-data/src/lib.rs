@@ -17,6 +17,8 @@
 
 pub mod bar_builder;
 pub mod coinbase;
+pub mod failover;
+pub mod families;
 pub mod fx;
 pub mod history;
 pub mod hyperliquid;
@@ -33,6 +35,8 @@ pub mod yahoo;
 
 pub use bar_builder::{BarBuilder, BarBuilderConfig, build_bars};
 pub use coinbase::{COINBASE_EXCHANGE, COINBASE_PRODUCTS, CoinbaseRest, MAX_COINBASE_PAGES};
+pub use failover::{ChainMember, FailoverPolicy, FailoverSource, FailoverState, SwitchReason};
+pub use families::{FamilyError, InstrumentFamily, family_for, resolve_chain_family};
 pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, convert};
 pub use history::{
     DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES,
