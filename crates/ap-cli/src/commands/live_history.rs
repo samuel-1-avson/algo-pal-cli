@@ -327,6 +327,7 @@ fn venue_label(venue: LiveVenue) -> &'static str {
 /// The interval spelling the CLI uses (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`).
 fn interval_label(timeframe: Timeframe) -> &'static str {
     match timeframe {
+        Timeframe::S1 => "1s",
         Timeframe::M1 => "1m",
         Timeframe::M5 => "5m",
         Timeframe::M15 => "15m",

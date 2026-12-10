@@ -694,6 +694,7 @@ pub fn parse_timeframe(text: &str) -> Result<Timeframe, CliError> {
 #[must_use]
 pub const fn timeframe_name(timeframe: Timeframe) -> &'static str {
     match timeframe {
+        Timeframe::S1 => "1s",
         Timeframe::M1 => "1m",
         Timeframe::M5 => "5m",
         Timeframe::M15 => "15m",

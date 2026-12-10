@@ -124,6 +124,11 @@ pub enum ProviderId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Timeframe {
+    /// One second. Built from live trades only and never backfilled: no venue
+    /// in the port serves one-second history, so the series starts when the
+    /// feed does (ADR-015).
+    #[serde(rename = "1s")]
+    S1,
     /// One minute.
     #[serde(rename = "1m")]
     M1,
@@ -564,7 +569,20 @@ mod tests {
     }
 
     #[test]
+    fn one_second_is_the_smallest_timeframe() {
+        assert!(
+            Timeframe::S1 < Timeframe::M1,
+            "S1 sorts below every bar frame"
+        );
+        let wire = serde_json::to_string(&Timeframe::S1).expect("serializes");
+        assert_eq!(wire, "\"1s\"");
+        let parsed: Timeframe = serde_json::from_str("\"1s\"").expect("parses");
+        assert_eq!(parsed, Timeframe::S1);
+    }
+
+    #[test]
     fn timeframe_uses_reference_wire_names() {
+        assert_wire(Timeframe::S1, "1s");
         assert_wire(Timeframe::M1, "1m");
         assert_wire(Timeframe::M5, "5m");
         assert_wire(Timeframe::M15, "15m");

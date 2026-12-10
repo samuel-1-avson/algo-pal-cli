@@ -436,6 +436,7 @@ impl Bar {
 #[must_use]
 pub const fn timeframe_millis(timeframe: Timeframe) -> i64 {
     match timeframe {
+        Timeframe::S1 => 1_000,
         Timeframe::M1 => 60_000,
         Timeframe::M5 => 300_000,
         Timeframe::M15 => 900_000,
@@ -912,6 +913,7 @@ mod tests {
 
     #[test]
     fn timeframe_millis_maps_every_timeframe() {
+        assert_eq!(timeframe_millis(Timeframe::S1), 1_000);
         assert_eq!(timeframe_millis(Timeframe::M1), 60_000);
         assert_eq!(timeframe_millis(Timeframe::M5), 300_000);
         assert_eq!(timeframe_millis(Timeframe::M15), 900_000);

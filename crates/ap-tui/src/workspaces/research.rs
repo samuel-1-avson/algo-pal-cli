@@ -1103,6 +1103,7 @@ fn status_line(run: RunState, theme: &ResolvedTheme) -> Line<'static> {
 /// The wire spelling of a timeframe, for compact display.
 const fn timeframe_label(timeframe: Timeframe) -> &'static str {
     match timeframe {
+        Timeframe::S1 => "1s",
         Timeframe::M1 => "1m",
         Timeframe::M5 => "5m",
         Timeframe::M15 => "15m",

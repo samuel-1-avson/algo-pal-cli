@@ -1032,3 +1032,50 @@ fn streaming_and_batch_agree_across_sessions_on_thousands_of_trades() {
         }
     }
 }
+
+#[test]
+fn one_second_bars_bucket_trades_on_the_second() {
+    // ADR-015: S1 is a live-built series. The builder must treat it like any
+    // other anchored period — a trade at :00.000, one at :00.400 and one at
+    // :01.200 produce two 1s bars, the second of which is still forming.
+    let mut builder = make_builder(CRYPTO, Timeframe::S1, SessionId::Crypto24x7);
+    let start = utc_s(2026, 1, 5, 14, 30, 0);
+
+    assert!(push(&mut builder, CRYPTO, start, "100").is_none());
+    assert!(
+        push(
+            &mut builder,
+            CRYPTO,
+            start + SignedDuration::from_millis(400),
+            "101"
+        )
+        .is_none(),
+        "a trade inside the same second stays in the forming bar"
+    );
+    let first = push(
+        &mut builder,
+        CRYPTO,
+        start + SignedDuration::from_millis(1_200),
+        "102",
+    )
+    .expect("a trade in the next second closes the :00 bar");
+    assert_eq!(first.open_time, start);
+    assert_eq!(first.high, price("101"), "the bucket kept its extrema");
+    assert_eq!(first.close, price("101"));
+    assert_eq!(
+        first.timeframe,
+        Timeframe::S1,
+        "the bar is stamped with the requested frame"
+    );
+
+    let closing = push(
+        &mut builder,
+        CRYPTO,
+        start + SignedDuration::from_millis(2_000),
+        "103",
+    )
+    .expect("the :02 trade closes the :01 bar");
+    assert_eq!(closing.open_time, start + SignedDuration::from_secs(1));
+    assert_eq!(closing.open, price("102"));
+    assert_eq!(closing.close, price("102"));
+}

@@ -272,6 +272,7 @@ pub(crate) const fn periods_per_year(timeframe: Timeframe) -> u32 {
 /// Wire spelling of a timeframe, used in the annualization sentence.
 pub(crate) const fn timeframe_wire(timeframe: Timeframe) -> &'static str {
     match timeframe {
+        Timeframe::S1 => "1s",
         Timeframe::M1 => "1m",
         Timeframe::M5 => "5m",
         Timeframe::M15 => "15m",
