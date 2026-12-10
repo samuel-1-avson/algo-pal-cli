@@ -41,7 +41,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | **done** | `74916ac` — 298/298, clippy 0, parity 6/6 |
 | REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | **done** | `a25297b` — 136/136 incl. the lifecycle e2e, trio 390/390 |
 | REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | **done** | `8b579ec` — 86/86, parity 6/6. Warmup was already identical; the batch's *non-causal* length guard is the only divergence |
-| REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | running | `deleg_0bf60fbd` |
+| REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | **done** | `0fe3bef` — 125/125 incl. 70 golden fixtures at 1e-9, parity 6/6 |
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | **done** | `ff99183` — `unmaintained = "all"` plus one time-bounded ignore (D-063); 17 duplicates are upstream-pinned, none dedupe-able. Workspace nextest deferred to the T22 gate (no code changed here) |
 | REM-T19 | W6 | `ap-oms`: split `service/` into modules | **done** | `89eeea5` — 2,859 → 292-line facade + 12 modules (max 452). Provable move: fn-name multiset and `pub fn` surface identical to HEAD, no new `pub` item. 118+135+390 tests, clippy 0 |
@@ -178,6 +178,25 @@ build is not reliable regardless of what changed.
   (1.1+) restricts file access to one root and would let the views stay lazy —
   but it changes the sandbox model and was not evaluated here. Recorded so the
   next person sees a deliberate trade, not an oversight.
+- **REM-B18 — the margin model exists but nothing can select it.** `AccountMode`
+  is not plumbed through `ap-api`, `ap-cli` or `ap-tui`, so from a user's seat
+  the feature is unreachable; only `run_backtest_with_mode` callers in tests ever
+  pass `MarginPerp`. The plan scoped T16 to `ap-backtest`, so this is a scope
+  line, not a defect — but an unreachable mode is dead weight until a follow-up
+  exposes it (`backtest --mode margin --max-leverage …`) and serializes
+  `FundingCharge`/`LiquidationEvent`/`RejectedEntry`, which are not `Serialize`
+  today.
+- **REM-B19 — golden rule 3 now holds on the new path only.** The spot session
+  keeps its original `f64` arithmetic because the 70 golden fixtures encode that
+  rounding; re-deriving it in `Decimal` would be a parity break, not a fix. The
+  margin session is exact. Anyone reading the crate should know which half is
+  which, so `margin.rs` says so in its module doc and the manifest says so at the
+  dependency.
+- **REM-B20 — funding is charged at the first bar `at or after` each boundary,
+  all missed boundaries included.** On a coarse timeframe (or across a data gap)
+  three boundaries can settle at one bar's open. That is causal and consistent
+  with the stated rule, but it is an approximation of a mark-price settlement, and
+  the event log repeats the same `settlement_price` for each of them.
 - **REM-B15 — the Windows replace has a non-atomic fallback.** `publish_part`
   tries `fs::rename` first, which on Windows already replaces an existing file
   (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`), so the normal path is atomic.
