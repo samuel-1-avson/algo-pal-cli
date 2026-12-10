@@ -197,8 +197,11 @@ impl CandlesResponse {
 
     /// Returns `true` when no bars were returned.
     ///
-    /// A successful [`crate::ApiClient::candles`] call is never empty: an
-    /// empty range is reported as [`crate::ApiError::NoData`].
+    /// [`crate::ApiClient::candles`] never answers an empty range with an empty
+    /// [`CandlesResponse`]: it reports [`crate::ApiError::NoData`] instead. A
+    /// pane may still hold an empty response, because "nothing is stored for
+    /// this window yet" is drawn as an empty series (a live chart fills from
+    /// the feed) rather than as a failed load.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.candles.is_empty()

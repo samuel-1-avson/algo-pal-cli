@@ -163,15 +163,30 @@ fn run_request() -> BacktestRunRequest {
 /// every call with a typed error.
 struct FakeClient {
     fail: bool,
+    empty: bool,
 }
 
 impl FakeClient {
     const fn healthy() -> Self {
-        Self { fail: false }
+        Self {
+            fail: false,
+            empty: false,
+        }
     }
 
     const fn failing() -> Self {
-        Self { fail: true }
+        Self {
+            fail: true,
+            empty: false,
+        }
+    }
+
+    /// A store that holds no bars for the requested window.
+    const fn empty_store() -> Self {
+        Self {
+            fail: false,
+            empty: true,
+        }
     }
 
     fn error(method: &str) -> ApiError {
@@ -191,6 +206,8 @@ impl ApiClient for FakeClient {
     fn candles(&self, request: &CandlesQuery) -> Result<CandlesResponse, ApiError> {
         if self.fail {
             Err(Self::error("candles"))
+        } else if self.empty {
+            Err(ApiError::no_data(request.symbol.clone(), request.timeframe))
         } else {
             let mut response = candles();
             response.symbol.clone_from(&request.symbol);
@@ -434,4 +451,45 @@ fn a_successful_call_clears_the_previous_error() {
         Action::StrategiesLoaded(Box::new(vec![summary()])),
     );
     assert!(state.data().last_error.is_none());
+}
+
+#[test]
+fn a_window_with_no_stored_bars_loads_as_an_empty_series_not_a_failure() {
+    // A live startup asks for a window of stored bars the instant the feed
+    // opens, and the venue's series in the store may hold nothing there yet.
+    // The pane must take that as "empty chart that fills from the feed", not as
+    // a failed load: no error, no pending request left behind.
+    let mut state = AppState::new();
+    let query = query();
+    let action = execute_effect(
+        &FakeClient::empty_store(),
+        &Effect::Candles(Box::new(query.clone())),
+    )
+    .expect("a candles effect answers with one action");
+
+    match &action {
+        Action::CandlesLoaded(response) => {
+            assert!(response.is_empty(), "the series is empty, not stale");
+            assert_eq!(response.symbol, query.symbol);
+            assert_eq!(response.timeframe, query.timeframe);
+            assert_eq!(response.venue, query.venue);
+        }
+        other => panic!("expected CandlesLoaded, got {other:?}"),
+    }
+
+    let _ = reduce(&mut state, Action::LoadCandles(Box::new(query.clone())));
+    assert_eq!(state.data().pending_requests, 1, "the load is in flight");
+
+    let _ = reduce(&mut state, action);
+    assert!(state.data().last_error.is_none(), "no error is recorded");
+    assert_eq!(
+        state.data().candles.as_ref().map(CandlesResponse::len),
+        Some(0),
+        "the pane holds the empty window"
+    );
+    assert_eq!(
+        state.data().pending_requests,
+        0,
+        "the in-flight chip clears, so the header shows no request"
+    );
 }

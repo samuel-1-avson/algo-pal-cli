@@ -294,10 +294,14 @@ pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action>
         }),
         Effect::Candles(query) => Some(match client.candles(query) {
             Ok(candles) => Action::CandlesLoaded(Box::new(candles)),
+            Err(ap_api::ApiError::NoData { .. }) => empty_candles(query),
             Err(error) => request_failed(RequestKind::Candles, &error),
         }),
         Effect::MtfCandles(query) => Some(match client.candles(query) {
             Ok(candles) => Action::MtfCandlesLoaded(Box::new(candles)),
+            Err(ap_api::ApiError::NoData { .. }) => {
+                Action::MtfCandlesLoaded(Box::new(empty_candles_response(query)))
+            }
             Err(error) => request_failed(RequestKind::MtfCandles, &error),
         }),
         Effect::Indicators(job) => Some(run_indicators_job(job)),
@@ -379,6 +383,29 @@ fn request_failed(request: RequestKind, error: &ap_api::ApiError) -> Action {
     Action::RequestFailed {
         request,
         reason: error.to_string().into_boxed_str(),
+    }
+}
+
+/// A candle window the store holds no closed bars for.
+///
+/// `ApiClient::candles` reports an empty range as [`ap_api::ApiError::NoData`],
+/// which is the right answer for a request: nothing matched. For a *pane* it is
+/// not an error. A live startup asks for a window of stored bars the moment the
+/// feed opens, and the venue's own series in the store may begin at that very
+/// instant, so the honest thing to draw is an empty chart that fills itself one
+/// closed bar at a time — not a red `candles failed` chip over a chart that is
+/// about to work.
+fn empty_candles(query: &ap_api::CandlesQuery) -> Action {
+    Action::CandlesLoaded(Box::new(empty_candles_response(query)))
+}
+
+/// The empty series a [`ap_api::CandlesQuery`] answers with when nothing is stored.
+fn empty_candles_response(query: &ap_api::CandlesQuery) -> ap_api::CandlesResponse {
+    ap_api::CandlesResponse {
+        symbol: query.symbol.clone(),
+        timeframe: query.timeframe,
+        venue: query.venue,
+        candles: Vec::new(),
     }
 }
 
