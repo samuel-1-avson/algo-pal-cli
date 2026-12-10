@@ -33,6 +33,7 @@
 mod audit;
 mod backtest;
 mod book;
+mod bots;
 mod calendar;
 mod candles;
 mod completions;
@@ -40,6 +41,7 @@ mod config;
 mod daemon;
 mod data;
 mod doctor;
+mod engine;
 mod kill;
 mod ledger;
 mod live_history;
@@ -218,6 +220,8 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Scan(args)) => scan::run(args, out).await.map(Dispatched::from),
         Some(Command::Sql(args)) => sql::run(args, out).await.map(Dispatched::from),
         Some(Command::Daemon(args)) => daemon::run(args, out).await,
+        Some(Command::Engine(args)) => engine::run(args, out).await,
+        Some(Command::Bots(args)) => bots::run(args, out),
         Some(Command::Order(args)) => order::run(args, out),
         Some(Command::Risk(args)) => risk::run(args, out),
         Some(Command::Kill(args)) => kill::run(args, out),
@@ -267,6 +271,7 @@ const fn phase_of(command: &Command) -> u8 {
         | Command::Config(_) => phase::MARKET_DATA,
         Command::Backtest(_) | Command::Strategy(_) | Command::Scan(_) => phase::QUANT,
         Command::Daemon(_)
+        | Command::Engine(_)
         | Command::Order(_)
         | Command::Bots(_)
         | Command::Risk(_)

@@ -82,6 +82,8 @@ pub enum Command {
     Sql(SqlArgs),
     /// Run and control the local daemon.
     Daemon(DaemonArgs),
+    /// Run the trading engine and control every bot at once.
+    Engine(EngineArgs),
     /// Show the latest quote for one or more symbols.
     #[command(visible_alias = "q")]
     Quote(QuoteArgs),
@@ -134,8 +136,37 @@ pub enum Command {
     Completions(CompletionsArgs),
 }
 
+/// `algopal engine <action>`.
+#[derive(Debug, Clone, Args)]
+pub struct EngineArgs {
+    /// Engine action to run.
+    #[command(subcommand)]
+    pub command: EngineCommand,
+    /// Ledger file (defaults to the configured data directory).
+    #[arg(long, global = true)]
+    pub store: Option<PathBuf>,
+}
+
+/// Engine actions.
+///
+/// `run` and `stop` are the daemon's own lifecycle: the engine is the daemon's
+/// trading half, not a second process.
+#[derive(Debug, Clone, Subcommand)]
+pub enum EngineCommand {
+    /// Run the daemon (and its engine) in the foreground.
+    Run,
+    /// Stop the daemon that owns the engine.
+    Stop,
+    /// Pause every bot that can be paused.
+    Pause,
+    /// Resume every paused bot.
+    Resume,
+    /// Report the engine's counters and series.
+    Status,
+}
+
 /// `algopal daemon <action>`.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct DaemonArgs {
     /// Daemon action to run.
     #[command(subcommand)]
@@ -143,7 +174,7 @@ pub struct DaemonArgs {
 }
 
 /// Daemon lifecycle actions.
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum DaemonCommand {
     /// Run the daemon in the foreground.
     Run(DaemonStoreArgs),
@@ -158,7 +189,7 @@ pub enum DaemonCommand {
 }
 
 /// Options of `daemon run` and `daemon status`.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct DaemonStoreArgs {
     /// Event store the daemon owns; defaults to `<data dir>/ledger.sqlite`.
     #[arg(long, value_name = "PATH")]
@@ -166,7 +197,7 @@ pub struct DaemonStoreArgs {
 }
 
 /// Options of `daemon logs`.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct DaemonLogsArgs {
     /// Keep streaming new lines instead of printing the current tail.
     #[arg(long)]
@@ -510,6 +541,9 @@ pub struct BotsArgs {
     /// Bot action to run.
     #[command(subcommand)]
     pub command: BotsCommand,
+    /// Ledger file (defaults to the configured data directory).
+    #[arg(long, global = true)]
+    pub store: Option<PathBuf>,
 }
 
 /// Bot actions.
@@ -519,12 +553,18 @@ pub enum BotsCommand {
     List,
     /// Create a bot.
     Create(BotCreateArgs),
+    /// Show one bot.
+    Info(BotIdArgs),
     /// Start a bot.
     Start(BotIdArgs),
-    /// Pause a bot.
+    /// Pause a running bot.
     Pause(BotIdArgs),
-    /// Stop a bot.
+    /// Resume a paused bot.
+    Resume(BotIdArgs),
+    /// Stop a bot for good.
     Stop(BotIdArgs),
+    /// Halt a bot and record why.
+    Halt(BotHaltArgs),
     /// Print or follow a bot's log.
     Logs(BotLogsArgs),
 }
@@ -534,9 +574,31 @@ pub enum BotsCommand {
 pub struct BotCreateArgs {
     /// Bot name.
     pub name: String,
-    /// Strategy the bot trades.
+    /// Strategy the bot trades (`ema_crossover`, ...).
     #[arg(long)]
     pub strategy: Option<String>,
+    /// Instrument to trade.
+    #[arg(long, default_value = "BTC/USD")]
+    pub symbol: String,
+    /// Bar size the bot evaluates (`1m`, `15m`, `1h`, ...).
+    #[arg(long, default_value = "1m")]
+    pub timeframe: String,
+    /// Fixed order quantity, exact decimal.
+    #[arg(long, default_value = "0.01")]
+    pub qty: String,
+    /// Closed bars kept in the bot's window.
+    #[arg(long)]
+    pub window: Option<usize>,
+}
+
+/// Arguments of `bots halt`.
+#[derive(Debug, Args)]
+pub struct BotHaltArgs {
+    /// Bot id.
+    pub id: String,
+    /// Why the bot is halted.
+    #[arg(long, default_value = "operator")]
+    pub reason: String,
 }
 
 /// Arguments naming a bot.
@@ -984,11 +1046,12 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 26] = [
+    const NOUNS: [&str; 27] = [
         "tui",
         "live",
         "sql",
         "daemon",
+        "engine",
         "quote",
         "candles",
         "book",
@@ -1058,6 +1121,23 @@ mod tests {
     fn parses_every_leaf_of_the_command_tree() {
         let samples: &[&[&str]] = &[
             &["daemon", "run"],
+            &["engine", "run", "--store", "ledger.sqlite"],
+            &["engine", "stop"],
+            &["engine", "pause"],
+            &["engine", "resume"],
+            &["engine", "status"],
+            &["bots", "create", "alpha", "--strategy", "ema_crossover"],
+            &["bots", "list"],
+            &["bots", "info", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            &["bots", "start", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            &["bots", "resume", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            &[
+                "bots",
+                "halt",
+                "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "--reason",
+                "drill",
+            ],
             &["daemon", "start"],
             &["daemon", "stop"],
             &["daemon", "status"],

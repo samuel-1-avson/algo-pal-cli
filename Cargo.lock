@@ -167,6 +167,7 @@ dependencies = [
  "ap-config",
  "ap-core",
  "ap-data",
+ "ap-engine",
  "ap-oms",
  "ap-risk",
  "ap-store",
@@ -175,8 +176,10 @@ dependencies = [
  "clap",
  "clap_complete",
  "jiff",
+ "serde",
  "serde_json",
  "tokio",
+ "ulid",
  "wiremock",
 ]
 

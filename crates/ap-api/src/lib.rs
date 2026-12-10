@@ -35,8 +35,12 @@ pub mod types;
 pub use client::ApiClient;
 pub use error::ApiError;
 pub use types::{
-    API_VERSION, ApiCapabilities, BacktestRunRequest, BacktestRunResponse, CandlesQuery,
-    CandlesResponse, DaemonStopResponse, HealthResponse, HealthStatus, KillSetParams,
-    KillStatusParams, METHOD_DAEMON_STOP, METHOD_KILL_SET, METHOD_KILL_STATUS, ParameterKind,
-    SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategyParameter, StrategySummary,
+    API_VERSION, ApiCapabilities, BacktestRunRequest, BacktestRunResponse, BotControlParams,
+    BotCreateParams, BotInfoParams, BotResponse, BotView, BotsListResponse, CandlesQuery,
+    CandlesResponse, DaemonStopResponse, EngineControlParams, EngineControlResponse,
+    EngineStatusResponse, HealthResponse, HealthStatus, KillSetParams, KillStatusParams,
+    METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE, METHOD_BOTS_INFO, METHOD_BOTS_LIST,
+    METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS, METHOD_KILL_SET,
+    METHOD_KILL_STATUS, ParameterKind, SeriesView, SqlQueryRequest, SqlQueryResponse,
+    StrategyDetail, StrategyParameter, StrategySummary,
 };

@@ -36,17 +36,25 @@
 //! itself was malformed.
 
 use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ap_api::ipc::{self, Endpoint, Handler, IpcError, RpcError};
 use ap_api::{
-    DaemonStopResponse, KillSetParams, KillStatusParams, METHOD_DAEMON_STOP, METHOD_KILL_SET,
-    METHOD_KILL_STATUS,
+    BotControlParams, BotCreateParams, BotInfoParams, BotResponse, BotView, BotsListResponse,
+    DaemonStopResponse, EngineControlParams, EngineControlResponse, EngineStatusResponse,
+    KillSetParams, KillStatusParams, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE, METHOD_BOTS_INFO,
+    METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS,
+    METHOD_KILL_SET, METHOD_KILL_STATUS, SeriesView,
 };
+use ap_core::BotId;
 use ap_core::instruments::InstrumentRegistry;
+use ap_core::money::Qty;
+use ap_engine::{BotControl, BotRecord, BotSpec, Engine, EngineStatus, RegistryFile};
 use ap_oms::OmsService;
+use ap_strategy::StrategyId;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -142,6 +150,7 @@ async fn serve_store(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatc
         )
     })?;
     let (service, quotes) = open_service_with_quotes(&context, None)?;
+    let (engine, bots) = open_engine(&context.store_path, out)?;
     let registry = InstrumentRegistry::load().map_err(|error| {
         CliError::new(ErrorKind::Config, format!("instrument registry: {error}"))
     })?;
@@ -152,14 +161,16 @@ async fn serve_store(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatc
         path_text(&context.store_path)
     ))?;
     let shutdown = Arc::new(Shutdown::default());
-    let core = Arc::new(Core::new(
+    let core = Arc::new(Core::new(Parts {
         service,
+        engine,
+        bots,
         quotes,
         registry,
         context,
         endpoint,
-        Arc::clone(&shutdown),
-    ));
+        shutdown: Arc::clone(&shutdown),
+    }));
     tokio::spawn(pump(Arc::clone(&core)));
 
     // The pump raises `reached` one interval after a `daemon.stop` reply, so the
@@ -224,6 +235,8 @@ async fn pump(core: Arc<Core>) {
 #[derive(Debug)]
 pub struct Core {
     service: Mutex<OmsService>,
+    engine: Mutex<Engine>,
+    bots: RegistryFile,
     quotes: Arc<StoreQuotes>,
     registry: InstrumentRegistry,
     context: LedgerContext,
@@ -241,24 +254,31 @@ struct Health {
     last_pump_error: Option<String>,
 }
 
+/// The pieces `serve_store` opens before the daemon starts serving.
+struct Parts {
+    service: OmsService,
+    engine: Engine,
+    bots: RegistryFile,
+    quotes: Arc<StoreQuotes>,
+    registry: InstrumentRegistry,
+    context: LedgerContext,
+    endpoint: Endpoint,
+    shutdown: Arc<Shutdown>,
+}
+
 impl Core {
-    fn new(
-        service: OmsService,
-        quotes: Arc<StoreQuotes>,
-        registry: InstrumentRegistry,
-        context: LedgerContext,
-        endpoint: Endpoint,
-        shutdown: Arc<Shutdown>,
-    ) -> Self {
+    fn new(parts: Parts) -> Self {
         Self {
-            service: Mutex::new(service),
-            quotes,
-            registry,
-            context,
-            endpoint,
+            service: Mutex::new(parts.service),
+            engine: Mutex::new(parts.engine),
+            bots: parts.bots,
+            quotes: parts.quotes,
+            registry: parts.registry,
+            context: parts.context,
+            endpoint: parts.endpoint,
             started_at: now_ms(),
             health: Mutex::new(Health::default()),
-            shutdown,
+            shutdown: parts.shutdown,
         }
     }
 
@@ -270,6 +290,10 @@ impl Core {
     }
 
     /// Advance the venue once, drain what it produced, and count the outcome.
+    ///
+    /// Bars also close on this tick, so a quiet minute still delivers the last
+    /// bar of the series to the bots: a mark is not what closes a bar, the
+    /// clock is.
     fn tick_once(&self, now: Timestamp) {
         let (result, drained) = match self.service.lock() {
             Ok(mut service) => {
@@ -280,10 +304,79 @@ impl Core {
             }
             Err(_) => (Err("the ledger lock is poisoned".to_owned()), 0),
         };
+        let bars = self.close_bars(now);
+        let routed = self.route_bars(&bars, now).map_err(|error| error.message);
         let mut health = lock_health(&self.health);
         health.pumps += 1;
         health.events += u64::try_from(drained).unwrap_or(u64::MAX);
-        health.last_pump_error = result.err();
+        health.last_pump_error = result.err().or(routed.err());
+    }
+
+    /// The engine, or a refusal when its lock was poisoned.
+    fn lock_engine(&self) -> Result<MutexGuard<'_, Engine>, RpcError> {
+        self.engine.lock().map_err(|_| {
+            RpcError::domain("the daemon's bot engine lock is poisoned; restart the daemon")
+        })
+    }
+
+    /// Closes every bar whose bucket ended by `now`.
+    fn close_bars(&self, now: Timestamp) -> Vec<ap_engine::BarClose> {
+        match self.lock_engine() {
+            Ok(mut engine) => engine.close_due(now),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Folds one mark into the builder, then routes whatever closed.
+    ///
+    /// A failure here is engine trouble, not a trade refusal: the mark itself
+    /// was written, so it is reported through the health counters instead of
+    /// changing the reply the caller gets for the write.
+    fn observe_mark(&self, symbol: &str, price: ap_core::money::Price, now: Timestamp) {
+        let bars = match self.lock_engine() {
+            Ok(mut engine) => engine.observe_mark(symbol, price, now),
+            Err(error) => {
+                lock_health(&self.health).last_pump_error = Some(error.message);
+                return;
+            }
+        };
+        if let Err(error) = self.route_bars(&bars, now) {
+            lock_health(&self.health).last_pump_error = Some(error.message);
+        }
+    }
+
+    /// Evaluates every running bot on each bar, in order.
+    ///
+    /// The engine is locked before the service, the order every path uses, so a
+    /// control handler and a tick cannot deadlock against each other. A bot the
+    /// bridge could not execute is halted by the engine; that is a registry
+    /// change, so the document is rewritten here.
+    fn route_bars(&self, bars: &[ap_engine::BarClose], now: Timestamp) -> Result<usize, RpcError> {
+        if bars.is_empty() {
+            return Ok(0);
+        }
+        let mut engine = self.lock_engine()?;
+        let mut service = self.lock_service()?;
+        let mut outcomes = 0;
+        let mut halted = false;
+        for bar in bars {
+            for outcome in engine.on_bar(bar, &mut service, now) {
+                outcomes += 1;
+                halted |= outcome.executed.is_err();
+            }
+        }
+        drop(service);
+        if halted {
+            self.save_engine(&engine)?;
+        }
+        Ok(outcomes)
+    }
+
+    /// Writes the registry the engine currently holds.
+    fn save_engine(&self, engine: &Engine) -> Result<(), RpcError> {
+        self.bots
+            .save(&engine.snapshot())
+            .map_err(|error| RpcError::domain(format!("bot registry: {error}")))
     }
 
     fn health_json(&self) -> Value {
@@ -306,20 +399,36 @@ impl Core {
         let price = parse_price(wire_text(params, "price")?)
             .map_err(|error| RpcError::invalid_params(error.to_string()))?;
         let now = now_ms();
-        let mut service = self.lock_service()?;
         let capture = Capture::default();
-        let mut out = capture.output();
-        let result = mark_set_in(&mut service, &self.context, &symbol, price, now, &mut out);
-        // Only a written mark reaches the quote source, so a refused write leaves prices alone.
-        if matches!(
+        let result = {
+            let mut service = self.lock_service()?;
+            let mut out = capture.output();
+            let result = mark_set_in(&mut service, &self.context, &symbol, price, now, &mut out);
+            // Only a written mark reaches the quote source, so a refused write
+            // leaves prices alone.
+            if matches!(
+                result,
+                Ok(Dispatched {
+                    outcome: Outcome::Done { .. },
+                    ..
+                })
+            ) && let Some(instrument) = self.registry.get(&symbol)
+            {
+                self.quotes.record_mark(instrument, price, now);
+            }
+            result
+        };
+        let written = matches!(
             result,
             Ok(Dispatched {
                 outcome: Outcome::Done { .. },
                 ..
             })
-        ) && let Some(instrument) = self.registry.get(&symbol)
-        {
-            self.quotes.record_mark(instrument, price, now);
+        );
+        if written {
+            // The ledger lock is released: the engine takes it again through
+            // the OMS bridge, and it must never be nested under this one.
+            self.observe_mark(&symbol, price, now);
         }
         Ok(envelope(&capture, result))
     }
@@ -395,6 +504,208 @@ impl Core {
         Ok(envelope(&capture, result))
     }
 
+    /// Create a bot and persist the registry.
+    fn bots_create(&self, params: &Value) -> Value {
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = self.create_bot(params, &mut out);
+        envelope(&capture, result)
+    }
+
+    fn create_bot(&self, params: &Value, out: &mut Output) -> Result<Dispatched, CliError> {
+        let request: BotCreateParams = serde_json::from_value(params.clone())
+            .map_err(|error| CliError::validation("params", error.to_string()))?;
+        let timeframe = super::parse_timeframe(&request.timeframe)?;
+        let strategy: StrategyId = request.strategy.parse().map_err(|error| {
+            CliError::validation("strategy", format!("{:?}: {error}", request.strategy))
+        })?;
+        let qty: Qty = request
+            .qty
+            .parse()
+            .map_err(|error| CliError::validation("qty", format!("{:?}: {error}", request.qty)))?;
+        let id = BotId::from_timestamp(now_ms(), ulid::Ulid::new().random())
+            .map_err(|error| CliError::validation("id", error.to_string()))?;
+        let mut spec = BotSpec::new(
+            id,
+            request.name,
+            super::canonical_symbol(&request.symbol),
+            timeframe,
+            strategy,
+            qty,
+        );
+        if let Some(window) = request.window_bars {
+            spec.window_bars = window;
+        }
+        let mut engine = self.lock_engine().map_err(rpc_cli_error)?;
+        let record = engine
+            .create(spec)
+            .map_err(|error| CliError::validation("bot", error.to_string()))?;
+        self.save_engine(&engine).map_err(rpc_cli_error)?;
+        let view = bot_view(&record);
+        out.text(&format!(
+            "bot {} created  {}  {} {}  {}  qty {}",
+            view.id, view.name, view.symbol, view.timeframe, view.strategy, view.qty
+        ))?;
+        data(&BotResponse { bot: view })
+    }
+
+    /// Every bot, in id order.
+    fn bots_list(&self) -> Value {
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = self.list_bots(&mut out);
+        envelope(&capture, result)
+    }
+
+    fn list_bots(&self, out: &mut Output) -> Result<Dispatched, CliError> {
+        let engine = self.lock_engine().map_err(rpc_cli_error)?;
+        let records = engine.list();
+        if records.is_empty() {
+            out.text("no bots")?;
+        }
+        let mut bots = Vec::with_capacity(records.len());
+        for record in records {
+            let view = bot_view(record);
+            out.text(&format!(
+                "{}  {}  {} {}  {}  {}  qty {}",
+                view.id,
+                view.name,
+                view.symbol,
+                view.timeframe,
+                view.strategy,
+                view.state,
+                view.qty
+            ))?;
+            bots.push(view);
+        }
+        data(&BotsListResponse { bots })
+    }
+
+    /// One bot.
+    fn bots_info(&self, params: &Value) -> Value {
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = self.info_bot(params, &mut out);
+        envelope(&capture, result)
+    }
+
+    fn info_bot(&self, params: &Value, out: &mut Output) -> Result<Dispatched, CliError> {
+        let request: BotInfoParams = serde_json::from_value(params.clone())
+            .map_err(|error| CliError::validation("params", error.to_string()))?;
+        let id = parse_bot_id(&request.id)?;
+        let engine = self.lock_engine().map_err(rpc_cli_error)?;
+        let Some(record) = engine.info(id) else {
+            return Err(CliError::validation("id", format!("unknown bot {id}")));
+        };
+        let view = bot_view(record);
+        out.text(&format!("bot {}  {}", view.id, view.state))?;
+        out.text(&format!(
+            "{}  {} {}  {}  qty {}  window {}",
+            view.name, view.symbol, view.timeframe, view.strategy, view.qty, view.window_bars
+        ))?;
+        if let Some(reason) = &view.halt_reason {
+            out.text(&format!("halted: {reason}"))?;
+        }
+        data(&BotResponse { bot: view })
+    }
+
+    /// Apply one control to one bot and persist the registry.
+    fn bots_control(&self, params: &Value) -> Value {
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = self.control_bot(params, &mut out);
+        envelope(&capture, result)
+    }
+
+    fn control_bot(&self, params: &Value, out: &mut Output) -> Result<Dispatched, CliError> {
+        let request: BotControlParams = serde_json::from_value(params.clone())
+            .map_err(|error| CliError::validation("params", error.to_string()))?;
+        let id = parse_bot_id(&request.id)?;
+        let control = match request.control.as_str() {
+            "start" => BotControl::Start,
+            "pause" => BotControl::Pause,
+            "resume" => BotControl::Resume,
+            "stop" => BotControl::Stop,
+            "halt" => BotControl::Halt {
+                reason: request.reason.unwrap_or_else(|| "operator".to_owned()),
+            },
+            other => {
+                return Err(CliError::validation(
+                    "control",
+                    format!(
+                        "unknown control {other:?}: expected start, pause, resume, stop or halt"
+                    ),
+                ));
+            }
+        };
+        let mut engine = self.lock_engine().map_err(rpc_cli_error)?;
+        let record = engine
+            .control(id, &control)
+            .map_err(|error| CliError::validation("bot", error.to_string()))?;
+        self.save_engine(&engine).map_err(rpc_cli_error)?;
+        let view = bot_view(&record);
+        out.text(&format!("bot {} -> {}", view.id, view.state))?;
+        data(&BotResponse { bot: view })
+    }
+
+    /// Counts and series.
+    fn engine_status(&self) -> Value {
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = self.report_status(&mut out);
+        envelope(&capture, result)
+    }
+
+    fn report_status(&self, out: &mut Output) -> Result<Dispatched, CliError> {
+        let engine = self.lock_engine().map_err(rpc_cli_error)?;
+        let status = engine_status(&engine.status());
+        out.text(&format!(
+            "bots {}  running {}  paused {}  halted {}  stopped {}  created {}",
+            status.total,
+            status.running,
+            status.paused,
+            status.halted,
+            status.stopped,
+            status.created
+        ))?;
+        for series in &status.series {
+            out.text(&format!("series {} {}", series.symbol, series.timeframe))?;
+        }
+        data(&status)
+    }
+
+    /// Pause or resume every bot the table accepts it for.
+    fn engine_control(&self, params: &Value) -> Value {
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = self.control_engine(params, &mut out);
+        envelope(&capture, result)
+    }
+
+    fn control_engine(&self, params: &Value, out: &mut Output) -> Result<Dispatched, CliError> {
+        let request: EngineControlParams = serde_json::from_value(params.clone())
+            .map_err(|error| CliError::validation("params", error.to_string()))?;
+        let control = match request.control.as_str() {
+            "pause" => BotControl::Pause,
+            "resume" => BotControl::Resume,
+            other => {
+                return Err(CliError::validation(
+                    "control",
+                    format!("unknown control {other:?}: expected pause or resume"),
+                ));
+            }
+        };
+        let mut engine = self.lock_engine().map_err(rpc_cli_error)?;
+        let changed: Vec<String> = engine
+            .control_all(&control)
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        self.save_engine(&engine).map_err(rpc_cli_error)?;
+        out.text(&format!("{} bots changed", changed.len()))?;
+        data(&EngineControlResponse { changed })
+    }
+
     /// Accept a clean shutdown. The pump drops the listener one interval later.
     fn daemon_stop(&self) -> Result<Value, RpcError> {
         self.shutdown.request();
@@ -403,6 +714,90 @@ impl Core {
             pid: std::process::id(),
         })
         .map_err(|error| RpcError::domain(format!("cannot encode the stop reply: {error}")))
+    }
+}
+
+/// Rehydrates the bot registry that lives beside `store`.
+///
+/// A registry this build cannot read must not keep the ledger daemon down: it
+/// is moved aside as `bots.json.bad` and the engine starts empty, with the
+/// reason printed. Losing bot definitions is visible at once (`bots list`); a
+/// daemon that will not start hides the ledger as well.
+fn open_engine(store: &Path, out: &mut Output) -> Result<(Engine, RegistryFile), CliError> {
+    let file = RegistryFile::beside_ledger(store);
+    let mut engine = Engine::new();
+    match file.load() {
+        Ok(bots) => {
+            engine.restore(bots).map_err(|error| {
+                CliError::new(
+                    ErrorKind::Config,
+                    format!("bot registry {}: {error}", path_text(file.path())),
+                )
+            })?;
+        }
+        Err(error) => {
+            let aside = file.path().with_extension("json.bad");
+            let _ = std::fs::rename(file.path(), &aside);
+            out.text(&format!(
+                "bot registry moved aside to {}: {error}",
+                path_text(&aside)
+            ))?;
+        }
+    }
+    Ok((engine, file))
+}
+
+/// A bot id as the wire spells it.
+fn parse_bot_id(raw: &str) -> Result<BotId, CliError> {
+    raw.parse()
+        .map_err(|error| CliError::validation("id", format!("{raw:?} is not a bot id: {error}")))
+}
+
+/// A poisoned lock as a command failure (it needs a restart, not a retry).
+fn rpc_cli_error(error: RpcError) -> CliError {
+    CliError::new(ErrorKind::Config, error.message)
+}
+
+/// A reply document as the command's data.
+fn data<T: serde::Serialize>(value: &T) -> Result<Dispatched, CliError> {
+    serde_json::to_value(value)
+        .map(Dispatched::done)
+        .map_err(|error| CliError::new(ErrorKind::Config, format!("cannot encode reply: {error}")))
+}
+
+/// The wire view of one bot.
+fn bot_view(record: &BotRecord) -> BotView {
+    let spec = record.spec();
+    BotView {
+        id: spec.id.to_string(),
+        name: spec.name.clone(),
+        symbol: spec.symbol.clone(),
+        timeframe: super::timeframe_name(spec.timeframe).to_owned(),
+        strategy: spec.strategy.to_string(),
+        qty: spec.qty.to_string(),
+        window_bars: spec.window_bars,
+        state: record.state().as_str().to_ascii_lowercase(),
+        halt_reason: record.halt_reason().map(str::to_owned),
+    }
+}
+
+/// The wire view of the engine's counters.
+fn engine_status(status: &EngineStatus) -> EngineStatusResponse {
+    EngineStatusResponse {
+        total: status.total,
+        created: status.created,
+        running: status.running,
+        paused: status.paused,
+        halted: status.halted,
+        stopped: status.stopped,
+        series: status
+            .series
+            .iter()
+            .map(|(symbol, timeframe)| SeriesView {
+                symbol: symbol.clone(),
+                timeframe: super::timeframe_name(*timeframe).to_owned(),
+            })
+            .collect(),
     }
 }
 
@@ -415,6 +810,12 @@ impl Handler for Core {
             "order.confirm" => self.order_confirm(&params),
             METHOD_KILL_SET => self.kill_set(&params),
             METHOD_KILL_STATUS => self.kill_status(&params),
+            METHOD_BOTS_CREATE => Ok(self.bots_create(&params)),
+            METHOD_BOTS_LIST => Ok(self.bots_list()),
+            METHOD_BOTS_INFO => Ok(self.bots_info(&params)),
+            METHOD_BOTS_CONTROL => Ok(self.bots_control(&params)),
+            METHOD_ENGINE_STATUS => Ok(self.engine_status()),
+            METHOD_ENGINE_CONTROL => Ok(self.engine_control(&params)),
             METHOD_DAEMON_STOP => self.daemon_stop(),
             other => Err(RpcError::method_not_found(other)),
         }

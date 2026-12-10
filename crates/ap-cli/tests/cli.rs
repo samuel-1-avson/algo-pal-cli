@@ -157,12 +157,13 @@ fn completions_are_available_as_json_too() {
 fn unimplemented_command_reports_the_phase_and_exits_unavailable() {
     let root = temp_root("unimplemented");
 
-    let output = algopal(&root, &["--json", "bots", "list"]);
+    let stub = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let output = algopal(&root, &["--json", "bots", "logs", stub]);
     assert_eq!(output.status.code(), Some(69));
     let value = json_stdout(&output);
 
     assert_eq!(value["schema"], "algopal.cli.v1");
-    assert_eq!(value["command"], "bots list");
+    assert_eq!(value["command"], "bots logs");
     assert_eq!(value["status"], "unimplemented");
     assert_eq!(value["availableIn"], "Phase 5");
     assert_eq!(value["ok"], false, "a stub must never report success");
@@ -174,12 +175,12 @@ fn unimplemented_command_reports_the_phase_and_exits_unavailable() {
 fn unimplemented_human_message_names_the_phase_and_exits_unavailable() {
     let root = temp_root("unimplemented-human");
 
-    let output = algopal(&root, &["bots", "list"]);
+    let output = algopal(&root, &["bots", "logs", "01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
     assert_eq!(output.status.code(), Some(69));
 
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "bots list is available in Phase 5."
+        "bots logs is available in Phase 5."
     );
 }
 

@@ -40,6 +40,19 @@ pub const METHOD_KILL_STATUS: &str = "kill.status";
 /// The result document is [`DaemonStopResponse`].
 pub const METHOD_DAEMON_STOP: &str = "daemon.stop";
 
+/// Create a bot: [`BotCreateParams`] → [`BotResponse`].
+pub const METHOD_BOTS_CREATE: &str = "bots.create";
+/// List every bot: no parameters → [`BotsListResponse`].
+pub const METHOD_BOTS_LIST: &str = "bots.list";
+/// One bot: [`BotInfoParams`] → [`BotResponse`].
+pub const METHOD_BOTS_INFO: &str = "bots.info";
+/// Apply one control: [`BotControlParams`] → [`BotResponse`].
+pub const METHOD_BOTS_CONTROL: &str = "bots.control";
+/// Counts and series: no parameters → [`EngineStatusResponse`].
+pub const METHOD_ENGINE_STATUS: &str = "engine.status";
+/// Pause or resume every bot: [`EngineControlParams`] → [`EngineControlResponse`].
+pub const METHOD_ENGINE_CONTROL: &str = "engine.control";
+
 /// Overall health reported by an API endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -427,6 +440,139 @@ pub struct DaemonStopResponse {
     pub pid: u32,
 }
 
+/// One bot as the wire sees it.
+///
+/// Numbers that carry money are strings, like every other money field on this
+/// wire: a `qty` is exact decimal text, never a float.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotView {
+    /// The bot's id (`01J...` ULID text).
+    pub id: String,
+    /// Operator-facing name.
+    pub name: String,
+    /// Instrument the bot trades.
+    pub symbol: String,
+    /// Bar size it evaluates, in wire form (`1m`, `15m`, `1h`, ...).
+    pub timeframe: String,
+    /// Strategy id.
+    pub strategy: String,
+    /// Fixed order quantity, exact decimal text.
+    pub qty: String,
+    /// Bars kept in the bot's window.
+    pub window_bars: usize,
+    /// Lifecycle state: `created`, `running`, `paused`, `halted`, `stopped`.
+    pub state: String,
+    /// Why it is halted, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halt_reason: Option<String>,
+}
+
+/// Result of [`METHOD_BOTS_LIST`]: every bot, in id order.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BotsListResponse {
+    /// The bots.
+    pub bots: Vec<BotView>,
+}
+
+/// Parameters of [`METHOD_BOTS_CREATE`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotCreateParams {
+    /// Operator-facing name.
+    pub name: String,
+    /// Instrument to trade.
+    pub symbol: String,
+    /// Bar size in wire form.
+    pub timeframe: String,
+    /// Strategy id.
+    pub strategy: String,
+    /// Fixed order quantity, exact decimal text.
+    pub qty: String,
+    /// Bars in the window; the engine default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bars: Option<usize>,
+}
+
+/// Result of [`METHOD_BOTS_CREATE`] and [`METHOD_BOTS_INFO`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotResponse {
+    /// The bot.
+    pub bot: BotView,
+}
+
+/// Parameters of [`METHOD_BOTS_INFO`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotInfoParams {
+    /// The id to look up.
+    pub id: String,
+}
+
+/// Parameters of [`METHOD_BOTS_CONTROL`].
+///
+/// `control` is one of `start`, `pause`, `resume`, `stop`, `halt`. `reason` is
+/// required for `halt` and ignored otherwise.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotControlParams {
+    /// The bot to act on.
+    pub id: String,
+    /// The control to apply.
+    pub control: String,
+    /// Why, for `halt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// One series the engine is folding marks into.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesView {
+    /// Instrument.
+    pub symbol: String,
+    /// Bar size in wire form.
+    pub timeframe: String,
+}
+
+/// Result of [`METHOD_ENGINE_STATUS`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EngineStatusResponse {
+    /// Every bot the registry holds.
+    pub total: usize,
+    /// Bots in `created`.
+    pub created: usize,
+    /// Bots in `running`.
+    pub running: usize,
+    /// Bots in `paused`.
+    pub paused: usize,
+    /// Bots in `halted`.
+    pub halted: usize,
+    /// Bots in `stopped`.
+    pub stopped: usize,
+    /// Series with a bar in flight.
+    pub series: Vec<SeriesView>,
+}
+
+/// Parameters of [`METHOD_ENGINE_CONTROL`]: `pause` or `resume`, every bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineControlParams {
+    /// `pause` or `resume`.
+    pub control: String,
+}
+
+/// Result of [`METHOD_ENGINE_CONTROL`]: the bots the table accepted it for.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineControlResponse {
+    /// Ids the control changed.
+    pub changed: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -443,6 +589,44 @@ mod tests {
 
     fn instant(millis: i64) -> Timestamp {
         Timestamp::from_millisecond(millis).expect("valid instant")
+    }
+
+    #[test]
+    fn bot_documents_round_trip_with_camel_case_fields() {
+        let bot = BotView {
+            id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+            name: "alpha".to_owned(),
+            symbol: "BTC/USD".to_owned(),
+            timeframe: "1m".to_owned(),
+            strategy: "ema_crossover".to_owned(),
+            qty: "0.01".to_owned(),
+            window_bars: 2_000,
+            state: "running".to_owned(),
+            halt_reason: None,
+        };
+        let value = serde_json::to_value(BotResponse { bot }).expect("serializes");
+        assert_eq!(value["bot"]["windowBars"], json!(2_000));
+        assert_eq!(value["bot"]["qty"], json!("0.01"));
+        assert!(
+            value["bot"].get("haltReason").is_none(),
+            "an absent reason is absent, not null: {value}"
+        );
+
+        let params: BotCreateParams = serde_json::from_value(json!({
+            "name": "alpha",
+            "symbol": "BTC/USD",
+            "timeframe": "1m",
+            "strategy": "ema_crossover",
+            "qty": "0.01",
+        }))
+        .expect("minimal create params parse");
+        assert_eq!(params.window_bars, None, "the engine default applies");
+
+        let status: EngineStatusResponse =
+            serde_json::from_value(json!({"total": 1, "running": 1}))
+                .expect("absent counts are zero");
+        assert_eq!(status.paused, 0, "a missing count defaults to zero");
+        assert!(status.series.is_empty());
     }
 
     #[test]
