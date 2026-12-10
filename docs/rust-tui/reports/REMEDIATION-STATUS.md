@@ -42,7 +42,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | **done** | `a25297b` — 136/136 incl. the lifecycle e2e, trio 390/390 |
 | REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | **done** | `8b579ec` — 86/86, parity 6/6. Warmup was already identical; the batch's *non-causal* length guard is the only divergence |
 | REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | **done** | `0fe3bef` — 125/125 incl. 70 golden fixtures at 1e-9, parity 6/6 |
-| REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | running | `deleg_5ca45be8` |
+| REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | **done** | `847246e` — ap-tui 412/412 (6 new), ap-cli 136/136, clippy 0, no snapshots moved |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | **done** | `ff99183` — `unmaintained = "all"` plus one time-bounded ignore (D-063); 17 duplicates are upstream-pinned, none dedupe-able. Workspace nextest deferred to the T22 gate (no code changed here) |
 | REM-T19 | W6 | `ap-oms`: split `service/` into modules | **done** | `89eeea5` — 2,859 → 292-line facade + 12 modules (max 452). Provable move: fn-name multiset and `pub fn` surface identical to HEAD, no new `pub` item. 118+135+390 tests, clippy 0 |
 | REM-T20 | W6 | `ap-data`: split `kraken/ws.rs` + `history.rs`, DuckDB feature ADR | **done** | `246d58b` — 298/298, 526/526 across four crates, clippy 0; ADR-013 |
@@ -191,6 +191,20 @@ decision saying which one this code implements.
   (1.1+) restricts file access to one root and would let the views stay lazy —
   but it changes the sandbox model and was not evaluated here. Recorded so the
   next person sees a deliberate trade, not an oversight.
+- **REM-B24 — three indicator computations still run on the reducer thread.**
+  T17 moved the `:backtest` / candle-load path, which is what the audit named.
+  `MtfPaneStore::store_pane` (`state.rs:678`) still builds one snapshot per
+  multi-timeframe pane inline, and the live-bar path (`state.rs:2707`, `:2711`,
+  `:2736`) recomputes a snapshot on every appended bar. The live-bar case is one
+  bar of arrival rate, not a 250k-bar import, so it is cheap in practice; the MTF
+  case is a full window per pane and is not. Same fix shape (a generation-tagged
+  job), different state owner, so it is a follow-up and not a quiet extension.
+- **REM-B25 — an in-flight job and a live bar can disagree for one tick.** If a
+  batch job is running when a live bar arrives, the job's later completion
+  installs a snapshot over the window as it was dispatched, without that bar.
+  It self-heals on the next tick, and the generation check cannot catch it
+  because the live bar does not bump the generation. Harmless to accounting, but
+  a chart can show one bar of stale overlay.
 - **REM-B22 — a failed theme save can still delete the old theme.** `saved_theme`
   now mirrors `preset.rs`: synced temp file, rename, and on refusal remove the
   target and retry. That ordering means the target is deleted on the *first*
