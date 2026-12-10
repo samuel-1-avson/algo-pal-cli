@@ -248,6 +248,9 @@ pub fn candle_at_time(candles: &[ChartCandle], time_ms: i64) -> Option<(usize, &
         .map(|idx| (idx, &candles[idx]))
 }
 
+/// Columns the price axis occupies on the right of the plot.
+pub const AXIS_WIDTH: usize = 11;
+
 /// Renders an institutional high-resolution chart with right price axis,
 /// last-price badge, optional technical overlays, volume strip, RSI sub-panel,
 /// and UTC time axis.
@@ -261,7 +264,7 @@ pub fn render_hd_market_chart(
         return Vec::new();
     }
 
-    let axis_width = 11_usize;
+    let axis_width = AXIS_WIDTH;
     let plot_width = params.width.saturating_sub(axis_width).max(12);
     let has_rsi = params.height >= 22
         && params
@@ -417,7 +420,7 @@ pub fn render_braille_equity_curve(
     if equities.len() < 2 || width < 22 || height < 3 {
         return Vec::new();
     }
-    let axis_width = 11_usize;
+    let axis_width = AXIS_WIDTH;
     let plot_width = width.saturating_sub(axis_width).max(10);
     let bg = theme.surface_color();
 
@@ -561,7 +564,7 @@ pub fn render_braille_drawdown_curve(
     if drawdowns.len() < 2 || width < 22 || height < 2 {
         return Vec::new();
     }
-    let axis_width = 11_usize;
+    let axis_width = AXIS_WIDTH;
     let plot_width = width.saturating_sub(axis_width).max(10);
     let bg = theme.surface_color();
 

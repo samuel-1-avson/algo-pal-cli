@@ -180,6 +180,7 @@ fn market_chart_params<'a>(
             "AREA" => ChartMode::Area,
             other => panic!("unsupported chart mode {other}"),
         },
+        bars_per_column: 1,
         overlays: ChartOverlays {
             ema20: input["overlays"]["ema20"].as_bool().unwrap_or(false),
             ema50: input["overlays"]["ema50"].as_bool().unwrap_or(false),

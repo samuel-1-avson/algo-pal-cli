@@ -13,6 +13,7 @@ use ap_api::CandlesResponse;
 use ap_core::enums::Timeframe;
 use ap_core::money::{Price, Qty};
 use ap_core::types::Candle;
+use ap_tui::widgets::chart::ChartScale;
 use ap_tui::workspaces::markets::render_pane_content;
 use ap_tui::{
     Action, AppState, ChartStyle, ColorCapability, PaneState, ResolveOptions, ResolvedTheme, Theme,
@@ -115,6 +116,7 @@ fn pane_body(pane: &PaneState) -> PaneState {
         title: pane.title,
         scroll: 0,
         selected_row: None,
+        chart_scale: ChartScale::ONE,
     }
 }
 

@@ -29,11 +29,11 @@ use crate::state::{
 };
 use crate::theme::{ColorRole, Movement, ResolvedTheme};
 use crate::widgets::chart::{
-    Cell, ChartCandle, ChartIndicators, ChartMode, ChartOverlays, MarketChartParams, Tone,
-    render_market_chart,
+    Cell, ChartCandle, ChartIndicators, ChartMode, ChartOverlays, ChartScale, MarketChartParams,
+    Tone, aggregate_columns, render_market_chart,
 };
 use crate::widgets::gauge::render_density_gauge;
-use crate::widgets::hd_chart::{HdChartParams, candle_at_time, render_hd_market_chart};
+use crate::widgets::hd_chart::{AXIS_WIDTH, HdChartParams, candle_at_time, render_hd_market_chart};
 use crate::widgets::orderbook::{DepthLevel, build_depth_model, cumulative_bar, summary_text};
 use crate::widgets::price::format_terminal_price;
 use crate::widgets::price_matrix::{
@@ -644,9 +644,20 @@ fn hd_chart_lines(
 
     let style_mode = state.chart_style();
     let overlays = state.overlay_preset();
+    // The view scale is applied before the renderer sees the data, so the
+    // header, the HUD and the plot all describe the same columns.
+    let aggregated = aggregate_columns(candles, pane.chart_scale().bars());
+    let drawn: &[ChartCandle] = &aggregated;
     let heading = format!(
         "{} · [{}] · [{}]",
-        chart_header_text(response, candles, pane.scroll),
+        chart_header_text(
+            response,
+            candles.len(),
+            drawn,
+            pane.scroll,
+            pane.chart_scale(),
+            width.saturating_sub(AXIS_WIDTH).max(12),
+        ),
         style_mode.label(),
         overlays.label()
     );
@@ -654,7 +665,7 @@ fn hd_chart_lines(
 
     if show_hud {
         lines.push(chart_hud_line(
-            candles,
+            drawn,
             state.data().indicators.as_ref(),
             overlays,
             state.data().mtf.crosshair_time_ms,
@@ -665,7 +676,7 @@ fn hd_chart_lines(
 
     let body = render_hd_market_chart(
         &HdChartParams {
-            candles,
+            candles: drawn,
             indicators: state.data().indicators.as_ref(),
             style: style_mode,
             overlays,
@@ -1037,7 +1048,14 @@ fn full_chart_lines(
     let focused = is_focused(pane, state);
     let footer_rows = usize::from(focused);
 
-    let heading = chart_header_text(response, candles, pane.scroll);
+    let heading = chart_header_text(
+        response,
+        candles.len(),
+        candles,
+        pane.scroll,
+        pane.chart_scale(),
+        width,
+    );
     let mut lines = vec![header_line(&heading, width, theme)];
 
     let chart_height = height.saturating_sub(3 + footer_rows).clamp(10, 26);
@@ -1052,6 +1070,7 @@ fn full_chart_lines(
         width_cols,
         height_rows: chart_height,
         pan_offset: usize::from(pane.scroll),
+        bars_per_column: pane.chart_scale().bars(),
         precision: 2,
         cursor_col: None,
         entry_price: None,
@@ -1117,20 +1136,30 @@ fn compact_chart_lines(
     let height = usize::from(area.height);
     let focused = is_focused(pane, state);
 
-    let heading = chart_header_text(response, candles, pane.scroll);
+    // The sparkline shows the same columns the header describes.
+    let aggregated = aggregate_columns(candles, pane.chart_scale().bars());
+    let drawn: &[ChartCandle] = &aggregated;
+    let heading = chart_header_text(
+        response,
+        candles.len(),
+        drawn,
+        pane.scroll,
+        pane.chart_scale(),
+        width,
+    );
     let mut lines = vec![header_line(&heading, width, theme)];
 
     if height > lines.len() {
-        lines.push(last_price_line(candles, width, theme));
+        lines.push(last_price_line(drawn, width, theme));
     }
     if height > lines.len() {
-        lines.push(muted_line(&range_text(candles), width, theme));
+        lines.push(muted_line(&range_text(drawn), width, theme));
     }
     if height > lines.len() {
-        let closes: Vec<f64> = candles.iter().map(|candle| candle.close).collect();
+        let closes: Vec<f64> = drawn.iter().map(|candle| candle.close).collect();
         let spark_width = width.saturating_sub(1).max(4);
         let start = closes.len().saturating_sub(spark_width);
-        let change = window_change(candles);
+        let change = window_change(drawn);
         lines.push(Line::from(Span::styled(
             render_sparkline(&closes[start..], false),
             theme.movement_style(movement_of(change)),
@@ -1248,7 +1277,9 @@ fn matrix_chart_lines(
         return chart_placeholder_lines(area, pane, state, theme, "No closed candles loaded.");
     };
 
-    let mut heading = chart_header_text(response, candles, 0);
+    // The price matrix keeps one bar per cell regardless of the chart scale.
+    let mut heading =
+        chart_header_text(response, candles.len(), candles, 0, ChartScale::ONE, width);
     let _ = write!(
         heading,
         " · [{}] [{}]{}",
@@ -1273,13 +1304,26 @@ fn matrix_chart_lines(
 }
 
 /// Builds the chart heading: symbol, timeframe, bar count, and pan offset.
-fn chart_header_text(response: &CandlesResponse, candles: &[ChartCandle], scroll: u16) -> String {
-    let mut heading = format!(
-        "CHART · {} · {} · {} bars",
-        response.symbol,
-        timeframe_label(response.timeframe),
-        candles.len()
-    );
+fn chart_header_text(
+    response: &CandlesResponse,
+    source_bars: usize,
+    candles: &[ChartCandle],
+    scroll: u16,
+    scale: ChartScale,
+    width_cols: usize,
+) -> String {
+    let timeframe = timeframe_label(response.timeframe);
+    let mut heading = if scale.bars() > 1 {
+        format!(
+            "CHART · {} · {timeframe} {scale} · {source_bars} bars",
+            response.symbol
+        )
+    } else {
+        format!(
+            "CHART · {} · {timeframe} · {source_bars} bars",
+            response.symbol
+        )
+    };
     if let Some(change) = window_change(candles) {
         let _ = write!(
             heading,
@@ -1290,7 +1334,74 @@ fn chart_header_text(response: &CandlesResponse, candles: &[ChartCandle], scroll
     if scroll > 0 {
         let _ = write!(heading, " · pan {scroll}");
     }
+    if let Some(note) = chart_scale_note(source_bars, scale, response.timeframe, width_cols) {
+        let _ = write!(heading, " · {note}");
+    }
     heading
+}
+
+/// The view-scale note: how many columns the loaded history makes, how many of
+/// them the pane shows, and the wall-clock span that visible part covers.
+fn chart_scale_note(
+    len: usize,
+    scale: ChartScale,
+    timeframe: Timeframe,
+    width_cols: usize,
+) -> Option<String> {
+    if scale.bars() <= 1 || len == 0 {
+        return None;
+    }
+    let columns = len.div_ceil(scale.bars());
+    let visible = columns.min(width_cols.max(1));
+    // A saturating product keeps an absurd history from wrapping the label.
+    let span_ms = i64::try_from(visible)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(i64::try_from(scale.bars()).unwrap_or(i64::MAX))
+        .saturating_mul(timeframe_millis(timeframe));
+    let shown = if visible < columns {
+        format!("{visible} of {columns} cols")
+    } else {
+        format!("{columns} cols")
+    };
+    Some(format!("{shown} · {} seen", span_label(span_ms)))
+}
+
+/// The wall-clock span `millis` covers, in the compact form the header uses.
+fn span_label(millis: i64) -> String {
+    if millis < 60_000 {
+        return if millis % 1_000 == 0 {
+            format!("{}s", millis / 1_000)
+        } else {
+            format!("{millis}ms")
+        };
+    }
+    let minutes = millis / 60_000;
+    match minutes {
+        0 => format!("{millis}ms"),
+        m if m < 60 => format!("{m}m"),
+        m => {
+            let hours = m / 60;
+            let rest = m % 60;
+            if rest == 0 {
+                format!("{hours}h")
+            } else {
+                format!("{hours}h{rest}m")
+            }
+        }
+    }
+}
+
+/// The wall-clock length of one bar at `timeframe`.
+fn timeframe_millis(timeframe: Timeframe) -> i64 {
+    match timeframe {
+        Timeframe::M1 => 60_000,
+        Timeframe::M5 => 300_000,
+        Timeframe::M15 => 900_000,
+        Timeframe::H1 => 3_600_000,
+        Timeframe::H4 => 14_400_000,
+        Timeframe::D1 => 86_400_000,
+        _ => 0,
+    }
 }
 
 /// Renders the last close and its signed change.
@@ -1847,4 +1958,51 @@ fn range_text(candles: &[ChartCandle]) -> String {
         format_terminal_price(Some(high)),
         candles.len()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{chart_scale_note, span_label, timeframe_millis};
+    use crate::widgets::chart::ChartScale;
+    use ap_core::enums::Timeframe;
+
+    #[test]
+    fn the_header_note_counts_columns_and_the_span_they_cover() {
+        // 1_440 one-minute bars at ×5 is 288 columns of 5 minutes: a day.
+        let note = chart_scale_note(1_440, ChartScale::snap(5), Timeframe::M1, 110).unwrap();
+        assert_eq!(note, "110 of 288 cols · 9h10m seen");
+
+        // 100 bars at ×15 is 7 columns (partial tail) of 15 minutes: 1h45m.
+        let note = chart_scale_note(100, ChartScale::snap(15), Timeframe::M1, 110).unwrap();
+        assert_eq!(note, "7 cols · 1h45m seen");
+
+        // 60 one-hour bars at ×2 is 30 columns: 60 hours.
+        let note = chart_scale_note(60, ChartScale::snap(2), Timeframe::H1, 110).unwrap();
+        assert_eq!(note, "30 cols · 60h seen");
+    }
+
+    #[test]
+    fn an_unscaled_or_empty_chart_gets_no_note() {
+        assert!(chart_scale_note(500, ChartScale::ONE, Timeframe::M1, 110).is_none());
+        assert!(chart_scale_note(0, ChartScale::snap(5), Timeframe::M1, 110).is_none());
+    }
+
+    #[test]
+    fn spans_are_written_the_way_the_header_reads_them() {
+        assert_eq!(span_label(45_000), "45s", "sub-minute spans are seconds");
+        assert_eq!(span_label(500), "500ms", "finer than a second is ms");
+        assert_eq!(span_label(90_000), "1m");
+        assert_eq!(span_label(3_600_000), "1h");
+        assert_eq!(span_label(3_660_000), "1h1m");
+        assert_eq!(span_label(86_400_000 + 3_600_000), "25h");
+    }
+
+    #[test]
+    fn every_supported_timeframe_has_a_length() {
+        assert_eq!(timeframe_millis(Timeframe::M1), 60_000);
+        assert_eq!(timeframe_millis(Timeframe::H4), 14_400_000);
+        assert_eq!(timeframe_millis(Timeframe::D1), 86_400_000);
+    }
 }

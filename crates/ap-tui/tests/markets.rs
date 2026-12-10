@@ -10,6 +10,7 @@ use ap_api::CandlesResponse;
 use ap_core::enums::Timeframe;
 use ap_core::money::{Price, Qty};
 use ap_core::types::Candle;
+use ap_tui::widgets::chart::ChartScale;
 use ap_tui::workspaces::markets::render_pane_content;
 use ap_tui::{
     Action, AppState, ChartStyle, ColorCapability, OverlayPreset, PaneId, PaneState,
@@ -152,6 +153,7 @@ fn custom_pane(id: usize, title: &'static str) -> PaneState {
         title,
         scroll: 0,
         selected_row: None,
+        chart_scale: ChartScale::ONE,
     }
 }
 
@@ -741,5 +743,37 @@ fn the_watch_filter_is_on_alt_g_so_plain_g_still_opens_governance() {
     assert_eq!(
         keymap.action_for(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE)),
         Some(Action::SelectWorkspace(Workspace::Governance))
+    );
+}
+
+#[test]
+fn the_header_reports_the_columns_the_scaled_chart_draws() {
+    // 1_440 one-minute bars, viewed at five bars per column, in a 110-column
+    // pane whose price axis takes 11 columns: the header must say 288 columns
+    // exist and 99 are drawn, which is 99 * 5 minutes of wall clock — the
+    // ADR-015 "seen" figure.
+    let mut state = markets_state(160, 44);
+    let mut response = candles_response("BTC/USD", &vec![100.0; 1_440]);
+    response.timeframe = Timeframe::M1;
+    common::load_candles(&mut state, response);
+
+    let _ = reduce(&mut state, Action::FocusPane(PaneId::new(1)));
+    assert!(state.set_chart_scale(ChartScale::snap(5)));
+
+    let chart = state.pane(PaneId::new(1)).expect("chart pane");
+    assert_eq!(chart.title, "Chart");
+    let text = render_content(&state, chart, 110, 30);
+
+    assert!(
+        text.contains("1m ×5"),
+        "the header must name the timeframe and the scale:\n{text}"
+    );
+    assert!(
+        text.contains("1440 bars"),
+        "the header keeps reporting source bars:\n{text}"
+    );
+    assert!(
+        text.contains("99 of 288 cols · 8h15m seen"),
+        "the header must describe the columns that are actually drawn:\n{text}"
     );
 }

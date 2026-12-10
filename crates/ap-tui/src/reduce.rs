@@ -508,6 +508,24 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.notify(ToastSeverity::Info, &format!("Chart: {}", next.label()));
             Vec::new()
         }
+        Action::StepChartScale(direction) => {
+            let current = state.chart_scale();
+            let next = if direction > 0 {
+                current.wider()
+            } else {
+                current.finer()
+            };
+            if state.set_chart_scale(next) {
+                state.notify(ToastSeverity::Info, &format!("View scale: {next}"));
+            }
+            Vec::new()
+        }
+        Action::SetChartScale(scale) => {
+            if state.set_chart_scale(scale) {
+                state.notify(ToastSeverity::Info, &format!("View scale: {scale}"));
+            }
+            Vec::new()
+        }
         Action::CycleMatrixWindow => {
             let window = state.matrix_window().next();
             state.set_matrix_window(window);

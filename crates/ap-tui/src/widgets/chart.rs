@@ -210,6 +210,161 @@ pub struct ChartStructure {
     pub s1: Option<f64>,
 }
 
+/// The view scales a chart column can represent, in source bars.
+///
+/// The series timeframe says what the data is; the scale says how much of it
+/// one column shows. `1` is the reference renderer's one-bar-per-column
+/// behaviour, so an unset scale changes nothing.
+pub const CHART_SCALES: [usize; 5] = [1, 2, 5, 15, 60];
+
+/// How many source bars one chart column represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ChartScale(usize);
+
+impl ChartScale {
+    /// One bar per column: the reference renderer's behaviour.
+    pub const ONE: Self = Self(1);
+
+    /// Snaps `bars` down to the nearest ladder step, never below one.
+    #[must_use]
+    pub fn snap(bars: usize) -> Self {
+        let mut best = 1;
+        for step in CHART_SCALES {
+            if bars >= step {
+                best = step;
+            }
+        }
+        Self(best)
+    }
+
+    /// The number of source bars per column.
+    #[must_use]
+    pub const fn bars(self) -> usize {
+        self.0
+    }
+
+    /// The next coarser step, saturating at the coarsest.
+    #[must_use]
+    pub fn wider(self) -> Self {
+        let next = CHART_SCALES
+            .iter()
+            .copied()
+            .find(|step| *step > self.0)
+            .unwrap_or(self.0);
+        Self(next)
+    }
+
+    /// The next finer step, saturating at one bar per column.
+    #[must_use]
+    pub fn finer(self) -> Self {
+        let next = CHART_SCALES
+            .iter()
+            .rev()
+            .copied()
+            .find(|step| *step < self.0)
+            .unwrap_or(self.0);
+        Self(next)
+    }
+
+    /// `×5`, `×60`, …
+    #[must_use]
+    pub fn label(self) -> String {
+        format!("×{}", self.0)
+    }
+
+    /// Parses an exact ladder value (`:zoom 15`); `None` for anything else.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let bars: usize = raw.trim().parse().ok()?;
+        CHART_SCALES.contains(&bars).then_some(Self(bars))
+    }
+}
+
+impl std::fmt::Display for ChartScale {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "×{}", self.0)
+    }
+}
+
+/// Aggregates `candles` into columns of `per_column` bars.
+///
+/// Columns start at the series' first bar, so the tail column is partial when
+/// the length does not divide evenly — a live series always has one, and the
+/// renderer draws it from the bars that exist. Open is the bucket's first
+/// open, high/low are its extremes, close is its last close, and volume is the
+/// sum.
+#[must_use]
+pub fn aggregate_columns(candles: &[ChartCandle], per_column: usize) -> Vec<ChartCandle> {
+    if per_column <= 1 {
+        return candles.to_vec();
+    }
+    candles
+        .chunks(per_column)
+        .map(|chunk| {
+            let mut high = f64::NEG_INFINITY;
+            let mut low = f64::INFINITY;
+            let mut volume = 0.0_f64;
+            for candle in chunk {
+                high = high.max(candle.high);
+                low = low.min(candle.low);
+                volume += candle.volume;
+            }
+            ChartCandle {
+                time: chunk[0].time,
+                open: chunk[0].open,
+                high,
+                low,
+                close: chunk[chunk.len() - 1].close,
+                volume,
+            }
+        })
+        .collect()
+}
+
+/// Keeps the last value of each column so a series stays aligned to the
+/// aggregated candles it is drawn over.
+#[must_use]
+pub fn resample_series(series: &[Option<f64>], per_column: usize) -> Vec<Option<f64>> {
+    if per_column <= 1 {
+        return series.to_vec();
+    }
+    series
+        .chunks(per_column)
+        .map(|chunk| chunk.iter().rev().find_map(|value| *value))
+        .collect()
+}
+
+impl ChartIndicators {
+    /// The same series described in aggregated columns rather than source
+    /// bars, for a chart drawing `per_column` bars per column.
+    #[must_use]
+    pub fn resampled(&self, per_column: usize) -> Self {
+        if per_column <= 1 {
+            return self.clone();
+        }
+        let direction = |series: &[Option<SupertrendBias>]| {
+            series
+                .chunks(per_column)
+                .map(|chunk| chunk.iter().rev().find_map(|value| *value))
+                .collect()
+        };
+        Self {
+            ema20: resample_series(&self.ema20, per_column),
+            ema50: resample_series(&self.ema50, per_column),
+            vwap: resample_series(&self.vwap, per_column),
+            bb_upper: resample_series(&self.bb_upper, per_column),
+            bb_lower: resample_series(&self.bb_lower, per_column),
+            keltner_upper: resample_series(&self.keltner_upper, per_column),
+            keltner_lower: resample_series(&self.keltner_lower, per_column),
+            supertrend: resample_series(&self.supertrend, per_column),
+            supertrend_dir: direction(&self.supertrend_dir),
+            ichimoku_tenkan: resample_series(&self.ichimoku_tenkan, per_column),
+            ichimoku_kijun: resample_series(&self.ichimoku_kijun, per_column),
+            structure: self.structure,
+        }
+    }
+}
+
 /// Inputs to [`render_market_chart`].
 #[derive(Debug, Clone, Copy)]
 pub struct MarketChartParams<'a> {
@@ -229,6 +384,8 @@ pub struct MarketChartParams<'a> {
     pub height_rows: usize,
     /// Candles to drop from the right edge; `0` shows the latest history.
     pub pan_offset: usize,
+    /// Source bars aggregated into one column; `1` draws one bar per column.
+    pub bars_per_column: usize,
     /// Decimal places requested for axis labels (the reference caps them).
     pub precision: usize,
     /// Crosshair column, if a cursor is active.
@@ -343,10 +500,22 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
     let columns = params.width_cols.clamp(MIN_COLUMNS, MAX_COLUMNS);
     let rows = params.height_rows.clamp(MIN_ROWS, MAX_ROWS);
 
-    let source: Cow<'_, [ChartCandle]> = if matches!(params.mode, ChartMode::HeikinAshi) {
-        Cow::Owned(to_heikin_ashi(params.candles))
+    // The view scale comes first: one column is one aggregated bucket, so
+    // Heikin-Ashi is applied to what is drawn and the overlays are resampled
+    // to the same column count before any geometry reads them.
+    let per_column = params.bars_per_column.max(1);
+    let aggregated = aggregate_columns(params.candles, per_column);
+    let resampled;
+    let indicators = if per_column > 1 {
+        resampled = params.indicators.resampled(per_column);
+        &resampled
     } else {
-        Cow::Borrowed(params.candles)
+        params.indicators
+    };
+    let source: Cow<'_, [ChartCandle]> = if matches!(params.mode, ChartMode::HeikinAshi) {
+        Cow::Owned(to_heikin_ashi(&aggregated))
+    } else {
+        Cow::Borrowed(&aggregated)
     };
     let end_index = source.len().saturating_sub(params.pan_offset);
     let start_index = end_index.saturating_sub(columns);
@@ -365,23 +534,23 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
 
         let absolute = start_index + offset;
         if params.overlays.bbands {
-            if let Some(upper) = series_at(&params.indicators.bb_upper, absolute) {
+            if let Some(upper) = series_at(&indicators.bb_upper, absolute) {
                 max_price = max_price.max(upper);
             }
-            if let Some(lower) = series_at(&params.indicators.bb_lower, absolute) {
+            if let Some(lower) = series_at(&indicators.bb_lower, absolute) {
                 min_price = min_price.min(lower);
             }
         }
         if params.overlays.keltner {
-            if let Some(upper) = series_at(&params.indicators.keltner_upper, absolute) {
+            if let Some(upper) = series_at(&indicators.keltner_upper, absolute) {
                 max_price = max_price.max(upper);
             }
-            if let Some(lower) = series_at(&params.indicators.keltner_lower, absolute) {
+            if let Some(lower) = series_at(&indicators.keltner_lower, absolute) {
                 min_price = min_price.min(lower);
             }
         }
         if params.overlays.supertrend
-            && let Some(line) = series_at(&params.indicators.supertrend, absolute)
+            && let Some(line) = series_at(&indicators.supertrend, absolute)
         {
             max_price = max_price.max(line);
             min_price = min_price.min(line);
@@ -413,10 +582,7 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
 
     if params.overlays.sr_levels {
         let level_char = if params.strict_ascii { '-' } else { '┈' };
-        for level in [
-            params.indicators.structure.r1,
-            params.indicators.structure.s1,
-        ] {
+        for level in [indicators.structure.r1, indicators.structure.s1] {
             let level = level.filter(|value| *value >= min_price && *value <= max_price);
             if let Some(level) = level {
                 let row = price_to_row(level, rows, max_price, total_range);
@@ -444,14 +610,14 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
         let absolute = start_index + column;
         if params.overlays.bbands {
             let bb_char = if params.strict_ascii { ':' } else { '·' };
-            if let Some(upper) = series_at(&params.indicators.bb_upper, absolute) {
+            if let Some(upper) = series_at(&indicators.bb_upper, absolute) {
                 let row = price_to_row(upper, rows, max_price, total_range);
                 grid[row][column] = Cell {
                     ch: bb_char,
                     tone: Tone::Bb,
                 };
             }
-            if let Some(lower) = series_at(&params.indicators.bb_lower, absolute) {
+            if let Some(lower) = series_at(&indicators.bb_lower, absolute) {
                 let row = price_to_row(lower, rows, max_price, total_range);
                 grid[row][column] = Cell {
                     ch: bb_char,
@@ -460,14 +626,14 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
             }
         }
         if params.overlays.keltner {
-            if let Some(upper) = series_at(&params.indicators.keltner_upper, absolute) {
+            if let Some(upper) = series_at(&indicators.keltner_upper, absolute) {
                 let row = price_to_row(upper, rows, max_price, total_range);
                 grid[row][column] = Cell {
                     ch: '^',
                     tone: Tone::Keltner,
                 };
             }
-            if let Some(lower) = series_at(&params.indicators.keltner_lower, absolute) {
+            if let Some(lower) = series_at(&indicators.keltner_lower, absolute) {
                 let row = price_to_row(lower, rows, max_price, total_range);
                 grid[row][column] = Cell {
                     ch: 'v',
@@ -476,14 +642,14 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
             }
         }
         if params.overlays.ichimoku {
-            if let Some(kijun) = series_at(&params.indicators.ichimoku_kijun, absolute) {
+            if let Some(kijun) = series_at(&indicators.ichimoku_kijun, absolute) {
                 let row = price_to_row(kijun, rows, max_price, total_range);
                 grid[row][column] = Cell {
                     ch: '=',
                     tone: Tone::Ichimoku,
                 };
             }
-            if let Some(tenkan) = series_at(&params.indicators.ichimoku_tenkan, absolute) {
+            if let Some(tenkan) = series_at(&indicators.ichimoku_tenkan, absolute) {
                 let row = price_to_row(tenkan, rows, max_price, total_range);
                 grid[row][column] = Cell {
                     ch: '+',
@@ -492,7 +658,7 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
             }
         }
         if params.overlays.supertrend
-            && let Some(line) = series_at(&params.indicators.supertrend, absolute)
+            && let Some(line) = series_at(&indicators.supertrend, absolute)
         {
             let up = params
                 .indicators
@@ -514,7 +680,7 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
             };
         }
         if params.overlays.ema50
-            && let Some(value) = series_at(&params.indicators.ema50, absolute)
+            && let Some(value) = series_at(&indicators.ema50, absolute)
         {
             let row = price_to_row(value, rows, max_price, total_range);
             grid[row][column] = Cell {
@@ -523,7 +689,7 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
             };
         }
         if params.overlays.ema20
-            && let Some(value) = series_at(&params.indicators.ema20, absolute)
+            && let Some(value) = series_at(&indicators.ema20, absolute)
         {
             let row = price_to_row(value, rows, max_price, total_range);
             grid[row][column] = Cell {
@@ -532,7 +698,7 @@ pub fn render_market_chart(params: &MarketChartParams<'_>) -> RenderedChart {
             };
         }
         if params.overlays.vwap
-            && let Some(value) = series_at(&params.indicators.vwap, absolute)
+            && let Some(value) = series_at(&indicators.vwap, absolute)
         {
             let row = price_to_row(value, rows, max_price, total_range);
             grid[row][column] = Cell {
@@ -830,9 +996,10 @@ mod tests {
     #![allow(clippy::float_cmp)] // exact hand-computed geometry values
 
     use super::{
-        ChartCandle, ChartIndicators, ChartMode, ChartOverlays, ChartStructure, DrawdownPoint,
-        EquityPoint, MarketChartParams, SupertrendBias, format_chart_price, render_drawdown_curve,
-        render_equity_curve, render_market_chart, to_heikin_ashi,
+        CHART_SCALES, ChartCandle, ChartIndicators, ChartMode, ChartOverlays, ChartScale,
+        ChartStructure, DrawdownPoint, EquityPoint, MarketChartParams, SupertrendBias,
+        aggregate_columns, format_chart_price, render_drawdown_curve, render_equity_curve,
+        render_market_chart, resample_series, to_heikin_ashi,
     };
 
     fn candle(open: f64, high: f64, low: f64, close: f64) -> ChartCandle {
@@ -859,9 +1026,151 @@ mod tests {
             width_cols: 20,
             height_rows: 10,
             pan_offset: 0,
+            bars_per_column: 1,
             precision: 2,
             cursor_col: None,
             entry_price: None,
+        }
+    }
+
+    /// A candle with an explicit volume, for the aggregation tests.
+    fn sized(close: f64, volume: f64) -> ChartCandle {
+        ChartCandle {
+            volume,
+            ..candle(close, close + 1.0, close - 1.0, close)
+        }
+    }
+
+    #[test]
+    fn one_bar_per_column_is_the_identity() {
+        let candles = [sized(10.0, 1.0), sized(12.0, 2.0)];
+        assert_eq!(aggregate_columns(&candles, 1), candles);
+        assert!(aggregate_columns(&[], 5).is_empty());
+        assert!(resample_series(&[], 5).is_empty());
+        let series = [Some(1.0), None, Some(3.0)];
+        assert_eq!(resample_series(&series, 1), series);
+    }
+
+    #[test]
+    fn a_gap_keeps_bucketing_by_position_and_the_tail_by_what_exists() {
+        // Three bars, an hour apart then a four-hour gap: buckets are counted
+        // in bars, not in wall clock, so a gap never fabricates a column.
+        let mut candles = [sized(10.0, 1.0), sized(11.0, 1.0), sized(12.0, 1.0)];
+        candles[1].time += 3_600_000;
+        candles[2].time += 4 * 3_600_000;
+
+        let columns = aggregate_columns(&candles, 2);
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0].close, 11.0);
+        assert_eq!(
+            columns[1].close, 12.0,
+            "the last column is one bar and closes on it"
+        );
+        assert_eq!(columns[1].open, 12.0);
+    }
+
+    #[test]
+    fn a_column_takes_its_open_high_low_close_and_summed_volume() {
+        let candles = [
+            sized(10.0, 1.0),
+            sized(12.0, 2.0),
+            sized(5.0, 4.0),
+            sized(7.0, 8.0),
+        ];
+        let columns = aggregate_columns(&candles, 2);
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0].open, 10.0);
+        assert_eq!(columns[0].high, 13.0, "the bucket high is its tallest bar");
+        assert_eq!(columns[0].low, 9.0, "the bucket low is its lowest bar");
+        assert_eq!(columns[0].close, 12.0, "the bucket closes on its last bar");
+        assert_eq!(columns[0].volume, 3.0, "volume sums");
+        assert_eq!(
+            columns[0].time, candles[0].time,
+            "a column is stamped with its first bar"
+        );
+        assert_eq!(columns[1].open, 5.0);
+        assert_eq!(columns[1].close, 7.0);
+        assert_eq!(columns[1].volume, 12.0);
+    }
+
+    #[test]
+    fn the_tail_column_is_partial_when_the_length_does_not_divide() {
+        let candles: Vec<ChartCandle> = (0..5).map(|i| sized(10.0 + f64::from(i), 1.0)).collect();
+        let columns = aggregate_columns(&candles, 2);
+        assert_eq!(
+            columns.len(),
+            3,
+            "5 bars at 2 per column is 2 full and 1 partial"
+        );
+        assert_eq!(columns[2].open, 14.0, "the partial tail keeps its own bars");
+        assert_eq!(columns[2].close, 14.0);
+    }
+
+    #[test]
+    fn one_bar_per_column_changes_nothing() {
+        let candles = [sized(10.0, 1.0), sized(11.0, 2.0)];
+        assert_eq!(aggregate_columns(&candles, 1), candles);
+        assert_eq!(
+            aggregate_columns(&candles, 0),
+            candles,
+            "zero means no scale"
+        );
+    }
+
+    #[test]
+    fn an_indicator_series_keeps_the_last_value_of_each_column() {
+        let series = [Some(1.0), Some(2.0), None, Some(4.0), Some(5.0)];
+        assert_eq!(
+            resample_series(&series, 2),
+            vec![Some(2.0), Some(4.0), Some(5.0)],
+            "the tail bucket reports the newest value it has"
+        );
+    }
+
+    #[test]
+    fn the_scale_ladder_is_closed_and_saturating() {
+        assert_eq!(ChartScale::parse("15").map(ChartScale::bars), Some(15));
+        assert_eq!(ChartScale::parse("3"), None, "3 is not on the ladder");
+        assert_eq!(ChartScale::parse("0"), None);
+        assert_eq!(ChartScale::parse("x"), None);
+        assert_eq!(ChartScale::snap(3).bars(), 2);
+        assert_eq!(ChartScale::snap(0).bars(), 1);
+        assert_eq!(ChartScale::snap(100).bars(), 60);
+        assert_eq!(ChartScale::ONE.finer().bars(), 1, "finer than one is one");
+        assert_eq!(
+            ChartScale::snap(60).wider().bars(),
+            60,
+            "wider than sixty is sixty"
+        );
+        assert_eq!(ChartScale::ONE.wider().bars(), 2);
+        assert_eq!(ChartScale::snap(5).finer().bars(), 2);
+        assert_eq!(ChartScale::snap(5).label(), "×5");
+        assert_eq!(CHART_SCALES, [1, 2, 5, 15, 60]);
+    }
+
+    #[test]
+    fn a_scaled_chart_draws_its_columns_and_stays_inside_the_box() {
+        let candles: Vec<ChartCandle> = (0..60).map(|i| sized(100.0 + f64::from(i), 1.0)).collect();
+        let indicators = ChartIndicators::default();
+        let mut scaled = params(&candles, &indicators);
+        scaled.bars_per_column = 5;
+        let rendered = render_market_chart(&scaled);
+        assert!(!rendered.rows.is_empty());
+        assert_eq!(
+            rendered.rows.len(),
+            scaled.height_rows,
+            "the plot keeps the requested row count"
+        );
+        // 60 bars at 5 per column is 12 columns, which is narrower than the
+        // 20-column box, so the plot is 12 cells wide — not the box width.
+        let columns = aggregate_columns(&candles, 5).len();
+        assert_eq!(columns, 12);
+        for row in &rendered.rows {
+            assert_eq!(
+                row.cells.len(),
+                columns.min(scaled.width_cols),
+                "a scaled plot is exactly as wide as the columns it draws"
+            );
         }
     }
 

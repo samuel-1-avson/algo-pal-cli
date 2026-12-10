@@ -300,6 +300,9 @@ fn default_bindings() -> Vec<Binding> {
         Binding::new(KeyCode::PageUp, KeyModifiers::CONTROL, Action::PrevTab),
         Binding::new(KeyCode::Char('t'), none, Action::CycleTheme),
         Binding::new(KeyCode::Char('c'), none, Action::CycleChartStyle),
+        Binding::new(KeyCode::Char('+'), none, Action::StepChartScale(1)),
+        Binding::new(KeyCode::Char('='), none, Action::StepChartScale(1)),
+        Binding::new(KeyCode::Char('-'), none, Action::StepChartScale(-1)),
         Binding::new(KeyCode::Char('o'), none, Action::CycleOverlays),
         Binding::new(KeyCode::Char('p'), none, Action::CycleLayoutPreset),
         Binding::new(KeyCode::Char('f'), none, Action::ToggleMtfGrid),
@@ -518,6 +521,8 @@ fn action_label(action: &Action) -> &'static str {
         Action::CycleTheme => "cycle_theme",
         Action::SetChartStyle(_) => "set_chart_style",
         Action::CycleChartStyle => "cycle_chart_style",
+        Action::StepChartScale(_) => "step_chart_scale",
+        Action::SetChartScale(_) => "set_chart_scale",
         Action::CycleMatrixWindow => "cycle_matrix_window",
         Action::ToggleMatrixVolume => "toggle_matrix_volume",
         Action::CycleWatchFilter => "cycle_watch_filter",
@@ -690,5 +695,32 @@ fn key_label(code: KeyCode) -> String {
         KeyCode::Right => "right".to_owned(),
         KeyCode::F(index) => format!("f{index}"),
         other => format!("{other:?}").to_ascii_lowercase(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::action_for_key;
+    use crate::action::Action;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn key(ch: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn plus_and_minus_step_the_chart_scale() {
+        assert!(matches!(
+            action_for_key(key('+')),
+            Some(Action::StepChartScale(1))
+        ));
+        assert!(matches!(
+            action_for_key(key('=')),
+            Some(Action::StepChartScale(1))
+        ));
+        assert!(matches!(
+            action_for_key(key('-')),
+            Some(Action::StepChartScale(-1))
+        ));
     }
 }

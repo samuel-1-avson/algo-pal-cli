@@ -29,6 +29,7 @@ use crate::chrome::{RailMode, TelemetryMode};
 use crate::preset::LayoutPreset;
 use crate::state::{ChartStyle, OverlayPreset, Workspace};
 use crate::theme::ThemeName;
+use crate::widgets::chart::ChartScale;
 use crate::widgets::clock::MarketVenue;
 use crate::workspaces::markets;
 
@@ -70,8 +71,8 @@ pub enum Command {
     NextTab,
     /// Activate the previous tab.
     PreviousTab,
-    /// Toggle zoom.
-    Zoom,
+    /// Toggle pane zoom, or set the chart view scale with an argument.
+    Zoom(Option<ChartScale>),
     /// Swap the focused pane with the next one.
     Swap,
     /// Load one strategy's metadata.
@@ -185,7 +186,8 @@ impl Command {
             Self::NewTab => vec![Action::NewTab],
             Self::NextTab => vec![Action::NextTab],
             Self::PreviousTab => vec![Action::PrevTab],
-            Self::Zoom => vec![Action::ToggleZoom],
+            Self::Zoom(None) => vec![Action::ToggleZoom],
+            Self::Zoom(Some(scale)) => vec![Action::SetChartScale(scale)],
             Self::Swap => vec![Action::SwapPaneNext],
             Self::Strategy(id) => vec![Action::LoadStrategy(id)],
             Self::Backtest {
@@ -659,7 +661,14 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
             ["prev" | "previous"] => Ok(Command::PreviousTab),
             _ => Err(CommandError::new("usage: :tab new|next|prev")),
         },
-        "zoom" => Ok(Command::Zoom),
+        "zoom" => match args.first() {
+            None => Ok(Command::Zoom(None)),
+            Some(raw) => ChartScale::parse(raw)
+                .map(|scale| Command::Zoom(Some(scale)))
+                .ok_or_else(|| {
+                    CommandError::new("usage: :zoom [1|2|5|15|60] (no argument toggles pane zoom)")
+                }),
+        },
         "swap" => Ok(Command::Swap),
         "strategy" => parse_strategy(&args),
         "backtest" => parse_backtest(&args),
@@ -1097,6 +1106,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::{Command, parse};
+    use crate::action::Action;
     use crate::state::Workspace;
 
     #[test]
@@ -1118,6 +1128,27 @@ mod tests {
             parse("pane Order Book").unwrap(),
             Command::FocusPane("Order Book".into())
         );
+    }
+
+    #[test]
+    fn zoom_takes_an_optional_view_scale() {
+        let now = "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        assert_eq!(
+            parse(":zoom").unwrap().into_actions(now).unwrap(),
+            vec![Action::ToggleZoom]
+        );
+        assert_eq!(
+            parse(":zoom 15").unwrap(),
+            Command::Zoom(Some(crate::widgets::chart::ChartScale::snap(15)))
+        );
+        assert_eq!(
+            parse(":zoom 15").unwrap().into_actions(now).unwrap(),
+            vec![Action::SetChartScale(
+                crate::widgets::chart::ChartScale::snap(15)
+            )]
+        );
+        assert!(parse(":zoom 3").is_err(), "3 is not on the ladder");
+        assert!(parse(":zoom wide").is_err());
     }
 
     #[test]

@@ -44,6 +44,7 @@ use crate::layout::{
 };
 use crate::palette::PaletteState;
 use crate::theme::ThemeName;
+use crate::widgets::chart::ChartScale;
 use crate::widgets::clock::MarketVenue;
 use crate::widgets::help;
 use crate::widgets::nav_rail::rail_layout;
@@ -210,6 +211,8 @@ pub struct PaneState {
     pub scroll: u16,
     /// Row selected by a mouse click, relative to the pane top.
     pub selected_row: Option<u16>,
+    /// How many source bars one chart column represents in this pane.
+    pub chart_scale: ChartScale,
 }
 
 impl PaneState {
@@ -217,6 +220,12 @@ impl PaneState {
     #[must_use]
     pub const fn title(&self) -> &'static str {
         self.title
+    }
+
+    /// How many source bars one chart column represents in this pane.
+    #[must_use]
+    pub const fn chart_scale(&self) -> ChartScale {
+        self.chart_scale
     }
 }
 
@@ -1052,6 +1061,28 @@ impl AppState {
             chrome: ChromeState::default(),
             indicator_banner: None,
         }
+    }
+
+    /// How many source bars one chart column represents in the focused pane.
+    #[must_use]
+    pub fn chart_scale(&self) -> ChartScale {
+        let tab = self.current_tab();
+        tab.panes
+            .get(tab.focus.index())
+            .map_or(ChartScale::ONE, PaneState::chart_scale)
+    }
+
+    /// Sets the focused pane's chart view scale. Returns whether it changed.
+    pub fn set_chart_scale(&mut self, scale: ChartScale) -> bool {
+        let focus = self.current_tab().focus;
+        let Some(pane) = self.current_tab_mut().panes.get_mut(focus.index()) else {
+            return false;
+        };
+        if pane.chart_scale == scale {
+            return false;
+        }
+        pane.chart_scale = scale;
+        true
     }
 
     /// The active workspace.
@@ -2784,6 +2815,7 @@ fn panes_for(workspace: Workspace) -> Vec<PaneState> {
             title,
             scroll: 0,
             selected_row: None,
+            chart_scale: ChartScale::ONE,
         })
         .collect()
 }
@@ -2894,6 +2926,33 @@ mod tests {
         assert!(
             book.bids.is_empty() && book.asks.is_empty(),
             "the outgoing venue's levels must not survive a promotion"
+        );
+    }
+
+    #[test]
+    fn the_view_scale_belongs_to_the_pane_that_was_scaled() {
+        let mut state = AppState::new();
+        let chart = ChartScale::snap(15);
+        assert!(state.set_chart_scale(chart));
+        assert_eq!(state.chart_scale(), chart);
+        assert!(
+            !state.set_chart_scale(chart),
+            "setting the same scale is a no-op"
+        );
+
+        state.focus_next();
+        assert_ne!(
+            state.chart_scale(),
+            chart,
+            "the next pane keeps its own scale"
+        );
+        assert_eq!(state.chart_scale(), ChartScale::ONE);
+
+        state.focus_previous();
+        assert_eq!(
+            state.chart_scale(),
+            chart,
+            "coming back finds the scale where it was left"
         );
     }
 }

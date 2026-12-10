@@ -30,6 +30,7 @@ use crate::layout::Direction;
 use crate::preset::{LayoutPreset, LayoutProfile};
 use crate::state::{ChartStyle, OverlayPreset, PaneId, Workspace};
 use crate::theme::ThemeName;
+use crate::widgets::chart::ChartScale;
 use crate::widgets::clock::MarketVenue;
 use crate::widgets::status::{FeedHealth, FeedProvider, UtcClock};
 use crate::widgets::toast::ToastSeverity;
@@ -319,6 +320,10 @@ pub enum Action {
     SetChartStyle(ChartStyle),
     /// Cycle the Markets chart rendering style (`HD CANDLE` → `HD HEIKIN` → `BRAILLE LINE` → `BRAILLE AREA` → `CLASSIC ASCII`).
     CycleChartStyle,
+    /// Step the chart view scale: `+1` coarser (`+`), `-1` finer (`-`).
+    StepChartScale(i8),
+    /// Set the chart view scale outright (`:zoom 15`).
+    SetChartScale(ChartScale),
     /// Cycle the price-matrix window (`24B` → `48B` → `72B`, `w`).
     CycleMatrixWindow,
     /// Toggle the price-matrix volume strip (`u`).
@@ -516,6 +521,8 @@ impl Action {
             "workspace_governance" => Some(Self::SelectWorkspace(Workspace::Governance)),
             "cycle_theme" => Some(Self::CycleTheme),
             "cycle_chart_style" => Some(Self::CycleChartStyle),
+            "scale_chart_wider" => Some(Self::StepChartScale(1)),
+            "scale_chart_finer" => Some(Self::StepChartScale(-1)),
             "cycle_matrix_window" => Some(Self::CycleMatrixWindow),
             "toggle_matrix_volume" => Some(Self::ToggleMatrixVolume),
             "cycle_watch_filter" => Some(Self::CycleWatchFilter),

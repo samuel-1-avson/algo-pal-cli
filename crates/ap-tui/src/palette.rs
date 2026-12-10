@@ -167,6 +167,16 @@ pub fn entries(state: &AppState) -> Vec<Entry> {
         ("Next tab", "Activate the next tab", Action::NextTab),
         ("Previous tab", "Activate the previous tab", Action::PrevTab),
         ("Zoom pane", "Toggle full-body zoom", Action::ToggleZoom),
+        (
+            "Wider columns",
+            "Step the chart scale up (1 -> 2 -> 5 -> 15 -> 60 bars)",
+            Action::StepChartScale(1),
+        ),
+        (
+            "Narrower columns",
+            "Step the chart scale down (60 -> 15 -> 5 -> 2 -> 1 bars)",
+            Action::StepChartScale(-1),
+        ),
         ("Swap pane", "Swap with the next pane", Action::SwapPaneNext),
         (
             "Command line",
