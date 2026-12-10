@@ -279,7 +279,9 @@ fn doctor_reports_the_build_and_phase() {
     assert_eq!(value["command"], "doctor");
     assert_eq!(value["status"], "ok");
     assert_eq!(value["data"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(value["data"]["phase"], 4);
+    // Keep in step with `PHASE` in `src/main.rs` (there is no lib target to
+    // import it from). D-075: 5 while P5b is in progress.
+    assert_eq!(value["data"]["phase"], 5);
     assert_eq!(value["data"]["diagnostics"]["status"], "stub");
 }
 

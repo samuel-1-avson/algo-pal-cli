@@ -30,8 +30,9 @@ use crate::cli::{Cli, Command, LiveArgs, ModeChoice, TuiArgs};
 use crate::error::CliError;
 use crate::output::Output;
 
-/// Phase of the roadmap that this build implements (`PROGRESS.md`).
-pub const PHASE: u8 = 4;
+/// Phase of the roadmap this build implements (`PROGRESS.md`). P5a is accepted
+/// and P5b ships the daemon; the engine and bots are the remaining Phase 5 work.
+pub const PHASE: u8 = 5;
 
 fn main() -> ExitCode {
     match run() {

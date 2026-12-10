@@ -767,13 +767,15 @@ mod tests {
     }
 
     #[test]
-    fn no_stub_reports_a_phase_that_already_shipped() {
-        for command in [
-            command(&["daemon", "run"]),
-            command(&["bots", "list"]),
-            command(&["secrets", "list"]),
-            command(&["mcp", "serve"]),
-        ] {
+    fn a_stub_may_name_the_current_phase_but_never_an_earlier_one() {
+        // `bots` is a Phase 5 noun whose engine half is still in progress, so a
+        // stub for it may say "available in Phase 5" while `PHASE` is 5.
+        assert!(phase_of(&command(&["bots", "list"])) >= crate::PHASE);
+        // Implemented nouns share the ENGINE arm only to keep the table
+        // exhaustive; they never reach it through `dispatch`.
+        assert_eq!(phase_of(&command(&["daemon", "run"])), phase::ENGINE);
+        // Later-phase stubs must stay strictly ahead of the build.
+        for command in [command(&["secrets", "list"]), command(&["mcp", "serve"])] {
             assert!(phase_of(&command) > crate::PHASE);
         }
     }
