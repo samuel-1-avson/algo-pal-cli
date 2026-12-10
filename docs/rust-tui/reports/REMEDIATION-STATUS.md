@@ -156,6 +156,19 @@ build is not reliable regardless of what changed.
   `trend::sma`, not bit-identical to it. Every golden fixture is shorter than
   that, so parity is unaffected today.
 
+### D-REM-14 (2026-12-10) — the perpetual formulas, fixed in writing
+
+`equity(mark) = collateral + (mark − entry) · qty` with `qty` signed;
+`maintenance(mark) = |qty| · mark · mmr`, i.e. on notional, not on equity;
+liquidate when `equity(close) ≤ maintenance(close)` and fill at the next open;
+`bankruptcy_price = entry − collateral / qty`; fees `|qty| · fill · bps/10_000`
+per leg with slippage inside the fill; funding `qty · settlement · rate_8h` per
+boundary, positive meaning the account pays, boundaries `floor(t / 8h)`, and the
+boundary a position opens on is not charged. Recorded because the same words can
+mean two different simulations — margin on notional versus margin on equity is a
+large difference in when an account dies, and neither reading is wrong without a
+decision saying which one this code implements.
+
 ## Found during remediation (not in the original 30)
 
 - **REM-B11 — the ADX warm-up divergence was a misreading, and the batch is
