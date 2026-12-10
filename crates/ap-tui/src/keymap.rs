@@ -497,6 +497,8 @@ fn action_label(action: &Action) -> &'static str {
         Action::StrategiesLoaded(_) => "strategies_loaded",
         Action::StrategyLoaded(_) => "strategy_loaded",
         Action::CandlesLoaded(_) => "candles_loaded",
+        Action::IndicatorsReady(_) => "indicators_ready",
+        Action::IndicatorsFailed { .. } => "indicators_failed",
         Action::BacktestFinished(_) => "backtest_finished",
         Action::RequestFailed { .. } => "request_failed",
         Action::SetTheme(_) => "set_theme",

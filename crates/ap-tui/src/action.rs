@@ -22,7 +22,7 @@ use ap_core::enums::{ProviderId, Timeframe};
 use ap_data::MarketEvent;
 use std::time::Duration;
 
-use ap_strategy::StrategyId;
+use ap_strategy::{IndicatorSnapshot, StrategyId};
 use jiff::Timestamp;
 
 use crate::chrome::{RailCounts, RailMode, TelemetryMode};
@@ -71,6 +71,24 @@ impl RequestKind {
             Self::Sql => "sql",
         }
     }
+}
+
+/// Everything one off-thread indicator computation produced.
+///
+/// The blocking worker builds it, [`Action::IndicatorsReady`] carries it, and
+/// the reducer installs it only if its `generation` is still the newest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndicatorOutput {
+    /// Generation of the job that produced this output.
+    pub generation: u64,
+    /// Snapshot aligned to the candle window the job carried.
+    ///
+    /// `None` when that window had no bars: there is nothing to align to.
+    pub snapshot: Option<IndicatorSnapshot>,
+    /// Directional accuracy of each built-in strategy over the same window, in
+    /// registry order. Filled by the same worker, so the table never re-runs
+    /// the maths on the reducer thread.
+    pub accuracy: Vec<Option<f64>>,
 }
 
 /// One state transition request.
@@ -248,6 +266,19 @@ pub enum Action {
     StrategyLoaded(Box<StrategyDetail>),
     /// A candle window arrived.
     CandlesLoaded(Box<CandlesResponse>),
+    /// An off-thread indicator computation finished.
+    ///
+    /// Arrives once per dispatched [`crate::reduce::IndicatorsJob`]. The
+    /// reducer discards it when a newer job already owns the chart.
+    IndicatorsReady(Box<IndicatorOutput>),
+    /// The indicator worker stopped without an answer (it panicked or its task
+    /// was cancelled).
+    IndicatorsFailed {
+        /// Generation of the job that died.
+        generation: u64,
+        /// Human-readable reason. Never contains secrets.
+        reason: Box<str>,
+    },
     /// A backtest report arrived.
     BacktestFinished(Box<BacktestResult>),
     /// One API call failed.

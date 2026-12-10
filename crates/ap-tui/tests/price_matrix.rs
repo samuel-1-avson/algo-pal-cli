@@ -23,6 +23,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 
+mod common;
+
 fn theme() -> ResolvedTheme {
     resolve_theme(
         Theme::builtin(ThemeName::Obsidian),
@@ -76,10 +78,7 @@ fn markets_state(width: u16, height: u16) -> AppState {
     let _ = reduce(&mut state, Action::SelectWorkspace(Workspace::Markets));
     let _ = reduce(&mut state, Action::ResizeTo { width, height });
     let closes: Vec<f64> = (0..80).map(|i| 100.0 + f64::from(i) * 0.5).collect();
-    let _ = reduce(
-        &mut state,
-        Action::CandlesLoaded(Box::new(candles_response("BTC/USD", &closes))),
-    );
+    common::load_candles(&mut state, candles_response("BTC/USD", &closes));
     state
 }
 

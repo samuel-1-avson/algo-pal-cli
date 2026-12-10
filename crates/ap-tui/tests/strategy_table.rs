@@ -17,6 +17,8 @@ use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
+mod common;
+
 /// `2026-01-01T00:00:00Z`, the workspace's frozen test epoch.
 const OPEN_MS: i64 = 1_767_225_600_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -211,10 +213,9 @@ fn accuracy_is_computed_from_loaded_candles_and_bounded() {
         "nothing is computed before candles load"
     );
 
-    let _ = reduce(
-        &mut state,
-        Action::CandlesLoaded(Box::new(candles(&wave(150)))),
-    );
+    // The accuracy column is filled by the same off-thread job as the snapshot;
+    // settle it the way the shell's worker does.
+    common::load_candles(&mut state, candles(&wave(150)));
     let accuracy = &state.data().strategy_accuracy;
     assert_eq!(accuracy.len(), StrategyRegistry::definitions().len());
     assert!(
@@ -229,10 +230,7 @@ fn accuracy_is_computed_from_loaded_candles_and_bounded() {
         "every accuracy is a percentage: {accuracy:?}"
     );
 
-    let _ = reduce(
-        &mut state,
-        Action::CandlesLoaded(Box::new(candles(&wave(20)))),
-    );
+    common::load_candles(&mut state, candles(&wave(20)));
     assert!(
         state.data().strategy_accuracy.iter().all(Option::is_none),
         "under 36 bars nothing is scored"

@@ -6,18 +6,23 @@
 //!
 //! Request actions produce exactly one request effect. Result actions store the
 //! response and never produce another effect, so an API answer can never loop
-//! back into a second call on its own.
+//! back into a second call on its own. The one thing the reducer refuses to do
+//! inline is the indicator maths: a candle load stores the window and returns
+//! an [`Effect::Indicators`] job, whose answer re-enters as
+//! [`Action::IndicatorsReady`] or [`Action::IndicatorsFailed`].
 
 // The module and its central function intentionally share a name.
 #![allow(clippy::module_name_repetitions)]
 
 use ap_api::{BacktestRunRequest, CandlesQuery, SqlQueryRequest};
 use ap_core::enums::Timeframe;
+use ap_core::types::Candle;
 use ap_data::timeframe_millis;
-use ap_strategy::StrategyId;
+use ap_strategy::{IndicatorSnapshot, StrategyId};
 use jiff::{SignedDuration, Timestamp};
+use std::sync::Arc;
 
-use crate::action::{Action, RequestKind};
+use crate::action::{Action, IndicatorOutput, RequestKind};
 use crate::cmdline;
 use crate::layout::Direction;
 use crate::palette;
@@ -67,6 +72,44 @@ pub enum Effect {
     SaveTheme(ThemeName),
     /// Copy this plain-ASCII text to the clipboard over OSC 52 (`y`).
     Clipboard(String),
+    /// Compute one candle window's indicator snapshot and strategy accuracy.
+    ///
+    /// Dispatched by a candle load. The shell runs it on a blocking worker —
+    /// the maths touches every bar, so it must never sit between a keystroke
+    /// and the next frame — and answers with [`Action::IndicatorsReady`].
+    Indicators(Box<IndicatorsJob>),
+}
+
+/// One off-thread indicator computation.
+///
+/// The job carries everything the worker needs and nothing the reducer keeps.
+/// The series is copied once, into the `Arc` the worker owns — never per frame,
+/// and never into the render path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndicatorsJob {
+    /// Monotonic generation of the request that produced this job.
+    ///
+    /// The reducer only installs a completion whose generation is still the
+    /// newest one in [`crate::state::DataState::indicators_loading`].
+    pub generation: u64,
+    /// Closed candles the snapshot is aligned to.
+    pub candles: Arc<[Candle]>,
+}
+
+/// Computes one [`IndicatorsJob`] and maps it to the action that installs it.
+///
+/// Synchronous and pure on purpose: the shell calls it from `spawn_blocking`,
+/// and tests call it to settle a pending job without sleeping or racing a
+/// real thread. It always answers — the reducer decides whether the generation
+/// still matters.
+#[must_use]
+pub fn run_indicators_job(job: &IndicatorsJob) -> Action {
+    let snapshot = (!job.candles.is_empty()).then(|| IndicatorSnapshot::from_candles(&job.candles));
+    Action::IndicatorsReady(Box::new(IndicatorOutput {
+        generation: job.generation,
+        snapshot,
+        accuracy: crate::widgets::strategy_table::accuracy_table(&job.candles),
+    }))
 }
 
 /// Applies `action` to `state` and returns the effects to run.
@@ -404,8 +447,25 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::CandlesLoaded(candles) => {
+            // Storing the window is a move; the maths is not. The snapshot is
+            // computed on a blocking worker so a 250k-bar import cannot queue
+            // keystrokes behind it, and the generation it carries is what makes
+            // a late answer from an older window harmless.
+            let generation = state.begin_indicator_load(candles.candles.len());
+            let job = IndicatorsJob {
+                generation,
+                candles: Arc::from(candles.candles.as_slice()),
+            };
             state.store_candles(*candles);
             state.finish_request(RequestKind::Candles);
+            vec![Effect::Indicators(Box::new(job))]
+        }
+        Action::IndicatorsReady(output) => {
+            state.apply_indicators(*output);
+            Vec::new()
+        }
+        Action::IndicatorsFailed { generation, reason } => {
+            state.fail_indicators(generation, &reason);
             Vec::new()
         }
         Action::BacktestFinished(result) => {

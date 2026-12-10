@@ -35,6 +35,8 @@ use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
+mod common;
+
 /// `2026-01-01T00:00:00Z`, the frozen test epoch.
 const OPEN_MS: i64 = 1_767_225_600_000;
 /// One hour in milliseconds.
@@ -237,10 +239,7 @@ fn loaded_state(workspace: Workspace) -> AppState {
         &mut state,
         Action::StrategyLoaded(Box::new(strategy_detail())),
     );
-    let _ = reduce(
-        &mut state,
-        Action::CandlesLoaded(Box::new(candles_response())),
-    );
+    common::load_candles(&mut state, candles_response());
     let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
     state
 }

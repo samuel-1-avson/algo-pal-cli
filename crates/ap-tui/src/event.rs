@@ -36,7 +36,7 @@ use crate::keymap::Keymap;
 use crate::layout::Viewport;
 use crate::live::{StartupOptions, spawn_live_feed};
 use crate::preset;
-use crate::reduce::{Effect, reduce};
+use crate::reduce::{Effect, IndicatorsJob, reduce, run_indicators_job};
 use crate::saved_theme;
 use crate::state::{AppState, Workspace};
 use crate::theme::{THEME_ENV, ThemeName};
@@ -265,6 +265,7 @@ pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action>
             Ok(candles) => Action::MtfCandlesLoaded(Box::new(candles)),
             Err(error) => request_failed(RequestKind::MtfCandles, &error),
         }),
+        Effect::Indicators(job) => Some(run_indicators_job(job)),
         Effect::Sql { query, request } => Some(match client.sql_query(request) {
             Ok(response) => Action::SqlLoaded {
                 query: query.clone(),
@@ -691,6 +692,10 @@ fn dispatch_effect(client: &SharedClient, effect: Effect, results: &mpsc::Sender
         let _ = clipboard::write_osc52(text);
         return;
     }
+    if let Effect::Indicators(job) = effect {
+        dispatch_indicators(*job, results);
+        return;
+    }
     let client = Arc::clone(client);
     let results = results.clone();
     drop(tokio::task::spawn_blocking(move || {
@@ -703,5 +708,30 @@ fn dispatch_effect(client: &SharedClient, effect: Effect, results: &mpsc::Sender
         if let Some(action) = action {
             let _ = results.blocking_send(action);
         }
+    }));
+}
+
+/// Runs one indicator job on a blocking worker and feeds its answer back.
+///
+/// The job is pure CPU work over the whole candle window, which is exactly what
+/// must not happen on the event task. Unlike the API effects, the join result
+/// is inspected: a worker that panicked must answer with
+/// [`Action::IndicatorsFailed`] so the reducer clears its loading flag and says
+/// so, because a spinner over a dead thread is worse than the freeze it
+/// replaced.
+fn dispatch_indicators(job: IndicatorsJob, results: &mpsc::Sender<Action>) {
+    let generation = job.generation;
+    let results = results.clone();
+    drop(tokio::spawn(async move {
+        let action = match tokio::task::spawn_blocking(move || run_indicators_job(&job)).await {
+            Ok(action) => action,
+            Err(error) => Action::IndicatorsFailed {
+                generation,
+                reason: format!("indicator worker stopped: {error}").into_boxed_str(),
+            },
+        };
+        // The bounded send applies backpressure when the loop is behind; a
+        // closed channel means the session is gone, so there is nobody to tell.
+        let _ = results.send(action).await;
     }));
 }

@@ -20,6 +20,8 @@ use ap_tui::{
     ResolveOptions, ResolvedTheme, TelemetryMode, Theme, ThemeName, UtcClock, Viewport, Workspace,
     reduce, render_plain, render_with_theme, resolve as resolve_theme,
 };
+
+mod common;
 use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -91,7 +93,7 @@ fn chrome_state() -> AppState {
     ] {
         let _ = reduce(&mut state, Action::SetFeedHealth { provider, health });
     }
-    let _ = reduce(&mut state, Action::CandlesLoaded(Box::new(candles())));
+    common::load_candles(&mut state, candles());
     for micros in [820_u64, 910, 1_240] {
         let _ = reduce(
             &mut state,

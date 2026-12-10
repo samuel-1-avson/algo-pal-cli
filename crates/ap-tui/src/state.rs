@@ -32,7 +32,7 @@ use ap_strategy::IndicatorSnapshot;
 use jiff::Timestamp;
 use ratatui::layout::{Position, Rect};
 
-use crate::action::RequestKind;
+use crate::action::{IndicatorOutput, RequestKind};
 use crate::chrome::{
     ChromeState, HEADER_CLOCK_MIN, MarketClockReading, PULSE_BOOK_LEVELS, PULSE_SPARK_POINTS,
     Pulse, RailCounts, RailMode, TelemetryMode, price_as_f64,
@@ -874,9 +874,24 @@ pub struct DataState {
     /// Most recently loaded candle window.
     pub candles: Option<CandlesResponse>,
     /// Precomputed indicator snapshot aligned to [`Self::candles`].
+    ///
+    /// Written only by [`AppState::apply_indicators`], from the worker's answer.
     pub indicators: Option<IndicatorSnapshot>,
+    /// Generation of the newest indicator job dispatched for [`Self::candles`].
+    ///
+    /// Monotonic within a session. Every job carries it out and every answer
+    /// carries it back, so an answer from a window that has since been replaced
+    /// can be recognised and dropped.
+    pub indicators_generation: u64,
+    /// Generation of the indicator job still computing, if any.
+    ///
+    /// This is the loading indicator: `Some` while the maths runs, cleared by
+    /// the matching success *or* failure, and owned by the newest job so a
+    /// stale completion cannot clear it early.
+    pub indicators_loading: Option<u64>,
     /// Directional accuracy of each built-in strategy over the loaded candles,
-    /// in registry order. Filled when candles load (see `strategy_table`).
+    /// in registry order. Filled by the same off-thread job as the snapshot
+    /// (see `strategy_table`), never on the reducer thread.
     pub strategy_accuracy: Vec<Option<f64>>,
     /// The Strategies table's filter, sort and bar settings.
     pub strategy_view: StrategyView,
@@ -917,6 +932,19 @@ pub struct ThemeModalState {
     previous_override: Option<ThemeName>,
 }
 
+/// The status-line text a running indicator job replaced.
+///
+/// A candle load takes the status line over to say what it is computing; this
+/// is what it found there, so a finished job can put it back instead of
+/// leaving a stale "computing…" behind forever.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IndicatorBanner {
+    /// The text written while the job runs.
+    shown: String,
+    /// The text to restore when it finishes.
+    previous: String,
+}
+
 /// The complete state of one TUI session.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -947,6 +975,9 @@ pub struct AppState {
     active_layout_preset: String,
     saved_layouts: Vec<String>,
     chrome: ChromeState,
+    /// The status-line text a running indicator job replaced, restored when
+    /// that job finishes (see [`AppState::begin_indicator_load`]).
+    indicator_banner: Option<IndicatorBanner>,
 }
 
 /// A click on the shell chrome rather than a pane.
@@ -997,6 +1028,7 @@ impl AppState {
             active_layout_preset: "default".to_owned(),
             saved_layouts: Vec::new(),
             chrome: ChromeState::default(),
+            indicator_banner: None,
         }
     }
 
@@ -1844,20 +1876,100 @@ impl AppState {
         self.dirty = true;
     }
 
-    /// Stores a candle window and precomputes its indicator snapshot once.
+    /// Stores a candle window.
+    ///
+    /// The indicator snapshot is *not* computed here. [`Self::begin_indicator_load`]
+    /// has already dropped the previous one and marked the window as computing;
+    /// the reducer's [`crate::reduce::Effect::Indicators`] job answers later
+    /// through [`Self::apply_indicators`].
     pub(crate) fn store_candles(&mut self, candles: CandlesResponse) {
-        let snapshot = if candles.candles.is_empty() {
-            None
-        } else {
-            Some(IndicatorSnapshot::from_candles(&candles.candles))
-        };
-        self.data.indicators = snapshot;
-        self.data.strategy_accuracy =
-            crate::widgets::strategy_table::accuracy_table(&candles.candles);
         self.data.candles = Some(candles);
         self.data.last_error = None;
         self.dirty = true;
         self.refresh_pulse();
+    }
+
+    /// Marks a new indicator computation as in flight and returns its
+    /// generation.
+    ///
+    /// The previous snapshot goes with the previous window: a snapshot is
+    /// index-aligned to the candles it was computed from, so drawing it over a
+    /// newer series would mislabel every overlay. While the job runs the status
+    /// line says so — a non-blocking indicator, since the event loop and the
+    /// chart keep drawing.
+    pub(crate) fn begin_indicator_load(&mut self, bars: usize) -> u64 {
+        self.data.indicators_generation = self.data.indicators_generation.wrapping_add(1);
+        let generation = self.data.indicators_generation;
+        self.data.indicators = None;
+        self.data.strategy_accuracy.clear();
+        self.data.indicators_loading = Some(generation);
+
+        let shown = format!("indicators: computing {bars} bars…");
+        // A newer window may have taken the banner over: keep the text it found
+        // so overlapping loads cannot stack restores.
+        let previous = match self.indicator_banner.take() {
+            Some(mut banner) => {
+                banner.shown.clone_from(&shown);
+                self.status.message.clone_from(&shown);
+                banner.previous
+            }
+            None => std::mem::replace(&mut self.status.message, shown.clone()),
+        };
+        self.indicator_banner = Some(IndicatorBanner { shown, previous });
+
+        self.dirty = true;
+        generation
+    }
+
+    /// Installs a finished indicator computation.
+    ///
+    /// Returns `false` — changing nothing — when a newer job superseded it: a
+    /// stale answer must not overwrite the chart, clear the newer job's loading
+    /// flag, or raise a toast about a window the operator already left.
+    pub(crate) fn apply_indicators(&mut self, output: IndicatorOutput) -> bool {
+        if self.data.indicators_loading != Some(output.generation) {
+            return false;
+        }
+        self.data.indicators = output.snapshot;
+        self.data.strategy_accuracy = output.accuracy;
+        self.data.indicators_loading = None;
+        self.finish_indicator_banner();
+        self.data.last_error = None;
+        self.refresh_pulse();
+        self.dirty = true;
+        true
+    }
+
+    /// Records that the indicator worker died for `generation`.
+    ///
+    /// A stale failure is ignored exactly like a stale success; the current one
+    /// clears the loading flag, restores the status line and raises an error
+    /// toast, so the chart can never spin on a thread that is gone.
+    pub(crate) fn fail_indicators(&mut self, generation: u64, reason: &str) -> bool {
+        if self.data.indicators_loading != Some(generation) {
+            return false;
+        }
+        self.data.indicators_loading = None;
+        self.finish_indicator_banner();
+        self.status.message = format!("indicators failed: {reason}");
+        self.notify(
+            ToastSeverity::Error,
+            &format!("Indicators failed: {reason}"),
+        );
+        self.dirty = true;
+        true
+    }
+
+    /// Puts the status line back the way the running job found it.
+    fn finish_indicator_banner(&mut self) {
+        let Some(banner) = self.indicator_banner.take() else {
+            return;
+        };
+        // Another writer (a health probe, a failed call) may have replaced the
+        // line while the job ran. Only the text this job wrote is ours to undo.
+        if self.status.message == banner.shown {
+            self.status.message = banner.previous;
+        }
     }
 
     /// Recomputes the active symbol's pulse from loaded candles, live

@@ -20,6 +20,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 
+mod common;
+
 const SYMBOLS: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
 
 /// A deterministic truecolor theme, independent of the host environment.
@@ -137,12 +139,10 @@ fn candles_response(symbol: &str, closes: &[f64]) -> CandlesResponse {
     }
 }
 
-/// Stores a candle window through the public reducer action.
+/// Stores a candle window through the public reducer action and settles the
+/// indicator job it dispatches.
 fn load_candles(state: &mut AppState, symbol: &str, closes: &[f64]) {
-    let _ = reduce(
-        state,
-        Action::CandlesLoaded(Box::new(candles_response(symbol, closes))),
-    );
+    common::load_candles(state, candles_response(symbol, closes));
 }
 
 /// A pane with a title that is not necessarily in the default workspace model.
