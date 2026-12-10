@@ -1,0 +1,390 @@
+//! The bot runner: one bot, one closed-bar window, one decision per bar.
+//!
+//! The runner is deliberately blind: it holds the last `window_bars` closed
+//! bars of its series (D-076), rebuilds [`IndicatorSnapshot`] from exactly
+//! those bars, and asks the strategy about the tail (`index = len - 1`). It
+//! cannot see the bar that is forming, the next bar, or any other symbol, so a
+//! lookahead bug has nowhere to enter (golden rule 4).
+//!
+//! It is also inert outside [`BotState::Running`]: a paused, halted, stopped
+//! or not-yet-started bot evaluates nothing, and every bar it receives in that
+//! state is ignored.
+
+use ap_core::types::Candle;
+use ap_strategy::{IndicatorSnapshot, evaluate_strategy_at_bar};
+use jiff::Timestamp;
+use thiserror::Error;
+
+use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError};
+use crate::event::{BarClose, BotDecision};
+
+/// A warm-up series that is not strictly older than what the runner holds.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum WarmUpError {
+    /// A bar did not advance in time; replaying bars would double-count them.
+    #[error("warm-up bar at {next} does not follow the last accepted bar at {last}")]
+    NotAscending {
+        /// Time of the last bar the runner already holds.
+        last: Timestamp,
+        /// Time of the offending bar.
+        next: Timestamp,
+    },
+}
+
+/// Runs one bot over a bounded window of closed bars.
+#[derive(Debug, Clone)]
+pub struct BotRunner {
+    record: BotRecord,
+    window: Vec<Candle>,
+    last_closed: Option<Timestamp>,
+    dropped: u64,
+}
+
+impl BotRunner {
+    /// Wraps a validated bot record.
+    #[must_use]
+    pub fn new(record: BotRecord) -> Self {
+        let capacity = record.spec().window_bars;
+        Self {
+            record,
+            window: Vec::with_capacity(capacity),
+            last_closed: None,
+            dropped: 0,
+        }
+    }
+
+    /// The bot's definition and lifecycle state.
+    #[must_use]
+    pub fn record(&self) -> &BotRecord {
+        &self.record
+    }
+
+    /// The bot's spec.
+    #[must_use]
+    pub fn spec(&self) -> &BotSpec {
+        self.record.spec()
+    }
+
+    /// The bot's lifecycle state.
+    #[must_use]
+    pub const fn state(&self) -> BotState {
+        self.record.state()
+    }
+
+    /// The closed bars the next evaluation will see, oldest first.
+    #[must_use]
+    pub fn window(&self) -> &[Candle] {
+        &self.window
+    }
+
+    /// Open time of the newest bar in the window.
+    #[must_use]
+    pub const fn last_closed(&self) -> Option<Timestamp> {
+        self.last_closed
+    }
+
+    /// Bars that arrived but were not evaluated because they were duplicate or
+    /// older than the window tail.
+    #[must_use]
+    pub const fn dropped_bars(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Applies a lifecycle control.
+    ///
+    /// Stopping a bot drops its window: it is terminal and its bars are dead
+    /// weight (D-026). Pausing and halting keep the window so a resumed bot
+    /// does not need a new backfill.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BotTransitionError`] when the lifecycle table refuses the
+    /// control; see [`BotRecord::apply`].
+    pub fn apply(&mut self, control: &BotControl) -> Result<BotState, BotTransitionError> {
+        let state = self.record.apply(control)?;
+        if state.is_terminal() {
+            self.window.clear();
+            self.window.shrink_to_fit();
+            self.last_closed = None;
+        }
+        Ok(state)
+    }
+
+    /// Seeds the window from a backfill series, oldest first.
+    ///
+    /// Warm-up bars are never evaluated: this only fills the window. The
+    /// series must advance strictly in time, and only the newest
+    /// `window_bars` are kept. Returns how many bars were accepted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WarmUpError::NotAscending`] when a bar does not follow the
+    /// last accepted bar; the bars before it stay in the window and the
+    /// offending bar is not added.
+    pub fn warm_up(
+        &mut self,
+        candles: impl IntoIterator<Item = Candle>,
+    ) -> Result<usize, WarmUpError> {
+        let mut accepted = 0;
+        for candle in candles {
+            if let Some(last) = self.last_closed
+                && candle.time <= last
+            {
+                return Err(WarmUpError::NotAscending {
+                    last,
+                    next: candle.time,
+                });
+            }
+            self.push(candle);
+            accepted += 1;
+        }
+        Ok(accepted)
+    }
+
+    /// Evaluates one bar, if this bot should see it.
+    ///
+    /// Returns `None` when the bot is not running, when the bar belongs to a
+    /// different series, or when it is a duplicate or older than the window
+    /// tail (counted in [`Self::dropped_bars`]). Otherwise the bar is appended,
+    /// the window is trimmed to `window_bars`, and the decision is returned
+    /// together with the exact prefix that produced it.
+    ///
+    /// A `Hold` is still a decision; the executor filters it.
+    #[must_use]
+    pub fn on_bar(&mut self, bar: &BarClose) -> Option<BotDecision> {
+        if !self.record.state().can_evaluate() {
+            return None;
+        }
+        if bar.symbol != self.record.spec().symbol || bar.timeframe != self.record.spec().timeframe
+        {
+            return None;
+        }
+        if let Some(last) = self.last_closed
+            && bar.candle.time <= last
+        {
+            self.dropped += 1;
+            return None;
+        }
+        self.push(bar.candle);
+        let spec = self.record.spec();
+        let index = self.window.len() - 1;
+        let snapshot = IndicatorSnapshot::from_candles(&self.window);
+        let signal = evaluate_strategy_at_bar(spec.strategy, &self.window, &snapshot, index);
+        self.last_closed = Some(bar.candle.time);
+        Some(BotDecision {
+            bot: spec.id,
+            strategy: spec.strategy,
+            symbol: spec.symbol.clone(),
+            timeframe: spec.timeframe,
+            bar_time: bar.candle.time,
+            signal,
+        })
+    }
+
+    /// Appends a bar and trims the oldest bars past the window size.
+    fn push(&mut self, candle: Candle) {
+        self.window.push(candle);
+        self.last_closed = Some(candle.time);
+        let capacity = self.record.spec().window_bars;
+        if self.window.len() > capacity {
+            let excess = self.window.len() - capacity;
+            self.window.drain(..excess);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use ap_core::BotId;
+    use ap_core::enums::Timeframe;
+    use ap_core::money::{Price, Qty};
+    use ap_strategy::StrategyId;
+    use rust_decimal::Decimal;
+
+    use super::*;
+
+    fn candle(index: i64) -> Result<Candle, Box<dyn std::error::Error>> {
+        // A deterministic zig-zag so a crossover strategy has something to see.
+        let price = 100 + ((index * 7) % 23);
+        let open = Price::new(Decimal::new(price, 2))?;
+        let high = Price::new(Decimal::new(price + 2, 2))?;
+        let low = Price::new(Decimal::new(price - 1, 2))?;
+        Ok(Candle {
+            time: Timestamp::from_millisecond(1_700_000_000_000 + index * 300_000)?,
+            open,
+            high,
+            low,
+            close: open,
+            volume: Qty::new(Decimal::new(5, 0))?,
+            trades: None,
+        })
+    }
+
+    fn bar(index: i64) -> Result<BarClose, Box<dyn std::error::Error>> {
+        Ok(BarClose {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: Timeframe::M5,
+            candle: candle(index)?,
+        })
+    }
+
+    fn runner(window_bars: usize) -> Result<BotRunner, Box<dyn std::error::Error>> {
+        let spec = BotSpec {
+            id: BotId::from_parts(7, 11)?,
+            name: "zig zag".to_owned(),
+            symbol: "BTC/USD".to_owned(),
+            timeframe: Timeframe::M5,
+            strategy: StrategyId::from_str("ema_crossover")?,
+            window_bars,
+        };
+        Ok(BotRunner::new(BotRecord::new(spec)?))
+    }
+
+    #[test]
+    fn a_decision_equals_the_strategy_on_the_exact_prefix() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut runner = runner(64)?;
+        runner.apply(&BotControl::Start)?;
+        let mut prefix: Vec<Candle> = Vec::new();
+        for index in 0..40 {
+            let bar = bar(index)?;
+            prefix.push(bar.candle);
+            let decision = runner.on_bar(&bar);
+            if prefix.len() < 3 {
+                // The dispatcher has no opinion before index 2; it is still a decision.
+                assert!(decision.is_some());
+                continue;
+            }
+            let decision = decision.ok_or("a running bot must decide every new bar")?;
+            let snapshot = IndicatorSnapshot::from_candles(&prefix);
+            let expected = evaluate_strategy_at_bar(
+                runner.spec().strategy,
+                &prefix,
+                &snapshot,
+                prefix.len() - 1,
+            );
+            assert_eq!(decision.signal, expected, "bar {index}");
+            assert_eq!(decision.bar_time, bar.candle.time);
+        }
+        assert_eq!(runner.window().len(), 40);
+        assert_eq!(runner.dropped_bars(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_duplicate_or_older_bar_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
+        let mut runner = runner(64)?;
+        runner.apply(&BotControl::Start)?;
+        assert!(runner.on_bar(&bar(10)?).is_some());
+        assert!(runner.on_bar(&bar(10)?).is_none(), "same bar twice");
+        assert!(runner.on_bar(&bar(9)?).is_none(), "older bar");
+        assert_eq!(runner.dropped_bars(), 2);
+        assert_eq!(runner.window().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_bot_that_is_not_running_evaluates_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        let mut runner = runner(64)?;
+        assert!(runner.on_bar(&bar(1)?).is_none(), "created");
+        runner.apply(&BotControl::Start)?;
+        runner.apply(&BotControl::Pause)?;
+        assert!(runner.on_bar(&bar(2)?).is_none(), "paused");
+        runner.apply(&BotControl::Resume)?;
+        runner.apply(&BotControl::Halt {
+            reason: "kill switch".to_owned(),
+        })?;
+        assert!(runner.on_bar(&bar(3)?).is_none(), "halted");
+        runner.apply(&BotControl::ClearHalt)?;
+        assert!(runner.on_bar(&bar(4)?).is_none(), "cleared but paused");
+        runner.apply(&BotControl::Resume)?;
+        assert!(runner.on_bar(&bar(5)?).is_some(), "running again");
+        Ok(())
+    }
+
+    #[test]
+    fn a_foreign_bar_is_ignored() -> Result<(), Box<dyn std::error::Error>> {
+        let mut runner = runner(64)?;
+        runner.apply(&BotControl::Start)?;
+        let mut other = bar(1)?;
+        other.symbol = "ETH/USD".to_owned();
+        assert!(runner.on_bar(&other).is_none());
+        other.symbol = "BTC/USD".to_owned();
+        other.timeframe = Timeframe::H1;
+        assert!(runner.on_bar(&other).is_none());
+        assert_eq!(runner.dropped_bars(), 0, "foreign bars are not drops");
+        Ok(())
+    }
+
+    #[test]
+    fn the_window_keeps_the_newest_bars_and_evaluates_the_tail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut runner = runner(10)?;
+        runner.apply(&BotControl::Start)?;
+        for index in 0..25 {
+            assert!(runner.on_bar(&bar(index)?).is_some());
+        }
+        assert_eq!(runner.window().len(), 10);
+        assert_eq!(runner.window()[0].time, candle(15)?.time);
+        assert_eq!(
+            runner.window()[9].time,
+            candle(24)?.time,
+            "the tail is the newest closed bar"
+        );
+        let snapshot = IndicatorSnapshot::from_candles(runner.window());
+        let expected = evaluate_strategy_at_bar(
+            runner.spec().strategy,
+            runner.window(),
+            &snapshot,
+            runner.window().len() - 1,
+        );
+        let decision = runner.on_bar(&bar(25)?).ok_or("decision")?;
+        assert_eq!(decision.signal, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn warm_up_fills_the_window_without_evaluating() -> Result<(), Box<dyn std::error::Error>> {
+        let mut runner = runner(10)?;
+        let series = (0..30).map(candle).collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(runner.warm_up(series)?, 30);
+        assert_eq!(runner.window().len(), 10);
+        assert_eq!(runner.window()[9].time, candle(29)?.time);
+        runner.apply(&BotControl::Start)?;
+        assert!(
+            runner.on_bar(&bar(29)?).is_none(),
+            "duplicate after warm-up"
+        );
+        assert_eq!(runner.dropped_bars(), 1);
+        assert!(runner.on_bar(&bar(30)?).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn warm_up_refuses_a_series_that_does_not_advance() -> Result<(), Box<dyn std::error::Error>> {
+        let mut runner = runner(64)?;
+        let series = vec![candle(2)?, candle(3)?, candle(1)?];
+        assert!(matches!(
+            runner.warm_up(series),
+            Err(WarmUpError::NotAscending { .. })
+        ));
+        assert_eq!(runner.window().len(), 2, "bars before the offender stay");
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_frees_the_window() -> Result<(), Box<dyn std::error::Error>> {
+        let mut runner = runner(64)?;
+        runner.apply(&BotControl::Start)?;
+        for index in 0..5 {
+            assert!(runner.on_bar(&bar(index)?).is_some());
+        }
+        runner.apply(&BotControl::Stop)?;
+        assert!(runner.window().is_empty());
+        assert_eq!(runner.last_closed(), None);
+        assert!(runner.on_bar(&bar(6)?).is_none());
+        Ok(())
+    }
+}

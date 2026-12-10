@@ -10,11 +10,12 @@
 //! on `BarClosed`, the guarded bot lifecycle, the scheduler (day roll, snapshots, calendar
 //! refresh), the scanner, and governance jobs that propose changes.
 //!
-//! Status: **foundations**. The event vocabulary and the broadcast bus exist
-//! ([`event`], [`bus`]); the bot lifecycle (bot) and the runner (runner)
-//! are next, then the OMS bridge, the scheduler and the daemon wiring. Nothing
-//! in this crate can place an order yet, and nothing here touches the ledger:
-//! execution goes through `ap-oms` under golden rule 6.
+//! Status: **runtime core**. The event vocabulary and the broadcast bus exist
+//! ([`event`], [`bus`]), the guarded lifecycle is in [`bot`], and [`runner`]
+//! evaluates a bot's bounded window at the tail of every closed bar. Next: the
+//! OMS bridge, the scheduler and the daemon wiring. Nothing in this crate can
+//! place an order yet, and nothing here touches the ledger: execution goes
+//! through `ap-oms` under golden rule 6.
 //!
 //! # Boundaries
 //!
@@ -29,7 +30,9 @@
 pub mod bot;
 pub mod bus;
 pub mod event;
+pub mod runner;
 
 pub use bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
 pub use bus::EventBus;
 pub use event::{BarClose, BotDecision, EngineEvent};
+pub use runner::{BotRunner, WarmUpError};
