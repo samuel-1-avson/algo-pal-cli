@@ -6,5 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 description = "Actors, event bus, scheduler, bot runtime, and alert engine."
 
+[dependencies]
+ap-core = { path = "../ap-core" }
+ap-strategy = { path = "../ap-strategy" }
+jiff.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+rust_decimal.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

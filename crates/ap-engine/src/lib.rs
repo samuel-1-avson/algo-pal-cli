@@ -10,6 +10,24 @@
 //! on `BarClosed`, the guarded bot lifecycle, the scheduler (day roll, snapshots, calendar
 //! refresh), the scanner, and governance jobs that propose changes.
 //!
-//! Status: **placeholder**. The crate was created in Phase 1 so the workspace shape is real
-//! and exposes no items today. No bot runner, scheduler, scanner or alert engine runs; the
-//! P5b daemon drives `ap-oms` directly, and no crate in the workspace depends on this one.
+//! Status: **foundations**. The event vocabulary and the broadcast bus exist
+//! ([`event`], [`bus`]); the bot lifecycle (bot) and the runner (runner)
+//! are next, then the OMS bridge, the scheduler and the daemon wiring. Nothing
+//! in this crate can place an order yet, and nothing here touches the ledger:
+//! execution goes through `ap-oms` under golden rule 6.
+//!
+//! # Boundaries
+//!
+//! - Input is closed bars only. A forming bar is never handed to a runner
+//!   (golden rule 4), and [`event::BarClose`] is the only way a bar enters the
+//!   engine.
+//! - The bus is a notification path, not a ledger (D-077): a reader that falls
+//!   behind resyncs from the store.
+//! - A bot evaluates a bounded window and is blind to anything after its tail
+//!   (D-076).
+
+pub mod bus;
+pub mod event;
+
+pub use bus::EventBus;
+pub use event::{BarClose, BotDecision, EngineEvent};
