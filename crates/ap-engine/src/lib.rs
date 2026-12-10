@@ -11,11 +11,11 @@
 //! refresh), the scanner, and governance jobs that propose changes.
 //!
 //! Status: **runtime core**. The event vocabulary and the broadcast bus exist
-//! ([`event`], [`bus`]), the guarded lifecycle is in [`bot`], and [`runner`]
-//! evaluates a bot's bounded window at the tail of every closed bar. Next: the
-//! OMS bridge, the scheduler and the daemon wiring. Nothing in this crate can
-//! place an order yet, and nothing here touches the ledger: execution goes
-//! through `ap-oms` under golden rule 6.
+//! ([`event`], [`bus`]), the guarded lifecycle is in [`bot`], [`runner`]
+//! evaluates a bot's bounded window at the tail of every closed bar, and
+//! [`execution::execute`] walks a decision through the OMS preview and confirm
+//! as `Actor::Bot` so the engine still never writes the ledger. Next: the
+//! scheduler and the daemon wiring.
 //!
 //! # Boundaries
 //!
@@ -30,9 +30,11 @@
 pub mod bot;
 pub mod bus;
 pub mod event;
+pub mod execution;
 pub mod runner;
 
 pub use bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
 pub use bus::EventBus;
 pub use event::{BarClose, BotDecision, EngineEvent};
+pub use execution::{Executed, ExecutionError, execute};
 pub use runner::{BotRunner, WarmUpError};

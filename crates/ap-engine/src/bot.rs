@@ -22,6 +22,7 @@
 
 use ap_core::BotId;
 use ap_core::enums::Timeframe;
+use ap_core::money::Qty;
 use ap_strategy::StrategyId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -54,6 +55,8 @@ pub struct BotSpec {
     pub timeframe: Timeframe,
     /// Strategy the bot runs.
     pub strategy: StrategyId,
+    /// Quantity every `Buy`/`Sell` decision trades (D-078).
+    pub qty: Qty,
     /// Closed bars kept for evaluation (D-076).
     pub window_bars: usize,
 }
@@ -67,6 +70,7 @@ impl BotSpec {
         symbol: impl Into<String>,
         timeframe: Timeframe,
         strategy: StrategyId,
+        qty: Qty,
     ) -> Self {
         Self {
             id,
@@ -74,6 +78,7 @@ impl BotSpec {
             symbol: symbol.into(),
             timeframe,
             strategy,
+            qty,
             window_bars: DEFAULT_WINDOW_BARS,
         }
     }
@@ -102,6 +107,9 @@ impl BotSpec {
                 window_bars: self.window_bars,
                 maximum: MAX_WINDOW_BARS,
             });
+        }
+        if !self.qty.is_positive() {
+            return Err(SpecError::NonPositiveQty);
         }
         Ok(())
     }
@@ -132,6 +140,9 @@ pub enum SpecError {
         /// The largest accepted window.
         maximum: usize,
     },
+    /// A bot that trades nothing would decide every bar and act on none.
+    #[error("the order quantity must be positive")]
+    NonPositiveQty,
 }
 
 /// Where a bot is in its lifecycle.
@@ -331,6 +342,7 @@ mod tests {
             symbol: "BTC/USD".to_owned(),
             timeframe: Timeframe::H1,
             strategy: StrategyId::from_str("ema_crossover")?,
+            qty: "0.01".parse()?,
             window_bars: DEFAULT_WINDOW_BARS,
         };
         Ok(BotRecord::new(spec)?)
@@ -474,8 +486,14 @@ mod tests {
         spec.window_bars = DEFAULT_WINDOW_BARS;
         spec.name = "  ".to_owned();
         assert!(matches!(
-            BotRecord::new(spec),
+            BotRecord::new(spec.clone()),
             Err(SpecError::EmptyLabel { field: "name" })
+        ));
+        spec.name = "BTC trend".to_owned();
+        spec.qty = "0".parse()?;
+        assert!(matches!(
+            BotRecord::new(spec),
+            Err(SpecError::NonPositiveQty)
         ));
         Ok(())
     }

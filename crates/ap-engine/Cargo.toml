@@ -8,6 +8,7 @@ description = "Actors, event bus, scheduler, bot runtime, and alert engine."
 
 [dependencies]
 ap-core = { path = "../ap-core" }
+ap-oms = { path = "../ap-oms" }
 ap-strategy = { path = "../ap-strategy" }
 jiff.workspace = true
 serde.workspace = true
@@ -15,6 +16,7 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+ap-store = { path = "../ap-store" }
 rust_decimal.workspace = true
 serde_json.workspace = true
 

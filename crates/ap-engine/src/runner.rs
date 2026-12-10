@@ -237,6 +237,7 @@ mod tests {
             symbol: "BTC/USD".to_owned(),
             timeframe: Timeframe::M5,
             strategy: StrategyId::from_str("ema_crossover")?,
+            qty: "0.01".parse()?,
             window_bars,
         };
         Ok(BotRunner::new(BotRecord::new(spec)?))
