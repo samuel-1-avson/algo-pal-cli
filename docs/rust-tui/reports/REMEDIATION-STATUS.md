@@ -47,7 +47,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T19 | W6 | `ap-oms`: split `service/` into modules | **done** | `89eeea5` — 2,859 → 292-line facade + 12 modules (max 452). Provable move: fn-name multiset and `pub fn` surface identical to HEAD, no new `pub` item. 118+135+390 tests, clippy 0 |
 | REM-T20 | W6 | `ap-data`: split `kraken/ws.rs` + `history.rs`, DuckDB feature ADR | **done** | `246d58b` — 298/298, 526/526 across four crates, clippy 0; ADR-013 |
 | REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | **done** | `ceef883` — `cargo doc -D warnings` 0, 55 doc lines, no code |
-| REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | todo | |
+| REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | **gate + smoke green; review running** | gate at `dce96b0`: fmt 0, clippy 0, nextest 1921/1921 (8 skipped), parity 6/6, build 0, deny ok, audit 1 allowed warning (chrono, D-063). Live smoke 35/35. Reviewer `deleg_ea801caa` pending |
 
 ## Wave gates
 
@@ -205,6 +205,17 @@ decision saying which one this code implements.
   It self-heals on the next tick, and the generation check cannot catch it
   because the live bar does not bump the generation. Harmless to accounting, but
   a chart can show one bar of stale overlay.
+- **REM-B26 — the Unix token file is created before it is restricted.**
+  `write_token` (`ipc.rs:358-364`) calls `std::fs::write`, which creates the file
+  at the umask default, and only then `set_permissions(0o600)`. Between those two
+  calls another local user can read the token. The fix is
+  `OpenOptions::new().write(true).create_new(true).mode(0o600)` so the file is
+  never wider than the owner. Unverifiable on this Windows host: the Unix branch
+  compiles only under `cfg(unix)` and is exercised only on the Linux/macOS CI legs.
+  The Windows path is a documented limit (`ipc.rs:37-42`): the pipe keeps the
+  default descriptor and the token file inherits `%TEMP%`'s ACL, which on this
+  host is the user, Administrators and SYSTEM only (`icacls`, smoke section F).
+  If `TMP` points at a shared directory the token inherits that directory's ACL.
 - **REM-B22 — a failed theme save can still delete the old theme.** `saved_theme`
   now mirrors `preset.rs`: synced temp file, rename, and on refusal remove the
   target and retry. That ordering means the target is deleted on the *first*
