@@ -32,9 +32,11 @@ pub mod bus;
 pub mod event;
 pub mod execution;
 pub mod runner;
+pub mod scheduler;
 
 pub use bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
 pub use bus::EventBus;
 pub use event::{BarClose, BotDecision, EngineEvent};
 pub use execution::{Executed, ExecutionError, execute};
 pub use runner::{BotRunner, WarmUpError};
+pub use scheduler::{Job, JobKind, Scheduler, SchedulerConfig, SchedulerError};
