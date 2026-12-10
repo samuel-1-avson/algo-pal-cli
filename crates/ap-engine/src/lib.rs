@@ -40,7 +40,7 @@ pub mod scheduler;
 pub use bars::MarkBarBuilder;
 pub use bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
 pub use bus::EventBus;
-pub use engine::{BotOutcome, Engine, EngineError, EngineStatus, PersistedBot};
+pub use engine::{BotOutcome, Engine, EngineError, EngineStatus, PersistedBot, SeriesStatus};
 pub use event::{BarClose, BotDecision, EngineEvent};
 pub use execution::{Executed, ExecutionError, execute};
 pub use registry::{REGISTRY_VERSION, RegistryError, RegistryFile};

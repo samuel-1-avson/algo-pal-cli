@@ -94,6 +94,7 @@ impl Forming {
 #[derive(Debug, Clone, Default)]
 pub struct MarkBarBuilder {
     forming: BTreeMap<SeriesKey, Option<Forming>>,
+    closed: BTreeMap<SeriesKey, u64>,
 }
 
 impl MarkBarBuilder {
@@ -111,10 +112,18 @@ impl MarkBarBuilder {
                 timeframe,
             })
             .or_insert(None);
+        self.closed
+            .entry(SeriesKey {
+                symbol: symbol.to_owned(),
+                timeframe,
+            })
+            .or_insert(0);
     }
 
     /// Forgets a series and any forming bar on it.
     pub fn unwatch(&mut self, symbol: &str, timeframe: Timeframe) {
+        self.closed
+            .retain(|key, _| !(key.symbol == symbol && key.timeframe == timeframe));
         self.forming.remove(&SeriesKey {
             symbol: symbol.to_owned(),
             timeframe,
@@ -127,6 +136,18 @@ impl MarkBarBuilder {
         self.forming
             .keys()
             .map(|key| (key.symbol.clone(), key.timeframe))
+            .collect()
+    }
+
+    /// Bars closed per watched series since it started being watched.
+    #[must_use]
+    pub fn closed_counts(&self) -> Vec<(String, Timeframe, u64)> {
+        self.forming
+            .keys()
+            .map(|key| {
+                let bars = self.closed.get(key).copied().unwrap_or(0);
+                (key.symbol.clone(), key.timeframe, bars)
+            })
             .collect()
     }
 
@@ -162,6 +183,7 @@ impl MarkBarBuilder {
                             }
                             if bucket > open.open {
                                 closed.push(open.finish(&key.symbol, key.timeframe));
+                                *self.closed.entry(key.clone()).or_insert(0) += 1;
                                 *open = Forming::new(bucket, price);
                             } else {
                                 open.observe(price);
@@ -189,6 +211,7 @@ impl MarkBarBuilder {
             let ends = forming.open.as_millisecond().saturating_add(width);
             if ends <= now.as_millisecond() {
                 let done = forming.finish(&key.symbol, key.timeframe);
+                *self.closed.entry(key.clone()).or_insert(0) += 1;
                 self.forming.insert(key, None);
                 closed.push(done);
             }

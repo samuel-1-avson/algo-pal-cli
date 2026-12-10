@@ -177,7 +177,7 @@ pub struct DaemonArgs {
 #[derive(Debug, Clone, Subcommand)]
 pub enum DaemonCommand {
     /// Run the daemon in the foreground.
-    Run(DaemonStoreArgs),
+    Run(DaemonRunArgs),
     /// Start the daemon in the background.
     Start,
     /// Stop a running daemon.
@@ -194,6 +194,28 @@ pub struct DaemonStoreArgs {
     /// Event store the daemon owns; defaults to `<data dir>/ledger.sqlite`.
     #[arg(long, value_name = "PATH")]
     pub store: Option<PathBuf>,
+}
+
+/// Options of `daemon run`: where the ledger is, and what it streams.
+#[derive(Debug, Clone, Args)]
+pub struct DaemonRunArgs {
+    /// Ledger file and data directory.
+    #[command(flatten)]
+    pub store: DaemonStoreArgs,
+    /// Stream a public venue feed into the engine (paper only).
+    #[arg(long = "live", alias = "live-feed")]
+    pub live: bool,
+    /// Public venue to stream: `hyperliquid`, `hl-testnet`, or `kraken`.
+    #[arg(long, default_value = "hyperliquid", requires = "live")]
+    pub venue: String,
+    /// Symbols to stream; repeat the flag or separate with commas.
+    #[arg(
+        long = "symbols",
+        value_delimiter = ',',
+        default_value = "BTC/USD,ETH/USD,SOL/USD",
+        requires = "live"
+    )]
+    pub symbols: Vec<String>,
 }
 
 /// Options of `daemon logs`.
@@ -1121,6 +1143,16 @@ mod tests {
     fn parses_every_leaf_of_the_command_tree() {
         let samples: &[&[&str]] = &[
             &["daemon", "run"],
+            &["daemon", "run", "--live"],
+            &[
+                "daemon",
+                "run",
+                "--live",
+                "--venue",
+                "kraken",
+                "--symbols",
+                "BTC/USD,ETH/USD",
+            ],
             &["engine", "run", "--store", "ledger.sqlite"],
             &["engine", "stop"],
             &["engine", "pause"],

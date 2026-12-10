@@ -9,7 +9,9 @@
 use ap_api::{EngineControlParams, METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS};
 use serde_json::json;
 
-use crate::cli::{DaemonArgs, DaemonCommand, DaemonStoreArgs, EngineArgs, EngineCommand};
+use crate::cli::{
+    DaemonArgs, DaemonCommand, DaemonRunArgs, DaemonStoreArgs, EngineArgs, EngineCommand,
+};
 use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
@@ -26,8 +28,13 @@ pub async fn run(args: &EngineArgs, out: &mut Output) -> Result<Dispatched, CliE
     match &args.command {
         EngineCommand::Run => {
             let daemon = DaemonArgs {
-                command: DaemonCommand::Run(DaemonStoreArgs {
-                    store: args.store.clone(),
+                command: DaemonCommand::Run(DaemonRunArgs {
+                    store: DaemonStoreArgs {
+                        store: args.store.clone(),
+                    },
+                    live: false,
+                    venue: "hyperliquid".to_owned(),
+                    symbols: Vec::new(),
                 }),
             };
             daemon::run(&daemon, out).await

@@ -24,6 +24,7 @@ use ap_core::BotId;
 use ap_core::enums::Timeframe;
 use ap_core::money::Qty;
 use ap_strategy::StrategyId;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -253,6 +254,8 @@ pub struct BotRecord {
     spec: BotSpec,
     state: BotState,
     halt_reason: Option<String>,
+    bars_seen: u64,
+    last_bar_at: Option<Timestamp>,
 }
 
 impl BotRecord {
@@ -267,6 +270,8 @@ impl BotRecord {
             spec,
             state: BotState::Created,
             halt_reason: None,
+            bars_seen: 0,
+            last_bar_at: None,
         })
     }
 
@@ -291,7 +296,27 @@ impl BotRecord {
             spec,
             state,
             halt_reason,
+            bars_seen: 0,
+            last_bar_at: None,
         })
+    }
+
+    /// Counts one evaluated closed bar and remembers its open time.
+    pub(crate) fn record_bar(&mut self, at: Timestamp) {
+        self.bars_seen = self.bars_seen.saturating_add(1);
+        self.last_bar_at = Some(at);
+    }
+
+    /// How many closed bars the bot has evaluated since it was created.
+    #[must_use]
+    pub const fn bars_seen(&self) -> u64 {
+        self.bars_seen
+    }
+
+    /// The open time of the last bar it evaluated, if any.
+    #[must_use]
+    pub const fn last_bar_at(&self) -> Option<Timestamp> {
+        self.last_bar_at
     }
 
     /// The bot's definition.

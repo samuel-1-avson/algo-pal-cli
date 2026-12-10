@@ -51,19 +51,20 @@ use ap_api::{
 };
 use ap_core::BotId;
 use ap_core::instruments::InstrumentRegistry;
-use ap_core::money::Qty;
+use ap_core::money::{Price, Qty};
 use ap_engine::{BotControl, BotRecord, BotSpec, Engine, EngineStatus, RegistryFile};
 use ap_oms::OmsService;
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
-use crate::cli::{DaemonArgs, DaemonCommand, DaemonStoreArgs};
+use crate::cli::{DaemonArgs, DaemonCommand, DaemonRunArgs, DaemonStoreArgs};
 use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
 
 use super::Dispatched;
+use super::feed;
 use super::kill::{parse_level, set_in, status_in};
 use super::ledger::{
     EXIT_STATE, LedgerContext, StoreQuotes, ensure_parent, now_ms, open_service_with_quotes,
@@ -136,8 +137,8 @@ fn endpoint_for(context: &LedgerContext) -> Endpoint {
 
 /// Own the store until the process ends: claim the endpoint, open the ledger,
 /// pump the venue, and serve requests.
-async fn serve_store(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliError> {
-    let context = LedgerContext::resolve(args.store.as_deref())?;
+async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let context = LedgerContext::resolve(args.store.store.as_deref())?;
     ensure_parent(&context.store_path)?;
     let endpoint = endpoint_for(&context);
 
@@ -173,6 +174,25 @@ async fn serve_store(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatc
     }));
     tokio::spawn(pump(Arc::clone(&core)));
 
+    // A live feed is optional: without it the daemon prices only what an
+    // operator tells it (`mark set`), which is what every pre-E07 test expects.
+    let feed_spec = feed_spec_of(args)?;
+    let feed_label = feed_spec.as_ref().map(|spec| {
+        format!(
+            "daemon streaming {} from {}",
+            spec.symbols.join(", "),
+            spec.venue.label()
+        )
+    });
+    let (feed_tx, feed_rx) = watch::channel(false);
+    let feed_task = feed_spec.map(|spec| {
+        let ingest: Arc<dyn feed::Ingest> = core.clone();
+        feed::spawn(ingest, spec, feed_rx)
+    });
+    if let Some(label) = feed_label {
+        out.text(&label)?;
+    }
+
     // The pump raises `reached` one interval after a `daemon.stop` reply, so the
     // listener is only dropped once that reply has left the socket.
     let stopped = shutdown.reached.notified();
@@ -187,7 +207,39 @@ async fn serve_store(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatc
             out.text("daemon stopped")?;
         }
     }
+    // The feed thread holds no ledger state, but it does hold a socket: give it
+    // a moment to close, then stop waiting.
+    let _ = feed_tx.send(true);
+    if let Some(task) = feed_task {
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+    }
     Ok(Dispatched::done(json!({ "stopped": true })))
+}
+
+/// Builds the feed spec from the run flags, or `None` when `--live` is absent.
+///
+/// The query is only for the log line; an unknown venue is refused before the
+/// daemon binds anything, so a typo cannot leave a half-open endpoint.
+fn feed_spec_of(args: &DaemonRunArgs) -> Result<Option<feed::FeedSpec>, CliError> {
+    if !args.live {
+        return Ok(None);
+    }
+    let venue = feed::FeedVenue::parse(&args.venue)
+        .map_err(|reason| CliError::validation("venue", reason))?;
+    let mut symbols: Vec<String> = Vec::with_capacity(args.symbols.len());
+    for symbol in &args.symbols {
+        let canonical = super::canonical_symbol(symbol);
+        if !symbols.contains(&canonical) {
+            symbols.push(canonical);
+        }
+    }
+    if symbols.is_empty() {
+        return Err(CliError::validation(
+            "symbols",
+            "a live feed needs at least one symbol",
+        ));
+    }
+    Ok(Some(feed::FeedSpec { venue, symbols }))
 }
 
 /// The one-way stop signal that `daemon.stop` raises and the pump observes.
@@ -252,6 +304,8 @@ struct Health {
     pumps: u64,
     events: u64,
     last_pump_error: Option<String>,
+    /// Last thing the market feed said about itself, for `daemon status`.
+    feed: Option<String>,
 }
 
 /// The pieces `serve_store` opens before the daemon starts serving.
@@ -332,6 +386,19 @@ impl Core {
     /// A failure here is engine trouble, not a trade refusal: the mark itself
     /// was written, so it is reported through the health counters instead of
     /// changing the reply the caller gets for the write.
+    /// Folds one venue print into the quote source and the bar builder.
+    ///
+    /// The feed never writes the ledger: a transient quote is not an audited
+    /// event (D-077 names the bus, not the ledger), and a week of prints would
+    /// otherwise fill the chain. The order every other path uses still holds:
+    /// the engine is locked first, then `route_bars` takes the service.
+    fn ingest_mark(&self, symbol: &str, price: Price, at: Timestamp) {
+        if let Some(instrument) = self.registry.get(symbol) {
+            self.quotes.record_mark(instrument, price, at);
+        }
+        self.observe_mark(symbol, price, at);
+    }
+
     fn observe_mark(&self, symbol: &str, price: ap_core::money::Price, now: Timestamp) {
         let bars = match self.lock_engine() {
             Ok(mut engine) => engine.observe_mark(symbol, price, now),
@@ -391,6 +458,7 @@ impl Core {
             "pumps": health.pumps,
             "events": health.events,
             "lastPumpError": health.last_pump_error,
+            "feed": health.feed,
         })
     }
 
@@ -603,6 +671,11 @@ impl Core {
             "{}  {} {}  {}  qty {}  window {}",
             view.name, view.symbol, view.timeframe, view.strategy, view.qty, view.window_bars
         ))?;
+        out.text(&format!(
+            "bars {} evaluated  last bar {}",
+            view.bars_seen,
+            view.last_bar_at.as_deref().unwrap_or("never")
+        ))?;
         if let Some(reason) = &view.halt_reason {
             out.text(&format!("halted: {reason}"))?;
         }
@@ -669,7 +742,10 @@ impl Core {
             status.created
         ))?;
         for series in &status.series {
-            out.text(&format!("series {} {}", series.symbol, series.timeframe))?;
+            out.text(&format!(
+                "series {} {} {} bars",
+                series.symbol, series.timeframe, series.bars
+            ))?;
         }
         data(&status)
     }
@@ -777,6 +853,8 @@ fn bot_view(record: &BotRecord) -> BotView {
         qty: spec.qty.to_string(),
         window_bars: spec.window_bars,
         state: record.state().as_str().to_ascii_lowercase(),
+        bars_seen: record.bars_seen(),
+        last_bar_at: record.last_bar_at().map(|at| at.to_string()),
         halt_reason: record.halt_reason().map(str::to_owned),
     }
 }
@@ -793,11 +871,22 @@ fn engine_status(status: &EngineStatus) -> EngineStatusResponse {
         series: status
             .series
             .iter()
-            .map(|(symbol, timeframe)| SeriesView {
-                symbol: symbol.clone(),
-                timeframe: super::timeframe_name(*timeframe).to_owned(),
+            .map(|series| SeriesView {
+                symbol: series.symbol.clone(),
+                timeframe: super::timeframe_name(series.timeframe).to_owned(),
+                bars: series.bars,
             })
             .collect(),
+    }
+}
+
+impl feed::Ingest for Core {
+    fn mark(&self, symbol: &str, price: Price, at: Timestamp) {
+        self.ingest_mark(symbol, price, at);
+    }
+
+    fn status(&self, text: String) {
+        lock_health(&self.health).feed = Some(text);
     }
 }
 
@@ -845,6 +934,9 @@ fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         "pumps {}  events {}",
         health["pumps"], health["events"]
     ))?;
+    if let Some(feed) = health["feed"].as_str() {
+        out.text(&format!("feed {feed}"))?;
+    }
     if let Some(error) = health["lastPumpError"].as_str() {
         out.text(&format!("last pump error: {error}"))?;
     }

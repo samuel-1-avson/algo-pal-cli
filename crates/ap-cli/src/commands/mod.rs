@@ -42,6 +42,7 @@ mod daemon;
 mod data;
 mod doctor;
 mod engine;
+mod feed;
 mod kill;
 mod ledger;
 mod live_history;

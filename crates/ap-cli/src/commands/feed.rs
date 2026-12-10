@@ -1,0 +1,338 @@
+//! The daemon's read-only live market feed (P5b-E07).
+//!
+//! The daemon has always needed somebody else to tell it the price; `mark set`
+//! is an operator action, not a market. This module consumes one public venue
+//! stream (no API key, no account, no order path) and turns every print into a
+//! mark the engine can fold into bars:
+//!
+//! - A [`Trade`](ap_data::Trade) marks at its price, stamped with its local
+//!   receipt time. Receipt time is never ahead of the process clock, so a bar
+//!   cannot close early on a venue-stamped future print.
+//! - A [`Tick`](ap_data::Tick) marks only when the venue reports `last`; a
+//!   bare bid/ask is a quote, not a print, and the strategy layer already
+//!   prices its own book from the quote source.
+//! - Closed venue bars are ignored: the engine's own builder is the single
+//!   owner of bar boundaries (D-080), and accepting venue bars as well would
+//!   let two clocks disagree about the same minute.
+//!
+//! Marks here are transient quotes, not ledger events: they price positions
+//! and feed the bot pump, but they are never written to the audit chain. A
+//! soak at trade frequency would otherwise put every print in the ledger.
+//!
+//! The stream reconnects with bounded exponential backoff and reports its
+//! state through `Core::set_feed`, so `daemon status` says `live`, `starting`
+//! or `down: <reason>` instead of leaving an operator to read the log.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ap_core::money::Price;
+use ap_data::hyperliquid::{HyperliquidWs, WsChannels as HyperliquidChannels};
+use ap_data::kraken::KrakenWs;
+use ap_data::{MarketDataSource, MarketEvent};
+use jiff::Timestamp;
+use tokio::sync::{mpsc, watch};
+
+/// How many events the venue task may queue ahead of the pump.
+const FEED_QUEUE: usize = 512;
+
+/// First reconnect delay; doubles up to [`MAX_BACKOFF`].
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+
+/// Longest reconnect delay, however many attempts failed.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Public venue a daemon feed can stream from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum FeedVenue {
+    /// Hyperliquid mainnet public WebSocket.
+    #[default]
+    Hyperliquid,
+    /// Hyperliquid testnet public WebSocket.
+    HyperliquidTestnet,
+    /// Kraken Spot public WebSocket v2.
+    Kraken,
+}
+
+impl FeedVenue {
+    /// Parses a venue selector case-insensitively.
+    ///
+    /// # Errors
+    ///
+    /// Returns a readable reason when `raw` is not a supported venue.
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hyperliquid" | "hl" => Ok(Self::Hyperliquid),
+            "hyperliquid-testnet" | "hl-testnet" | "testnet" => Ok(Self::HyperliquidTestnet),
+            "kraken" | "krk" => Ok(Self::Kraken),
+            other => Err(format!(
+                "unsupported live venue `{other}`; expected hyperliquid, hl-testnet, or kraken"
+            )),
+        }
+    }
+
+    /// Human-readable label, for `daemon status` and the log.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Hyperliquid => "Hyperliquid",
+            Self::HyperliquidTestnet => "Hyperliquid testnet",
+            Self::Kraken => "Kraken",
+        }
+    }
+
+    /// Builds a fresh adapter; each reconnect starts from a clean socket.
+    fn source(self) -> Arc<dyn MarketDataSource> {
+        match self {
+            // Trades and top-of-book only: the daemon has no chart and no
+            // order-book pane, so `l2Book` would only add parse work.
+            Self::Hyperliquid => {
+                let channels = HyperliquidChannels::empty()
+                    .with(ap_data::hyperliquid::WsChannel::Trades)
+                    .with(ap_data::hyperliquid::WsChannel::AllMids);
+                Arc::new(HyperliquidWs::new().with_channels(channels))
+            }
+            Self::HyperliquidTestnet => {
+                let channels = HyperliquidChannels::empty()
+                    .with(ap_data::hyperliquid::WsChannel::Trades)
+                    .with(ap_data::hyperliquid::WsChannel::AllMids);
+                Arc::new(HyperliquidWs::testnet().with_channels(channels))
+            }
+            Self::Kraken => Arc::new(KrakenWs::new()),
+        }
+    }
+}
+
+/// What the daemon was told to stream.
+pub(crate) struct FeedSpec {
+    /// Venue to stream from, reconnected with backoff.
+    pub(crate) venue: FeedVenue,
+    /// Normalized symbols (`BTC/USD`), already canonicalized by the caller.
+    pub(crate) symbols: Vec<String>,
+}
+
+/// One mark a market event implies, if any.
+///
+/// Kept pure so the mapping is testable without a socket or a daemon.
+pub(crate) fn mark_of(event: &MarketEvent) -> Option<(&str, Price, Timestamp)> {
+    match event {
+        MarketEvent::Trade(trade) => Some((trade.symbol.as_str(), trade.price, trade.received_at)),
+        MarketEvent::Tick(tick) => tick
+            .last
+            .map(|last| (tick.symbol.as_str(), last, tick.received_at)),
+        _ => None,
+    }
+}
+
+/// Spawns the feed task; it runs until `shutdown` flips.
+pub(crate) fn spawn(
+    ingest: Arc<dyn Ingest>,
+    spec: FeedSpec,
+    shutdown: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(run(ingest, spec, shutdown))
+}
+
+/// What the feed task needs from the daemon, without taking the whole `Core`.
+///
+/// Keeping this narrow makes the task testable against a recording double.
+pub(crate) trait Ingest: Send + Sync + 'static {
+    /// Prices `symbol` at `price` as of `at`.
+    fn mark(&self, symbol: &str, price: Price, at: Timestamp);
+
+    /// Reports feed state (`starting`, `live on Kraken`, `down: …`).
+    fn status(&self, text: String);
+}
+
+/// The task body: connect, pump prints until the venue closes, repeat.
+async fn run(ingest: Arc<dyn Ingest>, spec: FeedSpec, shutdown: watch::Receiver<bool>) {
+    let mut backoff = FIRST_BACKOFF;
+    loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        ingest.status(format!("starting on {}", spec.venue.label()));
+        let (outcome, saw_event) = pump(&ingest, &spec, shutdown.clone()).await;
+        if *shutdown.borrow() {
+            return;
+        }
+        match outcome {
+            Ok(()) => {
+                ingest.status("down: the venue closed the stream".to_owned());
+            }
+            Err(reason) => {
+                ingest.status(format!("down: {reason}"));
+            }
+        }
+        if saw_event {
+            backoff = FIRST_BACKOFF;
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(MAX_BACKOFF);
+    }
+}
+
+/// One connection's lifetime; reports whether any event arrived and how it ended.
+async fn pump(
+    ingest: &Arc<dyn Ingest>,
+    spec: &FeedSpec,
+    mut shutdown: watch::Receiver<bool>,
+) -> (Result<(), String>, bool) {
+    let source = spec.venue.source();
+    let (tx, mut rx) = mpsc::channel::<MarketEvent>(FEED_QUEUE);
+    let symbols = spec.symbols.clone();
+    let venue_task = {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move { source.subscribe(&symbols, tx, shutdown).await })
+    };
+
+    let mut saw_event = false;
+    let mut failure: Option<String> = None;
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                match event {
+                    Some(event) => {
+                        if !saw_event {
+                            saw_event = true;
+                            ingest.status(format!(
+                                "live on {} ({} symbols)",
+                                spec.venue.label(),
+                                spec.symbols.len()
+                            ));
+                        }
+                        if let Some((symbol, price, at)) = mark_of(&event) {
+                            ingest.mark(symbol, price, at);
+                        }
+                    }
+                    None => break,
+                }
+            }
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let joined = venue_task.await;
+    match joined {
+        Ok(Err(error)) => failure = Some(error.to_string()),
+        Err(error) if error.is_panic() => failure = Some("the venue task panicked".to_owned()),
+        Ok(Ok(())) | Err(_) => {}
+    }
+    if *shutdown.borrow() {
+        return (Ok(()), saw_event);
+    }
+    if let Some(reason) = failure {
+        return (Err(reason), saw_event);
+    }
+    (Ok(()), saw_event)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use ap_core::enums::ProviderId;
+    use ap_data::Trade;
+    use serde_json::json;
+
+    use super::*;
+
+    fn instant(millis: i64) -> Timestamp {
+        Timestamp::from_millisecond(millis).expect("valid instant")
+    }
+
+    fn trade() -> MarketEvent {
+        let value = json!({
+            "symbol": "BTC/USD",
+            "venue": "HYPERLIQUID",
+            "price": "60000.5",
+            "qty": "0.01",
+            "receivedAt": 1_796_904_000_000_i64,
+        });
+        MarketEvent::Trade(serde_json::from_value::<Trade>(value).expect("valid trade"))
+    }
+
+    #[test]
+    fn a_trade_marks_at_its_price_and_its_receipt_time() {
+        let event = trade();
+        let (symbol, price, at) = mark_of(&event).expect("a trade is a mark");
+        assert_eq!(symbol, "BTC/USD");
+        assert_eq!(price.to_string(), "60000.5");
+        assert_eq!(at, instant(1_796_904_000_000));
+    }
+
+    #[test]
+    fn a_tick_marks_only_when_the_venue_reports_a_last() {
+        let bare = json!({
+            "symbol": "BTC/USD",
+            "venue": "KRAKEN",
+            "bid": "59999",
+            "ask": "60001",
+            "receivedAt": 1_766_323_200_000_i64,
+        });
+        let bare: MarketEvent =
+            MarketEvent::Tick(serde_json::from_value(bare).expect("valid tick"));
+        assert!(mark_of(&bare).is_none(), "a bid/ask quote is not a print");
+
+        let printed = json!({
+            "symbol": "BTC/USD",
+            "venue": "KRAKEN",
+            "last": "60000.5",
+            "receivedAt": 1_766_323_200_000_i64,
+        });
+        let printed: MarketEvent =
+            MarketEvent::Tick(serde_json::from_value(printed).expect("valid tick"));
+        let (_, price, _) = mark_of(&printed).expect("a last is a mark");
+        assert_eq!(price.to_string(), "60000.5");
+    }
+
+    #[test]
+    fn a_closed_venue_bar_is_not_a_mark() {
+        let bar = MarketEvent::Bar(ap_data::Bar {
+            symbol: "BTC/USD".to_owned(),
+            venue: ProviderId::Hyperliquid,
+            timeframe: ap_core::enums::Timeframe::M1,
+            open_time: instant(1_766_323_200_000),
+            open: "1".parse().expect("price"),
+            high: "2".parse().expect("price"),
+            low: "0.5".parse().expect("price"),
+            close: "1.5".parse().expect("price"),
+            volume: "3".parse().expect("qty"),
+            trades: None,
+            received_at: instant(1_766_323_200_000),
+        });
+        assert!(
+            mark_of(&bar).is_none(),
+            "the engine's builder owns bar boundaries"
+        );
+    }
+
+    #[test]
+    fn every_supported_venue_spelling_parses_and_rejects_the_rest() {
+        for (raw, venue) in [
+            ("hyperliquid", FeedVenue::Hyperliquid),
+            ("HL", FeedVenue::Hyperliquid),
+            ("hl-testnet", FeedVenue::HyperliquidTestnet),
+            ("Kraken", FeedVenue::Kraken),
+        ] {
+            assert_eq!(FeedVenue::parse(raw).unwrap(), venue, "{raw}");
+        }
+        let error = FeedVenue::parse("binance").unwrap_err();
+        assert!(error.contains("unsupported live venue"), "{error}");
+    }
+
+    #[test]
+    fn the_trade_fixture_keeps_its_optional_field_defaults() {
+        // Guards the fixture above: `Trade` gained optional fields before, and a
+        // missing default would otherwise fail here rather than silently in CI.
+        let MarketEvent::Trade(trade) = trade() else {
+            panic!("fixture is a trade");
+        };
+        assert_eq!(trade.venue, ProviderId::Hyperliquid);
+        assert!(trade.side.is_none(), "no side was sent");
+        assert!(trade.sequence.is_none(), "no sequence was sent");
+    }
+}

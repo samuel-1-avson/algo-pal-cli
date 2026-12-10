@@ -463,6 +463,11 @@ pub struct BotView {
     pub window_bars: usize,
     /// Lifecycle state: `created`, `running`, `paused`, `halted`, `stopped`.
     pub state: String,
+    /// Closed bars the bot has evaluated.
+    pub bars_seen: u64,
+    /// Open time of the last bar it evaluated, RFC 3339, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_bar_at: Option<String>,
     /// Why it is halted, when it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub halt_reason: Option<String>,
@@ -535,6 +540,8 @@ pub struct SeriesView {
     pub symbol: String,
     /// Bar size in wire form.
     pub timeframe: String,
+    /// Bars closed since the series started being watched.
+    pub bars: u64,
 }
 
 /// Result of [`METHOD_ENGINE_STATUS`].
@@ -602,10 +609,14 @@ mod tests {
             qty: "0.01".to_owned(),
             window_bars: 2_000,
             state: "running".to_owned(),
+            bars_seen: 7,
+            last_bar_at: Some("2026-12-10T12:34:00Z".to_owned()),
             halt_reason: None,
         };
         let value = serde_json::to_value(BotResponse { bot }).expect("serializes");
         assert_eq!(value["bot"]["windowBars"], json!(2_000));
+        assert_eq!(value["bot"]["barsSeen"], json!(7));
+        assert_eq!(value["bot"]["lastBarAt"], json!("2026-12-10T12:34:00Z"));
         assert_eq!(value["bot"]["qty"], json!("0.01"));
         assert!(
             value["bot"].get("haltReason").is_none(),

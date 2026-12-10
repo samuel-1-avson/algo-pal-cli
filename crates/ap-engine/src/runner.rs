@@ -166,6 +166,7 @@ impl BotRunner {
             return None;
         }
         self.push(bar.candle);
+        self.record.record_bar(bar.candle.time);
         let spec = self.record.spec();
         let index = self.window.len() - 1;
         let snapshot = IndicatorSnapshot::from_candles(&self.window);

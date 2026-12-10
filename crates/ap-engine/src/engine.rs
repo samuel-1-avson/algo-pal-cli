@@ -113,8 +113,19 @@ pub struct EngineStatus {
     pub stopped: usize,
     /// How many are `Created`.
     pub created: usize,
-    /// Series the bar builder is folding marks into.
-    pub series: Vec<(String, Timeframe)>,
+    /// The watched series and how many bars each has closed.
+    pub series: Vec<SeriesStatus>,
+}
+
+/// One watched series in [`EngineStatus`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesStatus {
+    /// Instrument.
+    pub symbol: String,
+    /// Bar size.
+    pub timeframe: Timeframe,
+    /// Bars closed since the series started being watched.
+    pub bars: u64,
 }
 
 /// The bot registry and the bar-to-order path.
@@ -239,7 +250,16 @@ impl Engine {
             halted: 0,
             stopped: 0,
             created: 0,
-            series: self.bars.watched(),
+            series: self
+                .bars
+                .closed_counts()
+                .into_iter()
+                .map(|(symbol, timeframe, bars)| SeriesStatus {
+                    symbol,
+                    timeframe,
+                    bars,
+                })
+                .collect(),
         };
         for runner in self.bots.values() {
             match runner.state() {
