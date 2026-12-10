@@ -45,7 +45,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | **done** | `ff99183` — `unmaintained = "all"` plus one time-bounded ignore (D-063); 17 duplicates are upstream-pinned, none dedupe-able. Workspace nextest deferred to the T22 gate (no code changed here) |
 | REM-T19 | W6 | `ap-oms`: split `service/` into modules | **done** | `89eeea5` — 2,859 → 292-line facade + 12 modules (max 452). Provable move: fn-name multiset and `pub fn` surface identical to HEAD, no new `pub` item. 118+135+390 tests, clippy 0 |
-| REM-T20 | W6 | `ap-data`: split `kraken/ws.rs` + `history.rs`, DuckDB feature ADR | running | `deleg_0bf60fbd` |
+| REM-T20 | W6 | `ap-data`: split `kraken/ws.rs` + `history.rs`, DuckDB feature ADR | **done** | `246d58b` — 298/298, 526/526 across four crates, clippy 0; ADR-013 |
 | REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | todo | |
 | REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | todo | |
 
@@ -191,6 +191,12 @@ decision saying which one this code implements.
   (1.1+) restricts file access to one root and would let the views stay lazy —
   but it changes the sandbox model and was not evaluated here. Recorded so the
   next person sees a deliberate trade, not an oversight.
+- **REM-B21 — two `ap-data` files still exceed the 500-line guide, deliberately.**
+  `ws/messages.rs` is 791 and `ws/parser.rs` 696. The mandated four-file shape
+  over 2,161 lines averages 540, and the largest indivisible blocks are the wire
+  vocabulary (`RawReader` + `RawValue`, 349) and `WsMessageParser` (478). Getting
+  under 500 would mean scattering the wire vocabulary across files for the line
+  count alone, so cohesion won. `history/` came in at 462/458/503/298.
 - **REM-B18 — the margin model exists but nothing can select it.** `AccountMode`
   is not plumbed through `ap-api`, `ap-cli` or `ap-tui`, so from a user's seat
   the feature is unreachable; only `run_backtest_with_mode` callers in tests ever
