@@ -2,11 +2,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ap_tui::{Action, AppState, PaneId, Viewport, Workspace, draw_frame, reduce};
+use ap_tui::{
+    Action, AppState, ColorCapability, HelpView, PaneId, ResolveOptions, Theme, ThemeName,
+    Viewport, Workspace, draw_frame, reduce, resolve_theme,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 
 /// Reads the rendered cells back as plain text, one line per row.
 fn text_of(terminal: &Terminal<TestBackend>) -> String {
@@ -253,4 +257,39 @@ fn the_overlay_lists_the_display_modal_and_the_watchlist_keys() {
     ] {
         assert!(text.contains(needle), "help is missing {needle:?}:\n{text}");
     }
+}
+
+#[test]
+fn the_overlay_takes_its_styles_from_the_theme_and_stays_legible_without_colour() {
+    // The overlay used to pin ANSI white/cyan/yellow, which is unreadable on a
+    // light background and ignores NO_COLOR. Its styles now come from the
+    // resolved theme, so `no_color` reduces every cell to the terminal default.
+    let theme = resolve_theme(
+        Theme::builtin(ThemeName::Obsidian),
+        ResolveOptions::new(true, ColorCapability::TrueColor),
+    );
+    assert!(!theme.colors_enabled());
+
+    let mut terminal = Terminal::new(TestBackend::new(200, 60)).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            HelpView::new(0).render_with_theme(frame, frame.area(), &theme);
+        })
+        .expect("frame renders");
+
+    let buffer = terminal.backend().buffer();
+    for (index, cell) in buffer.content.iter().enumerate() {
+        assert_eq!(cell.fg, Color::Reset, "cell {index} kept a foreground");
+        assert_eq!(cell.bg, Color::Reset, "cell {index} kept a background");
+    }
+
+    let text = text_of(&terminal);
+    assert!(
+        text.contains("keyboard reference"),
+        "the title must still draw without colour:\n{text}"
+    );
+    assert!(
+        text.contains("focus next / previous pane"),
+        "the reference must still draw without colour:\n{text}"
+    );
 }

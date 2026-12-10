@@ -900,7 +900,7 @@ fn report_metrics(result: &BacktestResult, extended: bool) -> Vec<Metric> {
         },
         Metric {
             label: "PF",
-            value: format!("{:.2}x", metrics.profit_factor.min(9.99)),
+            value: profit_factor(metrics.profit_factor),
             role: ColorRole::Fg,
         },
         Metric {
@@ -1167,6 +1167,23 @@ fn ratio(value: f64) -> String {
     }
 }
 
+/// A profit factor with the reference's `x` suffix and display cap.
+///
+/// A not-a-number or infinite factor is not an edge: `f64::min` would quietly
+/// turn `NaN` and `+inf` into the `9.99` cap, which reads like a real result.
+/// Those cases render as `--` / `INF` / `-INF` instead.
+fn profit_factor(value: f64) -> String {
+    if value.is_nan() {
+        "--".to_owned()
+    } else if value == f64::INFINITY {
+        "INF".to_owned()
+    } else if value == f64::NEG_INFINITY {
+        "-INF".to_owned()
+    } else {
+        format!("{:.2}x", value.min(9.99))
+    }
+}
+
 /// A dollar amount with grouped thousands and two decimals.
 fn format_money(value: f64) -> String {
     if !value.is_finite() {
@@ -1206,4 +1223,27 @@ fn group_thousands(digits: &str) -> String {
         grouped.push(digit);
     }
     grouped
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::profit_factor;
+
+    #[test]
+    fn a_non_finite_profit_factor_never_reads_as_a_real_edge() {
+        // `f64::min(NaN, 9.99)` and `f64::min(inf, 9.99)` both return the cap,
+        // which made a broken metric look like a perfect 9.99x edge.
+        assert_eq!(profit_factor(f64::NAN), "--");
+        assert_eq!(profit_factor(f64::INFINITY), "INF");
+        assert_eq!(profit_factor(f64::NEG_INFINITY), "-INF");
+    }
+
+    #[test]
+    fn a_finite_profit_factor_keeps_the_suffix_and_the_cap() {
+        assert_eq!(profit_factor(0.0), "0.00x");
+        assert_eq!(profit_factor(2.5), "2.50x");
+        assert_eq!(profit_factor(12.0), "9.99x");
+    }
 }

@@ -382,14 +382,15 @@ pub fn render_hd_market_chart(
         theme,
     ));
 
-    // Optional RSI(14) sub-oscillator
+    // Optional RSI(14) sub-oscillator. The snapshot can be shorter than the
+    // candle slice (warmup bars are dropped, a symbol can carry fewer bars),
+    // so the window is clamped rather than indexed directly; an empty window
+    // draws nothing instead of panicking the whole frame.
     if has_rsi && let Some(snapshot) = params.indicators {
-        out.extend(render_rsi_subpanel(
-            &snapshot.rsi14[start..end],
-            plot_width,
-            axis_width,
-            theme,
-        ));
+        let window = series_window(&snapshot.rsi14, start, end);
+        if !window.is_empty() {
+            out.extend(render_rsi_subpanel(window, plot_width, axis_width, theme));
+        }
     }
 
     // UTC time axis
@@ -816,10 +817,13 @@ fn render_braille_price(
             overlays,
             OverlayPreset::BandsVwap | OverlayPreset::FullSuite
         );
+        // Each overlay is clamped to its own series length: a warmup-truncated
+        // or shorter series must never be indexed past its end (audit P0-9).
+        let window_end = start_idx.saturating_add(visible.len());
         if show_bands {
             plot_optional_series(
                 &mut canvas,
-                &snapshot.bb_upper[start_idx..start_idx + visible.len()],
+                series_window(&snapshot.bb_upper, start_idx, window_end),
                 pad_dots,
                 &price_to_dot,
                 theme.style(ColorRole::Muted),
@@ -827,7 +831,7 @@ fn render_braille_price(
             );
             plot_optional_series(
                 &mut canvas,
-                &snapshot.bb_lower[start_idx..start_idx + visible.len()],
+                series_window(&snapshot.bb_lower, start_idx, window_end),
                 pad_dots,
                 &price_to_dot,
                 theme.style(ColorRole::Muted),
@@ -835,7 +839,7 @@ fn render_braille_price(
             );
             plot_optional_series(
                 &mut canvas,
-                &snapshot.vwap[start_idx..start_idx + visible.len()],
+                series_window(&snapshot.vwap, start_idx, window_end),
                 pad_dots,
                 &price_to_dot,
                 theme.bright_style(),
@@ -845,7 +849,7 @@ fn render_braille_price(
         if show_ema {
             plot_optional_series(
                 &mut canvas,
-                &snapshot.ema50[start_idx..start_idx + visible.len()],
+                series_window(&snapshot.ema50, start_idx, window_end),
                 pad_dots,
                 &price_to_dot,
                 theme.style(ColorRole::Warn),
@@ -853,7 +857,7 @@ fn render_braille_price(
             );
             plot_optional_series(
                 &mut canvas,
-                &snapshot.ema20[start_idx..start_idx + visible.len()],
+                series_window(&snapshot.ema20, start_idx, window_end),
                 pad_dots,
                 &price_to_dot,
                 theme.info_style(),
@@ -1059,6 +1063,19 @@ fn render_rsi_subpanel(
     out
 }
 
+/// Returns the `[start, end)` window of one indicator series, clamped to the
+/// series' real length.
+///
+/// A snapshot can be shorter than the candle slice it decorates: indicators
+/// warm up, a symbol can carry fewer bars, and the visible window is carved out
+/// of the candle slice. Clamping both ends keeps the chart from indexing past
+/// the series (audit P0-9); an empty result means "draw nothing".
+fn series_window<T>(series: &[T], start: usize, end: usize) -> &[T] {
+    let end = end.min(series.len());
+    let start = start.min(end);
+    series.get(start..end).unwrap_or(&[])
+}
+
 fn price_bounds(
     visible: &[ChartCandle],
     indicators: Option<&IndicatorSnapshot>,
@@ -1082,11 +1099,10 @@ fn price_bounds(
             overlays,
             OverlayPreset::BandsVwap | OverlayPreset::FullSuite
         );
-        let slice_range = start_idx..end_idx.min(snapshot.ema20.len());
         if include_ema {
-            for val in snapshot.ema20[slice_range.clone()]
+            for val in series_window(&snapshot.ema20, start_idx, end_idx)
                 .iter()
-                .chain(snapshot.ema50[slice_range.clone()].iter())
+                .chain(series_window(&snapshot.ema50, start_idx, end_idx).iter())
                 .flatten()
             {
                 if val.is_finite() {
@@ -1096,10 +1112,10 @@ fn price_bounds(
             }
         }
         if include_bands {
-            for val in snapshot.bb_upper[slice_range.clone()]
+            for val in series_window(&snapshot.bb_upper, start_idx, end_idx)
                 .iter()
-                .chain(snapshot.bb_lower[slice_range.clone()].iter())
-                .chain(snapshot.vwap[slice_range].iter())
+                .chain(series_window(&snapshot.bb_lower, start_idx, end_idx).iter())
+                .chain(series_window(&snapshot.vwap, start_idx, end_idx).iter())
                 .flatten()
             {
                 if val.is_finite() {
@@ -1328,6 +1344,147 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// A snapshot whose series stop after `len` bars: indicators warm up, so
+    /// their series are shorter than the candle history they decorate.
+    fn short_snapshot(len: usize) -> IndicatorSnapshot {
+        let series = |value: f64| vec![Some(value); len];
+        IndicatorSnapshot {
+            ema20: series(100.5),
+            ema50: series(99.5),
+            rsi14: series(55.0),
+            macd_line: Vec::new(),
+            macd_signal: Vec::new(),
+            macd_hist: Vec::new(),
+            bb_upper: series(102.0),
+            bb_middle: series(100.0),
+            bb_lower: series(98.0),
+            atr14: Vec::new(),
+            adx14: Vec::new(),
+            vwap: series(100.0),
+            volume_sma20: Vec::new(),
+            donchian_upper: Vec::new(),
+            donchian_lower: Vec::new(),
+            keltner_upper: Vec::new(),
+            keltner_lower: Vec::new(),
+            hma20: Vec::new(),
+            cmf20: Vec::new(),
+            mfi14: Vec::new(),
+            obv: Vec::new(),
+            supertrend_dir: Vec::new(),
+            ichimoku_tenkan: Vec::new(),
+            ichimoku_kijun: Vec::new(),
+            stoch_k: Vec::new(),
+            roc12: Vec::new(),
+        }
+    }
+
+    /// Paints rendered chart lines into a real `TestBackend` frame.
+    fn render_lines(lines: Vec<Line<'static>>, width: u16, height: u16) -> String {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::widgets::Paragraph;
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| frame.render_widget(Paragraph::new(lines), frame.area()))
+            .expect("frame renders");
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    #[test]
+    fn a_short_indicator_series_renders_instead_of_panicking() {
+        let candles = sample_candles(60);
+        let indicators = short_snapshot(4);
+        let theme = test_theme();
+
+        // pan 0: the visible window is longer than every indicator series, so
+        // the RSI slice and the braille overlays run past their ends. pan 55:
+        // the window starts past their ends, which used to panic in
+        // `price_bounds` before the slice was clamped.
+        for pan_offset in [0, 55] {
+            let lines = render_hd_market_chart(
+                &HdChartParams {
+                    candles: &candles,
+                    indicators: Some(&indicators),
+                    style: ChartStyle::HdCandle,
+                    overlays: OverlayPreset::FullSuite,
+                    width: 100,
+                    height: 30,
+                    pan_offset,
+                    precision: 2,
+                    crosshair_time_ms: None,
+                },
+                &theme,
+            );
+            assert!(!lines.is_empty(), "pan {pan_offset}: the chart still draws");
+
+            let text = render_lines(lines, 100, 30);
+            assert!(text.contains("VOL"), "pan {pan_offset}: volume row drawn");
+            assert!(text.contains("UTC"), "pan {pan_offset}: time axis drawn");
+            assert!(
+                text.chars()
+                    .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c) || ('│'..='█').contains(&c)),
+                "pan {pan_offset}: price glyphs drawn"
+            );
+        }
+
+        // With the window inside the series the RSI sub-panel still appears.
+        let lines = render_hd_market_chart(
+            &HdChartParams {
+                candles: &candles,
+                indicators: Some(&short_snapshot(60)),
+                style: ChartStyle::HdCandle,
+                overlays: OverlayPreset::FullSuite,
+                width: 100,
+                height: 30,
+                pan_offset: 0,
+                precision: 2,
+                crosshair_time_ms: None,
+            },
+            &theme,
+        );
+        let text = render_lines(lines, 100, 30);
+        assert!(
+            text.contains("RSI"),
+            "the RSI sub-panel draws when data exists"
+        );
+    }
+
+    #[test]
+    fn an_empty_indicator_window_draws_nothing_extra() {
+        let candles = sample_candles(60);
+        let theme = test_theme();
+        // A one-bar snapshot can never cover a 40-column window.
+        let lines = render_hd_market_chart(
+            &HdChartParams {
+                candles: &candles,
+                indicators: Some(&short_snapshot(1)),
+                style: ChartStyle::HdCandle,
+                overlays: OverlayPreset::FullSuite,
+                width: 40,
+                height: 30,
+                pan_offset: 30,
+                precision: 2,
+                crosshair_time_ms: None,
+            },
+            &theme,
+        );
+        let text = render_lines(lines, 40, 30);
+        assert!(
+            !text.contains("RSI"),
+            "an empty RSI window draws no sub-panel"
+        );
+        assert!(text.contains("VOL"), "the rest of the chart still draws");
     }
 
     #[test]

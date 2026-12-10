@@ -549,6 +549,60 @@ impl fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+/// Splits the argument text on whitespace, honouring double quotes.
+///
+/// Quoted runs keep their spaces (`:pane "risk desk"` is one title) and a
+/// backslash before a quote inside a quoted run produces a literal quote
+/// (`"say \"hi\""` → `say "hi"`). An unclosed quote is an error, not a
+/// silently truncated argument, so the user sees the typo (audit P2-5).
+///
+/// # Errors
+///
+/// Returns a [`CommandError`] when a quoted run is never closed.
+fn tokenize(input: &str) -> Result<Vec<String>, CommandError> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut started = false;
+    let mut chars = input.chars();
+    while let Some(character) = chars.next() {
+        match character {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            '\\' if quoted => {
+                started = true;
+                match chars.next() {
+                    Some('"') => current.push('"'),
+                    Some(other) => {
+                        current.push('\\');
+                        current.push(other);
+                    }
+                    None => current.push('\\'),
+                }
+            }
+            whitespace if whitespace.is_whitespace() && !quoted => {
+                if started {
+                    tokens.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            other => {
+                current.push(other);
+                started = true;
+            }
+        }
+    }
+    if quoted {
+        return Err(CommandError::new("unclosed quote; add the closing `\"`"));
+    }
+    if started {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
 /// Parses one command line, with or without the leading `:`.
 ///
 /// # Errors
@@ -582,7 +636,8 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
         };
         return Ok(Command::Sql(Some(sql)));
     }
-    let args: Vec<&str> = rest.split_whitespace().collect();
+    let tokens = tokenize(rest)?;
+    let args: Vec<&str> = tokens.iter().map(String::as_str).collect();
 
     match verb.as_str() {
         "help" | "?" => Ok(Command::Help),
@@ -1273,5 +1328,50 @@ mod tests {
         }
         assert_eq!(line.history().len(), HISTORY_CAPACITY);
         assert_eq!(line.history()[0], "pane 7");
+    }
+
+    #[test]
+    fn a_quoted_argument_keeps_its_spaces() {
+        use super::{Command, parse, tokenize};
+
+        assert_eq!(
+            tokenize("pane \"risk desk\"").unwrap(),
+            ["pane".to_owned(), "risk desk".to_owned()]
+        );
+        // An empty quoted run is still an argument, not nothing at all.
+        assert_eq!(
+            tokenize("pane \"\"").unwrap(),
+            ["pane".to_owned(), String::new()]
+        );
+        assert_eq!(
+            parse(":focus pane \"risk desk\"").unwrap(),
+            Command::FocusPane("risk desk".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_escaped_quote_inside_quotes_survives() {
+        use super::tokenize;
+
+        assert_eq!(
+            tokenize("pane \"say \\\"hi\\\"\"").unwrap(),
+            ["pane".to_owned(), "say \"hi\"".to_owned()]
+        );
+        // A backslash that does not precede a quote stays a literal backslash.
+        assert_eq!(
+            tokenize("a \"b\\c\"").unwrap(),
+            ["a".to_owned(), "b\\c".to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_unclosed_quote_is_an_error_the_user_sees() {
+        use super::{parse, tokenize};
+
+        let error = tokenize("pane \"risk desk").unwrap_err();
+        assert!(error.to_string().contains("unclosed quote"), "{error}");
+
+        let error = parse(":focus pane \"risk desk").unwrap_err();
+        assert!(error.to_string().contains("unclosed quote"), "{error}");
     }
 }

@@ -14,14 +14,22 @@
 
 /// Rounds `value` the way `Math.round` does: to the nearest integer, with an
 /// exact half rounded toward positive infinity.
+///
+/// The comparison is done on the exact fractional part instead of the classic
+/// `(value + 0.5).floor()`: the addition itself rounds in IEEE-754, so
+/// `0.49999999999999994 + 0.5` becomes exactly `1.0` and the old formula
+/// returned `1` instead of `0`. For a finite `f64`, `value - value.floor()` is
+/// exact, so this is a single rounding step.
 #[must_use]
 pub(crate) fn round(value: f64) -> f64 {
-    if value.is_finite() {
-        // `f64::round` rounds half away from zero, which differs for negative
-        // ties; the reference's formula is `floor(x + 0.5)` for finite input.
-        (value + 0.5).floor()
+    if !value.is_finite() {
+        return value;
+    }
+    let floor = value.floor();
+    if value - floor >= 0.5 {
+        floor + 1.0
     } else {
-        value
+        floor
     }
 }
 
@@ -255,6 +263,10 @@ mod tests {
         assert_eq!(to_fixed(1.25, 1), "1.3");
         assert_eq!(to_fixed(-1.25, 1), "-1.3");
         assert_eq!(to_fixed(1.005, 2), "1.00");
+        // `2.675` is stored just below the decimal midpoint, so a single
+        // rounding step at the final precision keeps the reference's "2.67".
+        assert_eq!(to_fixed(2.675, 2), "2.67");
+        assert_eq!(to_fixed(-2.675, 2), "-2.67");
         assert_eq!(to_fixed(0.125, 2), "0.13");
         assert_eq!(to_fixed(-0.125, 2), "-0.13");
         // Negative exact midpoints also round away from zero (Node 22).
@@ -294,5 +306,22 @@ mod tests {
         assert_eq!(pad_start("44", 5, ' '), "   44");
         assert_eq!(pad_end("44", 5, ' '), "44   ");
         assert_eq!(pad_start("toolong", 3, ' '), "toolong");
+    }
+
+    #[test]
+    fn rounding_happens_once_at_the_final_integer() {
+        // `(x + 0.5).floor()` rounds twice: the addition itself rounds in
+        // IEEE-754, and 0.49999999999999994 + 0.5 is exactly 1.0.
+        assert_eq!(round(0.499_999_999_999_999_94), 0.0);
+        assert_eq!(round(-0.499_999_999_999_999_94), 0.0);
+        // Exact ties still round toward positive infinity.
+        assert_eq!(round(0.5), 1.0);
+        assert_eq!(round(-0.5), 0.0);
+        assert_eq!(round(1.5), 2.0);
+        // Large values stay integral and do not gain a spurious unit.
+        assert_eq!(round(4_503_599_627_370_495.5), 4_503_599_627_370_496.0);
+        assert!(round(f64::NAN).is_nan());
+        assert_eq!(round(f64::INFINITY), f64::INFINITY);
+        assert_eq!(round(f64::NEG_INFINITY), f64::NEG_INFINITY);
     }
 }

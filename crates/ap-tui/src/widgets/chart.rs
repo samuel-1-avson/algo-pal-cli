@@ -910,6 +910,48 @@ mod tests {
     }
 
     #[test]
+    fn a_short_indicator_series_renders_without_panicking() {
+        let source: Vec<ChartCandle> = (0..30)
+            .map(|index| {
+                let base = 100.0 + f64::from(index);
+                candle(base, base + 1.0, base - 1.0, base + 0.5)
+            })
+            .collect();
+        // One value per series while the window covers far more candles: the
+        // warmup-truncated case that used to be indexed past its end.
+        let short = vec![Some(101.0)];
+        let indicators = ChartIndicators {
+            ema20: short.clone(),
+            ema50: short.clone(),
+            vwap: short.clone(),
+            bb_upper: short.clone(),
+            bb_lower: short,
+            ..ChartIndicators::default()
+        };
+        let mut request = params(&source, &indicators);
+        request.width_cols = 60;
+        request.height_rows = 18;
+        request.pan_offset = 20;
+        request.overlays = ChartOverlays {
+            ema20: true,
+            ema50: true,
+            vwap: true,
+            bbands: true,
+            ..ChartOverlays::default()
+        };
+
+        let rendered = render_market_chart(&request);
+        assert!(!rendered.rows.is_empty(), "the price rows still draw");
+        assert!(
+            rendered
+                .rows
+                .iter()
+                .any(|row| row.cells.iter().any(|cell| cell.ch != ' ')),
+            "the chart draws glyphs"
+        );
+    }
+
+    #[test]
     fn candle_rows_draw_wicks_and_bodies() {
         let source = [candle(10.0, 12.0, 8.0, 11.0), candle(11.0, 13.0, 9.0, 10.0)];
         let rendered = render_market_chart(&params(&source, &ChartIndicators::default()));

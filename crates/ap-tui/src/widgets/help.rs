@@ -11,13 +11,10 @@
 
 // The module is named after its central widget.
 #![allow(clippy::module_name_repetitions)]
-#![allow(clippy::items_after_test_module)]
-
-use std::sync::LazyLock;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
@@ -35,18 +32,104 @@ const MARGIN_X: u16 = 2;
 /// Vertical margin from the viewport edge.
 const MARGIN_Y: u16 = 1;
 
-static CONTENT: LazyLock<Vec<Line<'static>>> = LazyLock::new(build);
+/// One row of the reference, before it is painted with a theme.
+enum Row {
+    /// The overlay headline.
+    Title(&'static str),
+    /// A de-emphasised hint line.
+    Hint(&'static str),
+    /// A blank spacer followed by a section heading.
+    Section(&'static str),
+    /// An aligned key column and its description.
+    Entry(&'static str, &'static str),
+}
 
-/// The overlay content, one entry per line.
+/// The reference's text, in reading order.
+static LAYOUT: &[Row] = &[
+    Row::Title(" QUANT//OS · keyboard reference"),
+    Row::Hint(" Esc closes · q quit · Ctrl+K palette · : command line"),
+    Row::Section(" Workspaces"),
+    Row::Entry("r/m/e/i/g", "research / markets / exec / intel / gov"),
+    Row::Entry("] / [", "next / previous workspace"),
+    Row::Section(" Focus"),
+    Row::Entry("h j k l", "focus left / down / up / right"),
+    Row::Entry("Left / Right", "focus left / right"),
+    Row::Entry("Tab / Shift+Tab", "focus next / previous pane"),
+    Row::Section(" Tiling"),
+    Row::Entry("z", "zoom the focused pane"),
+    Row::Entry("s", "swap with the next pane"),
+    Row::Entry("Alt+h j k l", "move the focused pane"),
+    Row::Entry("Ctrl+arrows", "resize the nearest split"),
+    Row::Entry("Ctrl+T", "open a new tab"),
+    Row::Entry("Ctrl+PgUp/PgDn", "previous / next tab"),
+    Row::Section(" Panes"),
+    Row::Entry("PgUp / PgDn", "scroll the focused pane"),
+    Row::Entry("Up / Down", "select the previous / next row"),
+    Row::Entry("mouse click", "focus a pane and select its row"),
+    Row::Entry("mouse drag", "resize a split"),
+    Row::Entry("wheel", "scroll the pane under the cursor"),
+    Row::Section(" Data and overlays"),
+    Row::Entry("F5", "refresh health"),
+    Row::Entry("F1 or ?", "toggle this help"),
+    Row::Entry("Enter, :candles", "load history · ,/. crosshair · :sql"),
+    Row::Entry("t/c/o/p/f", "theme / chart / overlays / layout / MTF"),
+    Row::Entry("F4 or :theme", "display modal: theme, toggles, venues"),
+    Row::Entry(":theme save", "write the theme to tui.toml"),
+    Row::Entry(
+        "Alt+f/o/b",
+        "strategies: filter / sort / bars (Intelligence)",
+    ),
+    Row::Entry("q or Ctrl+C", "quit"),
+    Row::Section(" Markets"),
+    Row::Entry("Alt+g", "watchlist filter: all / crypto / fx / cmd / eq"),
+    Row::Entry("n / d", "star the row / show starred rows only"),
+    Row::Entry("y", "copy the chart, report, or log"),
+    Row::Section(" Shell chrome"),
+    Row::Entry("b / v / F2", "nav rail / venue clock / telemetry"),
+    Row::Entry("Ctrl+O / Ctrl+J", "exec log / AI terminal (Phase 6)"),
+    Row::Entry(": then Tab / Up", "complete the ghost text / history"),
+    Row::Entry(":header :ascii", "block-clock header / 7-bit glyphs"),
+    Row::Hint(" Scroll with PgUp / PgDn, Up / Down or the wheel · Esc closes"),
+];
+
+/// The overlay content, one entry per line, painted with `theme`.
+///
+/// Styles are resolved here rather than cached, so the overlay follows the
+/// active theme and the terminal's colour capability.
 #[must_use]
-pub fn content() -> &'static [Line<'static>] {
-    &CONTENT
+pub fn content(theme: &ResolvedTheme) -> Vec<Line<'static>> {
+    let mut lines = Vec::with_capacity(line_count());
+    for row in LAYOUT {
+        match row {
+            Row::Title(text) => lines.push(Line::styled(*text, theme.bright_style())),
+            Row::Hint(text) => lines.push(Line::styled(*text, theme.style(ColorRole::Muted))),
+            Row::Section(title) => {
+                lines.push(Line::default());
+                lines.push(Line::styled(
+                    *title,
+                    theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+                ));
+            }
+            Row::Entry(keys, description) => lines.push(Line::from(vec![
+                Span::raw("   "),
+                Span::styled(format!("{keys:<16}"), theme.keycap_style()),
+                Span::styled(*description, theme.style(ColorRole::Fg)),
+            ])),
+        }
+    }
+    lines
 }
 
 /// Number of content lines.
 #[must_use]
 pub fn line_count() -> usize {
-    CONTENT.len()
+    LAYOUT
+        .iter()
+        .map(|row| match row {
+            Row::Section(_) => 2,
+            Row::Title(_) | Row::Hint(_) | Row::Entry(_, _) => 1,
+        })
+        .sum()
 }
 
 /// Largest scroll offset the content allows, in lines.
@@ -114,11 +197,12 @@ impl HelpView {
             .border_style(theme.style(ColorRole::Focus))
             .style(bg_style);
         let inner_height = usize::from(block.inner(popup).height);
-        let scroll = usize::from(self.scroll).min(line_count().saturating_sub(inner_height));
+        let lines = content(theme);
+        let scroll = usize::from(self.scroll).min(lines.len().saturating_sub(inner_height));
         let offset = u16::try_from(scroll).unwrap_or(u16::MAX);
 
         frame.render_widget(Clear, popup);
-        let paragraph = Paragraph::new(Text::from(CONTENT.to_vec()))
+        let paragraph = Paragraph::new(Text::from(lines))
             .block(block)
             .style(bg_style)
             .scroll((offset, 0));
@@ -132,7 +216,16 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::{area, content, line_count, max_scroll};
+    use crate::theme::{ResolveOptions, ResolvedTheme, Theme, ThemeName, resolve};
     use ratatui::layout::Rect;
+
+    /// Any fully coloured theme: the text itself is style-independent.
+    fn test_theme() -> ResolvedTheme {
+        resolve(
+            Theme::builtin(ThemeName::Obsidian),
+            ResolveOptions::default(),
+        )
+    }
 
     #[test]
     fn the_overlay_is_centred_and_capped() {
@@ -150,7 +243,9 @@ mod tests {
 
     #[test]
     fn the_content_documents_every_layer_and_fits_the_large_overlay() {
-        let text: String = content()
+        let theme = test_theme();
+        let lines = content(&theme);
+        let text: String = lines
             .iter()
             .map(|line| {
                 line.spans
@@ -175,7 +270,7 @@ mod tests {
         ] {
             assert!(text.contains(needle), "help is missing {needle:?}");
         }
-        assert_eq!(line_count(), content().len());
+        assert_eq!(line_count(), lines.len());
         assert!(max_scroll() >= 1);
     }
 
@@ -190,8 +285,9 @@ mod tests {
 
     #[test]
     fn every_line_fits_the_small_overlay_width() {
+        let theme = test_theme();
         let inner_width = usize::from(area(Rect::new(0, 0, 80, 24)).width) - 2;
-        for line in content() {
+        for line in content(&theme) {
             assert!(
                 line.width() <= inner_width,
                 "help line too wide for 80 columns: {:?}",
@@ -202,130 +298,4 @@ mod tests {
             );
         }
     }
-}
-
-/// Builds the static help text.
-fn build() -> Vec<Line<'static>> {
-    let mut lines = Vec::with_capacity(40);
-    lines.push(Line::styled(
-        " QUANT//OS · keyboard reference",
-        Style::default()
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD),
-    ));
-    lines.push(Line::styled(
-        " Esc closes · q quit · Ctrl+K palette · : command line",
-        Style::default().fg(Color::DarkGray),
-    ));
-
-    section(&mut lines, " Workspaces");
-    entry(
-        &mut lines,
-        "r/m/e/i/g",
-        "research / markets / exec / intel / gov",
-    );
-    entry(&mut lines, "] / [", "next / previous workspace");
-
-    section(&mut lines, " Focus");
-    entry(&mut lines, "h j k l", "focus left / down / up / right");
-    entry(&mut lines, "Left / Right", "focus left / right");
-    entry(&mut lines, "Tab / Shift+Tab", "focus next / previous pane");
-
-    section(&mut lines, " Tiling");
-    entry(&mut lines, "z", "zoom the focused pane");
-    entry(&mut lines, "s", "swap with the next pane");
-    entry(&mut lines, "Alt+h j k l", "move the focused pane");
-    entry(&mut lines, "Ctrl+arrows", "resize the nearest split");
-    entry(&mut lines, "Ctrl+T", "open a new tab");
-    entry(&mut lines, "Ctrl+PgUp/PgDn", "previous / next tab");
-
-    section(&mut lines, " Panes");
-    entry(&mut lines, "PgUp / PgDn", "scroll the focused pane");
-    entry(&mut lines, "Up / Down", "select the previous / next row");
-    entry(&mut lines, "mouse click", "focus a pane and select its row");
-    entry(&mut lines, "mouse drag", "resize a split");
-    entry(&mut lines, "wheel", "scroll the pane under the cursor");
-
-    section(&mut lines, " Data and overlays");
-    entry(&mut lines, "F5", "refresh health");
-    entry(&mut lines, "F1 or ?", "toggle this help");
-    entry(
-        &mut lines,
-        "Enter, :candles",
-        "load history · ,/. crosshair · :sql",
-    );
-    entry(
-        &mut lines,
-        "t/c/o/p/f",
-        "theme / chart / overlays / layout / MTF",
-    );
-    entry(
-        &mut lines,
-        "F4 or :theme",
-        "display modal: theme, toggles, venues",
-    );
-    entry(&mut lines, ":theme save", "write the theme to tui.toml");
-    entry(
-        &mut lines,
-        "Alt+f/o/b",
-        "strategies: filter / sort / bars (Intelligence)",
-    );
-    entry(&mut lines, "q or Ctrl+C", "quit");
-
-    section(&mut lines, " Markets");
-    entry(
-        &mut lines,
-        "Alt+g",
-        "watchlist filter: all / crypto / fx / cmd / eq",
-    );
-    entry(&mut lines, "n / d", "star the row / show starred rows only");
-    entry(&mut lines, "y", "copy the chart, report, or log");
-
-    section(&mut lines, " Shell chrome");
-    entry(
-        &mut lines,
-        "b / v / F2",
-        "nav rail / venue clock / telemetry",
-    );
-    entry(
-        &mut lines,
-        "Ctrl+O / Ctrl+J",
-        "exec log / AI terminal (Phase 6)",
-    );
-    entry(
-        &mut lines,
-        ": then Tab / Up",
-        "complete the ghost text / history",
-    );
-    entry(
-        &mut lines,
-        ":header :ascii",
-        "block-clock header / 7-bit glyphs",
-    );
-
-    lines.push(Line::styled(
-        " Scroll with PgUp / PgDn, Up / Down or the wheel · Esc closes",
-        Style::default().fg(Color::DarkGray),
-    ));
-    lines
-}
-
-/// Adds a blank line and a styled section heading.
-fn section(lines: &mut Vec<Line<'static>>, title: &'static str) {
-    lines.push(Line::default());
-    lines.push(Line::styled(
-        title,
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    ));
-}
-
-/// Adds one key/description row with an aligned key column.
-fn entry(lines: &mut Vec<Line<'static>>, keys: &'static str, description: &'static str) {
-    lines.push(Line::from(vec![
-        Span::raw("   "),
-        Span::styled(format!("{keys:<16}"), Style::default().fg(Color::Yellow)),
-        Span::styled(description, Style::default().fg(Color::Gray)),
-    ]));
 }
