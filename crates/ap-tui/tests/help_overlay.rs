@@ -254,6 +254,9 @@ fn the_overlay_lists_the_display_modal_and_the_watchlist_keys() {
         "Alt+g",
         "n / d",
         "copy the chart",
+        "1-5",
+        "chart timeframe",
+        "Shift+↑/↓",
     ] {
         assert!(text.contains(needle), "help is missing {needle:?}:\n{text}");
     }

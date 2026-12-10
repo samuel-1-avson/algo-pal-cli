@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ap_api::ApiClient;
+use ap_core::enums::Timeframe;
 use crossterm::event::{
     Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
@@ -187,21 +188,55 @@ pub fn action_for_input_event(event: &Event, keymap: &Keymap) -> Option<Action> 
 
 /// Normal-mode translation used by the shell.
 ///
-/// The keymap decides first, so a `keymap.toml` binding for `Enter` wins.
-/// An unbound `Enter` opens the focused pane's selected row with the
-/// shell-supplied `now`; the reducer itself never reads a clock.
+/// The keymap decides first, so a `keymap.toml` binding for `Enter` or a digit
+/// wins. Unbound keys with a clock in them are filled in here: `Enter` opens
+/// the focused pane's selected row, `1`–`5` reload the chart at 1m / 5m / 15m /
+/// 1h / 1d, and `Shift+↑` / `Shift+↓` step the chart timeframe up or down. The
+/// reducer itself never reads a clock.
 #[must_use]
 pub fn normal_mode_action(event: &Event, keymap: &Keymap, now: Timestamp) -> Option<Action> {
     if let Some(action) = action_for_input_event(event, keymap) {
         return Some(action);
     }
     match event {
+        Event::Key(key) if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+            match key.code {
+                KeyCode::Enter => Some(Action::ActivateSelection { now }),
+                KeyCode::Char('1') => Some(Action::SetChartTimeframe {
+                    timeframe: Timeframe::M1,
+                    now,
+                }),
+                KeyCode::Char('2') => Some(Action::SetChartTimeframe {
+                    timeframe: Timeframe::M5,
+                    now,
+                }),
+                KeyCode::Char('3') => Some(Action::SetChartTimeframe {
+                    timeframe: Timeframe::M15,
+                    now,
+                }),
+                KeyCode::Char('4') => Some(Action::SetChartTimeframe {
+                    timeframe: Timeframe::H1,
+                    now,
+                }),
+                KeyCode::Char('5') => Some(Action::SetChartTimeframe {
+                    timeframe: Timeframe::D1,
+                    now,
+                }),
+                _ => None,
+            }
+        }
         Event::Key(key)
             if key.kind == KeyEventKind::Press
-                && key.code == KeyCode::Enter
-                && key.modifiers.is_empty() =>
+                && key.modifiers.contains(KeyModifiers::SHIFT)
+                && !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
         {
-            Some(Action::ActivateSelection { now })
+            match key.code {
+                KeyCode::Up => Some(Action::CycleChartTimeframe { delta: 1, now }),
+                KeyCode::Down => Some(Action::CycleChartTimeframe { delta: -1, now }),
+                _ => None,
+            }
         }
         _ => None,
     }

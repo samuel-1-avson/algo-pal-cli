@@ -256,6 +256,22 @@ pub enum Action {
     LoadStrategy(StrategyId),
     /// Read closed candles for a window.
     LoadCandles(Box<CandlesQuery>),
+    /// Reload the chart at `timeframe` for the symbol already on screen
+    /// (`1`–`5`). `now` is the shell-stamped end of the window.
+    SetChartTimeframe {
+        /// Interval to load.
+        timeframe: Timeframe,
+        /// Wall-clock instant the window ends at.
+        now: Timestamp,
+    },
+    /// Step the chart timeframe one rung up (`delta > 0`) or down (`Shift+↑`
+    /// and `Shift+↓`).
+    CycleChartTimeframe {
+        /// Ladder steps to move; negative steps to a shorter interval.
+        delta: i8,
+        /// Wall-clock instant the window ends at.
+        now: Timestamp,
+    },
     /// Replay a strategy over stored candles.
     RunBacktest(Box<BacktestRunRequest>),
     /// A health probe succeeded.

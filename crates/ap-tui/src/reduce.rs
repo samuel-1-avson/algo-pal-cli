@@ -427,6 +427,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.begin_request(RequestKind::Candles);
             vec![Effect::Candles(query)]
         }
+        Action::SetChartTimeframe { timeframe, now } => set_chart_timeframe(state, timeframe, now),
+        Action::CycleChartTimeframe { delta, now } => cycle_chart_timeframe(state, delta, now),
         Action::RunBacktest(request) => {
             state.begin_request(RequestKind::Backtest);
             vec![Effect::Backtest(request)]
@@ -1038,4 +1040,123 @@ fn activate_selection(state: &mut AppState, now: Timestamp) -> Vec<Effect> {
             },
         ),
     }
+}
+
+/// The ladder `Shift+↑` / `Shift+↓` walk, shortest interval first.
+const TIMEFRAME_LADDER: [Timeframe; 6] = [
+    Timeframe::M1,
+    Timeframe::M5,
+    Timeframe::M15,
+    Timeframe::H1,
+    Timeframe::H4,
+    Timeframe::D1,
+];
+
+/// Bars behind each `1`–`5` shortcut: about a screenful of that interval, wide
+/// enough that the newest stored bar is usually inside the window.
+const fn timeframe_bars(timeframe: Timeframe) -> u32 {
+    match timeframe {
+        Timeframe::M1 | Timeframe::M5 => 1_440,
+        Timeframe::M15 => 960,
+        Timeframe::D1 => 365,
+        _ => markets::DEFAULT_CANDLE_LIMIT,
+    }
+}
+
+/// The symbol a timeframe key reloads: the chart's own series first, then the
+/// focused watchlist row.
+fn chart_symbol(state: &AppState) -> Option<String> {
+    state
+        .data()
+        .candles
+        .as_ref()
+        .map(|response| response.symbol.clone())
+        .or_else(|| state.selected_watch_symbol().map(str::to_owned))
+}
+
+/// Loads `symbol` at `timeframe` into the chart and says so.
+fn load_chart_timeframe(
+    state: &mut AppState,
+    symbol: &str,
+    timeframe: Timeframe,
+    now: Timestamp,
+) -> Vec<Effect> {
+    let bars = timeframe_bars(timeframe);
+    let query = match markets::latest_candles_query(symbol, timeframe, bars, None, now) {
+        Ok(query) => query,
+        Err(message) => {
+            return reduce(
+                state,
+                Action::Notify {
+                    severity: ToastSeverity::Warning,
+                    message,
+                },
+            );
+        }
+    };
+    let mut effects = reduce(state, Action::SelectWorkspace(Workspace::Markets));
+    state.notify(
+        ToastSeverity::Info,
+        &format!(
+            "Chart: {symbol} · {} · {bars} bars",
+            markets::timeframe_label(timeframe)
+        ),
+    );
+    effects.extend(reduce(state, Action::LoadCandles(Box::new(query))));
+    effects
+}
+
+/// Reloads the chart at `timeframe` (`1`–`5`), keeping the symbol on screen.
+fn set_chart_timeframe(state: &mut AppState, timeframe: Timeframe, now: Timestamp) -> Vec<Effect> {
+    let Some(symbol) = chart_symbol(state) else {
+        return no_chart_symbol(state);
+    };
+    load_chart_timeframe(state, &symbol, timeframe, now)
+}
+
+/// Steps the chart timeframe one rung up or down (`Shift+↑` / `Shift+↓`).
+fn cycle_chart_timeframe(state: &mut AppState, delta: i8, now: Timestamp) -> Vec<Effect> {
+    let Some(symbol) = chart_symbol(state) else {
+        return no_chart_symbol(state);
+    };
+    let current = state
+        .data()
+        .candles
+        .as_ref()
+        .map_or(markets::DEFAULT_CANDLE_TIMEFRAME, |response| {
+            response.timeframe
+        });
+    load_chart_timeframe(state, &symbol, step_timeframe(current, delta), now)
+}
+
+/// One step along [`TIMEFRAME_LADDER`], wrapping at both ends.
+fn step_timeframe(current: Timeframe, delta: i8) -> Timeframe {
+    let len = TIMEFRAME_LADDER.len();
+    let index = TIMEFRAME_LADDER
+        .iter()
+        .position(|timeframe| *timeframe == current)
+        .or_else(|| {
+            TIMEFRAME_LADDER
+                .iter()
+                .position(|timeframe| *timeframe == markets::DEFAULT_CANDLE_TIMEFRAME)
+        })
+        .unwrap_or(0);
+    let offset = usize::from(delta.unsigned_abs()) % len;
+    let next = if delta < 0 {
+        (index + len - offset) % len
+    } else {
+        (index + offset) % len
+    };
+    TIMEFRAME_LADDER.get(next).copied().unwrap_or(current)
+}
+
+/// The warning a timeframe key raises when there is nothing to reload.
+fn no_chart_symbol(state: &mut AppState) -> Vec<Effect> {
+    reduce(
+        state,
+        Action::Notify {
+            severity: ToastSeverity::Warning,
+            message: "No chart symbol yet — press Enter on a watchlist row".to_owned(),
+        },
+    )
 }

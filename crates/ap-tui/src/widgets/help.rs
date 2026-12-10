@@ -26,7 +26,7 @@ const TITLE: &str = " Help · F1 / ? / Esc close ";
 /// Widest the overlay grows, so it stays readable on an ultrawide terminal.
 const MAX_WIDTH: u16 = 96;
 /// Tallest the overlay grows; the full content fits at this height.
-const MAX_HEIGHT: u16 = 50;
+const MAX_HEIGHT: u16 = 52;
 /// Horizontal margin from the viewport edge.
 const MARGIN_X: u16 = 2;
 /// Vertical margin from the viewport edge.
@@ -73,6 +73,8 @@ static LAYOUT: &[Row] = &[
     Row::Entry("F1 or ?", "toggle this help"),
     Row::Entry("Enter, :candles", "load history · ,/. crosshair · :sql"),
     Row::Entry("t/c/o/p/f", "theme / chart / overlays / layout / MTF"),
+    Row::Entry("1-5", "chart timeframe: 1m / 5m / 15m / 1h / 1d"),
+    Row::Entry("Shift+↑/↓", "chart timeframe: longer / shorter"),
     Row::Entry("F4 or :theme", "display modal: theme, toggles, venues"),
     Row::Entry(":theme save", "write the theme to tui.toml"),
     Row::Entry(
@@ -233,7 +235,7 @@ mod tests {
         assert_eq!(small, Rect::new(2, 1, 76, 22));
 
         let large = area(Rect::new(0, 0, 200, 60));
-        assert_eq!(large, Rect::new(52, 5, 96, 50));
+        assert_eq!(large, Rect::new(52, 4, 96, 52));
 
         // Degenerate viewports fall back to the whole area instead of
         // producing a zero-sized popup.

@@ -26,6 +26,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use ap_core::enums::Timeframe;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde::Deserialize;
 
@@ -492,6 +493,17 @@ fn action_label(action: &Action) -> &'static str {
         Action::LoadStrategies => "load_strategies",
         Action::LoadStrategy(_) => "load_strategy",
         Action::LoadCandles(_) => "load_candles",
+        Action::SetChartTimeframe { timeframe, .. } => match timeframe {
+            Timeframe::M1 => "chart_1m",
+            Timeframe::M5 => "chart_5m",
+            Timeframe::M15 => "chart_15m",
+            Timeframe::H1 => "chart_1h",
+            Timeframe::H4 => "chart_4h",
+            Timeframe::D1 => "chart_1d",
+            _ => "chart_timeframe",
+        },
+        Action::CycleChartTimeframe { delta, .. } if *delta < 0 => "chart_timeframe_shorter",
+        Action::CycleChartTimeframe { .. } => "chart_timeframe_longer",
         Action::RunBacktest(_) => "run_backtest",
         Action::HealthLoaded(_) => "health_loaded",
         Action::StrategiesLoaded(_) => "strategies_loaded",

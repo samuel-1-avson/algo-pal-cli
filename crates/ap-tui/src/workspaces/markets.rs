@@ -1751,7 +1751,7 @@ fn decimal_as_f64(value: &dyn fmt::Display) -> f64 {
 }
 
 /// The stable label of a bar interval.
-fn timeframe_label(timeframe: Timeframe) -> &'static str {
+pub(crate) fn timeframe_label(timeframe: Timeframe) -> &'static str {
     match timeframe {
         Timeframe::M1 => "1m",
         Timeframe::M5 => "5m",

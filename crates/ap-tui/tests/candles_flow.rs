@@ -17,7 +17,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ap_api::{ApiClient, ApiError, BacktestRunRequest, CandlesQuery};
+use ap_api::{ApiClient, ApiError, BacktestRunRequest, CandlesQuery, CandlesResponse};
 use ap_backtest::BacktestRequest;
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::{Price, Qty};
@@ -198,6 +198,107 @@ fn ticks_expire_a_toast_and_the_clock_reaches_the_status_bar() {
         UtcClock::new(0, 0, u8::try_from(ttl).unwrap()),
         "the status bar shows the injected wall clock"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Timeframe shortcuts: `1`–`5` and `Shift+↑/↓`
+// ---------------------------------------------------------------------------
+
+/// Feeds one key with explicit modifiers, the way [`press`] does for plain
+/// keys.
+fn press_with(
+    state: &mut AppState,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    now: Timestamp,
+) -> Vec<Effect> {
+    let keymap = Keymap::default();
+    normal_mode_action(&Event::Key(KeyEvent::new(code, modifiers)), &keymap, now)
+        .map_or_else(Vec::new, |action| reduce(state, action))
+}
+
+/// Stores an empty window so the next timeframe key has a series to keep.
+fn store_window(state: &mut AppState, symbol: &str, timeframe: Timeframe) {
+    let _ = reduce(
+        state,
+        Action::CandlesLoaded(Box::new(CandlesResponse {
+            symbol: symbol.to_owned(),
+            timeframe,
+            venue: None,
+            candles: Vec::new(),
+        })),
+    );
+}
+
+#[test]
+fn digits_reload_the_chart_at_their_timeframe() {
+    let mut state = markets_state();
+    let now = instant(OPEN_MS);
+
+    // No series loaded yet: the focused watchlist row names the symbol.
+    let effects = press(&mut state, KeyCode::Char('1'), now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.symbol, "BTC/USD");
+    assert_eq!(query.timeframe, Timeframe::M1);
+    assert_eq!(query.end, now);
+    assert_eq!(query.start, instant(OPEN_MS - 1_440 * 60_000));
+
+    let effects = press(&mut state, KeyCode::Char('3'), now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.timeframe, Timeframe::M15);
+    assert_eq!(query.start, instant(OPEN_MS - 960 * 15 * 60_000));
+
+    let effects = press(&mut state, KeyCode::Char('4'), now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.timeframe, Timeframe::H1);
+
+    let effects = press(&mut state, KeyCode::Char('5'), now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.timeframe, Timeframe::D1);
+    assert_eq!(query.start, instant(OPEN_MS - 365 * 24 * HOUR_MS));
+}
+
+#[test]
+fn timeframe_shortcuts_keep_the_chart_symbol() {
+    let mut state = markets_state();
+    let now = instant(OPEN_MS);
+    store_window(&mut state, "ETH/USD", Timeframe::M15);
+
+    // A digit replaces the interval, not the symbol.
+    let effects = press(&mut state, KeyCode::Char('2'), now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.symbol, "ETH/USD");
+    assert_eq!(query.timeframe, Timeframe::M5);
+
+    // `Shift+↑` steps M15 up to H1; `Shift+↓` steps the stored M15 down to M5.
+    let effects = press_with(&mut state, KeyCode::Up, KeyModifiers::SHIFT, now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.symbol, "ETH/USD");
+    assert_eq!(query.timeframe, Timeframe::H1);
+
+    let effects = press_with(&mut state, KeyCode::Down, KeyModifiers::SHIFT, now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.timeframe, Timeframe::M5);
+
+    // The ladder wraps at both ends.
+    store_window(&mut state, "ETH/USD", Timeframe::D1);
+    let effects = press_with(&mut state, KeyCode::Up, KeyModifiers::SHIFT, now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.timeframe, Timeframe::M1);
+
+    store_window(&mut state, "ETH/USD", Timeframe::M1);
+    let effects = press_with(&mut state, KeyCode::Down, KeyModifiers::SHIFT, now);
+    let query = only_candles_query(&effects);
+    assert_eq!(query.timeframe, Timeframe::D1);
+}
+
+#[test]
+fn a_timeframe_key_brings_the_chart_back_into_view() {
+    let mut state = AppState::new();
+    let _ = reduce(&mut state, Action::SelectWorkspace(Workspace::Research));
+    let effects = press(&mut state, KeyCode::Char('4'), instant(OPEN_MS));
+    assert_eq!(state.workspace(), Workspace::Markets);
+    assert_eq!(only_candles_query(&effects).timeframe, Timeframe::H1);
 }
 
 // ---------------------------------------------------------------------------
