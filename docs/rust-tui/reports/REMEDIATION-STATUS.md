@@ -36,7 +36,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T08 | W2 | `ap-oms`: worst-case limit sizing, atomic `preview()`, bracket take-profit, funding checkpoint, monotonic ids | **done** | `T08a` `71d0c87` (380/380): book wiring, worst-case pricing, atomic batch. `T08b` `4e3848e` (118/118, trio 390/390): Limit take-profit + directional brackets, accrual-before-pump on the interval grid, ids proved monotonic across reopen and snapshot restore. `kill --reason` is not here; it needs `ap-core` (REM-B1) |
 | REM-T09 | W3 | `ap-data`: DuckDB external access off, WS JSON depth cap, fallible REST clients | **done** | `ce94315` — 294/294, clippy `ap-data`+`ap-cli` 0, parity 6/6 |
 | REM-T10 | W3 | `ap-strategy`: YAML alias/depth/node/size caps | **done** | `97572ff` — 287/287, parity 6/6. Loader replaced: caps enforced while building nodes, so a bomb is refused before it expands |
-| REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | running | `deleg_ab7329bf` — the RAM hold is released now that no other build is live |
+| REM-T11 | W3 | `ap-tui`: RSI slice clamps, `numfmt`, NaN PF, ANSI, cmdline quoting, theme rename | **done** | `886c1c9` — 406/406, clippy 0, no snapshots moved |
 | REM-T12 | W4 | `ap-config`: `ALGOPAL_HISTORY_DIR`, IANA timezone validation, log redaction + `0600` | **done** | `16f9e42` — 68/68. Zone check delegates to `jiff::tz::TimeZone::get` (D-REM-11); `0600` compiles for Linux but cannot be proven on this host |
 | REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | **done** | `74916ac` — 298/298, clippy 0, parity 6/6 |
 | REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | **done** | `a25297b` — 136/136 incl. the lifecycle e2e, trio 390/390 |
@@ -46,7 +46,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | **done** | `ff99183` — `unmaintained = "all"` plus one time-bounded ignore (D-063); 17 duplicates are upstream-pinned, none dedupe-able. Workspace nextest deferred to the T22 gate (no code changed here) |
 | REM-T19 | W6 | `ap-oms`: split `service/` into modules | **done** | `89eeea5` — 2,859 → 292-line facade + 12 modules (max 452). Provable move: fn-name multiset and `pub fn` surface identical to HEAD, no new `pub` item. 118+135+390 tests, clippy 0 |
 | REM-T20 | W6 | `ap-data`: split `kraken/ws.rs` + `history.rs`, DuckDB feature ADR | **done** | `246d58b` — 298/298, 526/526 across four crates, clippy 0; ADR-013 |
-| REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | running | `deleg_ab7329bf` |
+| REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | **done** | `ceef883` — `cargo doc -D warnings` 0, 55 doc lines, no code |
 | REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | todo | |
 
 ## Wave gates
@@ -191,6 +191,20 @@ decision saying which one this code implements.
   (1.1+) restricts file access to one root and would let the views stay lazy —
   but it changes the sandbox model and was not evaluated here. Recorded so the
   next person sees a deliberate trade, not an oversight.
+- **REM-B22 — a failed theme save can still delete the old theme.** `saved_theme`
+  now mirrors `preset.rs`: synced temp file, rename, and on refusal remove the
+  target and retry. That ordering means the target is deleted on the *first*
+  failed rename, not only when it is locked, so a failure that is not a lock
+  (permissions on the directory, a full disk) can take the previous theme with
+  it. Nothing half-written is ever left, and no `.tmp` survives, which is what
+  the audit asked for — but the safe ordering is rename-target-aside then rename
+  the new file, and both call sites should adopt it together.
+- **REM-B23 — the TUI still formats money with `f64`.** `widgets/numfmt.rs`
+  rounds and pads `f64` values for display, and the chart pipeline carries prices
+  as `f64`. Golden rule 3 is about accounting, and these are pixels, not
+  balances — the engine's `Price`/`Money` never reach this code. It is worth
+  knowing that a displayed number can differ from the stored number in the last
+  digit, because two decimal-to-float conversions happen between them.
 - **REM-B21 — two `ap-data` files still exceed the 500-line guide, deliberately.**
   `ws/messages.rs` is 791 and `ws/parser.rs` 696. The mandated four-file shape
   over 2,161 lines averages 540, and the largest indivisible blocks are the wire
