@@ -47,7 +47,7 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T19 | W6 | `ap-oms`: split `service/` into modules | **done** | `89eeea5` — 2,859 → 292-line facade + 12 modules (max 452). Provable move: fn-name multiset and `pub fn` surface identical to HEAD, no new `pub` item. 118+135+390 tests, clippy 0 |
 | REM-T20 | W6 | `ap-data`: split `kraken/ws.rs` + `history.rs`, DuckDB feature ADR | **done** | `246d58b` — 298/298, 526/526 across four crates, clippy 0; ADR-013 |
 | REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | **done** | `ceef883` — `cargo doc -D warnings` 0, 55 doc lines, no code |
-| REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | **gate + smoke green; review running** | gate at `dce96b0`: fmt 0, clippy 0, nextest 1921/1921 (8 skipped), parity 6/6, build 0, deny ok, audit 1 allowed warning (chrono, D-063). Live smoke 35/35. Reviewer `deleg_ea801caa` pending |
+| REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | **done** | gate at `dce96b0`: fmt 0, clippy 0, nextest 1921/1921 (8 skipped), parity 6/6, build 0, deny ok, audit 1 allowed warning (chrono, D-063). Live smoke 35/35. Reviewer completed with 0 blockers. Gate report written to `reports/REMEDIATION-P5.md` |
 
 ## Wave gates
 
@@ -55,6 +55,11 @@ Branch: `phase-5/engine-oms-risk`.
 | --- | --- | --- |
 | W0 | `cargo deny check`, `cargo audit`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace` | **PASS** 2026-12-09: deny `advisories ok, bans ok, licenses ok, sources ok`; audit clean except the tracked `chrono` advisory; fmt 0; clippy 0; nextest 1788 passed, 8 skipped, 0 failed |
 | W1 | fmt + clippy + `cargo nextest run --workspace`, plus a live daemon smoke test of the W1 control path | **PASS** 2026-12-09: fmt 0; clippy 0; nextest 1809 passed, 8 skipped, 0 failed. Smoke: daemon up -> `kill halt` 0 -> a new order refused by `HaltNew` before the quote check (exit 2) -> `kill off` 0 -> the same order passes the kill switch -> `daemon stop` 0, child exits 0, pipe released, `kill status` still readable directly |
+| W2 | fmt + clippy + nextest for `ap-risk`, `ap-store`, `ap-oms` | **PASS** 2026-12-09: fmt 0, clippy 0; `ap-risk` 119/119, `ap-store` 153/153, `ap-oms` 118/118, trio 390/390, parity 6/6 |
+| W3 | fmt + clippy + nextest for `ap-data`, `ap-strategy`, `ap-tui` | **PASS** 2026-12-10: fmt 0, clippy 0; `ap-data` 294/294, `ap-strategy` 287/287, `ap-tui` 406/406, parity 6/6 |
+| W4 | fmt + clippy + nextest for `ap-config`, `ap-data`, `ap-cli` | **PASS** 2026-12-10: fmt 0, clippy 0; `ap-config` 68/68, `ap-data` 298/298, `ap-cli` 136/136 |
+| W5 | fmt + clippy + nextest for `ap-indicators`, `ap-backtest`, `ap-tui` | **PASS** 2026-12-10: fmt 0, clippy 0; `ap-indicators` 86/86, `ap-backtest` 125/125, `ap-tui` 412/412, parity 6/6 |
+| W6 | Full serial workspace gate + live smoke + independent review | **PASS** 2026-12-10: fmt 0, clippy 0, workspace nextest 1921/1921 (8 skipped), parity 6/6, deny ok, audit 1 allowed warning (chrono), web 94/94, fixtures 505/505, python 3/3, live CLI smoke 35/35 passed, independent review 0 blockers |
 
 The first W1 workspace run failed for an environmental reason, not a code one:
 `rustc` died with `STATUS_STACK_BUFFER_OVERRUN` (0xC0000409) on five
@@ -77,6 +82,14 @@ build is not reliable regardless of what changed.
   kill switch. D-049 (5) makes the level account-wide on purpose. The fix will
   keep the account-wide safety semantics and make the command's reporting
   honest about what it halted, rather than narrowing a safety control.
+- **D-REM-3 (rehydration remainder only).** Rehydration of live `PartiallyFilled`
+  orders on restart re-registers only the remaining unfilled quantity
+  (`qty - filled_qty`) with the venue, preventing already filled portions from
+  being double-submitted to the paper venue matcher (`rehydrate.rs:177`).
+- **D-REM-4 (T04 split).** REM-T04 was partitioned into `REM-T04a` (OMS order
+  rehydration on start) and `REM-T04b` (CLI kill routing and daemon stop) so the
+  state machine logic in `ap-oms` could be isolated and verified before the IPC
+  routing in `ap-cli`.
 - **D-REM-5 (W2 was deliberately red between T06 and T08a).** `REM-T06` added a
   required field to `ap_risk::PreTradeRequest`, which only `ap-oms` constructs.
   Between T06 and T08a the *workspace* did not compile; each crate's own
@@ -152,22 +165,41 @@ build is not reliable regardless of what changed.
   differences, and rebuilding its mean moved CCI(4) by 2.9e-10 and broke golden
   parity. The trade is explicit — the plain averages are drift-free, the one
   indicator whose denominator magnifies last bits is bit-parity instead. Note
-  the consequence: beyond 256 updates `SmaStream` is more accurate than
+  the  consequence: beyond 256 updates `SmaStream` is more accurate than
   `trend::sma`, not bit-identical to it. Every golden fixture is shorter than
   that, so parity is unaffected today.
-
-### D-REM-14 (2026-12-10) — the perpetual formulas, fixed in writing
-
-`equity(mark) = collateral + (mark − entry) · qty` with `qty` signed;
-`maintenance(mark) = |qty| · mark · mmr`, i.e. on notional, not on equity;
-liquidate when `equity(close) ≤ maintenance(close)` and fill at the next open;
-`bankruptcy_price = entry − collateral / qty`; fees `|qty| · fill · bps/10_000`
-per leg with slippage inside the fill; funding `qty · settlement · rate_8h` per
-boundary, positive meaning the account pays, boundaries `floor(t / 8h)`, and the
-boundary a position opens on is not charged. Recorded because the same words can
-mean two different simulations — margin on notional versus margin on equity is a
-large difference in when an account dies, and neither reading is wrong without a
-decision saying which one this code implements.
+- **D-REM-13 (DuckDB sandbox materializes Parquet into temp tables).** DuckDB
+  `SET enable_external_access = false` blocks lazy view file reopenings at query
+  execution time. The store therefore materializes queried Parquet ranges into
+  session `TEMP TABLE`s before execution (`history/query.rs:6-7`). In addition,
+  REST client constructors return `Result<Self, DataError>` and have `Default`
+  removed to prevent unconfigured clients from falling back to default infinite timeouts.
+- **D-REM-14 (perpetual accounting formulas).**
+  `equity(mark) = collateral + (mark − entry) · qty` with `qty` signed;
+  `maintenance(mark) = |qty| · mark · mmr`, i.e. on notional, not on equity;
+  liquidate when `equity(close) ≤ maintenance(close)` and fill at the next open;
+  `bankruptcy_price = entry − collateral / qty`; fees `|qty| · fill · bps/10_000`
+  per leg with slippage inside the fill; funding `qty · settlement · rate_8h` per
+  boundary, positive meaning the account pays, boundaries `floor(t / 8h)`, and the
+  boundary a position opens on is not charged.
+- **D-REM-15 (spot backtest keeps frozen reference f64 math; perps use MarginSession).**
+  `ap-backtest` keeps spot backtest math bit-identical to the frozen TypeScript
+  reference (all 70 golden backtest fixtures pass at 1e-9 tolerance). Perpetual
+  and margin accounting are provided via an opt-in `MarginSession` using exact
+  `Decimal` math.
+- **D-REM-16 (modularization of ap-data history and Kraken WS).** Mechanical split
+  of large files into cohesive submodules: `kraken/ws.rs` split into `client.rs`,
+  `messages.rs`, `parser.rs`, and `reconnect.rs`; `history.rs` split into `catalog.rs`,
+  `query.rs`, `repair.rs`, and `writer.rs`. Architectural analysis of DuckDB feature
+  boundary documented as `docs/adr/ADR-013.md`.
+- **D-REM-17 (universal series window clamping in TUI).** All indicator and candle
+  series slicing in `crates/ap-tui/src/widgets/hd_chart.rs` and `chart.rs` routes
+  through `series_window()`, which bounds `start..end` against the series length,
+  preventing warmup slice panics (`P0-9`). Saved themes use atomic tempfile replacement.
+- **D-REM-18 (IndicatorSnapshot decoupled from reducer thread).** Indicator snapshots
+  are computed on `tokio::task::spawn_blocking` workers tagged with monotonic
+  generation tokens. Superseded answers are dropped silently without mutating
+  state, and worker panics surface as error toasts with spinner cleared.
 
 ## Found during remediation (not in the original 30)
 
@@ -364,6 +396,20 @@ decision saying which one this code implements.
   peak memory is about 2× the node cap (bounded and documented), and the repo
   has no DSL v2 fixture *files* — the fixture check covers the 13 v1 files plus
   the canonical v2 document, which is a gap in the test corpus, not in the fix.
+- **REM-B27 — stop-market orders fall through to mark in pre-trade risk.**
+  `crates/ap-oms/src/service/risk_bridge.rs:417` falls through to `Ok(quote_price)`
+  for order types other than `Limit` and `StopLimit`. For a `StopLoss` buy whose
+  trigger sits above the current mark, the order triggers and fills at or above
+  its stop price; evaluating it at the current mark checks notional against a lower
+  price than the fill will realize. The audit text for P0-3 explicitly named Limit
+  and StopLimit, so this was outside the written scope of T08a, but should be
+  addressed by plumbing `stop_price` into `risk_price`.
+- **REM-B28 — Windows named pipe relies on default DACL and token handshake.**
+  `crates/ap-api/src/ipc.rs` creates the named pipe with `reject_remote_clients(true)`
+  and authenticates every request against a 256-bit token file restricted to the owner,
+  but does not construct an explicit custom Win32 `SECURITY_ATTRIBUTES` DACL in safe
+  Rust. On Windows, the pipe inherits the process default DACL (restricted to current
+  user, Administrator, and SYSTEM), verified empirically via `icacls`.
 
 ## Open questions for the human
 
