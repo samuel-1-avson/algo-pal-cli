@@ -41,11 +41,11 @@ Branch: `phase-5/engine-oms-risk`.
 | REM-T13 | W4 | `ap-data`: bar dedup high-water mark, compressed Parquet, `sync_all` | **done** | `74916ac` — 298/298, clippy 0, parity 6/6 |
 | REM-T14 | W4 | `ap-cli`: fresh-store `risk show`, daemon/kill/rehydration integration tests | **done** | `a25297b` — 136/136 incl. the lifecycle e2e, trio 390/390 |
 | REM-T15 | W5 | `ap-indicators`: `AdxStream` warmup parity, rolling-sum drift, Pearson clamp | **done** | `8b579ec` — 86/86, parity 6/6. Warmup was already identical; the batch's *non-causal* length guard is the only divergence |
-| REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | todo | |
+| REM-T16 | W5 | `ap-backtest`: opt-in margin/short/leverage/funding model, default parity kept | running | `deleg_0bf60fbd` |
 | REM-T17 | W5 | `ap-tui`: `IndicatorSnapshot` off the reducer thread | todo | |
 | REM-T18 | W6 | Lead: `chrono` advisory tracking, dependency dedupe | **done** | `ff99183` — `unmaintained = "all"` plus one time-bounded ignore (D-063); 17 duplicates are upstream-pinned, none dedupe-able. Workspace nextest deferred to the T22 gate (no code changed here) |
 | REM-T19 | W6 | `ap-oms`: split `service/` into modules | **done** | `89eeea5` — 2,859 → 292-line facade + 12 modules (max 452). Provable move: fn-name multiset and `pub fn` surface identical to HEAD, no new `pub` item. 118+135+390 tests, clippy 0 |
-| REM-T20 | W6 | `ap-data`: split crate, DuckDB feature ADR | todo | |
+| REM-T20 | W6 | `ap-data`: split `kraken/ws.rs` + `history.rs`, DuckDB feature ADR | running | `deleg_0bf60fbd` |
 | REM-T21 | W6 | Stub-crate rustdocs (`ap-ai`, `ap-engine`, `ap-mcp`, `ap-plugin`) | todo | |
 | REM-T22 | W6 | Lead + reviewer: full gate, `reports/REMEDIATION-P5.md` | todo | |
 
