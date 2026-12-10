@@ -1,0 +1,503 @@
+//! The read path: structured queries, counts, and the sandboxed SQL console.
+//!
+//! [`HistoryStore::query`] and [`HistoryStore::count`] read every part through
+//! `DuckDB`'s `read_parquet` and remove duplicate rows with `DISTINCT`.
+//! [`HistoryStore::query_sql`] bootstraps the `candles`/`bars` temporary tables,
+//! seals the connection (`enable_external_access = false`, then
+//! `lock_configuration = true`), and only then runs the caller's statement,
+//! wrapped in `SELECT * FROM (...) LIMIT n + 1` so truncation is visible.
+
+use std::time::Instant;
+
+use duckdb::Connection;
+use duckdb::types::ToSql;
+
+use crate::types::Bar;
+
+use super::schema::{
+    SELECT_COLUMNS, format_value_ref, history_setup_sql, row_to_bar, timeframe_wire,
+    validate_read_only_sql, venue_wire,
+};
+use super::{
+    DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_SQL_ROWS, SqlTable,
+};
+
+/// A resolved read: the Parquet glob plus every SQL parameter.
+struct QueryPlan {
+    /// Glob passed to `read_parquet`.
+    pattern: String,
+    /// Symbol filter.
+    symbol: String,
+    /// Timeframe filter, in wire form.
+    timeframe: String,
+    /// Inclusive lower bound, in Unix milliseconds.
+    start_ms: i64,
+    /// Exclusive upper bound, in Unix milliseconds.
+    end_ms: i64,
+    /// Optional venue filter, in wire form.
+    venue: Option<String>,
+    /// Optional row limit, already range-checked.
+    limit: Option<i64>,
+}
+
+impl QueryPlan {
+    /// Builds a plan, or `None` when the store holds no Parquet files at all.
+    fn for_query(
+        store: &HistoryStore,
+        query: &HistoryQuery,
+        include_limit: bool,
+    ) -> Result<Option<Self>, HistoryError> {
+        query.validate()?;
+        let Some(pattern) = store.glob_pattern()? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            pattern,
+            symbol: query.symbol.clone(),
+            timeframe: timeframe_wire(query.timeframe)?,
+            start_ms: query.start.as_millisecond(),
+            end_ms: query.end.as_millisecond(),
+            venue: query.venue.map(venue_wire).transpose()?,
+            limit: if include_limit {
+                query.limit_bound()?
+            } else {
+                None
+            },
+        }))
+    }
+
+    /// The `WHERE` clause; `?` order matches [`QueryPlan::params`].
+    fn where_clause(&self) -> &'static str {
+        if self.venue.is_some() {
+            "symbol = ? AND timeframe = ? AND open_time_ms >= ? AND open_time_ms < ? AND venue = ?"
+        } else {
+            "symbol = ? AND timeframe = ? AND open_time_ms >= ? AND open_time_ms < ?"
+        }
+    }
+
+    /// Positional parameters, in the order the placeholders appear.
+    fn params(&self) -> Vec<&dyn ToSql> {
+        let mut params: Vec<&dyn ToSql> = vec![
+            &self.pattern,
+            &self.symbol,
+            &self.timeframe,
+            &self.start_ms,
+            &self.end_ms,
+        ];
+        if let Some(venue) = &self.venue {
+            params.push(venue);
+        }
+        if let Some(limit) = &self.limit {
+            params.push(limit);
+        }
+        params
+    }
+}
+
+impl HistoryStore {
+    /// Reads the bars matching `query`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HistoryError::InvalidQuery`] for an empty or invalid symbol or
+    /// a reversed range, [`HistoryError::InvalidPath`] when the root cannot be
+    /// resolved, [`HistoryError::Sql`] when `DuckDB` rejects the read, and
+    /// [`HistoryError::MalformedRow`] when a stored row breaks the schema.
+    pub fn query(&self, query: &HistoryQuery) -> Result<Vec<Bar>, HistoryError> {
+        let Some(plan) = QueryPlan::for_query(self, query, true)? else {
+            return Ok(Vec::new());
+        };
+        let mut sql = format!(
+            "SELECT DISTINCT {SELECT_COLUMNS} FROM read_parquet(?, hive_partitioning = false) WHERE {} ORDER BY open_time_ms ASC",
+            plan.where_clause()
+        );
+        if plan.limit.is_some() {
+            sql.push_str(" LIMIT ?");
+        }
+
+        let connection = Connection::open_in_memory()?;
+        let mut statement = connection.prepare(&sql)?;
+        let bars = statement
+            .query_and_then(plan.params().as_slice(), row_to_bar)?
+            .collect::<Result<Vec<Bar>, HistoryError>>()?;
+        Ok(bars)
+    }
+
+    /// Counts the distinct bars matching `query` without loading them.
+    ///
+    /// The count uses the same filters as [`HistoryStore::query`] but ignores
+    /// `limit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`HistoryStore::query`].
+    pub fn count(&self, query: &HistoryQuery) -> Result<usize, HistoryError> {
+        let Some(plan) = QueryPlan::for_query(self, query, false)? else {
+            return Ok(0);
+        };
+        let sql = format!(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT {SELECT_COLUMNS} FROM read_parquet(?, hive_partitioning = false) WHERE {}) AS history_rows",
+            plan.where_clause()
+        );
+
+        let connection = Connection::open_in_memory()?;
+        let mut statement = connection.prepare(&sql)?;
+        let total =
+            statement.query_row(plan.params().as_slice(), |row| row.get::<usize, i64>(0))?;
+        usize::try_from(total).map_err(|_| HistoryError::MalformedRow {
+            field: "count",
+            reason: "row count is negative or does not fit in usize".to_owned(),
+        })
+    }
+
+    /// Runs a validated read-only `DuckDB` SQL query over the store's Parquet data.
+    ///
+    /// Exposes temporary tables `candles` and `bars` backed by all Parquet parts in
+    /// the store (with `DOUBLE` numeric OHLCV columns `open`, `high`, `low`,
+    /// `close`, `volume`, exact string `*_exact` columns, `open_time_ms`, and
+    /// `TIMESTAMP` `open_time`). Only single-statement `SELECT` / `WITH` queries
+    /// are permitted.
+    ///
+    /// Both tables are deduplicated by `(symbol, venue, timeframe, open_time_ms)`
+    /// keeping the row with the greatest `received_at_ms`, so a bar re-ingested
+    /// by a retry or a backfill appears once and the newest row wins. `bars` is
+    /// derived from `candles`, so the two agree.
+    ///
+    /// The connection is sandboxed before `sql` runs: the history parts are
+    /// materialized first (binding them needs local file access), then external
+    /// access is disabled and the configuration is locked, so caller SQL can
+    /// never read another local file or list the filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HistoryError::InvalidQuery`] if `sql` is empty, contains multiple
+    /// statements, or attempts a non-read-only operation; [`HistoryError::InvalidPath`]
+    /// if the store root is invalid; and [`HistoryError::Sql`] if `DuckDB` fails.
+    pub fn query_sql(&self, sql: &str, max_rows: usize) -> Result<SqlTable, HistoryError> {
+        let normalized = validate_read_only_sql(sql)?;
+        let effective_limit = if max_rows == 0 {
+            DEFAULT_SQL_MAX_ROWS
+        } else {
+            max_rows.min(MAX_SQL_ROWS)
+        };
+        let started = Instant::now();
+        let glob = self.glob_pattern()?;
+
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(&history_setup_sql(glob.as_deref()))?;
+
+        // The history parts are materialized above, so the rest of the
+        // connection can be sealed: no file systems, no globbing, and no
+        // configuration changes that could re-open either.
+        connection
+            .execute_batch("SET enable_external_access = false; SET lock_configuration = true;")?;
+
+        let wrapped = format!(
+            "SELECT * FROM ({normalized}) AS _ap_query LIMIT {}",
+            effective_limit.saturating_add(1)
+        );
+        let mut statement = connection.prepare(&wrapped)?;
+        let mut result_rows = statement.query([])?;
+
+        let columns: Vec<String> = result_rows
+            .as_ref()
+            .map(|stmt| {
+                let count = stmt.column_count();
+                (0..count)
+                    .map(|idx| {
+                        stmt.column_name(idx)
+                            .map_or_else(|_| format!("col_{idx}"), Clone::clone)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut rows = Vec::new();
+        let mut truncated = false;
+
+        while let Some(row) = result_rows.next()? {
+            if rows.len() >= effective_limit {
+                truncated = true;
+                break;
+            }
+            let mut formatted = Vec::with_capacity(columns.len());
+            for idx in 0..columns.len() {
+                let value = row.get_ref(idx)?;
+                formatted.push(format_value_ref(value));
+            }
+            rows.push(formatted);
+        }
+
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(SqlTable {
+            columns,
+            rows,
+            truncated,
+            elapsed_ms,
+        })
+    }
+}
+
+#[cfg(test)]
+mod sql_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use ap_core::Price;
+    use ap_core::Qty;
+    use ap_core::enums::{ProviderId, Timeframe};
+    use jiff::Timestamp;
+    use std::str::FromStr;
+
+    #[test]
+    fn validate_read_only_sql_accepts_select_and_with_and_blocks_mutations() {
+        assert_eq!(
+            validate_read_only_sql("  SELECT symbol, COUNT(*) FROM candles;  ")
+                .expect("select should pass"),
+            "SELECT symbol, COUNT(*) FROM candles"
+        );
+        assert!(validate_read_only_sql("WITH x AS (SELECT 1) SELECT * FROM x").is_ok());
+        assert!(validate_read_only_sql("").is_err());
+        assert!(validate_read_only_sql("DROP TABLE candles").is_err());
+        assert!(validate_read_only_sql("SELECT 1; DROP TABLE candles").is_err());
+        assert!(validate_read_only_sql("SELECT * FROM candles WHERE symbol = 'DROP'").is_ok());
+        assert!(validate_read_only_sql("PRAGMA show_tables").is_err());
+    }
+
+    #[test]
+    fn query_sql_runs_against_empty_and_populated_history_stores() {
+        let dir = std::env::temp_dir().join(format!(
+            "ap-history-sql-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let store = HistoryStore::new(&dir);
+        let empty = store
+            .query_sql("SELECT COUNT(*) AS n FROM candles", 50)
+            .expect("empty store query should succeed");
+        assert_eq!(empty.columns, vec!["n".to_owned()]);
+        assert_eq!(empty.rows, vec![vec!["0".to_owned()]]);
+        assert!(!empty.truncated);
+
+        let bar = Bar {
+            symbol: "BTC-USD".to_owned(),
+            venue: ProviderId::Hyperliquid,
+            timeframe: Timeframe::H1,
+            open_time: Timestamp::from_millisecond(1_735_689_600_000).expect("valid ts"),
+            open: Price::from_str("95000.5").expect("open"),
+            high: Price::from_str("95500").expect("high"),
+            low: Price::from_str("94900").expect("low"),
+            close: Price::from_str("95250").expect("close"),
+            volume: Qty::from_str("12.5").expect("vol"),
+            trades: Some(42),
+            received_at: Timestamp::from_millisecond(1_735_693_200_000).expect("recv"),
+        };
+        store.append(&[bar]).expect("append bar");
+
+        let table = store
+            .query_sql(
+                "SELECT symbol, timeframe, close, trades FROM bars WHERE symbol = 'BTC-USD'",
+                10,
+            )
+            .expect("populated query should succeed");
+        assert_eq!(
+            table.columns,
+            vec![
+                "symbol".to_owned(),
+                "timeframe".to_owned(),
+                "close".to_owned(),
+                "trades".to_owned()
+            ]
+        );
+        assert_eq!(
+            table.rows,
+            vec![vec![
+                "BTC-USD".to_owned(),
+                "1h".to_owned(),
+                "95250".to_owned(),
+                "42".to_owned(),
+            ]]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Creates a unique temporary store root for one test.
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "ap-history-sql-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ))
+    }
+
+    #[test]
+    fn query_sql_deduplicates_reingested_bars_keeping_the_newest_receipt() {
+        let dir = temp_root("dedupe");
+        let store = HistoryStore::new(&dir);
+        let original = Bar {
+            symbol: "BTC-USD".to_owned(),
+            venue: ProviderId::Hyperliquid,
+            timeframe: Timeframe::H1,
+            open_time: Timestamp::from_millisecond(1_735_689_600_000).expect("valid ts"),
+            open: Price::from_str("95000.5").expect("open"),
+            high: Price::from_str("95500").expect("high"),
+            low: Price::from_str("94900").expect("low"),
+            close: Price::from_str("95250").expect("close"),
+            volume: Qty::from_str("12.5").expect("vol"),
+            trades: Some(42),
+            received_at: Timestamp::from_millisecond(1_735_693_200_000).expect("recv"),
+        };
+        let mut revised = original.clone();
+        revised.high = Price::from_str("95600").expect("high");
+        revised.close = Price::from_str("95300").expect("close");
+        revised.trades = Some(43);
+        revised.received_at = Timestamp::from_millisecond(1_735_700_000_000).expect("recv");
+
+        // Two appends write two parts; both hold the same bar identity.
+        store.append(&[original]).expect("append original");
+        store.append(&[revised]).expect("append revision");
+
+        let candles = store
+            .query_sql(
+                "SELECT COUNT(*) AS n, MAX(close_exact) AS close, \
+                 MAX(received_at_ms) AS received FROM candles",
+                10,
+            )
+            .expect("candles query succeeds");
+        assert_eq!(
+            candles.rows,
+            vec![vec![
+                "1".to_owned(),
+                "95300".to_owned(),
+                "1735700000000".to_owned(),
+            ]],
+            "one row per bar identity, with the newest receipt winning"
+        );
+
+        let bars = store
+            .query_sql(
+                "SELECT COUNT(*) AS n, MAX(close_exact) AS close, \
+                 MAX(received_at_ms) AS received FROM bars",
+                10,
+            )
+            .expect("bars query succeeds");
+        assert_eq!(
+            bars.rows,
+            vec![vec![
+                "1".to_owned(),
+                "95300".to_owned(),
+                "1735700000000".to_owned(),
+            ]],
+            "bars is derived from candles and agrees with it"
+        );
+
+        // The sandbox is still sealed on the connection that ran the query.
+        let settings = store
+            .query_sql(
+                "SELECT current_setting('enable_external_access') AS external, \
+                 current_setting('lock_configuration') AS locked",
+                1,
+            )
+            .expect("sandbox settings are queryable");
+        assert_eq!(
+            settings.rows,
+            vec![vec!["false".to_owned(), "true".to_owned()]]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_sql_sandbox_rejects_local_file_reads_and_globs() {
+        let dir = temp_root("sandbox");
+        let store = HistoryStore::new(&dir);
+
+        // The guard is in force on the very connection the caller's SQL sees.
+        let settings = store
+            .query_sql(
+                "SELECT current_setting('enable_external_access') AS external, \
+                 current_setting('lock_configuration') AS locked",
+                1,
+            )
+            .expect("the sandbox settings are queryable");
+        assert_eq!(
+            settings.rows,
+            vec![vec!["false".to_owned(), "true".to_owned()]],
+            "external access must be off and the configuration locked before caller SQL"
+        );
+
+        let hostile = [
+            "SELECT * FROM read_text('Cargo.toml')",
+            "SELECT * FROM read_csv('Cargo.toml')",
+            "SELECT * FROM read_parquet('Cargo.toml')",
+            "SELECT * FROM glob('*')",
+            "SELECT COUNT(*) AS n FROM glob('/**/*.parquet')",
+        ];
+        for sql in hostile {
+            let error = store
+                .query_sql(sql, 10)
+                .expect_err("the sandbox must reject a filesystem read");
+            let text = error.to_string().to_ascii_lowercase();
+            // DuckDB reports the sandbox breach as either a permission error on
+            // external access or, when an extension still has to autoload, as a
+            // configuration-disabled filesystem error. Both are rejections.
+            assert!(
+                text.contains("external access")
+                    || text.contains("permission")
+                    || text.contains("disabled")
+                    || text.contains("cannot access"),
+                "unexpected sandbox error for {sql}: {text}"
+            );
+        }
+
+        // The same sandboxed connection still serves the curated tables.
+        let table = store
+            .query_sql("SELECT COUNT(*) AS n FROM bars", 10)
+            .expect("a normal bars query must still succeed");
+        assert_eq!(table.rows, vec![vec!["0".to_owned()]]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_sql_sandbox_survives_connection_reuse_and_still_returns_rows() {
+        let dir = temp_root("reuse");
+        let store = HistoryStore::new(&dir);
+        let bar = Bar {
+            symbol: "BTC-USD".to_owned(),
+            venue: ProviderId::Hyperliquid,
+            timeframe: Timeframe::H1,
+            open_time: Timestamp::from_millisecond(1_735_689_600_000).expect("valid ts"),
+            open: Price::from_str("95000.5").expect("open"),
+            high: Price::from_str("95500").expect("high"),
+            low: Price::from_str("94900").expect("low"),
+            close: Price::from_str("95250").expect("close"),
+            volume: Qty::from_str("12.5").expect("vol"),
+            trades: Some(42),
+            received_at: Timestamp::from_millisecond(1_735_693_200_000).expect("recv"),
+        };
+        store.append(&[bar]).expect("append bar");
+
+        // First checkout is hostile; the sandbox must hold.
+        assert!(
+            store
+                .query_sql("SELECT * FROM read_text('Cargo.toml')", 10)
+                .is_err()
+        );
+
+        // Every query_sql call opens a fresh in-memory connection, so the guard
+        // is applied per checkout rather than once per cached connection.
+        let first = store
+            .query_sql("SELECT close_exact FROM bars", 10)
+            .expect("bars query after a rejected query");
+        assert_eq!(first.rows, vec![vec!["95250".to_owned()]]);
+
+        let second = store
+            .query_sql("SELECT close_exact FROM bars", 10)
+            .expect("bars query on a fresh sandboxed connection");
+        assert_eq!(second.rows, vec![vec!["95250".to_owned()]]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

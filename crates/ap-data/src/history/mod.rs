@@ -1,0 +1,462 @@
+//! Partitioned Parquet market history and the paged backfill helper.
+//!
+//! # Layout
+//!
+//! Closed bars are appended to hive-style partitions under the store root:
+//!
+//! ```text
+//! <root>/venue=HYPERLIQUID/symbol=BTC-USD/timeframe=1h/year=2026/month=01/part-<id>.parquet
+//! ```
+//!
+//! [`HistoryStore::new`] touches no filesystem entries. Directories appear only
+//! when [`HistoryStore::append`] writes its first part. Each part is compressed
+//! with ZSTD (the `parquet` crate's `zstd` feature is on in this workspace),
+//! written to a temporary file in the destination directory, `fsync`ed, and
+//! renamed into place, and an existing part file is never overwritten. One
+//! append writes at most one part per `(venue, symbol, timeframe, month)`
+//! partition.
+//!
+//! Parts are immutable once published: a retry appends a new part rather than
+//! rewriting a partition file, so compaction into daily or monthly fragments
+//! would have to replace published files and invalidate readers mid-query. The
+//! append-only layout is therefore kept as is, and duplicate rows across parts
+//! are removed by reads instead.
+//!
+//! Symbols are percent-encoded into a single path segment: everything outside
+//! `[A-Za-z0-9._-]` becomes `%XX` with uppercase hex. The mapping is injective
+//! (`%` itself is encoded), so `BTC/USD`, `^GSPC`, and `EUR/USD` cannot collide
+//! or create nested directories. Empty symbols and symbols that could escape the
+//! partition directory are rejected.
+//!
+//! # Exactness
+//!
+//! Prices and volumes are stored as `Utf8` decimal strings, never as floating
+//! point. A `Decimal128` column is the obvious alternative, but it would need a
+//! per-column scale and a conversion on both ends, while the string form keeps
+//! the exact wire spelling (`0.10` stays `0.10`) and parses straight back into
+//! [`ap_core::Price`]/[`ap_core::Qty`]. Timestamps are `Int64` Unix milliseconds, trade counts are
+//! nullable `UInt32`, and everything else is `Utf8`.
+//!
+//! # Queries
+//!
+//! [`HistoryStore::query`] and [`HistoryStore::count`] read every part through
+//! `DuckDB`'s `read_parquet`, filtering in SQL on symbol, timeframe, optional
+//! venue, and the half-open `[start, end)` window. Reads are ordered by
+//! `open_time_ms` and use `DISTINCT`, because appends may create duplicate rows
+//! while readers must not see them. [`HistoryStore::query_sql`] deduplicates by
+//! bar identity instead, keeping the row with the greatest `received_at_ms` (see
+//! `history_setup_sql`), so a bar re-ingested later cannot shadow the original.
+//! A malformed stored row becomes a typed
+//! [`HistoryError::MalformedRow`], never a silently skipped value.
+//!
+//! The glob is bound as a statement parameter, so no path text is concatenated
+//! into SQL. Hive inference is switched off (`hive_partitioning = false`): the
+//! `key=value` directories are a storage convention, and the columns inside each
+//! file stay authoritative for venue, symbol, and timeframe.
+//!
+//! The store is research plumbing: paper and testnet only, no live trading, and
+//! nothing here reads a wall clock for market state.
+//!
+//! # Modules
+//!
+//! The implementation is split into `writer` (the append-only write path),
+//! `query` (the read path and the sandboxed SQL console), and `schema` (the
+//! stored schema, its encodings, row decoding, and the read-only SQL policy).
+//! Every public item is re-exported here, so `ap_data::history::*` paths are
+//! unchanged.
+
+#![allow(clippy::module_name_repetitions)]
+
+mod query;
+mod schema;
+mod writer;
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ap_core::enums::{ProviderId, Timeframe};
+use jiff::SignedDuration;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use tokio::time::sleep;
+
+use crate::source::{DataError, MarketDataSource};
+use crate::types::{BackfillRequest, Bar};
+
+use self::schema::validate_symbol;
+
+pub use schema::validate_read_only_sql;
+
+/// Maximum number of page requests one [`backfill_paged`] call will issue.
+///
+/// A request whose range needs more pages than this is rejected before the
+/// first venue call, so a bad page size cannot turn into thousands of REST
+/// requests. At one page per second the cap is roughly 17 minutes of paging.
+pub const MAX_BACKFILL_PAGES: u64 = 1_024;
+
+/// Default maximum row count returned by [`HistoryStore::query_sql`].
+pub const DEFAULT_SQL_MAX_ROWS: usize = 200;
+
+/// Hard upper bound on row count returned by [`HistoryStore::query_sql`].
+pub const MAX_SQL_ROWS: usize = 2_000;
+
+/// Tabular output of a read-only SQL query over [`HistoryStore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlTable {
+    /// Column names in result projection order.
+    pub columns: Vec<String>,
+    /// String-formatted rows (NULL rendered as `"NULL"`).
+    pub rows: Vec<Vec<String>>,
+    /// True when the query produced more rows than `max_rows`.
+    pub truncated: bool,
+    /// Query execution time in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// Errors the history store returns.
+///
+/// Messages are safe to log: they carry a local path, a column name, or the
+/// symbol, never credentials, tokens, or URLs.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum HistoryError {
+    /// A local file or directory operation failed.
+    #[error("history store I/O failed for {path}: {source}")]
+    Io {
+        /// Path that failed. Local paths are not secret.
+        path: PathBuf,
+        /// Underlying operating-system error.
+        #[source]
+        source: io::Error,
+    },
+    /// A Parquet or Arrow encoding operation failed.
+    #[error("history Parquet failure: {message}")]
+    Parquet {
+        /// Sanitized description of the encoding failure.
+        message: String,
+    },
+    /// `DuckDB` could not run the query.
+    #[error("history SQL failure: {message}")]
+    Sql {
+        /// Sanitized description of the `DuckDB` failure.
+        message: String,
+    },
+    /// The query is not one the store can serve.
+    #[error("invalid history query: {field}: {reason}")]
+    InvalidQuery {
+        /// Offending field, in `camelCase` as it appears in [`HistoryQuery`].
+        field: &'static str,
+        /// Why the value is rejected.
+        reason: String,
+    },
+    /// The store root or a partition path is unusable.
+    #[error("invalid history path: {reason}")]
+    InvalidPath {
+        /// Why the path is rejected.
+        reason: String,
+    },
+    /// A stored row does not honor the schema contract.
+    #[error("malformed history row: {field}: {reason}")]
+    MalformedRow {
+        /// Column that could not be decoded.
+        field: &'static str,
+        /// Why the value is rejected.
+        reason: String,
+    },
+}
+
+impl From<duckdb::Error> for HistoryError {
+    fn from(error: duckdb::Error) -> Self {
+        Self::Sql {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<parquet::errors::ParquetError> for HistoryError {
+    fn from(error: parquet::errors::ParquetError) -> Self {
+        Self::Parquet {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<arrow::error::ArrowError> for HistoryError {
+    fn from(error: arrow::error::ArrowError) -> Self {
+        Self::Parquet {
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Wraps an I/O failure with the path that failed.
+fn io_error(path: &Path, source: io::Error) -> HistoryError {
+    HistoryError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// One filter and ordering recipe for a read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HistoryQuery {
+    /// Internal Algo Pal symbol, for example `BTC/USD`.
+    pub symbol: String,
+    /// Restrict to one venue, or `None` for every venue in the store.
+    pub venue: Option<ProviderId>,
+    /// Bar interval to read.
+    pub timeframe: Timeframe,
+    /// Inclusive start of the range, in Unix milliseconds.
+    pub start: Timestamp,
+    /// Exclusive end of the range, in Unix milliseconds.
+    pub end: Timestamp,
+    /// Maximum number of bars to return, or `None` for all of them.
+    ///
+    /// `Some(0)` is valid and returns no bars.
+    pub limit: Option<usize>,
+}
+
+impl HistoryQuery {
+    /// Creates a query for `[start, end)` over one symbol and timeframe.
+    #[must_use]
+    pub fn new(
+        symbol: impl Into<String>,
+        timeframe: Timeframe,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Self {
+        Self {
+            symbol: symbol.into(),
+            venue: None,
+            timeframe,
+            start,
+            end,
+            limit: None,
+        }
+    }
+
+    /// Restricts the query to one venue.
+    #[must_use]
+    pub fn with_venue(mut self, venue: ProviderId) -> Self {
+        self.venue = Some(venue);
+        self
+    }
+
+    /// Caps the number of returned bars.
+    #[must_use]
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// Rejects a query the store cannot answer.
+    fn validate(&self) -> Result<(), HistoryError> {
+        validate_symbol(&self.symbol)?;
+        if self.start >= self.end {
+            return Err(HistoryError::InvalidQuery {
+                field: "range",
+                reason: "start must be before end".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Reads the optional limit as the `i64` `DuckDB` binds.
+    fn limit_bound(&self) -> Result<Option<i64>, HistoryError> {
+        self.limit
+            .map(|limit| {
+                i64::try_from(limit).map_err(|_| HistoryError::InvalidQuery {
+                    field: "limit",
+                    reason: "does not fit in a 64-bit integer".to_owned(),
+                })
+            })
+            .transpose()
+    }
+}
+
+/// A partitioned Parquet store for closed bars.
+///
+/// Cloning is cheap: the store is only a root path and all state lives on disk.
+#[derive(Debug, Clone)]
+pub struct HistoryStore {
+    /// Directory that holds the hive partitions.
+    root: PathBuf,
+}
+
+impl HistoryStore {
+    /// Creates a store rooted at `root` without touching the filesystem.
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// The store root.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Rejects an empty or non-UTF-8 root before it reaches the filesystem.
+    fn checked_root(&self) -> Result<&Path, HistoryError> {
+        if self.root.as_os_str().is_empty() {
+            return Err(HistoryError::InvalidPath {
+                reason: "store root must not be empty".to_owned(),
+            });
+        }
+        if self.root.to_string_lossy().contains('\0') {
+            return Err(HistoryError::InvalidPath {
+                reason: "store root must not contain a zero byte".to_owned(),
+            });
+        }
+        Ok(&self.root)
+    }
+
+    /// The `DuckDB` `read_parquet` glob for every part, or `None` when the store
+    /// has no data yet.
+    ///
+    /// The glob is `<absolute root>/**/*.parquet` with forward slashes. `DuckDB`
+    /// gives glob characters in the root itself no escape hatch, so a root that
+    /// contains `*`, `?`, or `[` is not supported.
+    fn glob_pattern(&self) -> Result<Option<String>, HistoryError> {
+        let root = self.checked_root()?;
+        if !root.exists() {
+            return Ok(None);
+        }
+        let absolute = std::path::absolute(root).map_err(|error| io_error(root, error))?;
+        if !contains_parquet(&absolute) {
+            return Ok(None);
+        }
+        let text = absolute.to_str().ok_or_else(|| HistoryError::InvalidPath {
+            reason: "store root is not valid UTF-8".to_owned(),
+        })?;
+        Ok(Some(format!("{}/**/*.parquet", text.replace('\\', "/"))))
+    }
+}
+
+/// Returns `true` when `directory` contains a Parquet file at any depth.
+fn contains_parquet(directory: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            if contains_parquet(&path) {
+                return true;
+            }
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("parquet"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Fetches `request` one page at a time and merges the results.
+///
+/// The half-open range is split into consecutive windows of `page`, requested in
+/// order, with `min_interval` slept between windows (never before the first or
+/// after the last). No page request extends past `request.end`. Bars are
+/// deduplicated exactly, sorted by `open_time`, and truncated to
+/// `request.max_bars` when it is set. Each page is requested without a per-page
+/// cap, so the caller's cap cannot hide the earliest bars of a page. A page
+/// smaller than one millisecond is rejected because the history contract is
+/// millisecond based.
+///
+/// # Errors
+///
+/// Returns [`DataError::InvalidRequest`] when the request is invalid, when
+/// `page` is not at least one millisecond, or when the range needs more than
+/// [`MAX_BACKFILL_PAGES`] pages (checked before the first call); otherwise
+/// propagates the source's error unchanged.
+pub async fn backfill_paged(
+    source: &dyn MarketDataSource,
+    request: BackfillRequest,
+    page: SignedDuration,
+    min_interval: Duration,
+) -> Result<Vec<Bar>, DataError> {
+    request.validate()?;
+    let page_ms = i64::try_from(page.as_millis())
+        .ok()
+        .filter(|millis| *millis > 0)
+        .ok_or_else(|| DataError::InvalidRequest {
+            field: "page",
+            reason: "must be a positive number of milliseconds".to_owned(),
+        })?;
+
+    let start_ms = request.start.as_millisecond();
+    let end_ms = request.end.as_millisecond();
+    let span = end_ms
+        .checked_sub(start_ms)
+        .ok_or_else(|| DataError::InvalidRequest {
+            field: "range",
+            reason: "range is not representable".to_owned(),
+        })?;
+    let span = u64::try_from(span).map_err(|_| DataError::InvalidRequest {
+        field: "range",
+        reason: "range is not representable".to_owned(),
+    })?;
+    let page_width = u64::try_from(page_ms).map_err(|_| DataError::InvalidRequest {
+        field: "page",
+        reason: "page is not representable".to_owned(),
+    })?;
+    if span.div_ceil(page_width) > MAX_BACKFILL_PAGES {
+        return Err(DataError::InvalidRequest {
+            field: "page",
+            reason: format!(
+                "range needs more than the {MAX_BACKFILL_PAGES} pages this helper will request"
+            ),
+        });
+    }
+
+    let mut bars: Vec<Bar> = Vec::new();
+    let mut seen: HashSet<Bar> = HashSet::new();
+    let mut cursor = start_ms;
+    while cursor < end_ms {
+        let window_end = cursor.saturating_add(page_ms).min(end_ms);
+        let page_request = BackfillRequest {
+            symbol: request.symbol.clone(),
+            timeframe: request.timeframe,
+            start: page_instant(cursor)?,
+            end: page_instant(window_end)?,
+            // The caller's cap applies to the merged result, not to one page:
+            // capping each request could hide the earliest bars of a page.
+            max_bars: None,
+        };
+        for bar in source.backfill(&page_request).await? {
+            if seen.insert(bar.clone()) {
+                bars.push(bar);
+            }
+        }
+        cursor = window_end;
+        if cursor < end_ms && !min_interval.is_zero() {
+            sleep(min_interval).await;
+        }
+    }
+
+    bars.retain(|bar| bar.open_time >= request.start && bar.open_time < request.end);
+    bars.sort_by(|left, right| {
+        left.open_time
+            .cmp(&right.open_time)
+            .then_with(|| left.venue.cmp(&right.venue))
+            .then_with(|| left.symbol.cmp(&right.symbol))
+    });
+    if let Some(max_bars) = request.max_bars {
+        bars.truncate(max_bars);
+    }
+    Ok(bars)
+}
+
+/// Converts a page boundary back into a [`Timestamp`].
+fn page_instant(millis: i64) -> Result<Timestamp, DataError> {
+    Timestamp::from_millisecond(millis).map_err(|_| DataError::InvalidRequest {
+        field: "range",
+        reason: "page boundary is not a representable instant".to_owned(),
+    })
+}

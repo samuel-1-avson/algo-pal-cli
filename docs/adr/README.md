@@ -24,6 +24,7 @@ their replacement.
 | 010 | Extism WASM plugins with capability manifests | Accepted | [ADR-010](ADR-010.md) |
 | 011 | `live` trading as a compile-time feature, off by default | Accepted | [ADR-011](ADR-011.md) |
 | 012 | Multi-provider LLM via rig-core; local models via Ollama | Accepted | [ADR-012](ADR-012.md) |
+| 013 | DuckDB stays a hard dependency of `ap-data`; no `duckdb-sql` feature yet | Proposed | [ADR-013](ADR-013.md) |
 
 ## Conventions
 
