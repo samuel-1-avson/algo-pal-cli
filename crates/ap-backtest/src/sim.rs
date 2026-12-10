@@ -1,15 +1,14 @@
 //! The chronological, event-driven simulator: a line-for-line port of
 //! `runHistoricalBacktest` in `lib/quant/backtest.ts`.
 
-use std::cmp::Ordering;
-
-use ap_core::enums::{ProviderId, Timeframe};
+use ap_core::enums::ProviderId;
 use ap_core::types::Candle;
 use ap_indicators::CandleView;
 use ap_strategy::{IndicatorSnapshot, StrategyRegistry, StrategySignal, evaluate_strategy_at_bar};
 use jiff::Timestamp;
 
 use crate::error::{BacktestError, MINIMUM_CANDLES};
+use crate::metrics::{self, periods_per_year, timeframe_wire};
 use crate::model::{
     BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade,
     EquityPoint, ExitReason, TradeSide,
@@ -392,229 +391,30 @@ impl<'a> Session<'a> {
     }
 
     /// The reference's metric block, in its original summation order.
+    ///
+    /// The block itself lives in [`crate::metrics`] so the margin simulator
+    /// can share it; the input here is exactly what this method used to read
+    /// from `self`, so the spot path's numbers are unchanged.
     fn metrics(&self, final_equity: f64) -> BacktestMetrics {
-        let initial_capital = self.request.initial_capital;
-        let net_pnl = final_equity - initial_capital;
-        let total_return_pct = (net_pnl / initial_capital) * 100.0;
-
         let last_index = self.candles.len() - 1;
-        let last_close = self.views[last_index].close;
-        let benchmark_buy_hold_pct = ((last_close - self.first_close) / self.first_close) * 100.0;
-        let excess_return_pct = total_return_pct - benchmark_buy_hold_pct;
-
-        let elapsed_years = (millis_between(self.candles[0].time, self.candles[last_index].time)
-            / (365.25 * 86_400_000.0))
-            .max(1.0 / 365.25);
-        let cagr_pct = if final_equity > 0.0 {
-            ((final_equity / initial_capital).powf(1.0 / elapsed_years) - 1.0) * 100.0
-        } else {
-            -100.0
-        };
-
-        let max_drawdown_pct = self
-            .equity_curve
-            .iter()
-            .map(|point| point.drawdown_pct)
-            .fold(0.0_f64, f64::max);
-        let drawdown_sum: f64 = self
-            .equity_curve
-            .iter()
-            .map(|point| point.drawdown_pct)
-            .sum();
-        let avg_drawdown_pct = drawdown_sum / count(self.equity_curve.len()).max(1.0);
-
-        let (sharpe_ratio, sortino_ratio) = self.risk_ratios();
-        let calmar_ratio = if max_drawdown_pct > 0.0 {
-            cagr_pct / max_drawdown_pct
-        } else {
-            0.0
-        };
-        let (profit_factor, win_rate_pct, avg_win, avg_loss) = self.trade_statistics();
-        let expectancy = if self.trades.is_empty() {
-            0.0
-        } else {
-            net_pnl / count(self.trades.len())
-        };
-        let exposure_pct = count(self.bars_in_market) / count(self.candles.len()) * 100.0;
-        let (var95_pct, expected_shortfall95_pct) = self.tail_risk();
-
-        BacktestMetrics {
-            total_return_pct,
-            net_pnl,
-            cagr_pct: cagr_pct.clamp(-100.0, 9999.0),
-            benchmark_buy_hold_pct,
-            excess_return_pct,
-            sharpe_ratio,
-            sortino_ratio,
-            calmar_ratio,
-            max_drawdown_pct,
-            avg_drawdown_pct,
-            profit_factor,
-            win_rate_pct,
-            total_trades: self.trades.len(),
-            avg_win,
-            avg_loss,
-            expectancy,
-            exposure_pct,
-            var95_pct,
-            expected_shortfall95_pct,
-        }
-    }
-
-    /// Annualized Sharpe and Sortino ratios of the per-bar returns.
-    fn risk_ratios(&self) -> (f64, f64) {
-        let ann_factor = f64::from(periods_per_year(self.request.timeframe)).sqrt();
-        let sample = self.bar_returns.len();
-        let mean = if sample > 0 {
-            self.bar_returns.iter().sum::<f64>() / count(sample)
-        } else {
-            0.0
-        };
-        let std_dev = if sample > 1 {
-            let variance = self
-                .bar_returns
-                .iter()
-                .map(|value| (value - mean).powi(2))
-                .sum::<f64>()
-                / count(sample - 1);
-            variance.sqrt()
-        } else {
-            0.0
-        };
-        let downside: Vec<f64> = self
-            .bar_returns
-            .iter()
-            .copied()
-            .filter(|value| *value < 0.0)
-            .collect();
-        let downside_dev = if downside.is_empty() {
-            0.0
-        } else {
-            (downside.iter().map(|value| value * value).sum::<f64>() / count(sample)).sqrt()
-        };
-
-        let sharpe = if std_dev > 0.0 {
-            (mean / std_dev) * ann_factor
-        } else {
-            0.0
-        };
-        let sortino = if downside_dev > 0.0 {
-            (mean / downside_dev) * ann_factor
-        } else {
-            0.0
-        };
-        (sharpe, sortino)
-    }
-
-    /// Win rate, profit factor, and mean win/loss in the reference's order.
-    fn trade_statistics(&self) -> (f64, f64, f64, f64) {
-        let mut gross_win = 0.0_f64;
-        let mut gross_loss = 0.0_f64;
-        let mut wins = 0_usize;
-        let mut losses = 0_usize;
-        for trade in &self.trades {
-            if trade.net_pnl > 0.0 {
-                gross_win += trade.net_pnl;
-                wins += 1;
-            } else {
-                gross_loss += trade.net_pnl;
-                losses += 1;
-            }
-        }
-        let gross_loss_abs = gross_loss.abs();
-        let profit_factor = if gross_loss_abs > 0.0 {
-            gross_win / gross_loss_abs
-        } else if gross_win > 0.0 {
-            99.0
-        } else {
-            0.0
-        };
-        let win_rate_pct = if self.trades.is_empty() {
-            0.0
-        } else {
-            count(wins) / count(self.trades.len()) * 100.0
-        };
-        let avg_win = if wins == 0 {
-            0.0
-        } else {
-            gross_win / count(wins)
-        };
-        let avg_loss = if losses == 0 {
-            0.0
-        } else {
-            -gross_loss_abs / count(losses)
-        };
-        (profit_factor, win_rate_pct, avg_win, avg_loss)
-    }
-
-    /// Historical 95% `VaR` and expected shortfall of the per-bar returns.
-    fn tail_risk(&self) -> (f64, f64) {
-        let mut sorted = self.bar_returns.clone();
-        sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(Ordering::Equal));
-        if sorted.is_empty() {
-            return (0.0, 0.0);
-        }
-
-        let var_index = floor_index(count(sorted.len()) * 0.05);
-        let var95_pct = sorted[var_index].min(0.0).abs() * 100.0;
-
-        let tail_len = (var_index + 1).max(1).min(sorted.len());
-        let tail = &sorted[..tail_len];
-        let tail_mean = tail.iter().sum::<f64>() / count(tail.len());
-        let expected_shortfall95_pct = tail_mean.min(0.0).abs() * 100.0;
-        (var95_pct, expected_shortfall95_pct)
-    }
-}
-
-/// `Math.max(0, ...)`: the largest value, with an empty curve reading zero.
-fn floor_index(value: f64) -> usize {
-    // The index is `floor(len * 0.05)`, a non-negative fraction of a length.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let index = value.floor() as usize;
-    index
-}
-
-/// Bar count as an `f64`. Counts are far below `2^53`, so the cast is exact.
-#[allow(clippy::cast_precision_loss)]
-fn count(value: usize) -> f64 {
-    value as f64
-}
-
-/// Milliseconds between two instants as an `f64`.
-///
-/// Epoch milliseconds are far below `2^53`, so the cast is exact.
-#[allow(clippy::cast_precision_loss)]
-fn millis_between(start: Timestamp, end: Timestamp) -> f64 {
-    (end.as_millisecond() - start.as_millisecond()) as f64
-}
-
-/// Annualization periods the reference uses for each timeframe.
-const fn periods_per_year(timeframe: Timeframe) -> u32 {
-    match timeframe {
-        Timeframe::M1 => 525_600,
-        Timeframe::M5 => 105_120,
-        Timeframe::M15 => 35_040,
-        Timeframe::H1 => 8_760,
-        Timeframe::H4 => 2_190,
-        Timeframe::D1 | _ => 365,
-    }
-}
-
-/// Wire spelling of a timeframe, used in the annualization sentence.
-const fn timeframe_wire(timeframe: Timeframe) -> &'static str {
-    match timeframe {
-        Timeframe::M1 => "1m",
-        Timeframe::M5 => "5m",
-        Timeframe::M15 => "15m",
-        Timeframe::H1 => "1h",
-        Timeframe::H4 => "4h",
-        Timeframe::D1 => "1d",
-        _ => "custom",
+        metrics::compute(&metrics::MetricsInput {
+            request: self.request,
+            candle_count: self.candles.len(),
+            start_time: self.candles[0].time,
+            end_time: self.candles[last_index].time,
+            first_close: self.first_close,
+            last_close: self.views[last_index].close,
+            equity_curve: &self.equity_curve,
+            trades: &self.trades,
+            bars_in_market: self.bars_in_market,
+            bar_returns: &self.bar_returns,
+            final_equity,
+        })
     }
 }
 
 /// Uppercase base-36 spelling of the generation instant.
-fn base36_upper(milliseconds: i64) -> String {
+pub(crate) fn base36_upper(milliseconds: i64) -> String {
     const DIGITS: [char; 36] = [
         '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h',
         'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
@@ -638,47 +438,10 @@ mod tests {
 
     use super::*;
 
-    fn instant(milliseconds: i64) -> Timestamp {
-        Timestamp::from_millisecond(milliseconds).expect("valid instant")
-    }
-
     #[test]
     fn base36_matches_javascript_for_the_frozen_clock() {
         assert_eq!(base36_upper(1_767_225_600_000), "MJUOHS00");
         assert_eq!(base36_upper(0), "0");
         assert_eq!(base36_upper(-1), "0");
-    }
-
-    #[test]
-    fn periods_per_year_match_the_reference_table() {
-        assert_eq!(periods_per_year(Timeframe::M1), 525_600);
-        assert_eq!(periods_per_year(Timeframe::M5), 105_120);
-        assert_eq!(periods_per_year(Timeframe::M15), 35_040);
-        assert_eq!(periods_per_year(Timeframe::H1), 8_760);
-        assert_eq!(periods_per_year(Timeframe::H4), 2_190);
-        assert_eq!(periods_per_year(Timeframe::D1), 365);
-    }
-
-    #[test]
-    fn timeframe_wire_spellings_match_the_reference() {
-        assert_eq!(timeframe_wire(Timeframe::M15), "15m");
-        assert_eq!(timeframe_wire(Timeframe::H1), "1h");
-        assert_eq!(timeframe_wire(Timeframe::D1), "1d");
-    }
-
-    #[test]
-    fn floor_index_matches_math_floor() {
-        assert_eq!(floor_index(0.0), 0);
-        assert_eq!(floor_index(0.999), 0);
-        assert_eq!(floor_index(1.0), 1);
-        assert_eq!(floor_index(149.95), 149);
-    }
-
-    #[test]
-    fn millis_between_is_signed_and_exact() {
-        let start = instant(1_000);
-        let end = instant(2_500);
-        assert_eq!(millis_between(start, end), 1_500.0);
-        assert_eq!(millis_between(end, start), -1_500.0);
     }
 }

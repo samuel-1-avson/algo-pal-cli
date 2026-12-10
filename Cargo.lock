@@ -151,6 +151,7 @@ dependencies = [
  "ap-testkit",
  "criterion",
  "jiff",
+ "rust_decimal",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

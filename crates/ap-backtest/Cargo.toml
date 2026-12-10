@@ -17,6 +17,11 @@ ap-core = { path = "../ap-core" }
 ap-indicators = { path = "../ap-indicators" }
 ap-strategy = { path = "../ap-strategy" }
 jiff.workspace = true
+# The opt-in margin mode in `src/margin.rs` is decimal-exact (golden rule 3);
+# the spot path keeps the reference's `f64` because parity pins its rounding.
+# Already a workspace dependency and already resolved in the graph through
+# `ap-core`, so no new package enters the lockfile.
+rust_decimal.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

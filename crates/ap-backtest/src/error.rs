@@ -27,4 +27,16 @@ pub enum BacktestError {
         /// Minimum the simulator requires.
         minimum: usize,
     },
+    /// The margin parameters cannot describe a valid account.
+    #[error("Invalid margin account mode: {reason}.")]
+    InvalidAccountMode {
+        /// Which parameter was out of range.
+        reason: String,
+    },
+    /// A decimal division had no finite result.
+    #[error("Accounting arithmetic failed in {context}.")]
+    AccountingOverflow {
+        /// Which computation failed.
+        context: &'static str,
+    },
 }

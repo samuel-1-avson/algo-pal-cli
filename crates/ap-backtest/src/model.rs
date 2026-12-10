@@ -127,14 +127,16 @@ pub struct EquityPoint {
 
 /// Direction of a closed trade.
 ///
-/// Phase 3 is long only; the enum keeps the reference's wire spelling so a
-/// future shorting model can extend it without breaking fixtures.
+/// The spot simulator is long only; the opt-in perpetual mode in
+/// [`crate::margin`] also produces [`TradeSide::Short`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]
 pub enum TradeSide {
     /// Bought first, sold later.
     Long,
+    /// Sold first, bought back later.
+    Short,
 }
 
 /// Why a position was closed.
@@ -142,12 +144,15 @@ pub enum TradeSide {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[non_exhaustive]
 pub enum ExitReason {
-    /// The strategy emitted `SELL` and the next bar opened.
+    /// The strategy emitted the opposite signal and the next bar opened.
     Signal,
     /// The conservative intra-bar stop was touched.
     StopLoss,
     /// The sample ended with the position still open.
     EndOfData,
+    /// Maintenance margin was breached at a bar close and the forced close
+    /// filled at the next bar's open (margin mode only).
+    Liquidation,
 }
 
 /// One realized round trip.

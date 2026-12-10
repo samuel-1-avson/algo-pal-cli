@@ -32,11 +32,17 @@
 #![allow(clippy::suboptimal_flops)] // `mul_add` rounds once; the reference does not
 
 pub mod error;
+pub mod margin;
+pub mod metrics;
 pub mod model;
 pub mod research;
 pub mod sim;
 
 pub use error::{BacktestError, MINIMUM_CANDLES};
+pub use margin::{
+    AccountMode, BacktestOutput, EntryRejectionReason, FundingCharge, LiquidationEvent,
+    LiquidationTrigger, RejectedEntry, run_backtest_with_mode,
+};
 pub use model::{
     BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade,
     EquityPoint, ExitReason, TradeSide,
