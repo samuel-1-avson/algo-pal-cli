@@ -612,6 +612,89 @@ fn ignores_a_trade_before_the_forming_bucket() {
 }
 
 #[test]
+fn a_late_tick_after_a_flush_never_reopens_the_published_bucket() {
+    let mut builder = make_builder(CRYPTO, Timeframe::H1, SessionId::Crypto24x7);
+    assert!(push(&mut builder, CRYPTO, utc(2026, 1, 5, 0, 10), "100").is_none());
+    let bar = builder
+        .flush(utc(2026, 1, 5, 1, 0))
+        .expect("the 00:00 bucket closes at 01:00");
+    assert_eq!(bar.open_time, utc(2026, 1, 5, 0, 0));
+    assert_eq!(
+        builder.last_flushed_open_time(),
+        Some(utc(2026, 1, 5, 0, 0))
+    );
+    assert_eq!(builder.late_drop_count(), 0);
+
+    // A tick from the published bucket arrives late. It must not reopen the
+    // bucket, revise the emitted bar, or produce a second closed bar.
+    assert!(
+        builder
+            .push_tick(&tick(CRYPTO, utc(2026, 1, 5, 0, 30), Some("999")))
+            .expect("tick matches the builder")
+            .is_none()
+    );
+    assert!(
+        builder.snapshot().is_none(),
+        "the published bucket is never reopened"
+    );
+    assert!(
+        builder.flush(utc(2026, 1, 5, 2, 0)).is_none(),
+        "a late tick cannot close the same interval twice"
+    );
+    assert_eq!(builder.late_drop_count(), 1, "the drop is observable");
+    assert_eq!(
+        builder.last_flushed_open_time(),
+        Some(utc(2026, 1, 5, 0, 0)),
+        "a dropped event does not move the watermark"
+    );
+
+    // The next bucket still opens normally.
+    assert!(push(&mut builder, CRYPTO, utc(2026, 1, 5, 1, 0), "101").is_none());
+    assert_eq!(builder.forming_open_time(), Some(utc(2026, 1, 5, 1, 0)));
+}
+
+#[test]
+fn a_late_trade_after_a_session_close_never_reopens_the_last_bucket() {
+    let mut builder = make_builder(EQUITY, Timeframe::H1, SessionId::UsEquities);
+    assert!(push(&mut builder, EQUITY, ny(2026, 1, 5, 15, 45), "100").is_none());
+    let bar = push(&mut builder, EQUITY, ny(2026, 1, 5, 16, 5), "500")
+        .expect("the out-of-session print closes the 15:30 bucket");
+    assert_eq!(bar.open_time, ny(2026, 1, 5, 15, 30));
+    assert_eq!(bar.close, price("100"), "the 16:05 print is not ingested");
+    assert!(builder.forming_open_time().is_none());
+    assert_eq!(
+        builder.last_flushed_open_time(),
+        Some(ny(2026, 1, 5, 15, 30))
+    );
+
+    // 15:50 is inside the session again, but its bucket already closed. Without
+    // the watermark this would silently reopen a published interval.
+    assert!(
+        push(&mut builder, EQUITY, ny(2026, 1, 5, 15, 50), "999").is_none(),
+        "a trade into a published bucket is dropped"
+    );
+    assert!(
+        builder.snapshot().is_none(),
+        "the session close published the bucket for good"
+    );
+    assert!(
+        builder.flush(ny(2026, 1, 5, 16, 0)).is_none(),
+        "a late print cannot produce a second closed bar"
+    );
+    assert_eq!(builder.late_drop_count(), 1);
+    assert!(
+        builder
+            .last_flushed_open_time()
+            .is_some_and(|open| open == ny(2026, 1, 5, 15, 30)),
+        "the watermark survives the drop"
+    );
+
+    // The next trading day still opens normally.
+    assert!(push(&mut builder, EQUITY, ny(2026, 1, 6, 9, 31), "101").is_none());
+    assert_eq!(builder.forming_open_time(), Some(ny(2026, 1, 6, 9, 30)));
+}
+
+#[test]
 fn a_tick_only_bar_has_no_volume_and_no_trade_count() {
     let mut builder = make_builder(CRYPTO, Timeframe::H1, SessionId::Crypto24x7);
 

@@ -9,10 +9,18 @@
 //! ```
 //!
 //! [`HistoryStore::new`] touches no filesystem entries. Directories appear only
-//! when [`HistoryStore::append`] writes its first part. Each part is written to a
-//! temporary file in the destination directory and renamed into place, and an
-//! existing part file is never overwritten. One append writes at most one part
-//! per `(venue, symbol, timeframe, month)` partition.
+//! when [`HistoryStore::append`] writes its first part. Each part is compressed
+//! with ZSTD (the `parquet` crate's `zstd` feature is on in this workspace),
+//! written to a temporary file in the destination directory, `fsync`ed, and
+//! renamed into place, and an existing part file is never overwritten. One
+//! append writes at most one part per `(venue, symbol, timeframe, month)`
+//! partition.
+//!
+//! Parts are immutable once published: a retry appends a new part rather than
+//! rewriting a partition file, so compaction into daily or monthly fragments
+//! would have to replace published files and invalidate readers mid-query. The
+//! append-only layout is therefore kept as is, and duplicate rows across parts
+//! are removed by reads instead.
 //!
 //! Symbols are percent-encoded into a single path segment: everything outside
 //! `[A-Za-z0-9._-]` becomes `%XX` with uppercase hex. The mapping is injective
@@ -35,7 +43,10 @@
 //! `DuckDB`'s `read_parquet`, filtering in SQL on symbol, timeframe, optional
 //! venue, and the half-open `[start, end)` window. Reads are ordered by
 //! `open_time_ms` and use `DISTINCT`, because appends may create duplicate rows
-//! while readers must not see them. A malformed stored row becomes a typed
+//! while readers must not see them. [`HistoryStore::query_sql`] deduplicates by
+//! bar identity instead, keeping the row with the greatest `received_at_ms` (see
+//! [`history_setup_sql`]), so a bar re-ingested later cannot shadow the original.
+//! A malformed stored row becomes a typed
 //! [`HistoryError::MalformedRow`], never a silently skipped value.
 //!
 //! The glob is bound as a statement parameter, so no path text is concatenated
@@ -68,6 +79,8 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use parquet::arrow::ArrowWriter;
+use parquet::basic::{Compression, ZstdLevel};
+use parquet::file::properties::WriterProperties;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::sleep;
@@ -111,6 +124,12 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 /// How many part names [`reserve_part_path`] tries before giving up.
 const PART_NAME_ATTEMPTS: u64 = 64;
+
+/// How many times [`publish_part`] retries a rename held up on Windows.
+const RENAME_ATTEMPTS: u32 = 5;
+
+/// Delay between rename attempts while another process holds the destination.
+const RENAME_BACKOFF: Duration = Duration::from_millis(20);
 
 /// Process-wide sequence that keeps part file names unique.
 static PART_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -282,13 +301,22 @@ impl HistoryQuery {
 /// An empty store still gets empty, correctly typed tables so caller SQL sees a
 /// stable schema. `glob` is a validated store-internal pattern; quotes are
 /// escaped regardless, because the SQL string literal must stay well-formed.
+///
+/// Appends never overwrite a part, so the same bar can be stored twice: once on
+/// ingest and again when a retry or a backfill re-delivers it with a newer
+/// `received_at_ms`. The rows are therefore deduplicated here, inside the
+/// `CREATE TEMP TABLE candles AS ...` statement, by
+/// `(symbol, venue, timeframe, open_time_ms)` keeping the greatest
+/// `received_at_ms`. A plain `DISTINCT` over the full row cannot do this because
+/// the re-ingested row differs in `received_at_ms`. `bars` is derived from
+/// `candles`, so the two tables agree row for row.
 fn history_setup_sql(glob: Option<&str>) -> String {
     match glob {
         Some(pattern) => {
             let escaped = pattern.replace('\'', "''");
             format!(
                 "CREATE TEMP TABLE candles AS \
-                 SELECT DISTINCT \
+                 SELECT \
                      symbol, \
                      venue, \
                      timeframe, \
@@ -306,7 +334,11 @@ fn history_setup_sql(glob: Option<&str>) -> String {
                      volume AS volume_exact, \
                      trades, \
                      received_at_ms \
-                 FROM read_parquet('{escaped}', hive_partitioning = false); \
+                 FROM read_parquet('{escaped}', hive_partitioning = false) \
+                 QUALIFY row_number() OVER ( \
+                     PARTITION BY symbol, venue, timeframe, open_time_ms \
+                     ORDER BY received_at_ms DESC \
+                 ) = 1; \
                  CREATE TEMP TABLE bars AS SELECT * FROM candles;"
             )
         }
@@ -462,6 +494,11 @@ impl HistoryStore {
     /// `close`, `volume`, exact string `*_exact` columns, `open_time_ms`, and
     /// `TIMESTAMP` `open_time`). Only single-statement `SELECT` / `WITH` queries
     /// are permitted.
+    ///
+    /// Both tables are deduplicated by `(symbol, venue, timeframe, open_time_ms)`
+    /// keeping the row with the greatest `received_at_ms`, so a bar re-ingested
+    /// by a retry or a backfill appears once and the newest row wins. `bars` is
+    /// derived from `candles`, so the two agree.
     ///
     /// The connection is sandboxed before `sql` runs: the history parts are
     /// materialized first (binding them needs local file access), then external
@@ -842,7 +879,11 @@ fn record_batch(schema: &SchemaRef, bars: &[&Bar]) -> Result<RecordBatch, Histor
     RecordBatch::try_new(Arc::clone(schema), columns).map_err(HistoryError::from)
 }
 
-/// Writes one partition part: temp file first, then an atomic rename.
+/// Writes one partition part: temp file first, `fsync`, then an atomic rename.
+///
+/// The writer is closed before the rename because Windows refuses to rename a
+/// file that is still open. The codec is ZSTD: the workspace enables the
+/// `parquet` crate's `zstd` feature, so no dependency change is needed.
 fn write_partition(directory: &Path, bars: &[&Bar]) -> Result<usize, HistoryError> {
     let schema = history_schema();
     let batch = record_batch(&schema, bars)?;
@@ -853,23 +894,90 @@ fn write_partition(directory: &Path, bars: &[&Bar]) -> Result<usize, HistoryErro
         .create_new(true)
         .open(&temporary)
         .map_err(|error| io_error(&temporary, error))?;
-    let writer = ArrowWriter::try_new(file, schema, None)?;
-    if let Err(error) = write_and_close(writer, &batch) {
+    let writer = match ArrowWriter::try_new(file, schema, Some(writer_properties())) {
+        Ok(writer) => writer,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(HistoryError::from(error));
+        }
+    };
+    let file = match write_and_close(writer, &batch) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+    };
+    if let Err(error) = file.sync_all() {
+        drop(file);
         let _ = fs::remove_file(&temporary);
-        return Err(error);
+        return Err(io_error(&temporary, error));
     }
-    if let Err(error) = fs::rename(&temporary, &part) {
+    // Close the handle before publishing: a rename of an open file fails on
+    // Windows, and the data is already on disk after `sync_all`.
+    drop(file);
+    if let Err(error) = publish_part(&temporary, &part) {
         let _ = fs::remove_file(&temporary);
         return Err(io_error(&part, error));
     }
     Ok(bars.len())
 }
 
-/// Writes the batch and closes the Parquet writer.
-fn write_and_close(mut writer: ArrowWriter<File>, batch: &RecordBatch) -> Result<(), HistoryError> {
+/// The Parquet writer properties for every part.
+///
+/// ZSTD with the crate default level keeps parts small while staying lossless;
+/// the exact decimal strings round-trip bit for bit.
+fn writer_properties() -> WriterProperties {
+    WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .build()
+}
+
+/// Writes the batch and finalizes the Parquet footer, returning the file.
+fn write_and_close(
+    mut writer: ArrowWriter<File>,
+    batch: &RecordBatch,
+) -> Result<File, HistoryError> {
     writer.write(batch)?;
-    writer.close()?;
-    Ok(())
+    // `into_inner` flushes the row group, writes the footer, and hands back the
+    // file so the caller can `sync_all` it before the rename.
+    Ok(writer.into_inner()?)
+}
+
+/// Publishes `temporary` as `part`, tolerating the Windows replace semantics.
+///
+/// On Unix a rename replaces an existing destination atomically. On Windows the
+/// same call can fail while `OneDrive` or an antivirus scanner briefly holds the
+/// destination, so the rename is retried; if the destination still exists it is
+/// removed and the rename is retried once more, mirroring the theme and preset
+/// writers. A part name is reserved only when it is absent, and names include
+/// the process id, so a file at the reserved name can only be a stale leftover
+/// from an interrupted run.
+fn publish_part(temporary: &Path, part: &Path) -> io::Result<()> {
+    let mut last_error = match fs::rename(temporary, part) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    for _ in 0..RENAME_ATTEMPTS {
+        if part.exists() {
+            match fs::remove_file(part) {
+                Ok(()) => {}
+                Err(error) => {
+                    last_error = error;
+                    std::thread::sleep(RENAME_BACKOFF);
+                    continue;
+                }
+            }
+        }
+        match fs::rename(temporary, part) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = error;
+                std::thread::sleep(RENAME_BACKOFF);
+            }
+        }
+    }
+    Err(last_error)
 }
 
 /// Reserves a unique part name and its temporary sibling.
@@ -1357,6 +1465,83 @@ mod sql_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())
         ))
+    }
+
+    #[test]
+    fn query_sql_deduplicates_reingested_bars_keeping_the_newest_receipt() {
+        let dir = temp_root("dedupe");
+        let store = HistoryStore::new(&dir);
+        let original = Bar {
+            symbol: "BTC-USD".to_owned(),
+            venue: ProviderId::Hyperliquid,
+            timeframe: Timeframe::H1,
+            open_time: Timestamp::from_millisecond(1_735_689_600_000).expect("valid ts"),
+            open: Price::from_str("95000.5").expect("open"),
+            high: Price::from_str("95500").expect("high"),
+            low: Price::from_str("94900").expect("low"),
+            close: Price::from_str("95250").expect("close"),
+            volume: Qty::from_str("12.5").expect("vol"),
+            trades: Some(42),
+            received_at: Timestamp::from_millisecond(1_735_693_200_000).expect("recv"),
+        };
+        let mut revised = original.clone();
+        revised.high = Price::from_str("95600").expect("high");
+        revised.close = Price::from_str("95300").expect("close");
+        revised.trades = Some(43);
+        revised.received_at = Timestamp::from_millisecond(1_735_700_000_000).expect("recv");
+
+        // Two appends write two parts; both hold the same bar identity.
+        store.append(&[original]).expect("append original");
+        store.append(&[revised]).expect("append revision");
+
+        let candles = store
+            .query_sql(
+                "SELECT COUNT(*) AS n, MAX(close_exact) AS close, \
+                 MAX(received_at_ms) AS received FROM candles",
+                10,
+            )
+            .expect("candles query succeeds");
+        assert_eq!(
+            candles.rows,
+            vec![vec![
+                "1".to_owned(),
+                "95300".to_owned(),
+                "1735700000000".to_owned(),
+            ]],
+            "one row per bar identity, with the newest receipt winning"
+        );
+
+        let bars = store
+            .query_sql(
+                "SELECT COUNT(*) AS n, MAX(close_exact) AS close, \
+                 MAX(received_at_ms) AS received FROM bars",
+                10,
+            )
+            .expect("bars query succeeds");
+        assert_eq!(
+            bars.rows,
+            vec![vec![
+                "1".to_owned(),
+                "95300".to_owned(),
+                "1735700000000".to_owned(),
+            ]],
+            "bars is derived from candles and agrees with it"
+        );
+
+        // The sandbox is still sealed on the connection that ran the query.
+        let settings = store
+            .query_sql(
+                "SELECT current_setting('enable_external_access') AS external, \
+                 current_setting('lock_configuration') AS locked",
+                1,
+            )
+            .expect("sandbox settings are queryable");
+        assert_eq!(
+            settings.rows,
+            vec![vec!["false".to_owned(), "true".to_owned()]]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -25,13 +25,14 @@ use ap_data::{
     BackfillRequest, Bar, BookSnapshot, Capabilities, Capability, DataError, MarketDataSource,
     MarketEvent, timeframe_millis,
 };
-use arrow::array::{ArrayRef, Int64Array, StringArray, UInt32Array};
-use arrow::datatypes::{DataType, Field, Schema};
+use arrow::array::{Array, ArrayRef, Int64Array, StringArray, UInt32Array};
+use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::basic::{Compression, ZstdLevel};
 use tokio::sync::{mpsc, watch};
 
 /// `2026-01-01T00:00:00Z` in Unix milliseconds.
@@ -612,6 +613,89 @@ fn the_parquet_schema_never_stores_money_as_floating_point() {
             .data_type(),
         &DataType::UInt32
     );
+}
+
+#[test]
+fn written_parts_are_zstd_compressed_and_round_trip_bit_for_bit() {
+    let temp = TempDir::new("compression");
+    let store = HistoryStore::new(temp.path().join("store"));
+    let bars = hourly_bars();
+    store.append(&bars).expect("append");
+
+    let directory = part_directory(&store, "HYPERLIQUID", "BTC%2FUSD", "1h");
+    let parts = parquet_files(&directory);
+    assert_eq!(parts.len(), 1);
+    let file = File::open(&parts[0]).expect("part opens");
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).expect("parquet builder");
+
+    let metadata = builder.metadata();
+    assert!(metadata.num_row_groups() > 0, "the part holds a row group");
+    for row_group in 0..metadata.num_row_groups() {
+        let group = metadata.row_group(row_group);
+        for column in 0..group.num_columns() {
+            assert_eq!(
+                group.column(column).compression(),
+                Compression::ZSTD(ZstdLevel::default()),
+                "column {column} must be ZSTD compressed"
+            );
+        }
+    }
+
+    let schema = Arc::clone(builder.schema());
+    let reader = builder.build().expect("parquet reader");
+    let mut batches = Vec::new();
+    for batch in reader {
+        batches.push(batch.expect("batch reads"));
+    }
+    assert_eq!(batches.len(), 1, "one row group yields one batch");
+    let actual = &batches[0];
+    let expected = stored_batch(&schema, &bars);
+
+    assert_eq!(actual.num_rows(), bars.len());
+    for column in 0..actual.num_columns() {
+        assert_eq!(
+            actual.column(column).to_data(),
+            expected.column(column).to_data(),
+            "column {} does not round-trip bit for bit",
+            schema.field(column).name()
+        );
+    }
+}
+
+/// The batch a part should hold for `bars`, built with the part's own schema.
+fn stored_batch(schema: &SchemaRef, bars: &[Bar]) -> RecordBatch {
+    let symbols: Vec<String> = bars.iter().map(|bar| bar.symbol.clone()).collect();
+    let venues: Vec<String> = bars.iter().map(|_| "HYPERLIQUID".to_owned()).collect();
+    let timeframes: Vec<String> = bars.iter().map(|_| "1h".to_owned()).collect();
+    let open_times: Vec<i64> = bars
+        .iter()
+        .map(|bar| bar.open_time.as_millisecond())
+        .collect();
+    let opens: Vec<String> = bars.iter().map(|bar| bar.open.to_string()).collect();
+    let highs: Vec<String> = bars.iter().map(|bar| bar.high.to_string()).collect();
+    let lows: Vec<String> = bars.iter().map(|bar| bar.low.to_string()).collect();
+    let closes: Vec<String> = bars.iter().map(|bar| bar.close.to_string()).collect();
+    let volumes: Vec<String> = bars.iter().map(|bar| bar.volume.to_string()).collect();
+    let trades: Vec<Option<u32>> = bars.iter().map(|bar| bar.trades).collect();
+    let received: Vec<i64> = bars
+        .iter()
+        .map(|bar| bar.received_at.as_millisecond())
+        .collect();
+
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(symbols)),
+        Arc::new(StringArray::from(venues)),
+        Arc::new(StringArray::from(timeframes)),
+        Arc::new(Int64Array::from(open_times)),
+        Arc::new(StringArray::from(opens)),
+        Arc::new(StringArray::from(highs)),
+        Arc::new(StringArray::from(lows)),
+        Arc::new(StringArray::from(closes)),
+        Arc::new(StringArray::from(volumes)),
+        Arc::new(UInt32Array::from(trades)),
+        Arc::new(Int64Array::from(received)),
+    ];
+    RecordBatch::try_new(Arc::clone(schema), columns).expect("expected batch matches the schema")
 }
 
 #[tokio::test]

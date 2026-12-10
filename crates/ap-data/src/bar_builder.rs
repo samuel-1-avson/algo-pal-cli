@@ -35,9 +35,20 @@
 //!
 //! Events are timestamped with `venue_time` when the venue supplies one and with
 //! `received_at` otherwise. An event strictly before the forming bucket is late
-//! or out of order and is ignored, because rewriting a bucket that already
+//! or out of order and is dropped, because rewriting a bucket that already
 //! opened would rewrite history. An event outside every session window closes
 //! the forming bucket at that bucket's own end and is then dropped.
+//!
+//! # Late arrivals
+//!
+//! Published bars are final. The builder keeps a high-water mark,
+//! [`BarBuilder::last_flushed_open_time`], and every event whose computed bucket
+//! starts at or before that mark is dropped instead of reopening a bucket that
+//! already closed: a late tick can never produce a second closed bar for the
+//! same interval. Each dropped trade or tick increments
+//! [`BarBuilder::late_drop_count`], so a caller can log or alert on a feed that
+//! delivers late data. The counter is also incremented for an event that arrives
+//! before the bucket currently forming, which is the same out-of-order hazard.
 //!
 //! # Publishing
 //!
@@ -239,6 +250,10 @@ pub struct BarBuilder {
     calendar: SessionCalendar,
     period_millis: i64,
     forming: Option<FormingBar>,
+    /// Open time of the most recently published bar: the late-tick watermark.
+    last_flushed_open_time: Option<Timestamp>,
+    /// Trades and ticks dropped because they belonged to an already-final bucket.
+    late_drops: u64,
 }
 
 impl BarBuilder {
@@ -310,6 +325,8 @@ impl BarBuilder {
             calendar,
             period_millis,
             forming: None,
+            last_flushed_open_time: None,
+            late_drops: 0,
         })
     }
 
@@ -334,6 +351,28 @@ impl BarBuilder {
         self.forming.as_ref().map(|forming| forming.open_time)
     }
 
+    /// The open time of the most recently published bar, if one was published.
+    ///
+    /// This is the late-tick high-water mark. Every bucket at or before it is
+    /// final: an event timestamped into such a bucket is dropped, never used to
+    /// reopen it, so an emitted bar is never followed by a second closed bar for
+    /// the same interval.
+    #[must_use]
+    pub fn last_flushed_open_time(&self) -> Option<Timestamp> {
+        self.last_flushed_open_time
+    }
+
+    /// How many trades and ticks this builder has dropped as late.
+    ///
+    /// Counts every event whose bucket is at or before
+    /// [`BarBuilder::last_flushed_open_time`] plus every event that arrives
+    /// before the bucket currently forming. A growing count is the observable
+    /// signal that the feed is delivering out-of-order data.
+    #[must_use]
+    pub const fn late_drop_count(&self) -> u64 {
+        self.late_drops
+    }
+
     /// A read-only copy of the forming bucket, for display only.
     ///
     /// This is **not** a closed bar. It is never published as
@@ -350,9 +389,10 @@ impl BarBuilder {
     /// Folds one trade into the builder.
     ///
     /// Returns the bar the trade closed, when it crossed a bucket or session
-    /// boundary. A trade before the forming bucket is ignored and returns `None`;
-    /// a trade outside every session window closes the forming bucket at its end
-    /// and is not ingested.
+    /// boundary. A trade before the forming bucket, or into a bucket that was
+    /// already published, is dropped and counted in
+    /// [`BarBuilder::late_drop_count`], and returns `None`; a trade outside every
+    /// session window closes the forming bucket at its end and is not ingested.
     ///
     /// # Errors
     ///
@@ -370,7 +410,8 @@ impl BarBuilder {
     /// Ticks are optional. They move high, low and close but never volume and
     /// never the trade count: trade volume is authoritative, so a tick-only bar
     /// reports zero volume and `trades = None`. A tick whose `last` is `None` is
-    /// ignored and returns `None`.
+    /// ignored and returns `None`. A tick for a bucket that was already
+    /// published is dropped and counted in [`BarBuilder::late_drop_count`].
     ///
     /// # Errors
     ///
@@ -401,7 +442,8 @@ impl BarBuilder {
     /// Ends the stream, discarding any forming bucket.
     ///
     /// A bucket that has not reached its end is never published, so this returns
-    /// nothing and dropping a builder is equally silent.
+    /// nothing and dropping a builder is equally silent. The late-tick watermark
+    /// keeps the open time of the last bar that *was* published.
     pub fn finish(&mut self) {
         self.forming = None;
     }
@@ -437,13 +479,16 @@ impl BarBuilder {
         price: Price,
         qty: Option<Qty>,
     ) -> Result<Option<Bar>, DataError> {
-        if let Some(forming) = self.forming.as_mut() {
+        if let Some(forming) = self.forming.as_ref() {
             if at < forming.open_time {
                 // Late or out of order: a bucket that already opened is history.
+                self.late_drops = self.late_drops.saturating_add(1);
                 return Ok(None);
             }
             if at < forming.end {
-                forming.absorb(price, qty, received_at)?;
+                if let Some(forming) = self.forming.as_mut() {
+                    forming.absorb(price, qty, received_at)?;
+                }
                 return Ok(None);
             }
         }
@@ -453,19 +498,31 @@ impl BarBuilder {
             return Ok(self.close());
         };
 
-        let closed = self.close();
         let (open_time, end) = self.bucket_bounds(window, at);
+        if self
+            .last_flushed_open_time
+            .is_some_and(|flushed| open_time <= flushed)
+        {
+            // The bucket was published already. Reopening it would emit a second
+            // closed bar for the same interval, so the event is dropped instead.
+            self.late_drops = self.late_drops.saturating_add(1);
+            return Ok(None);
+        }
+
+        let closed = self.close();
         let mut forming = FormingBar::new(open_time, end, price, received_at);
         forming.absorb(price, qty, received_at)?;
         self.forming = Some(forming);
         Ok(closed)
     }
 
-    /// Takes the forming bucket, if any, as a closed bar.
+    /// Takes the forming bucket, if any, as a closed bar and advances the
+    /// late-tick high-water mark.
     fn close(&mut self) -> Option<Bar> {
-        self.forming
-            .take()
-            .map(|forming| forming.to_bar(&self.config))
+        let forming = self.forming.take()?;
+        let bar = forming.to_bar(&self.config);
+        self.last_flushed_open_time = Some(bar.open_time);
+        Some(bar)
     }
 
     /// The session-anchored `[open, end)` bucket containing `at`.
