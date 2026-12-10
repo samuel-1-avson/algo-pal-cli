@@ -26,8 +26,10 @@
 //! - A bot evaluates a bounded window and is blind to anything after its tail
 //!   (D-076).
 
+pub mod bot;
 pub mod bus;
 pub mod event;
 
+pub use bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
 pub use bus::EventBus;
 pub use event::{BarClose, BotDecision, EngineEvent};
