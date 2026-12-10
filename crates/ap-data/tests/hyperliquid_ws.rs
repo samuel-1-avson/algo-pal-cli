@@ -109,6 +109,15 @@ fn book_message_at(time_ms: i64) -> String {
     value.to_string()
 }
 
+/// The recorded candle message with `data.t`/`data.T`/`data.c` replaced.
+fn candle_message_at(open_ms: i64, close: &str) -> String {
+    let mut value: Value = serde_json::from_str(CANDLE_FIXTURE).expect("candle fixture is JSON");
+    value["data"]["t"] = json!(open_ms);
+    value["data"]["T"] = json!(open_ms + 3_599_999);
+    value["data"]["c"] = json!(close);
+    value.to_string()
+}
+
 /// Reads exactly `expected` text frames, ignoring control frames.
 async fn read_frames<S>(socket: &mut S, expected: usize) -> Vec<String>
 where
@@ -388,6 +397,59 @@ fn emits_a_recorded_candle_only_once_it_has_closed() {
     assert_eq!(bar.trades, Some(28_570));
     assert_eq!(bar.received_at, instant(CANDLE_CLOSE_MS));
     assert!(bar.is_closed(instant(CANDLE_CLOSE_MS)));
+}
+
+#[test]
+fn publishes_the_stored_candle_when_the_venue_moves_to_the_next_interval() {
+    // The live venue repeats the forming candle and never re-sends it once the
+    // interval ends, so the adapter has to close the stored frame itself.
+    let channels = WsChannels::empty().with_candle(Timeframe::H1);
+    let clock = Arc::new(SimClock::fixed(instant(CANDLE_OPEN_MS + 60_000)));
+    let shared: Arc<dyn Clock> = clock.clone();
+    let parser = WsMessageParser::new(&["BTC/USD".to_owned()], &channels, shared)
+        .expect("test symbols and channels are valid");
+
+    assert!(
+        parser
+            .parse(CANDLE_FIXTURE)
+            .expect("forming candle")
+            .is_empty(),
+        "the forming bar must not be published while it is forming"
+    );
+    assert!(
+        parser
+            .parse(&candle_message_at(CANDLE_OPEN_MS, "43199.5"))
+            .expect("forming candle repeat")
+            .is_empty(),
+        "a later frame for the same interval is still forming"
+    );
+
+    // The venue advances: the stored bar was that interval's last word.
+    let _ = clock.set(instant(CANDLE_CLOSE_MS + 500));
+    let next = candle_message_at(CANDLE_OPEN_MS + 3_600_000, "43200.0");
+    let events = parser.parse(&next).expect("next interval opens");
+    assert_eq!(events.len(), 1, "exactly one closed bar per interval");
+    let MarketEvent::Bar(bar) = &events[0] else {
+        panic!("expected a bar, got {:?}", events[0]);
+    };
+    assert_eq!(bar.open_time, instant(CANDLE_OPEN_MS));
+    assert_eq!(
+        bar.close,
+        price("43199.5"),
+        "the bar carries the venue's freshest frame for that interval"
+    );
+
+    assert!(
+        parser
+            .parse(&next)
+            .expect("next interval repeat")
+            .is_empty(),
+        "the next interval is still forming"
+    );
+    assert!(
+        parser.parse(CANDLE_FIXTURE).expect("late frame").is_empty(),
+        "a frame for an interval already published must not reopen it"
+    );
 }
 
 #[test]

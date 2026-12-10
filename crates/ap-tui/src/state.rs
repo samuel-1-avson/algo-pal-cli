@@ -2676,6 +2676,10 @@ fn record_live_price(
 }
 
 /// Appends or updates a closed live bar into the active chart or MTF pane.
+///
+/// A bar is only merged into a series from the same symbol, timeframe, and
+/// venue: splicing another venue's bars into a loaded series would draw a price
+/// move that never traded. A series with no venue yet adopts the bar's.
 fn append_live_bar(
     candles_slot: &mut Option<CandlesResponse>,
     indicators_slot: &mut Option<IndicatorSnapshot>,
@@ -2693,7 +2697,9 @@ fn append_live_bar(
     };
 
     if let Some(response) = candles_slot.as_mut() {
-        if response.symbol.eq_ignore_ascii_case(&bar.symbol) && response.timeframe == bar.timeframe
+        if response.symbol.eq_ignore_ascii_case(&bar.symbol)
+            && response.timeframe == bar.timeframe
+            && response.venue.is_none_or(|venue| venue == bar.venue)
         {
             if let Some(existing) = response.candles.iter_mut().find(|c| c.time == candle.time) {
                 *existing = candle;

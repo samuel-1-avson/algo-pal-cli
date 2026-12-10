@@ -12,7 +12,7 @@
 //! | `allMids` | [`Tick`] | Mid price only; `bid`/`ask` stay `None` |
 //! | `trades` | [`Trade`] | One event per print, exact `px`/`sz` |
 //! | `l2Book` | [`BookSnapshot`] | 20 levels per side, a full image per push |
-//! | `candle` | [`Bar`] | Only once [`Bar::is_closed`] holds |
+//! | `candle` | [`Bar`] | The venue's last frame for an interval, once that interval has closed |
 //!
 //! No credentials are involved: market data is public, the handshake carries no
 //! auth header, and this adapter never subscribes to an account or user channel.
@@ -31,9 +31,12 @@
 //!   reconnect. When a REST adapter is injected, a fresh `l2Book` snapshot is
 //!   fetched for every symbol on each connect and published before any WebSocket
 //!   image is trusted; images stamped older than the REST snapshot are dropped.
-//! - Candle messages carry the forming bar as well as closed ones. A [`Bar`] is
-//!   emitted only when `Bar::is_closed(clock.now())` holds, so the forming bar
-//!   never reaches a consumer (golden rule 4: no lookahead).
+//! - Candle messages carry the forming bar as well as closed ones. Hyperliquid
+//!   never re-sends an interval once it has moved on, so a [`Bar`] is published
+//!   when the venue's next interval starts (the stored bar is then final) or when
+//!   the clock reaches that bar's close, whichever comes first. The forming bar
+//!   itself never reaches a consumer (golden rule 4: no lookahead), and a bar is
+//!   published at most once.
 //! - A malformed payload fails closed: [`WsMessageParser::parse`] returns
 //!   [`DataError::Protocol`] and the subscribe loop logs and skips the message.
 //!   Nothing is ever fabricated to fill a gap.
@@ -60,7 +63,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ap_core::enums::{OrderSide, ProviderId, Timeframe};
@@ -1118,6 +1121,21 @@ pub struct WsMessageParser {
     clock: Arc<dyn Clock>,
     symbol_by_coin: BTreeMap<String, String>,
     candle_targets: Vec<CandleTarget>,
+    candles: Mutex<CandleState>,
+}
+
+/// The forming candle per `(symbol, timeframe)`, and the open time of the last
+/// bar published for it.
+///
+/// The venue pushes the forming candle repeatedly and never re-sends it after
+/// the interval ends, so closing a bar needs the previous frame: it is held here
+/// until the venue moves to the next interval (or the clock reaches its close)
+/// and then published once. `published_through` keeps a closed bar final: a late
+/// frame for an interval already published is dropped instead of reopening it.
+#[derive(Debug, Default)]
+struct CandleState {
+    forming: BTreeMap<(String, Timeframe), Bar>,
+    published_through: BTreeMap<(String, Timeframe), i64>,
 }
 
 /// One requested candle subscription: a coin and its interval.
@@ -1159,7 +1177,19 @@ impl WsMessageParser {
             clock,
             symbol_by_coin,
             candle_targets,
+            candles: Mutex::new(CandleState::default()),
         })
+    }
+
+    /// The candle state, tolerating a poisoned lock.
+    ///
+    /// Nothing here panics while the lock is held, so poison can only come from
+    /// a panic elsewhere; recovering the state is still better than losing the
+    /// feed for the rest of the session.
+    fn candle_state(&self) -> MutexGuard<'_, CandleState> {
+        self.candles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Parses one WebSocket text message into zero or more events.
@@ -1328,6 +1358,12 @@ impl WsMessageParser {
 
     /// `{"t":...,"s":"BTC","i":"1h","o":...}` (or an array of those) -> closed
     /// [`Bar`]s only.
+    ///
+    /// The venue repeats the forming candle and stops sending it the moment the
+    /// interval ends, so "closed" is decided by the venue's own advance: a frame
+    /// for a newer interval closes the stored one. The clock can also close the
+    /// stored bar when the venue goes quiet (an inactive market), and a bar that
+    /// has been published is final.
     fn parse_candles(&self, data: &Value) -> Result<Vec<MarketEvent>, DataError> {
         // The documented shape is `Candle[]`; the live venue has been observed
         // sending a single object. Both are accepted, and nothing else.
@@ -1353,18 +1389,72 @@ impl WsMessageParser {
                 continue;
             };
             let bar = candle.into_bar(symbol.clone(), target.timeframe, now)?;
-            if bar.is_closed(now) {
-                events.push(MarketEvent::Bar(bar));
-            } else {
+            let key = (bar.symbol.clone(), bar.timeframe);
+            let open_ms = bar.open_time.as_millisecond();
+            let mut state = self.candle_state();
+
+            if state
+                .published_through
+                .get(&key)
+                .is_some_and(|through| open_ms <= *through)
+            {
                 debug!(
                     symbol = %bar.symbol,
                     open_time = %bar.open_time,
-                    "dropping a forming candle"
+                    "dropping a candle frame for an interval already published"
                 );
+                continue;
+            }
+
+            match state.forming.get(&key).cloned() {
+                Some(previous) if previous.open_time == bar.open_time => {
+                    // Still the same forming interval: keep the freshest values.
+                    if bar.is_closed(now) {
+                        publish_bar(&mut state, &key, bar, &mut events);
+                    } else {
+                        state.forming.insert(key, bar);
+                    }
+                }
+                stored => {
+                    if let Some(previous) = stored {
+                        if previous.open_time > bar.open_time {
+                            // Out of order: a frame for an interval already past
+                            // the one forming. The forming bar keeps precedence.
+                            debug!(
+                                symbol = %bar.symbol,
+                                open_time = %bar.open_time,
+                                "dropping a candle frame older than the forming interval"
+                            );
+                            continue;
+                        }
+                        // The venue moved on: the stored frame was that bar's last.
+                        state.forming.remove(&key);
+                        publish_bar(&mut state, &key, previous, &mut events);
+                    }
+                    if bar.is_closed(now) {
+                        publish_bar(&mut state, &key, bar, &mut events);
+                    } else {
+                        state.forming.insert(key, bar);
+                    }
+                }
             }
         }
         Ok(events)
     }
+}
+
+/// Publishes one closed bar and records it as final for its interval.
+fn publish_bar(
+    state: &mut CandleState,
+    key: &(String, Timeframe),
+    bar: Bar,
+    events: &mut Vec<MarketEvent>,
+) {
+    state
+        .published_through
+        .insert(key.clone(), bar.open_time.as_millisecond());
+    debug!(symbol = %bar.symbol, open_time = %bar.open_time, "publishing a closed candle");
+    events.push(MarketEvent::Bar(bar));
 }
 
 /// `allMids` payload: `{"mids": {"BTC": "43736.5", ...}}`.

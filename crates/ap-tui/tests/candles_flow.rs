@@ -20,8 +20,9 @@ use std::path::{Path, PathBuf};
 use ap_api::{ApiClient, ApiError, BacktestRunRequest, CandlesQuery, CandlesResponse};
 use ap_backtest::BacktestRequest;
 use ap_core::enums::{ProviderId, Timeframe};
+use ap_core::types::Candle;
 use ap_core::{Price, Qty};
-use ap_data::{Bar, HistoryStore};
+use ap_data::{Bar, HistoryStore, MarketEvent};
 use ap_strategy::StrategyId;
 use ap_tui::{
     Action, AppState, Effect, InProcessClient, Keymap, UtcClock, Workspace, clock_actions,
@@ -227,6 +228,66 @@ fn store_window(state: &mut AppState, symbol: &str, timeframe: Timeframe) {
             venue: None,
             candles: Vec::new(),
         })),
+    );
+}
+
+#[test]
+fn a_live_bar_only_lands_in_a_series_from_its_own_venue() {
+    /// The chart-side shape of a closed venue bar.
+    fn candle(bar: &Bar) -> Candle {
+        Candle {
+            time: bar.open_time,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume,
+            trades: bar.trades,
+        }
+    }
+
+    let mut state = markets_state();
+    // The chart is showing Hyperliquid's hourly history with a live feed on.
+    let _ = reduce(&mut state, Action::EnableLiveFeed(ProviderId::Hyperliquid));
+    let _ = reduce(
+        &mut state,
+        Action::CandlesLoaded(Box::new(CandlesResponse {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: Timeframe::H1,
+            venue: Some(ProviderId::Hyperliquid),
+            candles: vec![candle(&hourly_bar(ProviderId::Hyperliquid, 0, "100", 0))],
+        })),
+    );
+
+    // A Coinbase bar would draw a move Hyperliquid never printed.
+    let _ = reduce(
+        &mut state,
+        Action::LiveMarketEvent(Box::new(MarketEvent::Bar(hourly_bar(
+            ProviderId::Coinbase,
+            1,
+            "200",
+            0,
+        )))),
+    );
+    let series = state.data().candles.as_ref().expect("chart loaded");
+    assert_eq!(series.candles.len(), 1, "another venue's bar is ignored");
+    assert_eq!(series.venue, Some(ProviderId::Hyperliquid));
+
+    // The feed's own venue appends.
+    let _ = reduce(
+        &mut state,
+        Action::LiveMarketEvent(Box::new(MarketEvent::Bar(hourly_bar(
+            ProviderId::Hyperliquid,
+            1,
+            "101",
+            0,
+        )))),
+    );
+    let series = state.data().candles.as_ref().expect("chart loaded");
+    assert_eq!(series.candles.len(), 2, "the streaming venue's bar appends");
+    assert_eq!(
+        series.candles.last().map(|bar| bar.close),
+        Some(Price::try_from("101").unwrap())
     );
 }
 

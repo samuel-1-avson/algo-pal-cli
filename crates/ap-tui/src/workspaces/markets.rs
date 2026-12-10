@@ -98,6 +98,42 @@ pub fn latest_candles_query(
 /// Most ladder levels drawn on each side of the order-book placeholder.
 const MAX_BOOK_LEVELS: usize = 8;
 
+/// Bars behind a chart load at `timeframe`: about a screenful of that interval,
+/// wide enough that the newest stored bar is usually inside the window.
+#[must_use]
+pub fn timeframe_bars(timeframe: Timeframe) -> u32 {
+    match timeframe {
+        Timeframe::M1 | Timeframe::M5 => 1_440,
+        Timeframe::M15 => 960,
+        Timeframe::D1 => 365,
+        _ => DEFAULT_CANDLE_LIMIT,
+    }
+}
+
+/// The candle interval an automatic chart load should use: while a live feed
+/// runs, the interval that feed streams (its closed bars can only land in a
+/// series at the same interval); otherwise the default view. A key that asks
+/// for another interval explicitly still loads that interval.
+#[must_use]
+pub fn chart_timeframe(state: &AppState) -> Timeframe {
+    if chart_venue(state).is_some() {
+        crate::live::DEFAULT_LIVE_CANDLE_TIMEFRAME
+    } else {
+        DEFAULT_CANDLE_TIMEFRAME
+    }
+}
+
+/// The venue a chart read should use: the streaming venue while a live feed is
+/// enabled, otherwise `None` (the client picks one venue for the symbol).
+///
+/// A live feed only appends bars from its own venue, so chart loads follow the
+/// stream while it is on: history and the live tape stay one venue instead of
+/// splicing Coinbase history onto a Hyperliquid stream.
+#[must_use]
+pub fn chart_venue(state: &AppState) -> Option<ProviderId> {
+    state.data().live.venue.filter(|_| state.data().live.active)
+}
+
 /// Fills one Markets pane body.
 ///
 /// `area` is the pane's content rectangle: the generic tiling renderer has

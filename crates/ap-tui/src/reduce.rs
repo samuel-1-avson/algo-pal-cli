@@ -992,7 +992,8 @@ fn load_layout_profile_action(state: &mut AppState, name: String) -> Vec<Effect>
 ///
 /// In the Markets watchlist this loads the latest
 /// [`markets::DEFAULT_CANDLE_LIMIT`] closed bars of the selected symbol at
-/// [`markets::DEFAULT_CANDLE_TIMEFRAME`], ending at the shell-supplied `now`.
+/// [`markets::chart_timeframe`] (the streaming interval while a live feed runs,
+/// else the default), ending at the shell-supplied `now`.
 /// In the Intelligence Strategies pane this opens the selected built-in
 /// strategy inside Research's Strategy Lab. Any other pane, or an open help
 /// overlay, makes this a no-op.
@@ -1024,11 +1025,12 @@ fn activate_selection(state: &mut AppState, now: Timestamp) -> Vec<Effect> {
         return Vec::new();
     };
 
+    let timeframe = markets::chart_timeframe(state);
     match markets::latest_candles_query(
         symbol,
-        markets::DEFAULT_CANDLE_TIMEFRAME,
-        markets::DEFAULT_CANDLE_LIMIT,
-        None,
+        timeframe,
+        markets::timeframe_bars(timeframe),
+        markets::chart_venue(state),
         now,
     ) {
         Ok(query) => reduce(state, Action::LoadCandles(Box::new(query))),
@@ -1052,17 +1054,6 @@ const TIMEFRAME_LADDER: [Timeframe; 6] = [
     Timeframe::D1,
 ];
 
-/// Bars behind each `1`–`5` shortcut: about a screenful of that interval, wide
-/// enough that the newest stored bar is usually inside the window.
-const fn timeframe_bars(timeframe: Timeframe) -> u32 {
-    match timeframe {
-        Timeframe::M1 | Timeframe::M5 => 1_440,
-        Timeframe::M15 => 960,
-        Timeframe::D1 => 365,
-        _ => markets::DEFAULT_CANDLE_LIMIT,
-    }
-}
-
 /// The symbol a timeframe key reloads: the chart's own series first, then the
 /// focused watchlist row.
 fn chart_symbol(state: &AppState) -> Option<String> {
@@ -1081,8 +1072,9 @@ fn load_chart_timeframe(
     timeframe: Timeframe,
     now: Timestamp,
 ) -> Vec<Effect> {
-    let bars = timeframe_bars(timeframe);
-    let query = match markets::latest_candles_query(symbol, timeframe, bars, None, now) {
+    let bars = markets::timeframe_bars(timeframe);
+    let venue = markets::chart_venue(state);
+    let query = match markets::latest_candles_query(symbol, timeframe, bars, venue, now) {
         Ok(query) => query,
         Err(message) => {
             return reduce(
@@ -1123,7 +1115,7 @@ fn cycle_chart_timeframe(state: &mut AppState, delta: i8, now: Timestamp) -> Vec
         .data()
         .candles
         .as_ref()
-        .map_or(markets::DEFAULT_CANDLE_TIMEFRAME, |response| {
+        .map_or(markets::chart_timeframe(state), |response| {
             response.timeframe
         });
     load_chart_timeframe(state, &symbol, step_timeframe(current, delta), now)

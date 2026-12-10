@@ -104,6 +104,13 @@ pub struct LiveFeedConfig {
     pub candle_timeframe: Timeframe,
 }
 
+/// Candle interval subscribed on adapters that stream candles (Hyperliquid).
+///
+/// One interval for every live venue: the chart can only receive bars the feed
+/// actually streams, so `LiveFeedConfig::for_venue` uses this value and the TUI
+/// opens its chart on it while a feed runs.
+pub const DEFAULT_LIVE_CANDLE_TIMEFRAME: Timeframe = Timeframe::M1;
+
 impl LiveFeedConfig {
     /// Builds a default preview configuration for `venue` and `symbols`.
     #[must_use]
@@ -121,7 +128,7 @@ impl LiveFeedConfig {
             venue,
             symbols,
             depth: DEFAULT_LIVE_BOOK_DEPTH,
-            candle_timeframe: Timeframe::M1,
+            candle_timeframe: DEFAULT_LIVE_CANDLE_TIMEFRAME,
         }
     }
 }

@@ -165,11 +165,21 @@ fn build_startup(
     } else {
         None
     };
+    // `algopal live` with no `--symbol` opens the feed's first instrument: the
+    // chart on screen is then the one the feed streams into.
+    let mut symbols = canonical_symbols;
+    if symbols.is_empty()
+        && let Some(first) = live_config
+            .as_ref()
+            .and_then(|config| config.symbols.first())
+    {
+        symbols.push(first.clone());
+    }
     Ok(StartupOptions {
         workspace: None,
         preset: parsed_preset,
         theme: parsed_theme,
-        symbol: canonical_symbols.into_iter().next(),
+        symbol: symbols.into_iter().next(),
         mtf,
         live: live_config,
         // `--plain` already bypasses the TUI entirely; the renderer keeps its
@@ -217,11 +227,31 @@ fn command_path(matches: &ArgMatches) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::exit_code;
+    use super::{build_startup, exit_code};
 
     #[test]
     fn exit_codes_follow_clap() {
         assert_eq!(exit_code(0), std::process::ExitCode::SUCCESS);
         assert_eq!(exit_code(2), std::process::ExitCode::from(2));
+    }
+
+    #[test]
+    fn a_live_startup_without_a_symbol_opens_the_feeds_first_instrument() {
+        let startup =
+            build_startup(true, "hyperliquid", Vec::new(), false, None, None).expect("startup");
+        assert_eq!(
+            startup.symbol.as_deref(),
+            Some("BTC/USD"),
+            "the chart on screen is the one the feed streams into"
+        );
+        assert!(startup.live.is_some());
+    }
+
+    #[test]
+    fn an_offline_startup_without_a_symbol_opens_no_chart() {
+        let startup =
+            build_startup(false, "hyperliquid", Vec::new(), false, None, None).expect("startup");
+        assert_eq!(startup.symbol, None);
+        assert!(startup.live.is_none());
     }
 }

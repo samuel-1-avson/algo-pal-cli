@@ -676,16 +676,26 @@ fn startup_initial_actions(startup: &StartupOptions, now: Timestamp) -> Vec<Acti
             timeframes: None,
             now,
         });
-    } else if let Some(symbol) = &startup.symbol
-        && let Ok(query) = markets::latest_candles_query(
+    } else if let Some(symbol) = &startup.symbol {
+        // A live feed streams one candle interval from one venue. Open the chart
+        // on that same interval and venue, so the closed bars it appends land in
+        // the series the pane already holds instead of being dropped by the
+        // symbol/timeframe/venue guards in `append_live_bar`.
+        let (timeframe, venue) = startup
+            .live
+            .as_ref()
+            .map_or((markets::DEFAULT_CANDLE_TIMEFRAME, None), |live| {
+                (live.candle_timeframe, Some(live.venue.provider_id()))
+            });
+        if let Ok(query) = markets::latest_candles_query(
             symbol,
-            markets::DEFAULT_CANDLE_TIMEFRAME,
-            markets::DEFAULT_CANDLE_LIMIT,
-            None,
+            timeframe,
+            markets::timeframe_bars(timeframe),
+            venue,
             now,
-        )
-    {
-        actions.push(Action::LoadCandles(Box::new(query)));
+        ) {
+            actions.push(Action::LoadCandles(Box::new(query)));
+        }
     }
     actions
 }
@@ -769,4 +779,68 @@ fn dispatch_indicators(job: IndicatorsJob, results: &mpsc::Sender<Action>) {
         // closed channel means the session is gone, so there is nobody to tell.
         let _ = results.send(action).await;
     }));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use ap_api::CandlesQuery;
+    use ap_core::enums::ProviderId;
+
+    use crate::live::{LiveFeedConfig, LiveVenue};
+
+    /// `2026-01-01T00:00:00Z`, the frozen test epoch.
+    const NOW_MS: i64 = 1_767_225_600_000;
+
+    fn loads_candles(actions: &[Action]) -> &CandlesQuery {
+        actions
+            .iter()
+            .find_map(|action| match action {
+                Action::LoadCandles(query) => Some(query.as_ref()),
+                _ => None,
+            })
+            .expect("a chart load")
+    }
+
+    #[test]
+    fn a_live_startup_opens_the_chart_at_the_feed_interval_and_venue() {
+        let startup = StartupOptions {
+            symbol: Some("BTC/USD".to_owned()),
+            live: Some(LiveFeedConfig::for_venue(
+                LiveVenue::Hyperliquid,
+                Vec::new(),
+            )),
+            ..StartupOptions::default()
+        };
+
+        let actions =
+            startup_initial_actions(&startup, Timestamp::from_millisecond(NOW_MS).unwrap());
+        let query = loads_candles(&actions);
+        assert_eq!(query.symbol, "BTC/USD");
+        assert_eq!(
+            query.timeframe,
+            Timeframe::M1,
+            "the feed streams 1m bars; another interval would drop every one"
+        );
+        assert_eq!(
+            query.venue,
+            Some(ProviderId::Hyperliquid),
+            "history follows the streaming venue"
+        );
+    }
+
+    #[test]
+    fn an_offline_startup_opens_the_chart_on_stored_history() {
+        let startup = StartupOptions {
+            symbol: Some("BTC/USD".to_owned()),
+            ..StartupOptions::default()
+        };
+
+        let actions =
+            startup_initial_actions(&startup, Timestamp::from_millisecond(NOW_MS).unwrap());
+        let query = loads_candles(&actions);
+        assert_eq!(query.timeframe, markets::DEFAULT_CANDLE_TIMEFRAME);
+        assert_eq!(query.venue, None, "offline reads pick a venue per symbol");
+    }
 }
