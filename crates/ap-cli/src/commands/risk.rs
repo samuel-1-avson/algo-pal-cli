@@ -10,14 +10,25 @@
 //! policy's static level (D-049 (5)). Both sources are reported so an operator
 //! can tell which one is in force.
 //!
-//! The command fails closed when the store has no account or the account has
-//! no `DAY_ROLLED`: a risk view without a start-of-day equity would be a
-//! different, invented baseline.
+//! # A never-rolled account
+//!
+//! A fresh store (for example right after the first `mark set`) has an
+//! `ACCOUNT_OPENED` but no `DAY_ROLLED`: the OMS rolls the day lazily on the
+//! first `order preview`, `order confirm` or tick, so that is a normal state,
+//! not a broken ledger. The projection still refuses to invent a
+//! [`PortfolioState`] without a day, so the command reports an explicit
+//! baseline instead of failing: the current valuation, the trading day the
+//! same [`ap_risk::day_roll`] decision the OMS uses would open, and
+//! `dayRolled: false` with `dailyPnl: 0`. Nothing is written and no persisted
+//! day is fabricated; the `portfolio` object is `null` in that one case.
+
+use std::path::Path;
 
 use ap_core::KillSwitchLevel;
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::types::{PortfolioState, RiskPolicy};
-use ap_store::projection::DayState;
+use ap_risk::day_roll::{self, DayRoll};
+use ap_store::projection::{AccountState, AccountValuation, DayState, OrderPhase, Projection};
 use ap_store::{EventStore, RestorePath};
 
 use crate::cli::{RiskArgs, RiskCommand, RiskShowArgs};
@@ -26,7 +37,9 @@ use crate::output::Output;
 
 use super::Dispatched;
 use super::kill::level_name;
-use super::ledger::{LedgerContext, path_text, projection_error, registry_specs, store_error};
+use super::ledger::{
+    LedgerContext, now_ms, path_text, projection_error, registry_specs, store_error,
+};
 
 /// Run a `risk` subcommand.
 ///
@@ -42,7 +55,18 @@ pub fn run(args: &RiskArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     }
 }
 
-/// Restore the projection and print the account's risk view.
+/// Everything `show` reports besides the day itself.
+struct View<'a> {
+    context: &'a LedgerContext,
+    path: &'a Path,
+    restore: &'a RestorePath,
+    policy: RiskPolicy,
+    policy_source: &'static str,
+    kill_switch: Option<KillSwitchLevel>,
+    kill_source: &'static str,
+}
+
+/// Restore the projection and dispatch on whether a day has rolled.
 fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
     let path = &context.store_path;
@@ -75,22 +99,8 @@ fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
             ),
         )
     })?;
-    let day = account.ledger.day.as_ref().ok_or_else(|| {
-        CliError::new(
-            ErrorKind::Config,
-            format!(
-                "account {} has no trading day in {}: the ledger has no DAY_ROLLED entry, so there is no start-of-day equity",
-                context.account,
-                path_text(path)
-            ),
-        )
-    })?;
-
     let valuation = projection
         .valuation(&context.account)
-        .map_err(projection_error)?;
-    let portfolio = projection
-        .to_portfolio_state(&context.account)
         .map_err(projection_error)?;
     let policy = context.policy_for(account.risk_policy.as_ref());
     let policy_source = if account.risk_policy.is_some() {
@@ -99,6 +109,48 @@ fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
         "config"
     };
     let (kill_switch, kill_source) = kill_switch_view(account.kill_switch, &policy);
+    let view = View {
+        context: &context,
+        path,
+        restore: &restored.path,
+        policy,
+        policy_source,
+        kill_switch,
+        kill_source,
+    };
+
+    match &account.ledger.day {
+        Some(day) => show_rolled(&view, projection, day, &valuation, out),
+        None => show_baseline(&view, account, &valuation, out),
+    }
+}
+
+/// The persisted-day view: the store has a `DAY_ROLLED` baseline.
+fn show_rolled(
+    view: &View<'_>,
+    projection: &Projection,
+    day: &DayState,
+    valuation: &AccountValuation,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    let account_id = view.context.account;
+    let portfolio = projection
+        .to_portfolio_state(&account_id)
+        .map_err(projection_error)?;
+    // The projection already produced `daily_pnl_pct`, so this subtraction
+    // cannot overflow; it is exact and kept as a decimal string in the payload.
+    let daily_pnl = portfolio
+        .equity_usd
+        .checked_sub(day.start_of_day_equity)
+        .ok_or_else(|| {
+            CliError::new(
+                ErrorKind::Config,
+                format!(
+                    "account {account_id} equity minus its start-of-day baseline is out of range"
+                ),
+            )
+        })?
+        .to_string();
     let gross = ratio(
         &valuation.total.gross_exposure.to_string(),
         &portfolio.equity_usd.to_string(),
@@ -107,38 +159,134 @@ fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
         &valuation.total.net_exposure.to_string(),
         &portfolio.equity_usd.to_string(),
     );
+
+    print_human(out, view, &portfolio, day, gross, net)?;
+
     let gross_exposure = valuation.total.gross_exposure.to_string();
     let net_exposure = valuation.total.net_exposure.to_string();
     let equity = valuation.total.equity.to_string();
     let locked_margin = valuation.total.locked_margin.to_string();
 
-    print_human(
-        out,
-        &context,
-        &portfolio,
-        &policy,
-        kill_switch,
-        day,
-        gross,
-        net,
-    )?;
-
     Ok(Dispatched::done(json_view(&JsonView {
-        store: path_text(path),
-        account: context.account.to_string(),
-        restore: restore_path(&restored.path),
+        store: path_text(view.path),
+        account: account_id.to_string(),
+        restore: restore_path(view.restore),
         portfolio: &portfolio,
-        policy: &policy,
-        policy_source,
-        kill_switch,
-        kill_source,
+        policy: &view.policy,
+        policy_source: view.policy_source,
+        kill_switch: view.kill_switch,
+        kill_source: view.kill_source,
         day,
+        day_rolled: true,
+        daily_pnl: &daily_pnl,
         gross,
         net,
         gross_exposure: &gross_exposure,
         net_exposure: &net_exposure,
         equity: &equity,
         locked_margin: &locked_margin,
+    })))
+}
+
+/// The never-rolled view: an honest baseline derived from current equity.
+///
+/// The baseline is what the OMS's next `ensure_day_rolled` would persist
+/// (`ap_risk::day_roll::roll` with no last day), but it is reported only:
+/// `risk show` never writes to the ledger.
+fn show_baseline(
+    view: &View<'_>,
+    account: &AccountState,
+    valuation: &AccountValuation,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    let equity = valuation.total.equity;
+    let baseline =
+        day_roll::roll(now_ms(), &account.timezone, None, equity, equity).map_err(|error| {
+            CliError::new(
+                ErrorKind::Config,
+                format!(
+                    "account {} has an invalid time zone {:?}: {error}",
+                    view.context.account, account.timezone
+                ),
+            )
+        })?;
+    let gross = ratio(
+        &valuation.total.gross_exposure.to_string(),
+        &equity.to_string(),
+    );
+    let net = ratio(
+        &valuation.total.net_exposure.to_string(),
+        &equity.to_string(),
+    );
+    let open_orders = account
+        .ledger
+        .orders
+        .values()
+        .filter(|order| order.phase.is_open())
+        .count();
+    let filled_orders = account
+        .ledger
+        .orders
+        .values()
+        .filter(|order| order.phase == OrderPhase::Filled)
+        .count();
+
+    print_baseline_human(
+        out,
+        view,
+        valuation,
+        &baseline,
+        gross,
+        net,
+        (open_orders, filled_orders),
+    )?;
+
+    let cash = valuation.total.cash.to_string();
+    let locked_margin = valuation.total.locked_margin.to_string();
+    let free_margin = valuation.total.free_margin.to_string();
+    let gross_exposure = valuation.total.gross_exposure.to_string();
+    let net_exposure = valuation.total.net_exposure.to_string();
+    let realized_pnl = valuation.total.realized_pnl.to_string();
+    let unrealized_pnl = valuation.total.unrealized_pnl.to_string();
+    let fees = valuation.total.fees.to_string();
+
+    Ok(Dispatched::done(serde_json::json!({
+        "store": path_text(view.path),
+        "account": view.context.account.to_string(),
+        "restorePath": restore_path(view.restore),
+        // The store refuses to fabricate a portfolio without a trading day;
+        // the baseline valuation below is the honest substitute.
+        "portfolio": serde_json::Value::Null,
+        "valuation": {
+            "equity": equity.to_string(),
+            "cash": cash,
+            "lockedMargin": locked_margin,
+            "freeMargin": free_margin,
+            "grossExposure": gross_exposure,
+            "netExposure": net_exposure,
+            "realizedPnl": realized_pnl,
+            "unrealizedPnl": unrealized_pnl,
+            "fees": fees,
+        },
+        "leverage": {
+            "gross": gross,
+            "net": net,
+        },
+        "policy": serde_json::to_value(&view.policy).unwrap_or(serde_json::Value::Null),
+        "policySource": view.policy_source,
+        "killSwitch": {
+            "level": level_name(view.kill_switch),
+            "source": view.kill_source,
+        },
+        "dayRolled": false,
+        "dailyPnl": "0",
+        "day": {
+            "tradingDay": baseline.trading_day.to_string(),
+            "timezone": baseline.time_zone,
+            "startOfDayEquity": baseline.new_start_equity.to_string(),
+            "rolledAt": serde_json::Value::Null,
+            "dayRolled": false,
+        },
     })))
 }
 
@@ -171,19 +319,16 @@ fn ratio(numerator: &str, denominator: &str) -> f64 {
     }
 }
 
-/// Print the one-screen human view.
-#[allow(clippy::too_many_arguments)]
+/// Print the one-screen human view of a persisted day.
 fn print_human(
     out: &mut Output,
-    context: &LedgerContext,
+    view: &View<'_>,
     portfolio: &PortfolioState,
-    policy: &RiskPolicy,
-    kill: Option<KillSwitchLevel>,
     day: &DayState,
     gross: f64,
     net: f64,
 ) -> Result<(), CliError> {
-    out.text(&format!("account      {}", context.account))?;
+    out.text(&format!("account      {}", view.context.account))?;
     out.text(&format!(
         "equity       ${}   cash ${}   locked margin ${}",
         portfolio.equity_usd, portfolio.cash_balance_usd, portfolio.locked_margin_usd
@@ -204,14 +349,56 @@ fn print_human(
         "day          {} {}   start-of-day equity ${}",
         day.trading_day, day.timezone, day.start_of_day_equity
     ))?;
-    out.text(&format!("kill switch  {}", level_name(kill)))?;
+    out.text(&format!("kill switch  {}", level_name(view.kill_switch)))?;
     out.text(&format!(
         "policy       max order ${}   daily loss {}%   drawdown {}%   gross {}x   net {}x",
-        policy.max_order_notional_usd,
-        policy.max_daily_loss_pct,
-        policy.max_account_drawdown_pct,
-        policy.max_gross_leverage,
-        policy.max_net_leverage
+        view.policy.max_order_notional_usd,
+        view.policy.max_daily_loss_pct,
+        view.policy.max_account_drawdown_pct,
+        view.policy.max_gross_leverage,
+        view.policy.max_net_leverage
+    ))?;
+    Ok(())
+}
+
+/// Print the one-screen human view of a never-rolled account.
+fn print_baseline_human(
+    out: &mut Output,
+    view: &View<'_>,
+    valuation: &AccountValuation,
+    baseline: &DayRoll,
+    gross: f64,
+    net: f64,
+    orders: (usize, usize),
+) -> Result<(), CliError> {
+    out.text(&format!("account      {}", view.context.account))?;
+    out.text(&format!(
+        "equity       ${}   cash ${}   locked margin ${}",
+        valuation.total.equity, valuation.total.cash, valuation.total.locked_margin
+    ))?;
+    // No baseline has been persisted, so today's start-of-day equity is the
+    // current equity and both the daily `PnL` and the drawdown are zero.
+    out.text(&format!(
+        "pnl          daily $0   drawdown 0.00%   realized ${}   unrealized ${}",
+        valuation.total.realized_pnl, valuation.total.unrealized_pnl
+    ))?;
+    out.text(&format!("leverage     gross {gross:.2}x   net {net:.2}x"))?;
+    out.text(&format!(
+        "orders       open {}   filled {}",
+        orders.0, orders.1
+    ))?;
+    out.text(&format!(
+        "day          {} {}   start-of-day equity ${}  (baseline; no DAY_ROLLED yet)",
+        baseline.trading_day, baseline.time_zone, baseline.new_start_equity
+    ))?;
+    out.text(&format!("kill switch  {}", level_name(view.kill_switch)))?;
+    out.text(&format!(
+        "policy       max order ${}   daily loss {}%   drawdown {}%   gross {}x   net {}x",
+        view.policy.max_order_notional_usd,
+        view.policy.max_daily_loss_pct,
+        view.policy.max_account_drawdown_pct,
+        view.policy.max_gross_leverage,
+        view.policy.max_net_leverage
     ))?;
     Ok(())
 }
@@ -227,6 +414,8 @@ struct JsonView<'a> {
     kill_switch: Option<KillSwitchLevel>,
     kill_source: &'a str,
     day: &'a DayState,
+    day_rolled: bool,
+    daily_pnl: &'a str,
     gross: f64,
     net: f64,
     gross_exposure: &'a str,
@@ -258,11 +447,14 @@ fn json_view(view: &JsonView<'_>) -> serde_json::Value {
             "level": level_name(view.kill_switch),
             "source": view.kill_source,
         },
+        "dayRolled": view.day_rolled,
+        "dailyPnl": view.daily_pnl,
         "day": {
             "tradingDay": view.day.trading_day.to_string(),
             "timezone": view.day.timezone,
             "startOfDayEquity": view.day.start_of_day_equity.to_string(),
             "rolledAt": view.day.rolled_at.as_millisecond(),
+            "dayRolled": view.day_rolled,
         },
     })
 }
