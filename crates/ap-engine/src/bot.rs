@@ -270,6 +270,30 @@ impl BotRecord {
         })
     }
 
+    /// Rehydrates a persisted record.
+    ///
+    /// The state is restored as-is rather than replayed through the lifecycle
+    /// table: a persisted `Halted` bot keeps its halt reason, and a `Stopped`
+    /// one stays terminal. The spec is validated here, so a record written by
+    /// an older build with an out-of-range window is refused instead of
+    /// entering the engine.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpecError`] when the spec no longer validates.
+    pub fn restore(
+        spec: BotSpec,
+        state: BotState,
+        halt_reason: Option<String>,
+    ) -> Result<Self, SpecError> {
+        spec.validate()?;
+        Ok(Self {
+            spec,
+            state,
+            halt_reason,
+        })
+    }
+
     /// The bot's definition.
     #[must_use]
     pub fn spec(&self) -> &BotSpec {

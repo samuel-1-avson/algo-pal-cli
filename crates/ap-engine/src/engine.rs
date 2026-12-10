@@ -1,0 +1,322 @@
+//! The engine: the bot registry and the one path from a closed bar to the OMS.
+//!
+//! [`Engine`] owns every bot's record, its runner and its bounded window, and
+//! the paper bar builder that feeds those windows from marks. It never touches
+//! the ledger directly: a decision goes through
+//! [`execute`](crate::execution::execute), which previews and confirms it as
+//! `Actor::Bot(id)`, so golden rule 6 still holds with the engine in the middle.
+//!
+//! # One poll
+//!
+//! The daemon's pump calls, in order:
+//!
+//! 1. [`Engine::observe_mark`] for each mark it accepted this tick,
+//! 2. [`Engine::close_due`] so a bar closes on the boundary even with no new
+//!    mark,
+//! 3. [`Engine::on_bar`] for each closed bar, which evaluates every running bot
+//!    on that series and routes its decision.
+//!
+//! Bars are evaluated in the order they closed, and a bot sees each one once
+//! (the runner's window is the dedupe: a bar older than the window's tail is
+//! refused there).
+//!
+//! # Restart
+//!
+//! The registry is engine state, not trading state, so it is persisted beside
+//! the ledger as a JSON document by the caller that owns the daemon (D-080) and
+//! rehydrated with [`Engine::restore`]. Windows are not persisted: a resumed
+//! bot warms up again from the bars that arrive after the restart, which is the
+//! same window rule D-076 defines for a fresh bot.
+//!
+//! # Failures
+//!
+//! A control the lifecycle refuses (pause a stopped bot) is an error and leaves
+//! the state alone. A decision that the OMS cannot execute — a store fault, not
+//! a risk block — halts the bot with the error as its reason, because a bot that
+//! cannot trade must not keep trying every bar.
+
+use std::collections::BTreeMap;
+
+use ap_core::BotId;
+use ap_core::enums::Timeframe;
+use ap_core::money::Price;
+use ap_oms::OmsService;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::bars::MarkBarBuilder;
+use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
+use crate::event::{BarClose, BotDecision};
+use crate::execution::{Executed, execute};
+use crate::runner::BotRunner;
+
+/// Why an engine operation was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum EngineError {
+    /// A bot with this id already exists.
+    #[error("bot {id} already exists")]
+    DuplicateBot {
+        /// The clashing id.
+        id: BotId,
+    },
+    /// No bot has this id.
+    #[error("unknown bot {id}")]
+    UnknownBot {
+        /// The id as asked for.
+        id: BotId,
+    },
+    /// The spec is invalid.
+    #[error(transparent)]
+    Spec(#[from] SpecError),
+    /// The lifecycle table has no edge for this control.
+    #[error(transparent)]
+    Transition(#[from] BotTransitionError),
+}
+
+/// What one bot did with one closed bar.
+#[derive(Debug, Clone)]
+pub struct BotOutcome {
+    /// The bot.
+    pub bot: BotId,
+    /// What it decided.
+    pub decision: BotDecision,
+    /// What the OMS did with the decision, or why the bridge failed.
+    pub executed: Result<Executed, String>,
+}
+
+/// A persisted bot: the spec plus where the lifecycle left it.
+///
+/// The window is deliberately absent; see the module docs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersistedBot {
+    /// The definition.
+    pub spec: BotSpec,
+    /// The state at shutdown.
+    pub state: BotState,
+    /// Why it was halted, if it was.
+    pub halt_reason: Option<String>,
+}
+
+/// Counts and series for `engine status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineStatus {
+    /// How many bots exist.
+    pub total: usize,
+    /// How many are `Running`.
+    pub running: usize,
+    /// How many are `Paused`.
+    pub paused: usize,
+    /// How many are `Halted`.
+    pub halted: usize,
+    /// How many are `Stopped`.
+    pub stopped: usize,
+    /// How many are `Created`.
+    pub created: usize,
+    /// Series the bar builder is folding marks into.
+    pub series: Vec<(String, Timeframe)>,
+}
+
+/// The bot registry and the bar-to-order path.
+#[derive(Debug, Default)]
+pub struct Engine {
+    bots: BTreeMap<BotId, BotRunner>,
+    bars: MarkBarBuilder,
+}
+
+impl Engine {
+    /// An engine with no bots.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a bot in [`BotState::Created`] and starts building its series.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::DuplicateBot`] when the id is taken and
+    /// [`EngineError::Spec`] when the spec is invalid.
+    pub fn create(&mut self, spec: BotSpec) -> Result<BotRecord, EngineError> {
+        if self.bots.contains_key(&spec.id) {
+            return Err(EngineError::DuplicateBot { id: spec.id });
+        }
+        let runner = BotRunner::new(BotRecord::new(spec)?);
+        self.bars
+            .watch(&runner.spec().symbol, runner.spec().timeframe);
+        let reply = runner.record().clone();
+        self.bots.insert(reply.spec().id, runner);
+        Ok(reply)
+    }
+
+    /// Rehydrates a persisted registry.
+    ///
+    /// Every bot is inserted as it was; a `Running` one evaluates the next bar
+    /// that closes. A duplicate in `records` keeps the first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Spec`] when a persisted spec no longer validates.
+    pub fn restore(&mut self, records: Vec<PersistedBot>) -> Result<Vec<BotId>, EngineError> {
+        let mut restored = Vec::new();
+        for persisted in records {
+            if self.bots.contains_key(&persisted.spec.id) {
+                continue;
+            }
+            let record =
+                BotRecord::restore(persisted.spec, persisted.state, persisted.halt_reason)?;
+            let runner = BotRunner::new(record);
+            self.bars
+                .watch(&runner.spec().symbol, runner.spec().timeframe);
+            let id = runner.spec().id;
+            self.bots.insert(id, runner);
+            restored.push(id);
+        }
+        Ok(restored)
+    }
+
+    /// Applies one control to one bot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::UnknownBot`] for an unknown id and
+    /// [`EngineError::Transition`] when the lifecycle refuses the control.
+    pub fn control(&mut self, id: BotId, control: &BotControl) -> Result<BotRecord, EngineError> {
+        let Some(runner) = self.bots.get_mut(&id) else {
+            return Err(EngineError::UnknownBot { id });
+        };
+        runner.apply(control)?;
+        if runner.state() == BotState::Stopped {
+            let (symbol, timeframe) = (runner.spec().symbol.clone(), runner.spec().timeframe);
+            self.bars.unwatch(&symbol, timeframe);
+        }
+        Ok(runner.record().clone())
+    }
+
+    /// Applies a control to every bot the lifecycle accepts it for.
+    ///
+    /// This is `engine pause` / `engine resume`: bots the table refuses (a
+    /// halted bot ignores `resume`, a stopped one ignores everything) are left
+    /// alone and reported by their absence.
+    pub fn control_all(&mut self, control: &BotControl) -> Vec<BotId> {
+        let ids: Vec<BotId> = self.bots.keys().copied().collect();
+        let mut changed = Vec::new();
+        for id in ids {
+            let Some(runner) = self.bots.get_mut(&id) else {
+                continue;
+            };
+            if runner.apply(control).is_ok() {
+                if runner.state() == BotState::Stopped {
+                    let (symbol, timeframe) =
+                        (runner.spec().symbol.clone(), runner.spec().timeframe);
+                    self.bars.unwatch(&symbol, timeframe);
+                }
+                changed.push(id);
+            }
+        }
+        changed
+    }
+
+    /// Every bot, in id order.
+    #[must_use]
+    pub fn list(&self) -> Vec<&BotRecord> {
+        self.bots.values().map(BotRunner::record).collect()
+    }
+
+    /// One bot, if it exists.
+    #[must_use]
+    pub fn info(&self, id: BotId) -> Option<&BotRecord> {
+        self.bots.get(&id).map(BotRunner::record)
+    }
+
+    /// Counts and watched series.
+    #[must_use]
+    pub fn status(&self) -> EngineStatus {
+        let mut status = EngineStatus {
+            total: self.bots.len(),
+            running: 0,
+            paused: 0,
+            halted: 0,
+            stopped: 0,
+            created: 0,
+            series: self.bars.watched(),
+        };
+        for runner in self.bots.values() {
+            match runner.state() {
+                BotState::Running => status.running += 1,
+                BotState::Paused => status.paused += 1,
+                BotState::Halted => status.halted += 1,
+                BotState::Stopped => status.stopped += 1,
+                BotState::Created => status.created += 1,
+            }
+        }
+        status
+    }
+
+    /// Folds a mark into every series on `symbol`; see [`MarkBarBuilder`].
+    pub fn observe_mark(&mut self, symbol: &str, price: Price, now: Timestamp) -> Vec<BarClose> {
+        self.bars.observe(symbol, price, now)
+    }
+
+    /// Closes every bar whose bucket ended, with no new mark; see
+    /// [`MarkBarBuilder`].
+    pub fn close_due(&mut self, now: Timestamp) -> Vec<BarClose> {
+        self.bars.close_due(now)
+    }
+
+    /// Evaluates every running bot on `bar` and routes its decision.
+    ///
+    /// A bot whose bridge fails (not a risk block: those are outcomes) is
+    /// halted with the error as its reason and appears in the result with the
+    /// error, so the caller can log it once instead of once per bar.
+    pub fn on_bar(
+        &mut self,
+        bar: &BarClose,
+        oms: &mut OmsService,
+        now: Timestamp,
+    ) -> Vec<BotOutcome> {
+        let ids: Vec<BotId> = self
+            .bots
+            .values()
+            .filter(|runner| {
+                runner.state() == BotState::Running
+                    && runner.spec().symbol == bar.symbol
+                    && runner.spec().timeframe == bar.timeframe
+            })
+            .map(|runner| runner.spec().id)
+            .collect();
+        let mut outcomes = Vec::new();
+        for id in ids {
+            let Some(runner) = self.bots.get_mut(&id) else {
+                continue;
+            };
+            let Some(decision) = runner.on_bar(bar) else {
+                continue;
+            };
+            let executed = execute(oms, runner, &decision, now).map_err(|error| error.to_string());
+            if let Err(error) = &executed {
+                let reason = format!("execution failed: {error}");
+                let _ = runner.apply(&BotControl::Halt { reason });
+            }
+            outcomes.push(BotOutcome {
+                bot: id,
+                decision,
+                executed,
+            });
+        }
+        outcomes
+    }
+
+    /// The persisted view of every bot.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<PersistedBot> {
+        self.bots
+            .values()
+            .map(|runner| PersistedBot {
+                spec: runner.spec().clone(),
+                state: runner.state(),
+                halt_reason: runner.record().halt_reason().map(str::to_owned),
+            })
+            .collect()
+    }
+}

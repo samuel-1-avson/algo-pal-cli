@@ -27,16 +27,22 @@
 //! - A bot evaluates a bounded window and is blind to anything after its tail
 //!   (D-076).
 
+pub mod bars;
 pub mod bot;
 pub mod bus;
+pub mod engine;
 pub mod event;
 pub mod execution;
+pub mod registry;
 pub mod runner;
 pub mod scheduler;
 
+pub use bars::MarkBarBuilder;
 pub use bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
 pub use bus::EventBus;
+pub use engine::{BotOutcome, Engine, EngineError, EngineStatus, PersistedBot};
 pub use event::{BarClose, BotDecision, EngineEvent};
 pub use execution::{Executed, ExecutionError, execute};
+pub use registry::{REGISTRY_VERSION, RegistryError, RegistryFile};
 pub use runner::{BotRunner, WarmUpError};
 pub use scheduler::{Job, JobKind, Scheduler, SchedulerConfig, SchedulerError};
