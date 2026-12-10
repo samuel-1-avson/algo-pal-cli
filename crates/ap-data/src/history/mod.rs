@@ -117,6 +117,20 @@ pub struct SqlTable {
     pub elapsed_ms: u64,
 }
 
+/// The newest stored bar of one `(symbol, timeframe)` series.
+///
+/// Produced by [`HistoryStore::newest_opens`], which answers "how current is
+/// every series the chart can draw" in a single pass over the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOpen {
+    /// Canonical symbol exactly as stored.
+    pub symbol: String,
+    /// Timeframe of the series.
+    pub timeframe: Timeframe,
+    /// Open time of the newest stored bar.
+    pub open_time: Timestamp,
+}
+
 /// Errors the history store returns.
 ///
 /// Messages are safe to log: they carry a local path, a column name, or the

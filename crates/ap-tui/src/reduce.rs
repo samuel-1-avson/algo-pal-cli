@@ -1045,7 +1045,10 @@ fn activate_selection(state: &mut AppState, now: Timestamp) -> Vec<Effect> {
 }
 
 /// The ladder `Shift+↑` / `Shift+↓` walk, shortest interval first.
-const TIMEFRAME_LADDER: [Timeframe; 6] = [
+///
+/// Public because the startup history backfill primes exactly the series the
+/// chart can switch to (`commands::live_history`).
+pub const TIMEFRAME_LADDER: [Timeframe; 6] = [
     Timeframe::M1,
     Timeframe::M5,
     Timeframe::M15,

@@ -36,7 +36,7 @@ pub use coinbase::{COINBASE_EXCHANGE, COINBASE_PRODUCTS, CoinbaseRest, MAX_COINB
 pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, convert};
 pub use history::{
     DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES,
-    MAX_SQL_ROWS, SqlTable, backfill_paged, validate_read_only_sql,
+    MAX_SQL_ROWS, SqlTable, StoredOpen, backfill_paged, validate_read_only_sql,
 };
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use kraken::{KRAKEN_PUBLIC, KrakenRest};

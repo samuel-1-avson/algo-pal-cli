@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{body_partial_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Path of the binary under test, provided by Cargo for integration tests.
@@ -437,6 +437,166 @@ async fn candles_json_reports_only_closed_bars() {
     assert_eq!(data["count"], 3);
     assert_eq!(data["bars"][0]["venue"], "KRAKEN");
     assert!(data["bars"][0]["close"].is_string());
+}
+
+#[tokio::test]
+async fn live_start_backfills_the_chart_history_before_the_first_frame() {
+    // One closed candle is worth a minute; the chart asks for a window, and
+    // the venue answers with the tail it has. The mock answers every
+    // candleSnapshot with the last three closed candles for that interval, so
+    // a correct backfill puts three fresh bars into each of the six series the
+    // chart can draw without ever inventing a bar that has not closed.
+    let now_ms = now_millis();
+    let server = MockServer::start().await;
+    for (interval, step_ms) in LIVE_INTERVALS {
+        Mock::given(method("POST"))
+            .and(path("/info"))
+            .and(body_partial_json(json!({
+                "type": "candleSnapshot",
+                "req": { "coin": "BTC", "interval": interval }
+            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(hyperliquid_candles(interval, step_ms, now_ms, 3)),
+            )
+            .mount(&server)
+            .await;
+    }
+
+    let root = temp_root("live-backfill");
+    let output = run(
+        root.clone(),
+        vec![(HYPERLIQUID_URL, server.uri())],
+        vec![
+            "--plain",
+            "--live",
+            "--venue",
+            "hyperliquid",
+            "--symbol",
+            "BTC/USD",
+        ],
+    )
+    .await;
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("history: BTC/USD 1m +3"),
+        "the startup line must report the fetched bars: {stderr}"
+    );
+    for interval in ["5m", "15m", "1h", "4h", "1d"] {
+        assert!(
+            stderr.contains(&format!("BTC/USD {interval} +3")),
+            "every ladder interval is backfilled: {stderr}"
+        );
+    }
+
+    // A second start finds the store current: it asks the venue again, takes
+    // nothing it already holds, and reports no new bars.
+    let again = run(
+        root.clone(),
+        vec![(HYPERLIQUID_URL, server.uri())],
+        vec![
+            "--plain",
+            "--live",
+            "--venue",
+            "hyperliquid",
+            "--symbol",
+            "BTC/USD",
+        ],
+    )
+    .await;
+    assert!(again.status.success());
+    let again_stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(
+        again_stderr.contains("history: BTC/USD 1m +0"),
+        "an up-to-date store appends nothing: {again_stderr}"
+    );
+
+    // The rows really landed in the Parquet store the TUI reads (`sql` sees
+    // the same directory the backfill wrote).
+    let query = run(
+        root,
+        Vec::new(),
+        vec![
+            "--json",
+            "query",
+            "SELECT timeframe, count(*) AS n FROM bars GROUP BY timeframe",
+        ],
+    )
+    .await;
+    let data = ok_data(&query, "sql");
+    let counts: Vec<(String, i64)> = data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row[0].as_str().unwrap().to_owned(),
+                // SQL scalars arrive as strings; the JSON contract keeps
+                // decimals exact rather than risking a float round trip.
+                row[1].as_str().unwrap().parse::<i64>().unwrap(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        counts.len(),
+        6,
+        "each ladder interval has its own series: {counts:?}"
+    );
+    assert!(
+        counts.iter().all(|(_, count)| *count == 3),
+        "each series holds exactly the three closed bars: {counts:?}"
+    );
+}
+
+/// The ladder the chart can switch to, with each interval's length in ms.
+const LIVE_INTERVALS: [(&str, i64); 6] = [
+    ("1m", 60_000),
+    ("5m", 300_000),
+    ("15m", 900_000),
+    ("1h", 3_600_000),
+    ("4h", 14_400_000),
+    ("1d", 86_400_000),
+];
+
+/// Milliseconds since the Unix epoch.
+fn now_millis() -> i64 {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    i64::try_from(millis).unwrap()
+}
+
+/// Hyperliquid `candleSnapshot` body: `count` closed candles, oldest first,
+/// ending with the last interval that finished before `now_ms`.
+fn hyperliquid_candles(interval: &str, step_ms: i64, now_ms: i64, count: i64) -> String {
+    let latest_open = (now_ms / step_ms) * step_ms - step_ms;
+    let candles: Vec<Value> = (0..count)
+        .rev()
+        .map(|index| {
+            let open = latest_open - index * step_ms;
+            json!({
+                "t": open,
+                "T": open + step_ms - 1,
+                "s": "BTC",
+                "i": interval,
+                "o": "60000.0",
+                "c": "60010.0",
+                "h": "60020.0",
+                "l": "59990.0",
+                "v": "12.5",
+                "n": 42
+            })
+        })
+        .collect();
+    serde_json::to_string(&candles).unwrap()
 }
 
 #[tokio::test]

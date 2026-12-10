@@ -42,6 +42,7 @@ mod data;
 mod doctor;
 mod kill;
 mod ledger;
+mod live_history;
 mod mark;
 mod order;
 mod quote;
@@ -49,6 +50,8 @@ mod risk;
 mod scan;
 mod sql;
 mod strategy;
+
+pub use live_history::backfill_live_chart;
 
 use std::path::PathBuf;
 use std::time::Duration;

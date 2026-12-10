@@ -9,17 +9,20 @@
 
 use std::time::Instant;
 
+use ap_core::enums::ProviderId;
 use duckdb::Connection;
 use duckdb::types::ToSql;
+use jiff::Timestamp;
 
 use crate::types::Bar;
 
 use super::schema::{
-    SELECT_COLUMNS, format_value_ref, history_setup_sql, row_to_bar, timeframe_wire,
-    validate_read_only_sql, venue_wire,
+    SELECT_COLUMNS, format_value_ref, history_setup_sql, row_to_bar, timeframe_from_wire,
+    timeframe_wire, validate_read_only_sql, venue_wire,
 };
 use super::{
     DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_SQL_ROWS, SqlTable,
+    StoredOpen,
 };
 
 /// A resolved read: the Parquet glob plus every SQL parameter.
@@ -150,6 +153,71 @@ impl HistoryStore {
         })
     }
 
+    /// The newest stored open time of every series the caller asked about, in
+    /// one pass over the store.
+    ///
+    /// A live chart open has to know how current each `(symbol, timeframe)`
+    /// pair is before it can ask a venue for the missing tail. One scan per
+    /// series costs a full `DuckDB` bootstrap each, which dominates a cold
+    /// start, so this reads them all at once. Pairs with nothing stored are
+    /// absent from the result.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`HistoryStore::query`].
+    pub fn newest_opens(
+        &self,
+        venue: ProviderId,
+        symbols: &[String],
+    ) -> Result<Vec<StoredOpen>, HistoryError> {
+        let Some(pattern) = self.glob_pattern()? else {
+            return Ok(Vec::new());
+        };
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Symbols are canonical registry strings; escape the quote exactly the
+        // way the setup SQL escapes the glob.
+        let list = symbols
+            .iter()
+            .map(|symbol| format!("'{}'", symbol.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let venue_text = venue_wire(venue)?;
+        let sql = format!(
+            "SELECT symbol, timeframe, MAX(open_time_ms) AS newest \
+             FROM read_parquet(?, hive_partitioning = false) \
+             WHERE symbol IN ({list}) AND venue = ? \
+             GROUP BY 1, 2"
+        );
+        let params: Vec<&dyn ToSql> = vec![&pattern, &venue_text];
+
+        let connection = Connection::open_in_memory()?;
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params.as_slice(), |row| {
+            Ok((
+                row.get::<usize, String>(0)?,
+                row.get::<usize, String>(1)?,
+                row.get::<usize, i64>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (symbol, timeframe, newest_ms) = row?;
+            out.push(StoredOpen {
+                symbol,
+                timeframe: timeframe_from_wire(&timeframe)?,
+                open_time: Timestamp::from_millisecond(newest_ms).map_err(|_| {
+                    HistoryError::MalformedRow {
+                        field: "open_time_ms",
+                        reason: format!("{newest_ms} is not a valid timestamp"),
+                    }
+                })?,
+            });
+        }
+        Ok(out)
+    }
+
     /// Runs a validated read-only `DuckDB` SQL query over the store's Parquet data.
     ///
     /// Exposes temporary tables `candles` and `bars` backed by all Parquet parts in
@@ -234,6 +302,114 @@ impl HistoryStore {
             truncated,
             elapsed_ms,
         })
+    }
+}
+
+#[cfg(test)]
+mod newest_open_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use ap_core::Price;
+    use ap_core::Qty;
+    use ap_core::enums::Timeframe;
+    use std::str::FromStr;
+
+    fn bar(symbol: &str, venue: ProviderId, timeframe: Timeframe, open_ms: i64) -> Bar {
+        let open_time = Timestamp::from_millisecond(open_ms).expect("valid open");
+        Bar {
+            symbol: symbol.to_owned(),
+            venue,
+            timeframe,
+            open_time,
+            open: Price::from_str("95000").expect("open"),
+            high: Price::from_str("95100").expect("high"),
+            low: Price::from_str("94900").expect("low"),
+            close: Price::from_str("95050").expect("close"),
+            volume: Qty::from_str("1.5").expect("vol"),
+            trades: Some(7),
+            received_at: open_time,
+        }
+    }
+
+    #[test]
+    fn newest_opens_reports_the_latest_bar_per_series_and_venue() {
+        let dir = std::env::temp_dir().join(format!(
+            "ap-history-newest-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let store = HistoryStore::new(&dir);
+        let minute = 60_000_i64;
+        store
+            .append(&[
+                bar(
+                    "BTC/USD",
+                    ProviderId::Hyperliquid,
+                    Timeframe::M1,
+                    1_000 * minute,
+                ),
+                bar(
+                    "BTC/USD",
+                    ProviderId::Hyperliquid,
+                    Timeframe::M1,
+                    1_002 * minute,
+                ),
+                bar(
+                    "BTC/USD",
+                    ProviderId::Hyperliquid,
+                    Timeframe::H1,
+                    20 * 3_600_000,
+                ),
+                bar(
+                    "ETH/USD",
+                    ProviderId::Hyperliquid,
+                    Timeframe::M1,
+                    900 * minute,
+                ),
+                bar("BTC/USD", ProviderId::Kraken, Timeframe::M1, 5_000 * minute),
+            ])
+            .expect("append bars");
+
+        let newest = store
+            .newest_opens(
+                ProviderId::Hyperliquid,
+                &[
+                    "BTC/USD".to_owned(),
+                    "ETH/USD".to_owned(),
+                    "XAU/USD".to_owned(),
+                ],
+            )
+            .expect("read newest opens");
+        let mut rows: Vec<(String, Timeframe, i64)> = newest
+            .into_iter()
+            .map(|open| (open.symbol, open.timeframe, open.open_time.as_millisecond()))
+            .collect();
+        rows.sort_by_key(|row| (row.0.clone(), format!("{:?}", row.1)));
+        assert_eq!(
+            rows,
+            vec![
+                ("BTC/USD".to_owned(), Timeframe::H1, 20 * 3_600_000),
+                ("BTC/USD".to_owned(), Timeframe::M1, 1_002 * minute),
+                ("ETH/USD".to_owned(), Timeframe::M1, 900 * minute),
+            ],
+            "one row per stored series, newest open only, other venues excluded"
+        );
+        assert!(
+            store
+                .newest_opens(ProviderId::Coinbase, &["BTC/USD".to_owned()])
+                .expect("read empty venue")
+                .is_empty(),
+            "a venue with nothing stored reports nothing"
+        );
+        assert!(
+            store
+                .newest_opens(ProviderId::Hyperliquid, &[])
+                .expect("read no symbols")
+                .is_empty(),
+            "no symbols means no work"
+        );
     }
 }
 

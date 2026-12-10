@@ -84,7 +84,7 @@ fn run() -> anyhow::Result<ExitCode> {
                 cli.preset.as_deref(),
                 cli.theme.as_deref(),
             )?;
-            launch_tui(cli.plain, startup)
+            launch_tui(cli.plain, startup, true)
         }
         Some(Command::Tui(args)) => launch_tui_from_args(cli.plain, &args),
         Some(Command::Live(args)) => launch_live_from_args(cli.plain, &args),
@@ -123,7 +123,7 @@ fn launch_tui_from_args(plain: bool, args: &TuiArgs) -> anyhow::Result<ExitCode>
         args.preset.as_deref(),
         args.theme.as_deref(),
     )?;
-    launch_tui(plain, startup)
+    launch_tui(plain, startup, true)
 }
 
 fn launch_live_from_args(plain: bool, args: &LiveArgs) -> anyhow::Result<ExitCode> {
@@ -135,7 +135,7 @@ fn launch_live_from_args(plain: bool, args: &LiveArgs) -> anyhow::Result<ExitCod
         args.preset.as_deref(),
         args.theme.as_deref(),
     )?;
-    launch_tui(plain, startup)
+    launch_tui(plain, startup, !args.no_backfill)
 }
 
 fn build_startup(
@@ -188,7 +188,33 @@ fn build_startup(
     })
 }
 
-fn launch_tui(plain: bool, startup: StartupOptions) -> anyhow::Result<ExitCode> {
+fn launch_tui(plain: bool, startup: StartupOptions, backfill: bool) -> anyhow::Result<ExitCode> {
+    // Prime the chart's own series before the first frame: the venue's history
+    // is what makes the open useful, and the TUI then draws one continuous
+    // series that the live feed keeps appending to.
+    if backfill && let Some(config) = startup.live.as_ref() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let budget = std::time::Duration::from_secs(20);
+        let outcome = runtime.block_on(async {
+            tokio::time::timeout(
+                budget,
+                commands::backfill_live_chart(config, startup.symbol.as_deref()),
+            )
+            .await
+        });
+        match outcome {
+            Ok(Ok(summary)) => drop(output::write_stderr(&summary.line())),
+            Ok(Err(error)) => drop(output::write_stderr(&format!(
+                "history: skipped, opening with the stored bars only ({error})"
+            ))),
+            Err(_) => drop(output::write_stderr(&format!(
+                "history: skipped, the venue did not answer within {}s",
+                budget.as_secs()
+            ))),
+        }
+    }
     if plain {
         let mut state = AppState::new();
         apply_startup_to_state(&mut state, &startup);

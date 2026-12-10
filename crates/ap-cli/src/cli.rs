@@ -942,6 +942,14 @@ pub struct LiveArgs {
     /// Built-in TUI theme.
     #[arg(long)]
     pub theme: Option<String>,
+
+    /// Skip the startup history backfill and chart whatever the store holds.
+    ///
+    /// The backfill fetches the missing tail of every series the chart can
+    /// draw, so the first frame opens with the venue's own history instead of
+    /// one live candle.
+    #[arg(long)]
+    pub no_backfill: bool,
 }
 
 /// Options for `algopal sql` (`query`).

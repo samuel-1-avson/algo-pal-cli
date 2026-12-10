@@ -92,3 +92,13 @@ ratatui 0.30 split into modular crates and changed some APIs. Look up the curren
 ## 8. Visual design & web parity
 
 For the `QUANT//OS` 3-tier surface system, 8-theme token contract, component wireframes, and full Web UI → Ratatui porting workflow, pair this skill with `algopal-tui-design-system` and `algopal-tui-web-parity`, and follow `docs/rust-tui/TUI_WEB_PARITY_PLUS_PLAN.md`.
+
+## 9. A cold open must show history, not the void
+
+A live session start is not a fresh market: the venue already serves the past, and a chart that begins at process start shows one candle and a `-0.00%` change when a trader needs the day.
+
+- Run `commands::backfill_live_chart` **before** the first frame (`main.rs::launch_tui`, on a dedicated current-thread runtime): plan the chart symbol across `TIMEFRAME_LADDER` (1m/5m/15m/1h/4h/1d) plus every other streamed symbol at the feed's interval, so the interval shortcuts and the MTF grid also open populated.
+- Read how current each series is in **one** store pass (`HistoryStore::newest_opens`, new). One `query` per series re-bootstraps DuckDB and re-reads every part; that was 14 of the 15 s the first cold open took (15.2 s -> 3.5 s).
+- Resume one interval after the newest stored bar, and keep only `bar.open_time >= from && bar.is_closed(now)`: the venue answers with the forming candle and with one before the window (golden rule 4).
+- Never gate the open on the venue. Budget the fetch (20 s in `main.rs`), print one `history: ...` line on stderr per failure, and draw whatever the store holds. `--no-backfill` (on `algopal live`) opts out for offline work and benchmarks.
+- Acceptance check is the chart header and axis: `CHART · <symbol> · <interval> · N bars` with `N` at the full window (1439 on a 24 h 1m window), a non-zero 24 h change, and dates spanning the window on the price axis.

@@ -133,7 +133,7 @@ pub(super) fn timeframe_wire(timeframe: Timeframe) -> Result<String, HistoryErro
 }
 
 /// Parses a timeframe wire name back into a [`Timeframe`].
-fn timeframe_from_wire(raw: &str) -> Result<Timeframe, HistoryError> {
+pub(super) fn timeframe_from_wire(raw: &str) -> Result<Timeframe, HistoryError> {
     serde_json::from_value::<Timeframe>(Value::String(raw.to_owned())).map_err(|error| {
         HistoryError::MalformedRow {
             field: "timeframe",
