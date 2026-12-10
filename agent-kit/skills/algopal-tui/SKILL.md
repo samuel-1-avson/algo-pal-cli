@@ -5,7 +5,7 @@ version: 1.0.0
 metadata:
   hermes:
     tags: [algopal, tui, ratatui, ux]
-    related_skills: [algopal-rust-engineering, algopal-parity-testing]
+    related_skills: [algopal-rust-engineering, algopal-parity-testing, algopal-tui-design-system, algopal-tui-web-parity]
 ---
 
 # TUI engineering (ap-tui)
@@ -88,3 +88,7 @@ Higher-resolution output: use braille (`ratatui::widgets::canvas` or a custom br
 ## 7. Check ratatui APIs before using them
 
 ratatui 0.30 split into modular crates and changed some APIs. Look up the current docs on docs.rs and the ratatui website before using widget or layout APIs, and pin the version in `[workspace.dependencies]`.
+
+## 8. Visual design & web parity
+
+For the `QUANT//OS` 3-tier surface system, 8-theme token contract, component wireframes, and full Web UI → Ratatui porting workflow, pair this skill with `algopal-tui-design-system` and `algopal-tui-web-parity`, and follow `docs/rust-tui/TUI_WEB_PARITY_PLUS_PLAN.md`.

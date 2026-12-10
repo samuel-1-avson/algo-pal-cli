@@ -11,6 +11,7 @@ agent-kit/
 ├── README.md                     this guide
 ├── KICKOFF_PROMPT.md             paste this to start Phase 0
 ├── PHASE_PROMPTS.md              approve/continue, resume, status, review, autonomy, push prompts + per-phase notes
+├── TUI_REDESIGN_PROMPT.md        paste this to start the TUI Web Parity Plus upgrade
 ├── skills/                       Hermes skills (copied to ~/.hermes/skills/algopal/ by P0-T01)
 │   ├── algopal-orchestrator/     how the lead plans, delegates, verifies, commits, gates
 │   ├── algopal-phase0-reference-freeze/  exact Phase 0 runbook
@@ -20,6 +21,8 @@ agent-kit/
 │   ├── algopal-safety/           non-negotiable safety and security rules
 │   ├── algopal-code-review/      review checklist and report format
 │   ├── algopal-tui/              ratatui architecture and testing
+│   ├── algopal-tui-design-system/  QUANT//OS visual design system, tokens & anatomy
+│   ├── algopal-tui-web-parity/   Web UI → Ratatui porting playbook & port map
 │   └── algopal-agents-mcp/       agents, tiers, MCP, plugins, Hermes dogfooding
 └── templates/
     ├── DELEGATION_BRIEF.md       the brief every subagent receives
