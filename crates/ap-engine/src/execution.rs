@@ -39,6 +39,11 @@ pub enum Executed {
     Hold,
     /// The bot is not running, so its decision is stale and was not traded.
     NotRunning,
+    /// The kill switch refused the order before an intent existed.
+    Blocked {
+        /// The switch level and its detail.
+        reason: String,
+    },
     /// The intent was confirmed and the venue accepted the order.
     Submitted {
         /// The intent the OMS recorded.
@@ -148,7 +153,15 @@ pub fn execute(
         client_order_id: client_order_id(spec, side, decision),
     };
     let actor = Actor::Bot(spec.id);
-    let intent = oms.preview(actor, request, now)?;
+    let intent = match oms.preview(actor, request, now) {
+        Ok(intent) => intent,
+        Err(OmsError::KillSwitch { level, detail }) => {
+            return Ok(Executed::Blocked {
+                reason: format!("kill switch at {level:?} blocks new risk: {detail}"),
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
     match intent.status {
         ap_core::enums::IntentStatus::PendingConfirmation
         | ap_core::enums::IntentStatus::Confirmed => match oms.confirm(actor, intent.id, now)? {

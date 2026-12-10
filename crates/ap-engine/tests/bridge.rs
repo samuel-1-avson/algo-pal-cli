@@ -398,6 +398,51 @@ fn a_bot_that_is_not_running_trades_nothing() {
 }
 
 #[test]
+fn the_kill_switch_blocks_a_new_bot_order() {
+    let harness = Harness::new("kill-switch", permissive());
+    let mut oms = harness.open();
+    oms.set_kill_switch(
+        Actor::Operator,
+        Some(ap_core::ledger::KillSwitchLevel::HaltNew),
+        ts(0),
+    )
+    .expect("halt new");
+    let mut runner = runner();
+    runner.apply(&BotControl::Start).expect("start");
+    let before = event_count(&oms);
+
+    let outcome =
+        execute(&mut oms, &runner, &decision(StrategySignal::Buy), ts(0)).expect("execute");
+    let Executed::Blocked { reason } = outcome else {
+        panic!("expected the kill switch to block, got {outcome:?}");
+    };
+
+    assert!(
+        reason.contains("HaltNew"),
+        "the reason names the level: {reason}"
+    );
+    assert!(
+        oms.projection()
+            .account(&account())
+            .expect("account")
+            .ledger
+            .orders
+            .is_empty(),
+        "no order is written under HALT_NEW"
+    );
+    assert!(
+        oms.projection()
+            .account(&account())
+            .expect("account")
+            .ledger
+            .intents
+            .is_empty(),
+        "the switch refuses before an intent exists"
+    );
+    assert_eq!(event_count(&oms), before, "a blocked order writes nothing");
+}
+
+#[test]
 fn a_decision_from_another_bot_is_refused() {
     let harness = Harness::new("mismatch", permissive());
     let mut oms = harness.open();
