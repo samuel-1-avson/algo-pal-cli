@@ -205,6 +205,36 @@ pub struct Endpoint {
     raw: String,
 }
 
+/// The spelling the endpoint name hashes.
+///
+/// The same file reached as `C:/data/ledger.sqlite`, `C:\data\ledger.sqlite`
+/// or through a relative path must name the same daemon, so the path is
+/// canonicalized first; Windows is case-insensitive, so it is also folded. A
+/// store that does not exist yet is resolved through its parent, which the
+/// caller has already created.
+fn store_key(store: &Path) -> String {
+    let resolved = store.canonicalize().or_else(|_| {
+        let parent = store
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        Ok::<std::path::PathBuf, std::io::Error>(
+            parent.canonicalize()?.join(
+                store
+                    .file_name()
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?,
+            ),
+        )
+    });
+    let path = resolved.unwrap_or_else(|_| store.to_path_buf());
+    let key = path.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        key.to_ascii_lowercase()
+    } else {
+        key
+    }
+}
+
 impl Endpoint {
     /// The endpoint for the ledger at `store`.
     ///
@@ -214,7 +244,7 @@ impl Endpoint {
     /// bytes on macOS, and a store path under the data directory can exceed that.
     #[must_use]
     pub fn for_store(store: &Path) -> Self {
-        let key = format!("{:016x}", fnv1a(&store.to_string_lossy()));
+        let key = format!("{:016x}", fnv1a(&store_key(store)));
         if cfg!(windows) {
             Self {
                 raw: format!(r"\\.\pipe\algopal-{key}"),
@@ -890,4 +920,35 @@ fn error_reply(id: &Value, error: &RpcError) -> Value {
         "id": id,
         "error": { "code": error.code, "message": error.message },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Endpoint;
+
+    #[test]
+    fn one_store_has_one_endpoint_however_it_is_spelled() {
+        let dir = std::env::temp_dir().join(format!("algopal-ipc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = dir.join("ledger.sqlite");
+        std::fs::write(&store, b"").expect("store file");
+        let plain = Endpoint::for_store(&store);
+        let odd = std::path::PathBuf::from(if cfg!(windows) {
+            store
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_ascii_uppercase()
+        } else {
+            dir.join(".")
+                .join("ledger.sqlite")
+                .to_string_lossy()
+                .into_owned()
+        });
+        assert_eq!(
+            plain,
+            Endpoint::for_store(&odd),
+            "the same file must name the same daemon"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
