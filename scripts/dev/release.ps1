@@ -85,16 +85,25 @@ function Set-WorkspaceVersion([string]$next) {
 }
 
 try {
-    # gh shells out to git; on this host it needs Git for Windows on PATH.
+    # This host's PATH puts Hermes's MSIX shims ahead of the real tools, and a
+    # shim launched from PowerShell fails with 'Access is denied'. Call the
+    # absolute paths, which `where.exe` confirms run.
     $gitCmd = 'C:\Program Files\Git\cmd'
+    $gitExe = Join-Path $gitCmd 'git.exe'
+    if (-not (Test-Path -LiteralPath $gitExe)) {
+        $gitExe = (Get-Command git -ErrorAction Stop).Source
+    }
+    $ghExe = 'C:\Program Files\GitHub CLI\gh.exe'
+    if (-not (Test-Path -LiteralPath $ghExe)) {
+        $ghExe = (Get-Command gh -ErrorAction Stop).Source
+    }
     if ((Test-Path -LiteralPath $gitCmd) -and ($env:PATH -notlike "*$gitCmd*")) {
         $env:PATH = "$gitCmd;$env:PATH"
     }
 
     Step 'checking preconditions'
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'gh CLI is not on PATH' }
-    Invoke-Native 'gh auth status' { gh auth status *> $null }
-    $dirty = @(git status --porcelain)
+    Invoke-Native 'gh auth status' { & $ghExe auth status *> $null }
+    $dirty = @(& $gitExe status --porcelain)
     if ($dirty.Count -gt 0 -and -not $DryRun) {
         $dirty | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
         throw 'The working tree is dirty; commit first so the tag points at reviewed code.'
@@ -107,9 +116,9 @@ try {
         $next = '{0}.{1}.{2}' -f $parts[0], $parts[1], ([int]$parts[2] + 1)
         Step "bumping Cargo.toml $current -> $next"
         Set-WorkspaceVersion $next
-        Invoke-Native 'git add Cargo.toml' { git add Cargo.toml }
+        Invoke-Native 'git add Cargo.toml' { & $gitExe add Cargo.toml }
         if (-not $DryRun) {
-            Invoke-Native 'git commit' { git commit -m "chore(release): v$next" }
+            Invoke-Native 'git commit' { & $gitExe commit -m "chore(release): v$next" }
         }
     }
 
@@ -120,7 +129,7 @@ try {
     }
 
     $tagExists = $false
-    git rev-parse -q --verify "refs/tags/$Version" *> $null
+    & $gitExe rev-parse -q --verify "refs/tags/$Version" *> $null
     if ($LASTEXITCODE -eq 0) { $tagExists = $true }
     if ($tagExists) { throw "Tag $Version already exists locally; delete it or pick another version." }
 
@@ -168,21 +177,21 @@ try {
     }
 
     Step "tagging $Version"
-    Invoke-Native 'git tag' { git tag -a $Version -m "algopal $Version" }
+    Invoke-Native 'git tag' { & $gitExe tag -a $Version -m "algopal $Version" }
     if (-not $NoPush) {
-        Invoke-Native 'git push tag' { git push origin $Version }
+        Invoke-Native 'git push tag' { & $gitExe push origin $Version }
     }
 
     Step 'publishing the GitHub release'
     $assets = @($zip, $sums, $installer)
     if ($Notes) {
-        Invoke-Native 'gh release create' { gh release create $Version @assets --title "algopal $Version" --notes $Notes }
+        Invoke-Native 'gh release create' { & $ghExe release create $Version @assets --title "algopal $Version" --notes $Notes }
     } else {
-        Invoke-Native 'gh release create' { gh release create $Version @assets --title "algopal $Version" --generate-notes }
+        Invoke-Native 'gh release create' { & $ghExe release create $Version @assets --title "algopal $Version" --generate-notes }
     }
 
     Step 'verifying the published assets'
-    gh release view $Version --json tagName,url,assets --jq '"  " + .tagName + "  " + .url, (.assets[] | "  " + .name + "  " + (.size|tostring) + " bytes")'
+    & $ghExe release view $Version --json tagName,url,assets --jq '"  " + .tagName + "  " + .url, (.assets[] | "  " + .name + "  " + (.size|tostring) + " bytes")'
     if ($LASTEXITCODE -ne 0) { throw 'gh release view failed' }
 
     Step 'done'
