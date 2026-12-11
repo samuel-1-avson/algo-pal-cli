@@ -118,7 +118,7 @@ pub fn timeframe_bars(timeframe: Timeframe) -> u32 {
 /// for another interval explicitly still loads that interval.
 #[must_use]
 pub fn chart_timeframe(state: &AppState) -> Timeframe {
-    if chart_venue(state).is_some() {
+    if state.data().live.active {
         crate::live::DEFAULT_LIVE_CANDLE_TIMEFRAME
     } else {
         DEFAULT_CANDLE_TIMEFRAME
@@ -132,11 +132,12 @@ pub fn chart_timeframe(state: &AppState) -> Timeframe {
 /// stream while it is on: history and the live tape stay one venue instead of
 /// splicing Coinbase history onto a Hyperliquid stream.
 #[must_use]
-pub fn chart_venue(state: &AppState) -> Option<ProviderId> {
-    // The tape names no single venue: its last ticker would pin every chart
-    // load to whichever venue happened to move last.
+pub fn chart_venue_for(state: &AppState, symbol: &str) -> Option<ProviderId> {
+    // The tape routes each symbol to exactly one venue and folds that venue's
+    // quotes into its bars, so the chart reads the same venue the bars come
+    // from: history and the live tape can never splice two venues.
     if state.data().live.tape {
-        return None;
+        return ap_data::tape::venue_for(symbol);
     }
     state.data().live.venue.filter(|_| state.data().live.active)
 }
@@ -1274,9 +1275,9 @@ fn chart_placeholder_lines(
     if height > lines.len() {
         // The chart never invents a series: it draws closed bars from the store
         // and bars the live feed streams. Saying which one is missing is the
-        // difference between "broken" and "not subscribed" (D-088).
+        // difference between "broken" and "not subscribed" (D-088, D-089).
         let why = if state.data().live.tape {
-            "Tape mode streams prices, not bars; this chart draws stored history."
+            "The tape builds one 1m bar per symbol; this one fills a minute at a time."
         } else if state.data().live.active {
             "The live feed fills this symbol one closed bar at a time."
         } else {
@@ -1286,7 +1287,7 @@ fn chart_placeholder_lines(
     }
     if height > lines.len() && state.data().live.tape {
         lines.push(muted_line(
-            "Only a live session with SYMBOLs subscribes candles (e.g. BTC, ETH, SOL).",
+            "Every symbol on the tape is folded from its own quotes; no extra feed needed.",
             width,
             theme,
         ));

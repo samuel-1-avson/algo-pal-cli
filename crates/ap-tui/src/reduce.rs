@@ -17,7 +17,7 @@
 use ap_api::{BacktestRunRequest, CandlesQuery, SqlQueryRequest};
 use ap_core::enums::Timeframe;
 use ap_core::types::Candle;
-use ap_data::timeframe_millis;
+use ap_data::{Bar, MarketEvent, timeframe_millis};
 use ap_strategy::{IndicatorSnapshot, StrategyId};
 use jiff::{SignedDuration, Timestamp};
 use std::sync::Arc;
@@ -427,7 +427,14 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.begin_request(RequestKind::Strategy);
             vec![Effect::Strategy(id)]
         }
-        Action::LoadCandles(query) => {
+        Action::LoadCandles(mut query) => {
+            // The tape routes each symbol to one venue, so an unpinned load
+            // (a typed `:candles SYM`) reads that venue instead of letting the
+            // client pick one by recency and splice history onto the tape's
+            // own bars.
+            if query.venue.is_none() && state.data().live.tape {
+                query.venue = markets::chart_venue_for(state, &query.symbol);
+            }
             state.begin_request(RequestKind::Candles);
             vec![Effect::Candles(query)]
         }
@@ -780,7 +787,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::LiveMarketEvent(event) => {
             state.apply_live_event(&event);
-            Vec::new()
+            match event.as_ref() {
+                MarketEvent::Bar(bar) => refresh_short_chart(state, bar),
+                _ => Vec::new(),
+            }
         }
         Action::SetMarketClock(instant) => {
             state.set_market_clock(instant);
@@ -1014,6 +1024,44 @@ fn load_layout_profile_action(state: &mut AppState, name: String) -> Vec<Effect>
     vec![Effect::LoadLayoutProfile(name)]
 }
 
+/// Reloads a tape chart that is still short of its window.
+///
+/// A tape bar closes once a minute, and the background universe warm writes
+/// history into the same store while the TUI runs. Reloading at that moment is
+/// what lets a chart opened mid-warm fill in on its own; a chart that already
+/// holds its window costs nothing beyond the length check.
+fn refresh_short_chart(state: &AppState, bar: &Bar) -> Vec<Effect> {
+    if !state.data().live.tape {
+        return Vec::new();
+    }
+    let Some(candles) = state.data().candles.as_ref() else {
+        return Vec::new();
+    };
+    if !candles.symbol.eq_ignore_ascii_case(&bar.symbol) || candles.timeframe != bar.timeframe {
+        return Vec::new();
+    }
+    let window = markets::timeframe_bars(candles.timeframe);
+    if candles.candles.len() >= window as usize {
+        return Vec::new();
+    }
+    let Ok(close) = bar
+        .open_time
+        .checked_add(SignedDuration::from_millis(timeframe_millis(bar.timeframe)))
+    else {
+        return Vec::new();
+    };
+    match markets::latest_candles_query(
+        &candles.symbol,
+        candles.timeframe,
+        window,
+        markets::chart_venue_for(state, &candles.symbol),
+        close,
+    ) {
+        Ok(query) => vec![Effect::Candles(Box::new(query))],
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Opens the focused pane's selected row.
 ///
 /// In the Markets watchlist this loads the latest
@@ -1056,7 +1104,7 @@ fn activate_selection(state: &mut AppState, now: Timestamp) -> Vec<Effect> {
         symbol,
         timeframe,
         markets::timeframe_bars(timeframe),
-        markets::chart_venue(state),
+        markets::chart_venue_for(state, symbol),
         now,
     ) {
         Ok(query) => reduce(state, Action::LoadCandles(Box::new(query))),
@@ -1102,7 +1150,7 @@ fn load_chart_timeframe(
     now: Timestamp,
 ) -> Vec<Effect> {
     let bars = markets::timeframe_bars(timeframe);
-    let venue = markets::chart_venue(state);
+    let venue = markets::chart_venue_for(state, symbol);
     let query = match markets::latest_candles_query(symbol, timeframe, bars, venue, now) {
         Ok(query) => query,
         Err(message) => {
