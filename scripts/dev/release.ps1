@@ -122,10 +122,16 @@ try {
         }
     }
 
-    $version = Get-WorkspaceVersion
-    if (-not $Version) { $Version = "v$version" }
-    if ($Version -ne "v$version") {
-        throw "Tag $Version does not match Cargo.toml version $version. Use -Bump or edit the manifest."
+    # PowerShell variables are case-insensitive: a local `$version` would be the
+    # same variable as the `$Version` parameter and silently clobber the tag.
+    $manifestVersion = Get-WorkspaceVersion
+    if (-not $Version) {
+        $Version = "v$manifestVersion"
+    } elseif (-not $Version.StartsWith('v')) {
+        $Version = "v$Version"
+    }
+    if ($Version -ne "v$manifestVersion") {
+        throw "Tag $Version does not match Cargo.toml version $manifestVersion. Use -Bump or edit the manifest."
     }
 
     $tagExists = $false
