@@ -924,6 +924,8 @@ fn error_reply(id: &Value, error: &RpcError) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::Endpoint;
 
     #[test]
