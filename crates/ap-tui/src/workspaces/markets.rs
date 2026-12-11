@@ -133,6 +133,11 @@ pub fn chart_timeframe(state: &AppState) -> Timeframe {
 /// splicing Coinbase history onto a Hyperliquid stream.
 #[must_use]
 pub fn chart_venue(state: &AppState) -> Option<ProviderId> {
+    // The tape names no single venue: its last ticker would pin every chart
+    // load to whichever venue happened to move last.
+    if state.data().live.tape {
+        return None;
+    }
     state.data().live.venue.filter(|_| state.data().live.active)
 }
 
@@ -223,102 +228,120 @@ struct WatchRow {
 /// Only a loaded [`CandlesResponse`] whose symbol matches a row supplies a
 /// price. Every other row stays explicitly empty rather than showing a
 /// made-up quote.
-fn watchlist_rows(state: &AppState) -> Vec<WatchRow> {
+fn watch_row(state: &AppState, symbol: &'static str) -> WatchRow {
+    let live_quote = state.data().live.quote_for(symbol);
+    let window = state
+        .data()
+        .candles
+        .as_ref()
+        .filter(|response| response.symbol.eq_ignore_ascii_case(symbol));
+
+    if let Some(quote) = live_quote {
+        let last_f = quote.last.amount().to_string().parse::<f64>().ok();
+        // A venue-reported 24h open beats the previous distinct price:
+        // it is the change a trader reads, not the change since the
+        // feed connected.
+        let prev_f = quote
+            .open_24h
+            .or(quote.prev)
+            .and_then(|p| p.amount().to_string().parse::<f64>().ok());
+        let change_pct = match (last_f, prev_f) {
+            (Some(last), Some(prev)) if prev.abs() > 0.0 => Some((last - prev) / prev * 100.0),
+            _ => None,
+        };
+        let movement = movement_of(change_pct);
+        let sparkline = if quote.history.len() >= 2 {
+            let start = quote.history.len().saturating_sub(24);
+            Some(render_sparkline(&quote.history[start..], false))
+        } else {
+            window.and_then(|w| {
+                let closes: Vec<f64> = w
+                    .candles
+                    .iter()
+                    .map(|candle| decimal_as_f64(&candle.close.amount()))
+                    .collect();
+                (!closes.is_empty()).then(|| {
+                    let start = closes.len().saturating_sub(24);
+                    render_sparkline(&closes[start..], false)
+                })
+            })
+        };
+        return WatchRow {
+            symbol,
+            last: last_f,
+            change_pct,
+            movement,
+            sparkline,
+        };
+    }
+
+    let Some(window) = window else {
+        return WatchRow {
+            symbol,
+            last: None,
+            change_pct: None,
+            movement: Movement::Flat,
+            sparkline: None,
+        };
+    };
+
+    let closes: Vec<f64> = window
+        .candles
+        .iter()
+        .map(|candle| decimal_as_f64(&candle.close.amount()))
+        .collect();
+    let Some(last) = closes.last().copied() else {
+        return WatchRow {
+            symbol,
+            last: None,
+            change_pct: None,
+            movement: Movement::Flat,
+            sparkline: None,
+        };
+    };
+
+    let change_pct = if closes.len() >= 2 {
+        let previous = closes[closes.len() - 2];
+        if previous.abs() > 0.0 {
+            Some((last - previous) / previous * 100.0)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let movement = movement_of(change_pct);
+    let spark_start = closes.len().saturating_sub(24);
+    let sparkline = Some(render_sparkline(&closes[spark_start..], false));
+
+    WatchRow {
+        symbol,
+        last: Some(last),
+        change_pct,
+        movement,
+        sparkline,
+    }
+}
+
+/// How many watchlist rows have a quote or a loaded candle window.
+///
+/// Counted without building rows: the header needs the number on every frame,
+/// and building a sparkline per symbol just to count it is what made the tape
+/// miss the frame budget.
+fn watchlist_loaded(state: &AppState) -> usize {
+    let candle_symbol = state
+        .data()
+        .candles
+        .as_ref()
+        .filter(|window| !window.candles.is_empty())
+        .map(|window| window.symbol.as_str());
     watchlist_view(state)
-        .into_iter()
-        .map(|symbol| {
-            let live_quote = state.data().live.quote_for(symbol);
-            let window = state
-                .data()
-                .candles
-                .as_ref()
-                .filter(|response| response.symbol.eq_ignore_ascii_case(symbol));
-
-            if let Some(quote) = live_quote {
-                let last_f = quote.last.amount().to_string().parse::<f64>().ok();
-                let prev_f = quote
-                    .prev
-                    .and_then(|p| p.amount().to_string().parse::<f64>().ok());
-                let change_pct = match (last_f, prev_f) {
-                    (Some(last), Some(prev)) if prev.abs() > 0.0 => {
-                        Some((last - prev) / prev * 100.0)
-                    }
-                    _ => None,
-                };
-                let movement = movement_of(change_pct);
-                let sparkline = if quote.history.len() >= 2 {
-                    let start = quote.history.len().saturating_sub(24);
-                    Some(render_sparkline(&quote.history[start..], false))
-                } else {
-                    window.and_then(|w| {
-                        let closes: Vec<f64> = w
-                            .candles
-                            .iter()
-                            .map(|candle| decimal_as_f64(&candle.close.amount()))
-                            .collect();
-                        (!closes.is_empty()).then(|| {
-                            let start = closes.len().saturating_sub(24);
-                            render_sparkline(&closes[start..], false)
-                        })
-                    })
-                };
-                return WatchRow {
-                    symbol,
-                    last: last_f,
-                    change_pct,
-                    movement,
-                    sparkline,
-                };
-            }
-
-            let Some(window) = window else {
-                return WatchRow {
-                    symbol,
-                    last: None,
-                    change_pct: None,
-                    movement: Movement::Flat,
-                    sparkline: None,
-                };
-            };
-
-            let closes: Vec<f64> = window
-                .candles
-                .iter()
-                .map(|candle| decimal_as_f64(&candle.close.amount()))
-                .collect();
-            let Some(last) = closes.last().copied() else {
-                return WatchRow {
-                    symbol,
-                    last: None,
-                    change_pct: None,
-                    movement: Movement::Flat,
-                    sparkline: None,
-                };
-            };
-
-            let change_pct = if closes.len() >= 2 {
-                let previous = closes[closes.len() - 2];
-                if previous.abs() > 0.0 {
-                    Some((last - previous) / previous * 100.0)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let movement = movement_of(change_pct);
-            let spark_start = closes.len().saturating_sub(24);
-            let sparkline = Some(render_sparkline(&closes[spark_start..], false));
-
-            WatchRow {
-                symbol,
-                last: Some(last),
-                change_pct,
-                movement,
-                sparkline,
-            }
+        .iter()
+        .filter(|symbol| {
+            state.data().live.quote_for(symbol).is_some()
+                || candle_symbol.is_some_and(|name| name.eq_ignore_ascii_case(symbol))
         })
-        .collect()
+        .count()
 }
 
 /// The movement legend on one line.
@@ -353,8 +376,9 @@ fn watchlist_lines(
     let width = usize::from(area.width);
     let height = usize::from(area.height);
     let focused = is_focused(pane, state);
-    let rows = watchlist_rows(state);
-    let mut lines = watchlist_head(area, &rows, state, theme);
+    let symbols = watchlist_view(state);
+    let total = symbols.len();
+    let mut lines = watchlist_head(area, total, watchlist_loaded(state), state, theme);
 
     // The legend, plus one key-hint row while focused, stay pinned to the
     // bottom so scrolling never hides the meaning of the glyphs.
@@ -367,14 +391,14 @@ fn watchlist_lines(
     let body_rows = height
         .saturating_sub(lines.len().saturating_add(footer_rows))
         .max(1);
-    let scroll = watch_scroll(rows.len(), pane, body_rows);
-    lines[0] = header_line(&watchlist_heading(rows.len(), scroll, width), width, theme);
-    for (index, row) in rows.iter().enumerate().skip(scroll) {
-        if lines.len() >= height.saturating_sub(footer_rows) {
-            break;
-        }
+    let scroll = watch_scroll(total, pane, body_rows);
+    lines[0] = header_line(&watchlist_heading(total, scroll, width), width, theme);
+    // Only the visible rows are built: with the universe tape loaded, a row
+    // carries a 24-cell sparkline, and 760 of them per frame blew the budget.
+    for (index, symbol) in symbols.iter().enumerate().skip(scroll).take(body_rows) {
+        let row = watch_row(state, symbol);
         lines.push(watch_row_line(
-            row,
+            &row,
             index,
             pane,
             state.is_starred(row.symbol),
@@ -408,21 +432,34 @@ fn watchlist_lines(
 /// the caller rewrites line 0 once it has them.
 fn watchlist_head(
     area: Rect,
-    rows: &[WatchRow],
+    total: usize,
+    loaded: usize,
     state: &AppState,
     theme: &ResolvedTheme,
 ) -> Vec<Line<'static>> {
     let width = usize::from(area.width);
     let height = usize::from(area.height);
-    let loaded = rows.iter().filter(|row| row.last.is_some()).count();
 
     let mut lines = vec![header_line(
-        &watchlist_heading(rows.len(), 0, width),
+        &watchlist_heading(total, 0, width),
         width,
         theme,
     )];
     if state.data().live.active {
-        let venue_tag = state.data().live.venue.map_or("WS", provider_label);
+        // The tape spans venues: quoting one of them would name whichever
+        // ticker happened to arrive last.
+        let venues: std::collections::BTreeSet<_> = state
+            .data()
+            .live
+            .quotes
+            .values()
+            .map(|quote| quote.venue)
+            .collect();
+        let venue_tag = if state.data().live.tape || venues.len() > 1 {
+            "TAPE"
+        } else {
+            state.data().live.venue.map_or("WS", provider_label)
+        };
         lines.push(Line::from(vec![
             Span::styled(
                 "● LIVE ",

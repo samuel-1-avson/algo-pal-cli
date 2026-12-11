@@ -225,6 +225,7 @@ fn live_ws_events_update_watchlist_order_book_and_bars_without_fabricating() {
         ask: Some(Price::from_str("96501.0").expect("ask")),
         bid_qty: None,
         ask_qty: None,
+        open_24h: None,
         venue_time: Some(recv),
         received_at: recv,
         sequence: Some(1),

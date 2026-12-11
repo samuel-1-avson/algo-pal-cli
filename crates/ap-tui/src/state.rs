@@ -792,6 +792,8 @@ pub struct LiveQuote {
     pub ask: Option<Price>,
     /// Previous distinct price observed on the stream.
     pub prev: Option<Price>,
+    /// Price 24 hours before the latest tick, when the venue's ticker says.
+    pub open_24h: Option<Price>,
     /// Rolling recent prices for watchlist sparklines.
     pub history: Vec<f64>,
 }
@@ -898,10 +900,20 @@ fn apply_side_deltas(levels: &mut Vec<BookLevel>, updates: &[BookLevel]) {
 pub struct LiveMarketState {
     /// True when live WebSocket streaming has been started for the session.
     pub active: bool,
+    /// True when the stream is the multi-venue public tape (`--universe`).
+    ///
+    /// No single venue speaks for it: the status bar and the watchlist name the
+    /// tape instead of whichever ticker happened to arrive last.
+    pub tape: bool,
     /// Streaming venue feeding this preview.
     pub venue: Option<ProviderId>,
     /// Latest live quotes indexed by symbol.
     pub quotes: BTreeMap<String, LiveQuote>,
+    /// Lowercased base asset to quote key, so a mismatched suffix lookup is a
+    /// map probe instead of a scan over every quote.
+    pub by_base: BTreeMap<String, String>,
+    /// Lowercased full symbol to quote key, for case-insensitive lookups.
+    pub by_lower: BTreeMap<String, String>,
     /// Latest live L2 order books indexed by symbol.
     pub books: BTreeMap<String, LiveOrderBook>,
     /// Count of market events ingested so far.
@@ -909,20 +921,27 @@ pub struct LiveMarketState {
 }
 
 impl LiveMarketState {
-    /// Looks up a live quote matching `symbol` (case-insensitive exact or base match).
+    /// Looks up a live quote matching `symbol`.
+    ///
+    /// Exact key first, then case-insensitively, then by base asset; both
+    /// fallbacks are index probes, so a 760-symbol watchlist costs a handful of
+    /// `BTreeMap` lookups per row instead of a scan over every quote.
     #[must_use]
     pub fn quote_for(&self, symbol: &str) -> Option<&LiveQuote> {
         if let Some(exact) = self.quotes.get(symbol) {
             return Some(exact);
         }
-        let base = symbol.split('/').next().unwrap_or(symbol);
-        self.quotes.iter().find_map(|(k, v)| {
-            (k.eq_ignore_ascii_case(symbol)
-                || k.split('/')
-                    .next()
-                    .is_some_and(|kb| kb.eq_ignore_ascii_case(base)))
-            .then_some(v)
-        })
+        let lowered = symbol.to_lowercase();
+        if let Some(quote) = self
+            .by_lower
+            .get(&lowered)
+            .and_then(|key| self.quotes.get(key))
+        {
+            return Some(quote);
+        }
+        self.by_base
+            .get(&base_of(symbol))
+            .and_then(|key| self.quotes.get(key))
     }
 
     /// Looks up a live order book matching `symbol` (case-insensitive exact or base match).
@@ -2321,6 +2340,13 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// Marks the session as the multi-venue public tape.
+    pub(crate) fn set_live_tape(&mut self) {
+        self.data.live.active = true;
+        self.data.live.tape = true;
+        self.dirty = true;
+    }
+
     /// Applies one real-time [`MarketEvent`] to watchlist quotes, live L2 books, and closed charts.
     pub(crate) fn apply_live_event(&mut self, event: &MarketEvent) {
         self.data.live.active = true;
@@ -2330,22 +2356,24 @@ impl AppState {
                 self.data.live.venue = Some(tick.venue);
                 if let Some(price) = tick.last.or(tick.bid).or(tick.ask) {
                     record_live_price(
-                        &mut self.data.live.quotes,
+                        &mut self.data.live,
                         &tick.symbol,
                         tick.venue,
                         price,
                         tick.bid,
                         tick.ask,
+                        tick.open_24h,
                     );
                 }
             }
             MarketEvent::Trade(trade) => {
                 self.data.live.venue = Some(trade.venue);
                 record_live_price(
-                    &mut self.data.live.quotes,
+                    &mut self.data.live,
                     &trade.symbol,
                     trade.venue,
                     trade.price,
+                    None,
                     None,
                     None,
                 );
@@ -2368,10 +2396,11 @@ impl AppState {
             MarketEvent::Bar(bar) => {
                 self.data.live.venue = Some(bar.venue);
                 record_live_price(
-                    &mut self.data.live.quotes,
+                    &mut self.data.live,
                     &bar.symbol,
                     bar.venue,
                     bar.close,
+                    None,
                     None,
                     None,
                 );
@@ -2804,15 +2833,16 @@ fn live_book<'a>(
 
 /// Updates a watchlist live quote entry with an observed exact price.
 fn record_live_price(
-    quotes: &mut BTreeMap<String, LiveQuote>,
+    live: &mut LiveMarketState,
     symbol: &str,
     venue: ProviderId,
     last: Price,
     bid: Option<Price>,
     ask: Option<Price>,
+    open_24h: Option<Price>,
 ) {
     let price_f = last.amount().to_string().parse::<f64>().unwrap_or(0.0);
-    if let Some(entry) = quotes.get_mut(symbol) {
+    if let Some(entry) = live.quotes.get_mut(symbol) {
         if entry.last != last {
             entry.prev = Some(entry.last);
         }
@@ -2824,12 +2854,15 @@ fn record_live_price(
             entry.ask = ask;
         }
         entry.venue = venue;
+        if open_24h.is_some() {
+            entry.open_24h = open_24h;
+        }
         if entry.history.len() >= MAX_LIVE_SPARK_POINTS {
             entry.history.remove(0);
         }
         entry.history.push(price_f);
     } else {
-        quotes.insert(
+        live.quotes.insert(
             symbol.to_owned(),
             LiveQuote {
                 symbol: symbol.to_owned(),
@@ -2838,10 +2871,19 @@ fn record_live_price(
                 bid,
                 ask,
                 prev: None,
+                open_24h,
                 history: vec![price_f],
             },
         );
+        live.by_lower
+            .insert(symbol.to_lowercase(), symbol.to_owned());
+        live.by_base.insert(base_of(symbol), symbol.to_owned());
     }
+}
+
+/// The base asset of `symbol`, lowercased: `btc` for `BTC/USD`.
+fn base_of(symbol: &str) -> String {
+    symbol.split('/').next().unwrap_or(symbol).to_lowercase()
 }
 
 /// Appends or updates a closed live bar into the active chart or MTF pane.

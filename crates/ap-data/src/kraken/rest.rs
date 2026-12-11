@@ -179,6 +179,7 @@ impl KrakenRest {
             ask: Some(ask),
             bid_qty: Some(bid_qty),
             ask_qty: Some(ask_qty),
+            open_24h: None,
             venue_time: None,
             received_at: self.clock.now(),
             sequence: None,

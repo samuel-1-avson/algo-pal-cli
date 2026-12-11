@@ -137,6 +137,7 @@ mod tests {
             ask: Some(Price::try_from("60001").unwrap()),
             bid_qty: None,
             ask_qty: None,
+            open_24h: None,
             venue_time: None,
             received_at: Timestamp::from_millisecond(1_767_225_600_000).unwrap(),
             sequence: None,

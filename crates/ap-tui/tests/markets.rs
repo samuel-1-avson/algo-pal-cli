@@ -7,9 +7,10 @@
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 
 use ap_api::CandlesResponse;
-use ap_core::enums::Timeframe;
+use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::money::{Price, Qty};
 use ap_core::types::Candle;
+use ap_data::{MarketEvent, Tick};
 use ap_tui::widgets::chart::ChartScale;
 use ap_tui::workspaces::markets::render_pane_content;
 use ap_tui::{
@@ -775,5 +776,76 @@ fn the_header_reports_the_columns_the_scaled_chart_draws() {
     assert!(
         text.contains("99 of 288 cols · 8h15m seen"),
         "the header must describe the columns that are actually drawn:\n{text}"
+    );
+}
+
+/// A live tick with a venue-reported 24h open: the CHG column reads the
+/// change over the day, not the change since the feed connected.
+#[test]
+fn a_venue_reported_24h_open_drives_the_watchlist_change() {
+    let mut state = markets_state(80, 24);
+    let _ = reduce(&mut state, Action::EnableLiveFeed(ProviderId::Kraken));
+    let recv = Timestamp::from_millisecond(1_767_225_660_000).expect("ts");
+    let tick = MarketEvent::Tick(Tick {
+        symbol: "BTC/USD".to_owned(),
+        venue: ProviderId::Kraken,
+        last: Some(Price::try_from("110").expect("px")),
+        bid: Some(Price::try_from("109.9").expect("bid")),
+        ask: Some(Price::try_from("110.1").expect("ask")),
+        bid_qty: None,
+        ask_qty: None,
+        open_24h: Some(Price::try_from("100").expect("open")),
+        venue_time: Some(recv),
+        received_at: recv,
+        sequence: None,
+    });
+    let _ = reduce(&mut state, Action::LiveMarketEvent(Box::new(tick)));
+
+    let watchlist = state.panes()[0];
+    let text = render_content(&state, &watchlist, 60, 20);
+    let btc = text
+        .lines()
+        .find(|line| line.contains("BTC/USD"))
+        .expect("BTC/USD row");
+    assert!(
+        btc.contains("+10.00%"),
+        "the 24h change must come from open_24h: {btc}"
+    );
+    assert!(btc.contains('▲'), "up sign missing: {btc}");
+}
+
+/// Quotes from several venues are the universal tape, not whichever venue
+/// happened to tick last.
+#[test]
+fn a_multi_venue_tape_names_itself_in_the_watchlist_header() {
+    let mut state = markets_state(80, 24);
+    let _ = reduce(&mut state, Action::EnableLiveFeed(ProviderId::Kraken));
+    let recv = Timestamp::from_millisecond(1_767_225_660_000).expect("ts");
+    for (symbol, venue) in [
+        ("BTC/USD", ProviderId::Kraken),
+        ("ETH/USD", ProviderId::Coinbase),
+    ] {
+        let tick = MarketEvent::Tick(Tick {
+            symbol: symbol.to_owned(),
+            venue,
+            last: Some(Price::try_from("100").expect("px")),
+            bid: None,
+            ask: None,
+            bid_qty: None,
+            ask_qty: None,
+            open_24h: None,
+            venue_time: Some(recv),
+            received_at: recv,
+            sequence: None,
+        });
+        let _ = reduce(&mut state, Action::LiveMarketEvent(Box::new(tick)));
+    }
+
+    let watchlist = state.panes()[0];
+    let text = render_content(&state, &watchlist, 60, 20);
+    assert!(text.contains("TAPE"), "multi-venue tag missing:\n{text}");
+    assert!(
+        !text.contains("LIVE KRAKEN") && !text.contains("LIVE COINBASE"),
+        "one venue must not speak for the tape:\n{text}"
     );
 }

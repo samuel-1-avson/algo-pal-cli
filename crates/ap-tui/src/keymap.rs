@@ -558,7 +558,9 @@ fn action_label(action: &Action) -> &'static str {
         Action::StepCrosshair(delta) if *delta < 0 => "crosshair_left",
         Action::StepCrosshair(_) => "crosshair_right",
         Action::ClearCrosshair => "clear_crosshair",
-        Action::EnableLiveFeed(_) | Action::LiveMarketEvent(_) => "live_market_event",
+        Action::EnableLiveFeed(_) | Action::EnableTapeFeed | Action::LiveMarketEvent(_) => {
+            "live_market_event"
+        }
         Action::SetMarketClock(_) => "set_market_clock",
         Action::SetVenue(_) => "set_venue",
         Action::CycleVenue => "cycle_venue",

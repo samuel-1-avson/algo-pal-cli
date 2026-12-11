@@ -120,6 +120,7 @@ fn tick(symbol: &str, at: Timestamp, last: Option<&str>) -> Tick {
         ask: None,
         bid_qty: None,
         ask_qty: None,
+        open_24h: None,
         venue_time: Some(at),
         received_at: receipt(at),
         sequence: None,

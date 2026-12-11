@@ -469,6 +469,7 @@ mod tests {
             ask: Some(price("60001")),
             bid_qty: Some(qty("1")),
             ask_qty: Some(qty("1")),
+            open_24h: None,
             venue_time: Some(instant(OPEN_MS)),
             received_at: instant(OPEN_MS + 4),
             sequence: Some(sequence),

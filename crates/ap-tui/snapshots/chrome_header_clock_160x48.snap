@@ -2,7 +2,7 @@
 source: crates/ap-tui/tests/chrome.rs
 expression: terminal.backend()
 ---
-" ◈ QUANT//OS   PAPER  │ Markets │ BTC/USD 115.25 ▲+9.09% 24h │ ●HL ◐KR ○FX ◌YF │ api 0.1.0 online │ EQ —      [Obsidian] │ NY 09:32 ● OPEN │ 14:32:07 UTC [KILL]"
+" ◈ QUANT//OS   PAPER  │ Markets │ BTC/USD 115.25 ▲+9.09% 24h │ ●HL ◐KR ◌TP ○FX ◌YF │ api 0.1.0 online │ EQ —  [Obsidian] │ NY 09:32 ● OPEN │ 14:32:07 UTC [KILL]"
 "  ▄▀▀▄ █  █ ▄▀▀▄ █▄ █ ▀█▀ ╱╱ ▄▀▀▄ ▄▀▀▀                                                                    UTC     ▄█  █ █ ▄ ▀▀█ ▀▀█   NY      █▀█ █▀█ ▄ ▀▀█ ▀▀█ "
 "  █  █ █  █ █▀▀█ █ ▀█  █ ╱╱  █  █ ▀▀▀▄                                                                    Jan 02   █  ▀▀█    ▀█ █▀▀   ● OPEN  █ █ ▀▀█    ▀█ █▀▀ "
 "   ▀▄█  ▀▀  █  █ █  █  █╱╱    ▀▀  ▀▀▀                                                                     Fri     ▄█▄   █ ▀ ▄▄█ █▄▄   Jan 02  █▄█ ▄▄█ ▀ ▄▄█ █▄▄ "

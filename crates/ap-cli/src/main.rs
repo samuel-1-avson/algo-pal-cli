@@ -81,6 +81,7 @@ fn run() -> anyhow::Result<ExitCode> {
         None => {
             let startup = build_startup(
                 cli.live,
+                cli.universe,
                 cli.venue.as_deref(),
                 cli.symbol.map(|s| vec![s]).unwrap_or_default(),
                 cli.mtf,
@@ -89,8 +90,8 @@ fn run() -> anyhow::Result<ExitCode> {
             )?;
             launch_tui(cli.plain, startup, true)
         }
-        Some(Command::Tui(args)) => launch_tui_from_args(cli.plain, &args),
-        Some(Command::Live(args)) => launch_live_from_args(cli.plain, &args),
+        Some(Command::Tui(args)) => launch_tui_from_args(cli.plain, &args, cli.universe),
+        Some(Command::Live(args)) => launch_live_from_args(cli.plain, &args, cli.universe),
         Some(other) => {
             let stdout = std::io::stdout();
             let mut out = Output::new(cli.json, Box::new(stdout.lock()));
@@ -114,9 +115,10 @@ fn run() -> anyhow::Result<ExitCode> {
     }
 }
 
-fn launch_tui_from_args(plain: bool, args: &TuiArgs) -> anyhow::Result<ExitCode> {
+fn launch_tui_from_args(plain: bool, args: &TuiArgs, universe: bool) -> anyhow::Result<ExitCode> {
     let startup = build_startup(
         args.live,
+        universe,
         args.venue.as_deref(),
         args.symbol
             .as_ref()
@@ -129,9 +131,10 @@ fn launch_tui_from_args(plain: bool, args: &TuiArgs) -> anyhow::Result<ExitCode>
     launch_tui(plain, startup, true)
 }
 
-fn launch_live_from_args(plain: bool, args: &LiveArgs) -> anyhow::Result<ExitCode> {
+fn launch_live_from_args(plain: bool, args: &LiveArgs, universe: bool) -> anyhow::Result<ExitCode> {
     let startup = build_startup(
         true,
+        universe,
         args.venue.as_deref(),
         args.symbols.clone(),
         args.mtf,
@@ -143,6 +146,7 @@ fn launch_live_from_args(plain: bool, args: &LiveArgs) -> anyhow::Result<ExitCod
 
 fn build_startup(
     live: bool,
+    universe: bool,
     venue: Option<&str>,
     symbols: Vec<String>,
     mtf: bool,
@@ -171,7 +175,8 @@ fn build_startup(
         let primary = chain.first().copied().unwrap_or_default();
         Some(
             LiveFeedConfig::for_venue(primary, canonical_symbols.clone())
-                .with_failover(chain.iter().skip(1).copied().collect()),
+                .with_failover(chain.iter().skip(1).copied().collect())
+                .with_universe(universe),
         )
     } else {
         None
@@ -324,8 +329,16 @@ mod tests {
 
     #[test]
     fn a_live_startup_without_a_symbol_opens_the_feeds_first_instrument() {
-        let startup = build_startup(true, Some("hyperliquid"), Vec::new(), false, None, None)
-            .expect("startup");
+        let startup = build_startup(
+            true,
+            false,
+            Some("hyperliquid"),
+            Vec::new(),
+            false,
+            None,
+            None,
+        )
+        .expect("startup");
         assert_eq!(
             startup.symbol.as_deref(),
             Some("BTC/USD"),
@@ -338,6 +351,7 @@ mod tests {
     fn an_explicit_venue_wins_and_keeps_a_single_member_chain() {
         let startup = build_startup(
             true,
+            false,
             Some("kraken"),
             vec!["BTC".to_owned()],
             false,
@@ -355,8 +369,8 @@ mod tests {
 
     #[test]
     fn a_live_startup_without_symbols_streams_the_documented_trio() {
-        let startup =
-            build_startup(true, Some("kraken"), Vec::new(), false, None, None).expect("startup");
+        let startup = build_startup(true, false, Some("kraken"), Vec::new(), false, None, None)
+            .expect("startup");
         let live = startup.live.expect("live config");
         assert_eq!(
             live.symbols,
@@ -372,8 +386,16 @@ mod tests {
 
     #[test]
     fn an_offline_startup_without_a_symbol_opens_no_chart() {
-        let startup = build_startup(false, Some("hyperliquid"), Vec::new(), false, None, None)
-            .expect("startup");
+        let startup = build_startup(
+            false,
+            false,
+            Some("hyperliquid"),
+            Vec::new(),
+            false,
+            None,
+            None,
+        )
+        .expect("startup");
         assert_eq!(startup.symbol, None);
         assert!(startup.live.is_none());
     }

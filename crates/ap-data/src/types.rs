@@ -144,6 +144,13 @@ pub struct Tick {
     /// Quantity resting at the best ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_qty: Option<Qty>,
+    /// Price 24 hours before the tick, when the venue's ticker reports it.
+    ///
+    /// `Kraken` publishes the absolute 24h change, so the open is reconstructed
+    /// as `last - change`; Coinbase publishes `open_24h` directly. `None` when
+    /// the stream cannot tell, for example Hyperliquid `allMids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_24h: Option<Price>,
     /// Venue event time, in Unix milliseconds, when the venue stamps one.
     #[serde(
         default,
@@ -641,6 +648,7 @@ mod tests {
             ask: Some(price("60001")),
             bid_qty: Some(qty("1.5")),
             ask_qty: Some(qty("2")),
+            open_24h: None,
             venue_time: Some(instant(OPEN_MS)),
             received_at: instant(OPEN_MS + 12),
             sequence: Some(7),

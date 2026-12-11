@@ -2,7 +2,7 @@
 source: crates/ap-tui/tests/snapshot_test.rs
 expression: terminal.backend()
 ---
-" ◈ QUANT//OS   PAPER  │ Governance │ ●◐○◌ │ api 0.1.0 online 14:32:07 UTC [KILL]"
+" ◈ QUANT//OS   PAPER  │ Governance │ api 0.1.0 online        14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Risk Policy ━━━━━━━━━━━━━━ [LIVE LOCKED] ┓╭ Audit ────────────────────╮"
 "│ R │┃ LIVE LOCKED  CORE RISK POLICY (ap-core def…┃│APPEND-ONLY HASH-CHAINED A…│"
 "│ M │┃                                            ┃│                           │"

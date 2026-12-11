@@ -87,6 +87,8 @@ pub enum FeedProvider {
     Hyperliquid,
     /// Kraken spot.
     Kraken,
+    /// The merged public tape (`algopal tape`, `--live --universe`).
+    Tape,
     /// FX rates for the reporting currency.
     Oanda,
     /// Yahoo Finance, behind the unofficial-sources feature.
@@ -95,7 +97,13 @@ pub enum FeedProvider {
 
 impl FeedProvider {
     /// Every provider, in display order.
-    pub const ALL: [Self; 4] = [Self::Hyperliquid, Self::Kraken, Self::Oanda, Self::Yahoo];
+    pub const ALL: [Self; 5] = [
+        Self::Hyperliquid,
+        Self::Kraken,
+        Self::Tape,
+        Self::Oanda,
+        Self::Yahoo,
+    ];
 
     /// The two-letter tag used in the bar (`HL`, `KR`, `FX`, `YF`).
     #[must_use]
@@ -103,6 +111,7 @@ impl FeedProvider {
         match self {
             Self::Hyperliquid => "HL",
             Self::Kraken => "KR",
+            Self::Tape => "TP",
             Self::Oanda => "FX",
             Self::Yahoo => "YF",
         }
@@ -114,6 +123,7 @@ impl FeedProvider {
         match self {
             Self::Hyperliquid => "Hyperliquid",
             Self::Kraken => "Kraken",
+            Self::Tape => "Public tape",
             Self::Oanda => "OANDA",
             Self::Yahoo => "Yahoo Finance",
         }
@@ -1019,6 +1029,6 @@ mod tests {
         deduped.sort_unstable();
         deduped.dedup();
         assert_eq!(glyphs.len(), deduped.len(), "glyphs must be distinct");
-        assert_eq!(FeedProvider::ALL.len(), 4);
+        assert_eq!(FeedProvider::ALL.len(), 5);
     }
 }

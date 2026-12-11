@@ -110,6 +110,9 @@ pub struct LiveFeedConfig {
     pub depth: usize,
     /// Candle interval subscribed on adapters that stream candles (Hyperliquid).
     pub candle_timeframe: Timeframe,
+    /// Stream one public quote per symbol for the whole compiled universe
+    /// through [`ap_data::tape`], ignoring [`Self::symbols`] on the wire.
+    pub universe: bool,
 }
 
 /// Candle interval subscribed on adapters that stream candles (Hyperliquid).
@@ -138,7 +141,18 @@ impl LiveFeedConfig {
             symbols,
             depth: DEFAULT_LIVE_BOOK_DEPTH,
             candle_timeframe: DEFAULT_LIVE_CANDLE_TIMEFRAME,
+            universe: false,
         }
+    }
+
+    /// Streams every compiled symbol instead of the requested instruments.
+    ///
+    /// [`Self::symbols`] still names the chart's instruments; the tape carries
+    /// the quotes for the watchlist.
+    #[must_use]
+    pub fn with_universe(mut self, universe: bool) -> Self {
+        self.universe = universe;
+        self
     }
 
     /// Sets the venues to promote to, in order, after [`Self::venue`].
@@ -194,6 +208,87 @@ pub fn spawn_live_feed(
     tokio::spawn(run_chain(config, actions, shutdown))
 }
 
+/// Streams one public quote per symbol for the whole compiled universe.
+///
+/// The tape runs its venues in parallel (Kraken, Hyperliquid, Coinbase) and
+/// merges them into one tick stream, so the watchlist fills without a venue
+/// selector. No failover chain applies: the tape already spans venues.
+async fn run_universe_tape(actions: mpsc::Sender<Action>, shutdown: watch::Receiver<bool>) {
+    let plan = ap_data::tape::universe_plan();
+    let total = plan.routable();
+    let _ = actions.send(Action::EnableTapeFeed).await;
+    let _ = actions
+        .send(Action::Notify {
+            severity: ToastSeverity::Info,
+            message: format!("Public tape: streaming {total} symbols across 3 venues"),
+        })
+        .await;
+
+    let (ticks, mut incoming) = mpsc::channel::<MarketEvent>(1024);
+    let worker = tokio::spawn(ap_data::tape::run(plan, ticks, shutdown));
+
+    // The strip has a chip for Kraken and Hyperliquid, and a reader who sees
+    // `HYPERLIQUID` in a row under a dim chip reads the venue as offline. A
+    // venue's first tick is what turns its chip on; the tape's own chip turns on
+    // with the first tick of any venue.
+    let mut tape_live = false;
+    let mut venue_live: std::collections::BTreeSet<ProviderId> = std::collections::BTreeSet::new();
+    while let Some(event) = incoming.recv().await {
+        if !tape_live {
+            tape_live = true;
+            let _ = actions
+                .send(Action::SetFeedHealth {
+                    provider: FeedProvider::Tape,
+                    health: FeedHealth::Live,
+                })
+                .await;
+        }
+        if let Some((venue, provider)) = tape_feed_provider(&event)
+            && venue_live.insert(venue)
+        {
+            let _ = actions
+                .send(Action::SetFeedHealth {
+                    provider,
+                    health: FeedHealth::Live,
+                })
+                .await;
+        }
+        if actions
+            .send(Action::LiveMarketEvent(Box::new(event)))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    let _ = worker.await;
+}
+
+/// The venue a tape event came from and the feed-provider chip it lights.
+///
+/// Coinbase streams on the tape but has no chip in the strip.
+fn tape_feed_provider(event: &MarketEvent) -> Option<(ProviderId, FeedProvider)> {
+    let venue = venue_of(event)?;
+    let provider = match venue {
+        ProviderId::Kraken => FeedProvider::Kraken,
+        ProviderId::Hyperliquid => FeedProvider::Hyperliquid,
+        _ => return None,
+    };
+    Some((venue, provider))
+}
+
+/// The venue a market event came from.
+fn venue_of(event: &MarketEvent) -> Option<ProviderId> {
+    match event {
+        MarketEvent::Tick(tick) => Some(tick.venue),
+        MarketEvent::Trade(trade) => Some(trade.venue),
+        MarketEvent::BookSnapshot(snapshot) => Some(snapshot.venue),
+        MarketEvent::BookDelta(delta) => Some(delta.venue),
+        MarketEvent::Bar(bar) => Some(bar.venue),
+        _ => None,
+    }
+}
+
 /// The task body: announce the chain, subscribe through it, and report every
 /// promotion the supervisor makes.
 async fn run_chain(
@@ -201,6 +296,10 @@ async fn run_chain(
     actions: mpsc::Sender<Action>,
     shutdown: watch::Receiver<bool>,
 ) {
+    if config.universe {
+        run_universe_tape(actions, shutdown).await;
+        return;
+    }
     let venues = config.chain();
     let primary = venues[0];
     announce_start(&config, &venues, &actions).await;
@@ -243,7 +342,7 @@ async fn run_chain(
         // The select keeps the borrow of `state` inside the future, so the
         // branch only decides *what* woke the loop.
         let wake = tokio::select! {
-            event = inner_rx.recv() => Wake::Event(event),
+            event = inner_rx.recv() => Wake::Event(event.map(Box::new)),
             changed = state.changed() => {
                 let _ = changed;
                 Wake::State
@@ -261,11 +360,7 @@ async fn run_chain(
                         })
                         .await;
                 }
-                if actions
-                    .send(Action::LiveMarketEvent(Box::new(event)))
-                    .await
-                    .is_err()
-                {
+                if actions.send(Action::LiveMarketEvent(event)).await.is_err() {
                     break;
                 }
             }
@@ -384,7 +479,10 @@ async fn announce_disconnect(error: &DataError, active: LiveVenue, actions: &mps
 /// What woke the feed loop.
 enum Wake {
     /// A market event arrived, or the stream closed.
-    Event(Option<MarketEvent>),
+    ///
+    /// Boxed so the enum stays small: `MarketEvent` carries a whole `Tick`,
+    /// and the loop moves one event at a time anyway.
+    Event(Option<Box<MarketEvent>>),
     /// The chain reported a promotion.
     State,
 }

@@ -17,6 +17,7 @@
 
 pub mod bar_builder;
 pub mod coinbase;
+pub mod coinbase_ws;
 pub mod failover;
 pub mod families;
 pub mod fx;
@@ -29,6 +30,7 @@ pub mod session;
 pub mod source;
 pub mod symbols;
 pub mod tables;
+pub mod tape;
 pub mod types;
 
 #[cfg(feature = "unofficial-sources")]

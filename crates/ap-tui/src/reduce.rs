@@ -774,6 +774,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.set_live_active(venue);
             Vec::new()
         }
+        Action::EnableTapeFeed => {
+            state.set_live_tape();
+            Vec::new()
+        }
         Action::LiveMarketEvent(event) => {
             state.apply_live_event(&event);
             Vec::new()

@@ -1,9 +1,8 @@
 ---
 source: crates/ap-tui/tests/snapshot_test.rs
-assertion_line: 293
 expression: terminal.backend()
 ---
-" ◈ QUANT//OS   PAPER  │ Research │ ●◐○◌ │ api 0.1.0 online   14:32:07 UTC [KILL]"
+" ◈ QUANT//OS   PAPER  │ Research │ ●◐◌○◌ │ api 0.1.0 online  14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Backtest ━━━━━━━━━━━━━━┓╭ Report ─────────────────────────── [REPORT] ╮"
 "│▌╭ ◈ Command Palette · Ctrl+K ──────────────────────────────────────────────╮ │"
 "│ │ ❯ Search workspaces, panes, actions, strategies, themes…█          55/55 │ │"

@@ -2,7 +2,7 @@
 source: crates/ap-tui/tests/snapshot_test.rs
 expression: terminal.backend()
 ---
-" ◈ QUANT//OS   PAPER  │ Execution │ ●◐○◌ │ api 0.1.0 online  14:32:07 UTC [KILL]"
+" ◈ QUANT//OS   PAPER  │ Execution │ ●◐◌○◌ │ api 0.1.0 online 14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Order Ticket ━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Blotter ──────────────────╮"
 "│ R │┃ PAPER  INTENT → CONFIRM (120s TTL)         ┃│ORDER BLOTTER · PAPER VENUE│"
 "│ M │┃                                            ┃│ID         SYMBOL    SIDE …│"

@@ -281,8 +281,29 @@ fn parses_a_recorded_ticker_snapshot_into_a_tick() {
     assert_eq!(tick.venue_time, Some(instant(TICKER_TIME_MS)));
     assert_eq!(tick.received_at, instant(CLOCK_MS));
     assert_eq!(
+        tick.open_24h,
+        Some(price("45787.1")),
+        "the v2 ticker's change is absolute: open = last - change"
+    );
+    assert_eq!(
         tick.sequence, None,
         "the ticker's trade count is not a book sequence"
+    );
+}
+
+#[test]
+fn a_ticker_without_change_leaves_the_24h_open_unknown() {
+    let mut parser = btc_parser(CLOCK_MS);
+    let frame = r#"{"channel":"ticker","type":"update","data":[{"symbol":"BTC/USD",
+        "bid":42801.8,"ask":42801.9,"last":42801.9,
+        "timestamp":"2026-12-05T23:44:30.977641Z"}]}"#;
+    let outcome = parser.parse(frame).expect("ticker without change");
+    let MarketEvent::Tick(tick) = &outcome.events[0] else {
+        panic!("expected a tick");
+    };
+    assert_eq!(
+        tick.open_24h, None,
+        "an absent change must not be read as a zero move"
     );
 }
 

@@ -138,7 +138,7 @@ fn eighty_columns_keep_identity_mode_health_feeds_and_clock() {
     let text = render(&state, 80, 24);
     let line = status_line(&text);
 
-    // Feeds compact to their four glyphs (fixed provider order, distinct
+    // Feeds compact to one glyph each (fixed provider order, distinct
     // shapes) so identity, health, the clock and [KILL] all fit (D-039).
     for needle in [
         "QUANT//OS",
@@ -146,7 +146,7 @@ fn eighty_columns_keep_identity_mode_health_feeds_and_clock() {
         "Research",
         "api 0.1.0",
         "online",
-        "●◐○◌",
+        "●◐◌○◌",
         "14:32:07 UTC",
         "[KILL]",
     ] {

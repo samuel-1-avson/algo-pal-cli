@@ -6,11 +6,13 @@
 //! published only after the local book reproduces the venue's checksum.
 
 use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr;
 use std::sync::Arc;
 
 use ap_core::enums::{OrderSide, ProviderId};
 use ap_core::{Clock, Price, Qty};
 use jiff::Timestamp;
+use rust_decimal::Decimal;
 use tracing::{debug, warn};
 
 use crate::source::{DataError, validate_symbols};
@@ -315,6 +317,7 @@ impl WsMessageParser {
             let bid = optional_price(entry, "bid", "ticker")?;
             let ask = optional_price(entry, "ask", "ticker")?;
             let last = optional_price(entry, "last", "ticker")?;
+            let change = optional_change(entry, "change", "ticker")?;
             let bid_qty = optional_qty(entry, "bid_qty", "ticker")?;
             let ask_qty = optional_qty(entry, "ask_qty", "ticker")?;
             let venue_time = timestamp_field(entry, "timestamp", "ticker")?;
@@ -329,6 +332,17 @@ impl WsMessageParser {
                 );
                 continue;
             }
+            // The v2 ticker publishes the absolute 24h change, not the open:
+            // open = last - change. The change is signed, so it cannot go
+            // through `Price`. A missing change leaves the field unknown rather
+            // than inventing today's price as yesterday's.
+            let open_24h = match (last, change) {
+                (Some(last), Some(change)) => last
+                    .amount()
+                    .checked_sub(change)
+                    .and_then(|open| Price::try_from(open).ok()),
+                _ => None,
+            };
             events.push(MarketEvent::Tick(Tick {
                 symbol: symbol.to_owned(),
                 venue: ProviderId::Kraken,
@@ -337,6 +351,7 @@ impl WsMessageParser {
                 ask,
                 bid_qty,
                 ask_qty,
+                open_24h,
                 venue_time: Some(venue_time),
                 received_at,
                 sequence: None,
@@ -606,6 +621,23 @@ fn optional_qty(
 ) -> Result<Option<Qty>, DataError> {
     optional_number(frame, name, channel)?
         .map(|text| non_negative_qty(text, name, channel))
+        .transpose()
+}
+
+/// Reads an optional signed 24h change.
+///
+/// `Price` is positive-only, so a falling market's change (`-2985.2`) cannot
+/// use it; the value stays a raw decimal until the open is reconstructed.
+fn optional_change(
+    frame: &RawValue,
+    name: &str,
+    channel: &'static str,
+) -> Result<Option<Decimal>, DataError> {
+    optional_number(frame, name, channel)?
+        .map(|text| {
+            Decimal::from_str(text)
+                .map_err(|error| protocol(format!("{channel} field {name:?} {text:?}: {error}")))
+        })
         .transpose()
 }
 

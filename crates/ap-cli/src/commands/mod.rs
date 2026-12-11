@@ -53,6 +53,7 @@ mod risk;
 mod scan;
 mod sql;
 mod strategy;
+mod tape;
 
 pub use live_history::backfill_live_chart;
 
@@ -214,6 +215,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Quote(args)) => quote::run(args, out).await.map(Dispatched::from),
         Some(Command::Candles(args)) => candles::run(args, out).await.map(Dispatched::from),
         Some(Command::Book(args)) => book::run(args, out).await.map(Dispatched::from),
+        Some(Command::Tape(args)) => tape::run(args, out).await.map(Dispatched::from),
         Some(Command::Data(args)) => data::run(args, out).await.map(Dispatched::from),
         Some(Command::Calendar(args)) => calendar::run(args, out).map(Dispatched::from),
         Some(Command::Backtest(args)) => backtest::run(args, out).await.map(Dispatched::from),
@@ -267,6 +269,7 @@ const fn phase_of(command: &Command) -> u8 {
         Command::Quote(_)
         | Command::Candles(_)
         | Command::Book(_)
+        | Command::Tape(_)
         | Command::Data(_)
         | Command::Calendar(_)
         | Command::Config(_) => phase::MARKET_DATA,
@@ -475,6 +478,7 @@ impl ProviderSet {
                     ask: book.best_ask(),
                     bid_qty: book.bids.first().map(|level| level.qty),
                     ask_qty: book.asks.first().map(|level| level.qty),
+                    open_24h: None,
                     venue_time: book.venue_time,
                     received_at: book.received_at,
                     sequence: book.sequence,

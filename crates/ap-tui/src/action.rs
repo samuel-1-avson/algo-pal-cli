@@ -426,6 +426,8 @@ pub enum Action {
     ClearCrosshair,
     /// Mark a live public WebSocket preview stream active.
     EnableLiveFeed(ProviderId),
+    /// Mark the multi-venue public tape active (`--live --universe`).
+    EnableTapeFeed,
     /// One normalized market-data event streamed by `--live-feed`.
     LiveMarketEvent(Box<MarketEvent>),
     /// The wall-clock instant behind the venue clock and session tag.

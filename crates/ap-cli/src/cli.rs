@@ -43,6 +43,11 @@ pub struct Cli {
     #[arg(long = "live", alias = "live-feed")]
     pub live: bool,
 
+    /// With `--live`, stream one public quote for every compiled symbol (759)
+    /// instead of the requested instruments. Same feed as `algopal tape`.
+    #[arg(long)]
+    pub universe: bool,
+
     /// Venue for `--live` WebSocket preview (`hyperliquid`, `hl-testnet`, `kraken`).
     /// Without it, the configured `[data].streaming` chain is used, in order.
     #[arg(long)]
@@ -93,6 +98,8 @@ pub enum Command {
     /// Print the order book for a symbol.
     #[command(visible_alias = "ob")]
     Book(BookArgs),
+    /// Stream one live public quote per symbol for the whole universe.
+    Tape(TapeArgs),
     /// Download and inspect historical data.
     Data(DataArgs),
     /// Show scheduled macro releases from official ICS calendars.
@@ -355,6 +362,20 @@ pub struct SymbolsArgs {
     /// Only symbols containing this text, ignoring case.
     #[arg(long, value_name = "TEXT")]
     pub search: Option<String>,
+}
+
+/// Options of `algopal tape`.
+#[derive(Debug, Args)]
+pub struct TapeArgs {
+    /// Symbols to stream, comma separated; defaults to the whole universe.
+    #[arg(long, value_delimiter = ',', value_name = "SYMBOLS")]
+    pub symbols: Vec<String>,
+    /// Seconds of ticks to collect before printing the snapshot.
+    #[arg(long, value_name = "SECONDS", default_value_t = 10)]
+    pub seconds: u64,
+    /// Only print symbols carried by this venue.
+    #[arg(long, value_enum, value_name = "VENUE")]
+    pub venue: Option<ProviderChoice>,
 }
 
 /// Options of `data backfill`.
@@ -1081,7 +1102,7 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 27] = [
+    const NOUNS: [&str; 28] = [
         "tui",
         "live",
         "sql",
@@ -1090,6 +1111,7 @@ mod tests {
         "quote",
         "candles",
         "book",
+        "tape",
         "data",
         "calendar",
         "backtest",

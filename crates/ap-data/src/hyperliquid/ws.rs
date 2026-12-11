@@ -1259,6 +1259,7 @@ impl WsMessageParser {
                 ask: None,
                 bid_qty: None,
                 ask_qty: None,
+                open_24h: None,
                 venue_time: None,
                 received_at,
                 sequence: None,

@@ -2,7 +2,7 @@
 source: crates/ap-tui/tests/snapshot_test.rs
 expression: terminal.backend()
 ---
-" ◈ QUANT//OS   PAPER  │ Markets │ ●◐○◌ │ api 0.1.0 online    14:32:07 UTC [KILL]"
+" ◈ QUANT//OS   PAPER  │ Markets │ ●◐◌○◌ │ api 0.1.0 online   14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Watchlist ━━━━━━━┓╭ Chart ─────────── [HD CANDLE] ╮╭ Order Book ──────╮"
 "│ R │┃WATCHLIST · 760     ┃│CHART · BTC/USD · 1h · 48 bars…││ORDER BOOK · BTC/…│"
 "│▌M │┃1 with candles      ┃│┄ ┄ ┄ ┄ ┄ ┄ ┄ ┄╷╷ ┄ │ 119.46   ││ASKS              │"
