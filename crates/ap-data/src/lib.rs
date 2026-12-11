@@ -28,6 +28,7 @@ pub mod quality;
 pub mod session;
 pub mod source;
 pub mod symbols;
+pub mod tables;
 pub mod types;
 
 #[cfg(feature = "unofficial-sources")]
@@ -55,7 +56,10 @@ pub use session::{
     SessionPhase, SessionWindow, SessionWindowSpec, WeekdayMask,
 };
 pub use source::{DataError, MarketDataSource, validate_depth, validate_symbols};
-pub use symbols::{KRAKEN_PAIRS, KrakenPair, kraken_pair_for_symbol, symbol_for_kraken_pair};
+pub use symbols::{
+    KRAKEN_PAIRS, KrakenPair, UNIVERSE, UniverseEntry, kraken_pair_for_symbol,
+    symbol_for_kraken_pair, universe_entry,
+};
 pub use types::{
     BackfillRequest, Bar, BookDelta, BookLevel, BookSnapshot, Capabilities, Capability, FeedHealth,
     MarketEvent, Tick, Trade, timeframe_millis,

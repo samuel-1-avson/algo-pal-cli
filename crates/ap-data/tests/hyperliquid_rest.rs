@@ -35,6 +35,11 @@ const BOOK_FIXTURE: &str = include_str!("fixtures/hyperliquid_rest/l2_book_btc.j
 /// Raw public response from `POST /info {"type":"metaAndAssetCtxs"}`.
 const META_FIXTURE: &str = include_str!("fixtures/hyperliquid_rest/meta_and_asset_ctxs.json");
 
+/// The full `metaAndAssetCtxs` snapshot `scripts/gen_symbols.py` generated the
+/// symbol table from; the membership test below re-derives liveness from it.
+const UNIVERSE_SNAPSHOT: &str =
+    include_str!("fixtures/symbol_universe/hyperliquid_meta_and_asset_ctxs.json");
+
 /// `startTime` of the recorded candle request (`2026-11-28T22:41:26Z`).
 const CANDLE_START_MS: i64 = 1_795_905_686_000;
 
@@ -533,18 +538,19 @@ fn the_symbol_table_is_explicit_and_never_fuzzy() {
 
 #[test]
 fn every_mapped_coin_appears_in_the_recorded_meta_universe() {
-    let meta: Value = serde_json::from_str(META_FIXTURE).expect("meta fixture is JSON");
+    let meta: Value = serde_json::from_str(UNIVERSE_SNAPSHOT).expect("universe snapshot is JSON");
     let universe = meta[0]["universe"]
         .as_array()
         .expect("meta.universe is an array");
-    let names: Vec<&str> = universe
+    let live: Vec<&str> = universe
         .iter()
+        .filter(|asset| asset["isDelisted"] != json!(true))
         .filter_map(|asset| asset["name"].as_str())
         .collect();
 
     for (symbol, coin) in ap_data::hyperliquid::rest::SYMBOL_COINS {
         assert!(
-            names.contains(coin),
+            live.contains(coin),
             "{symbol} maps to {coin}, which the venue does not list"
         );
     }

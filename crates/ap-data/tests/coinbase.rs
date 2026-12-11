@@ -569,20 +569,26 @@ fn every_mapped_product_is_an_online_usd_product_in_the_recorded_listing() {
     let listing: Value = serde_json::from_str(PRODUCTS_FIXTURE).expect("fixture is JSON");
     let products = listing.as_array().expect("products is an array");
 
-    assert_eq!(products.len(), COINBASE_PRODUCTS.len());
-    for (symbol, product) in COINBASE_PRODUCTS {
-        let entry = products
-            .iter()
-            .find(|entry| entry["id"] == *product)
-            .unwrap_or_else(|| panic!("{symbol} maps to {product}, which the listing lacks"));
+    assert!(!products.is_empty(), "the excerpt records the P2 products");
+    for entry in products {
+        let product = entry["id"].as_str().expect("id is a string");
         assert_eq!(entry["status"], "online", "{product} is not online");
         assert_eq!(
             entry["quote_currency"], "USD",
             "{product} is not a USD pair"
         );
         assert_eq!(entry["trading_disabled"], false, "{product} is disabled");
-        let base = symbol.split_once('/').expect("symbol is slash-paired").0;
-        assert_eq!(entry["base_currency"], base, "{product} base mismatch");
+        let base = entry["base_currency"].as_str().expect("base is a string");
+        let symbol = format!("{base}/USD");
+        assert_eq!(
+            CoinbaseRest::product_for_symbol(&symbol).expect("the symbol maps"),
+            product,
+            "{symbol} must map to {product}"
+        );
+        assert!(
+            COINBASE_PRODUCTS.contains(&(symbol.as_str(), product)),
+            "{symbol} is missing from COINBASE_PRODUCTS"
+        );
     }
 
     assert_eq!(

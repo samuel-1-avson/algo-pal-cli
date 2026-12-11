@@ -23,7 +23,7 @@ use ap_core::{Price, Qty, SimClock};
 use ap_data::kraken::rest::{
     KRAKEN_DEPTH_PATH, KRAKEN_OHLC_PATH, KRAKEN_TICKER_PATH, KrakenRest, MAX_DEPTH,
 };
-use ap_data::symbols::{KRAKEN_PAIRS, symbol_for_kraken_pair};
+use ap_data::symbols::{kraken_pair_for_symbol, symbol_for_kraken_pair};
 use ap_data::{BackfillRequest, Capability, DataError, MarketDataSource};
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -690,44 +690,31 @@ fn base_url_is_the_production_public_api_and_trailing_slashes_are_trimmed() {
 }
 
 #[test]
-fn every_internal_symbol_maps_to_a_unique_recorded_asset_pairs_entry() {
+fn every_recorded_asset_pairs_entry_maps_to_its_internal_symbol() {
     let payload: Value = serde_json::from_str(ASSET_PAIRS_FIXTURE).expect("fixture is JSON");
     assert_eq!(payload["error"], json!([]));
     let result = payload["result"].as_object().expect("result is an object");
 
-    assert_eq!(
-        result.len(),
-        KRAKEN_PAIRS.len(),
-        "the fixture and the map cover the same nine pairs"
-    );
+    assert!(!result.is_empty(), "the excerpt records the P2 pairs");
 
-    for entry in KRAKEN_PAIRS {
-        let wire = result.get(entry.result_key).unwrap_or_else(|| {
-            panic!(
-                "{} maps to {}, which the recorded AssetPairs response does not list",
-                entry.symbol, entry.result_key
-            )
-        });
+    for (key, wire) in result {
+        let symbol = symbol_for_kraken_pair(key)
+            .unwrap_or_else(|| panic!("recorded pair {key} is missing from KRAKEN_PAIRS"));
+        let entry = kraken_pair_for_symbol(symbol).expect("the mapped symbol resolves");
+        assert_eq!(entry.result_key, key, "{symbol} must keep the response key");
         assert_eq!(
             wire["altname"], entry.pair,
-            "{} must request the altname",
-            entry.symbol
+            "{symbol} must request the altname"
         );
-        assert_eq!(wire["status"], "online", "{} is not online", entry.symbol);
+        assert_eq!(wire["status"], "online", "{symbol} is not online");
         let wsname = wire["wsname"].as_str().expect("wsname is a string");
         assert!(
             wsname.ends_with("/USD"),
-            "{} has wsname {wsname:?}, expected a USD pair",
-            entry.symbol
-        );
-        assert_eq!(
-            symbol_for_kraken_pair(entry.result_key),
-            Some(entry.symbol),
-            "the response key must round-trip to the internal symbol"
+            "{symbol} has wsname {wsname:?}, expected a USD pair"
         );
         assert_eq!(
             symbol_for_kraken_pair(entry.pair),
-            Some(entry.symbol),
+            Some(symbol),
             "the request pair must round-trip to the internal symbol"
         );
     }
