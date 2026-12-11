@@ -82,6 +82,24 @@ pub fn plan(symbols: &[String]) -> TapePlan {
     plan
 }
 
+/// The venue the tape streams `symbol` from, if the universe lists it.
+///
+/// Mirrors [`plan`]'s precedence (Kraken, then Hyperliquid, then Coinbase) so a
+/// chart pinned to a symbol reads the same venue the tape quotes it from.
+#[must_use]
+pub fn venue_for(symbol: &str) -> Option<ProviderId> {
+    let entry = UNIVERSE.iter().find(|entry| entry.symbol == symbol)?;
+    if entry.kraken.is_some() {
+        Some(ProviderId::Kraken)
+    } else if entry.hyperliquid.is_some() {
+        Some(ProviderId::Hyperliquid)
+    } else if entry.coinbase.is_some() {
+        Some(ProviderId::Coinbase)
+    } else {
+        None
+    }
+}
+
 /// Routes every symbol in the compiled universe.
 #[must_use]
 pub fn universe_plan() -> TapePlan {
