@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_data::bar_builder::{BarBuilder, BarBuilderConfig};
@@ -30,7 +30,14 @@ use crate::widgets::toast::ToastSeverity;
 /// How long the writer buffers before appending what it has.
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 /// How many bars one Parquet append may carry.
-const FLUSH_BATCH: usize = 512;
+/// Hard cap on buffered rows, whatever the interval.
+///
+/// The cap exists to bound memory, not to pace the disk: one append writes one
+/// Parquet part per `(venue, symbol, timeframe, month)` partition, so a writer
+/// that carries the universe must be paced by its [`S1Writer::spawn_for_with_flush`]
+/// interval alone. Flushing a whole universe on a small row count would leave
+/// thousands of parts a day (D-089).
+const FLUSH_BATCH: usize = 200_000;
 
 /// Builds one live 1 s bucket per `(symbol, venue)` from the trade stream.
 ///
@@ -86,9 +93,10 @@ impl LocalS1 {
 
 /// Appends closed local bars to the history store on its own thread.
 ///
-/// Bars are buffered for at most [`FLUSH_INTERVAL`] (or [`FLUSH_BATCH`] rows)
-/// and appended as one part, so a stream of 1 s bars costs one small write a
-/// second rather than one per bar. [`Self::finish`] drains the buffer before
+/// Bars are buffered until the writer's interval elapses (or the memory cap of
+/// [`FLUSH_BATCH`] rows is reached) and appended as one batch, so a stream of
+/// 1 s bars costs one small write a second rather than one per bar, and a
+/// universe writer costs one part per symbol per hour. [`Self::finish`] drains the buffer before
 /// the thread exits; the first failed append is reported once as an error
 /// toast, because a read-only preview must keep running when the disk does not.
 #[derive(Debug)]
@@ -118,11 +126,27 @@ impl S1Writer {
         notices: Option<tokio_mpsc::Sender<Action>>,
         label: &'static str,
     ) -> Self {
+        Self::spawn_for_with_flush(root, notices, label, FLUSH_INTERVAL)
+    }
+
+    /// Spawns the writer, buffering for at most `flush_interval` per append.
+    ///
+    /// One append writes one Parquet part per `(venue, symbol, timeframe,
+    /// month)` partition, so a writer that carries a whole universe must flush
+    /// on a much longer interval than a single series: an hourly flush writes
+    /// one small part per symbol per hour instead of one per second.
+    #[must_use]
+    pub fn spawn_for_with_flush(
+        root: PathBuf,
+        notices: Option<tokio_mpsc::Sender<Action>>,
+        label: &'static str,
+        flush_interval: Duration,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let announce = notices.clone();
         let handle = thread::Builder::new()
             .name("ap-bar-writer".to_owned())
-            .spawn(move || run_writer(&root, &receiver, notices.as_ref(), label));
+            .spawn(move || run_writer(&root, &receiver, notices.as_ref(), label, flush_interval));
         match handle {
             Ok(handle) => Self {
                 sender,
@@ -167,20 +191,28 @@ fn run_writer(
     receiver: &Receiver<Bar>,
     notices: Option<&tokio_mpsc::Sender<Action>>,
     label: &'static str,
+    flush_interval: Duration,
 ) {
     let store = HistoryStore::new(root);
     let mut pending: Vec<Bar> = Vec::new();
     let mut reported = false;
+    // The deadline is wall time since the last append, not time since the last
+    // bar: a universe closes bars every second, so an idle timeout would never
+    // fire and the batch cap would do all the pacing.
+    let mut deadline = Instant::now() + flush_interval;
     loop {
-        match receiver.recv_timeout(FLUSH_INTERVAL) {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(wait) {
             Ok(bar) => {
                 pending.push(bar);
                 if pending.len() >= FLUSH_BATCH {
                     flush(&store, &mut pending, notices, &mut reported, label);
+                    deadline = Instant::now() + flush_interval;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
                 flush(&store, &mut pending, notices, &mut reported, label);
+                deadline = Instant::now() + flush_interval;
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }

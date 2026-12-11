@@ -41,6 +41,7 @@ pub mod reduce;
 pub mod render;
 pub mod saved_theme;
 pub mod state;
+pub mod tape_bars;
 pub mod theme;
 pub mod widgets;
 pub mod workspaces;

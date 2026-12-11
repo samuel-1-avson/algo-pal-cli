@@ -17,6 +17,7 @@ use ap_data::{
     ChainMember, DataError, FailoverPolicy, FailoverSource, MarketDataSource, MarketEvent,
     SwitchReason,
 };
+use jiff::Timestamp;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -24,9 +25,24 @@ use crate::action::Action;
 use crate::live_s1::{LocalS1, S1Writer};
 use crate::preset::LayoutPreset;
 use crate::state::Workspace;
+use crate::tape_bars::TapeBars;
 use crate::theme::ThemeName;
 use crate::widgets::status::{FeedHealth, FeedProvider};
 use crate::widgets::toast::ToastSeverity;
+
+/// How often the tape's bar fold is asked to close finished minutes.
+///
+/// Once a second, so a bar lands in the chart within a second of its minute
+/// ending even when that symbol never ticks again (D-089).
+const TAPE_CLOCK: Duration = Duration::from_secs(1);
+
+/// How long the tape's universe writer buffers before one store append.
+///
+/// The append path publishes one Parquet part per symbol partition, so a
+/// second-by-second flush would write a thousand tiny files a second. An hour
+/// keeps the part count to one per symbol per hour and loses at most an hour of
+/// bars if the process dies without a graceful finish.
+const TAPE_STORE_FLUSH: Duration = Duration::from_secs(3_600);
 
 /// Default L2 book depth requested for live preview streams.
 pub const DEFAULT_LIVE_BOOK_DEPTH: usize = 20;
@@ -185,14 +201,12 @@ impl LiveFeedConfig {
     ///
     /// [`Self::symbols`] still names the chart's instruments; the tape carries
     /// the quotes for the watchlist.
+    /// The tape folds its own 1 m bars from the quotes it already streams, so
+    /// the tape keeps the store root instead of clearing it: every symbol's
+    /// closed bar lands in the history store (D-089).
     #[must_use]
     pub fn with_universe(mut self, universe: bool) -> Self {
         self.universe = universe;
-        if universe {
-            // The tape streams prices for the whole universe and subscribes no
-            // candles, so a bar store here would only collect dust.
-            self.bar_history_root = None;
-        }
         self
     }
 
@@ -277,24 +291,50 @@ async fn fold_s1_trade(
         .is_ok()
 }
 
-/// Streams one public quote per symbol for the whole compiled universe.
+/// Streams one public quote per symbol for the whole compiled universe, and
+/// folds those quotes into a `1m` bar series per symbol.
 ///
 /// The tape runs its venues in parallel (Kraken, Hyperliquid, Coinbase) and
 /// merges them into one tick stream, so the watchlist fills without a venue
 /// selector. No failover chain applies: the tape already spans venues.
-async fn run_universe_tape(actions: mpsc::Sender<Action>, shutdown: watch::Receiver<bool>) {
+///
+/// Every closed bar reaches the chart as [`MarketEvent::Bar`] and, when the
+/// session has a history root, the store on the writer thread. One clock tick a
+/// second closes every bucket whose minute has passed, so a symbol that quotes
+/// once and then goes quiet still delivers its bar on time (D-089).
+async fn run_universe_tape(
+    config: &LiveFeedConfig,
+    actions: mpsc::Sender<Action>,
+    shutdown: watch::Receiver<bool>,
+) {
     let plan = ap_data::tape::universe_plan();
     let total = plan.routable();
     let _ = actions.send(Action::EnableTapeFeed).await;
     let _ = actions
         .send(Action::Notify {
             severity: ToastSeverity::Info,
-            message: format!("Public tape: streaming {total} symbols across 3 venues"),
+            message: format!("Public tape: streaming {total} symbols, 1m bars for every one"),
         })
         .await;
 
     let (ticks, mut incoming) = mpsc::channel::<MarketEvent>(1024);
+    let mut tape_shutdown = shutdown.clone();
     let worker = tokio::spawn(ap_data::tape::run(plan, ticks, shutdown));
+
+    // One append writes one Parquet part per symbol partition, so the universe
+    // writer buffers for an hour instead of a second: 759 symbols flushing
+    // every second would publish 759 tiny files a second.
+    let mut writer = config.bar_history_root.clone().map(|root| {
+        S1Writer::spawn_for_with_flush(
+            root,
+            Some(actions.clone()),
+            "Tape 1 m bars",
+            TAPE_STORE_FLUSH,
+        )
+    });
+    let mut bars = TapeBars::new();
+    let mut clock = tokio::time::interval(TAPE_CLOCK);
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // The strip has a chip for Kraken and Hyperliquid, and a reader who sees
     // `HYPERLIQUID` in a row under a dim chip reads the venue as offline. A
@@ -302,35 +342,79 @@ async fn run_universe_tape(actions: mpsc::Sender<Action>, shutdown: watch::Recei
     // with the first tick of any venue.
     let mut tape_live = false;
     let mut venue_live: std::collections::BTreeSet<ProviderId> = std::collections::BTreeSet::new();
-    while let Some(event) = incoming.recv().await {
-        if !tape_live {
-            tape_live = true;
-            let _ = actions
-                .send(Action::SetFeedHealth {
-                    provider: FeedProvider::Tape,
-                    health: FeedHealth::Live,
-                })
-                .await;
-        }
-        if let Some((venue, provider)) = tape_feed_provider(&event)
-            && venue_live.insert(venue)
-        {
-            let _ = actions
-                .send(Action::SetFeedHealth {
-                    provider,
-                    health: FeedHealth::Live,
-                })
-                .await;
-        }
-        if actions
-            .send(Action::LiveMarketEvent(Box::new(event)))
-            .await
-            .is_err()
-        {
-            break;
+    'tape: loop {
+        tokio::select! {
+            event = incoming.recv() => {
+                let Some(event) = event else { break };
+                if !tape_live {
+                    tape_live = true;
+                    let _ = actions
+                        .send(Action::SetFeedHealth {
+                            provider: FeedProvider::Tape,
+                            health: FeedHealth::Live,
+                        })
+                        .await;
+                }
+                if let Some((venue, provider)) = tape_feed_provider(&event)
+                    && venue_live.insert(venue)
+                {
+                    let _ = actions
+                        .send(Action::SetFeedHealth {
+                            provider,
+                            health: FeedHealth::Live,
+                        })
+                        .await;
+                }
+                if let MarketEvent::Tick(tick) = &event
+                    && let Ok(Some(bar)) = bars.on_tick(tick)
+                    && !emit_tape_bar(&actions, writer.as_ref(), bar).await
+                {
+                    break 'tape;
+                }
+                if actions
+                    .send(Action::LiveMarketEvent(Box::new(event)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            _ = clock.tick() => {
+                for bar in bars.flush(Timestamp::now()) {
+                    if !emit_tape_bar(&actions, writer.as_ref(), bar).await {
+                        break 'tape;
+                    }
+                }
+            }
+            _ = tape_shutdown.changed() => {
+                if *tape_shutdown.borrow() {
+                    break;
+                }
+            }
         }
     }
+    if let Some(writer) = writer.take() {
+        writer.finish();
+    }
     let _ = worker.await;
+}
+
+/// Shows one closed tape bar to the chart and queues it for the store.
+///
+/// Returns [`false`] when the action channel is closed and the tape should
+/// stop; a missing writer (no history root) only skips the store.
+async fn emit_tape_bar(
+    actions: &mpsc::Sender<Action>,
+    writer: Option<&S1Writer>,
+    bar: ap_data::Bar,
+) -> bool {
+    if let Some(writer) = writer {
+        writer.enqueue(bar.clone());
+    }
+    actions
+        .send(Action::LiveMarketEvent(Box::new(MarketEvent::Bar(bar))))
+        .await
+        .is_ok()
 }
 
 /// The venue a tape event came from and the feed-provider chip it lights.
@@ -367,7 +451,7 @@ async fn run_chain(
     shutdown: watch::Receiver<bool>,
 ) {
     if config.universe {
-        run_universe_tape(actions, shutdown).await;
+        run_universe_tape(&config, actions, shutdown).await;
         return;
     }
     let venues = config.chain();
