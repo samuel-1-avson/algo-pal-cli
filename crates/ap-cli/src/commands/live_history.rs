@@ -118,6 +118,11 @@ pub fn plan(config: &LiveFeedConfig, chart_symbol: Option<&str>) -> Vec<Series> 
 
 /// Adds one series unless the plan already holds it.
 fn push_series(out: &mut Vec<Series>, symbol: &str, timeframe: Timeframe) {
+    // No venue serves 1 s history: the interval is built locally from the
+    // preview's own prints (P5c-T06), so it never belongs in a backfill plan.
+    if timeframe == Timeframe::S1 {
+        return;
+    }
     if out
         .iter()
         .any(|series| series.symbol == symbol && series.timeframe == timeframe)
@@ -378,6 +383,19 @@ mod tests {
         );
         assert_eq!(plan[0].bars, 1_440);
         assert_eq!(plan[6].bars, 365);
+    }
+
+    #[test]
+    fn the_plan_never_asks_a_venue_for_one_second_bars() {
+        let mut config = config(&["BTC/USD"]);
+        config.candle_timeframe = Timeframe::S1;
+        let plan = plan(&config, Some("BTC/USD"));
+
+        assert!(
+            plan.iter().all(|series| series.timeframe != Timeframe::S1),
+            "a live-built interval must not appear in a backfill plan: {plan:?}"
+        );
+        assert_eq!(plan.len(), TIMEFRAME_LADDER.len());
     }
 
     #[test]

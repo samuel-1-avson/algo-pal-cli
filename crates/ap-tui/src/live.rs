@@ -6,6 +6,7 @@
 //! keys, no account subscriptions, and no order placement paths exist here.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::action::Action;
+use crate::live_s1::{LocalS1, S1Writer};
 use crate::preset::LayoutPreset;
 use crate::state::Workspace;
 use crate::theme::ThemeName;
@@ -113,6 +115,13 @@ pub struct LiveFeedConfig {
     /// Stream one public quote per symbol for the whole compiled universe
     /// through [`ap_data::tape`], ignoring [`Self::symbols`] on the wire.
     pub universe: bool,
+    /// History store the locally built 1 s bars are appended to.
+    ///
+    /// `None` keeps the series in memory only: the chart still grows a live
+    /// `S1` bucket, but the next session starts empty. The TUI passes the same
+    /// root its [`InProcessClient`](crate::InProcessClient) reads, so a saved
+    /// bar reloads through `:candles … --tf 1s`.
+    pub s1_history_root: Option<PathBuf>,
 }
 
 /// Candle interval subscribed on adapters that stream candles (Hyperliquid).
@@ -142,7 +151,16 @@ impl LiveFeedConfig {
             depth: DEFAULT_LIVE_BOOK_DEPTH,
             candle_timeframe: DEFAULT_LIVE_CANDLE_TIMEFRAME,
             universe: false,
+            s1_history_root: None,
         }
+    }
+
+    /// Saves the locally built 1 s series under `root` so the next session
+    /// reloads it through the history store instead of starting from zero.
+    #[must_use]
+    pub fn with_s1_history(mut self, root: PathBuf) -> Self {
+        self.s1_history_root = Some(root);
+        self
     }
 
     /// Streams every compiled symbol instead of the requested instruments.
@@ -206,6 +224,34 @@ pub fn spawn_live_feed(
     shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(run_chain(config, actions, shutdown))
+}
+
+/// Folds one print into the local 1 s series.
+///
+/// A print inside the open bucket does nothing; a print that proves the bucket
+/// is over closes it, and the finished bar goes both to the chart (which shows
+/// it when the pane is on this symbol at `S1`) and to the writer, so the next
+/// `:candles --tf 1s` reads it back. Returns `false` when the action channel
+/// closed and the pump should stop.
+async fn fold_s1_trade(
+    trade: &ap_data::Trade,
+    local_s1: &mut LocalS1,
+    writer: Option<&S1Writer>,
+    actions: &mpsc::Sender<Action>,
+) -> bool {
+    let Ok(Some(bar)) = local_s1.on_trade(trade) else {
+        // `None` is a print inside the open bucket; `Err` is a print the
+        // builder refuses. Either way the stream keeps running and the next
+        // print re-anchors the bucket.
+        return true;
+    };
+    if let Some(writer) = writer {
+        writer.enqueue(bar.clone());
+    }
+    actions
+        .send(Action::LiveMarketEvent(Box::new(MarketEvent::Bar(bar))))
+        .await
+        .is_ok()
 }
 
 /// Streams one public quote per symbol for the whole compiled universe.
@@ -338,6 +384,14 @@ async fn run_chain(
 
     let mut active = primary;
     let mut marked_live = false;
+    // The 1 s series is built here, from the prints the preview already
+    // streams: no venue serves `S1`, and a trade that opens the next second is
+    // the only thing that closes a bucket (P5c-T06, D-074).
+    let mut local_s1 = LocalS1::new();
+    let writer = config
+        .s1_history_root
+        .clone()
+        .map(|root| S1Writer::spawn(root, Some(actions.clone())));
     loop {
         // The select keeps the borrow of `state` inside the future, so the
         // branch only decides *what* woke the loop.
@@ -360,6 +414,11 @@ async fn run_chain(
                         })
                         .await;
                 }
+                if let MarketEvent::Trade(trade) = event.as_ref()
+                    && !fold_s1_trade(trade, &mut local_s1, writer.as_ref(), &actions).await
+                {
+                    break;
+                }
                 if actions.send(Action::LiveMarketEvent(event)).await.is_err() {
                     break;
                 }
@@ -381,6 +440,9 @@ async fn run_chain(
         }
     }
 
+    if let Some(writer) = writer {
+        writer.finish();
+    }
     if let Ok(Err(err)) = source_task.await
         && !*shutdown.borrow()
     {

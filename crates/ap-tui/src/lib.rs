@@ -34,6 +34,7 @@ pub mod event;
 pub mod keymap;
 pub mod layout;
 pub mod live;
+pub mod live_s1;
 pub mod palette;
 pub mod preset;
 pub mod reduce;

@@ -173,11 +173,17 @@ fn build_startup(
     let live_config = if live {
         let chain = resolve_live_chain(venue, &canonical_symbols)?;
         let primary = chain.first().copied().unwrap_or_default();
-        Some(
-            LiveFeedConfig::for_venue(primary, canonical_symbols.clone())
-                .with_failover(chain.iter().skip(1).copied().collect())
-                .with_universe(universe),
-        )
+        let mut config = LiveFeedConfig::for_venue(primary, canonical_symbols.clone())
+            .with_failover(chain.iter().skip(1).copied().collect())
+            .with_universe(universe);
+        // The locally built 1 s series is saved into the same store the chart
+        // reads (`InProcessClient` below), so `:candles … --tf 1s` opens with
+        // what the last session built. A root that cannot be resolved already
+        // fails the TUI start two lines later.
+        if let Ok(root) = commands::discover_history_root() {
+            config = config.with_s1_history(root);
+        }
+        Some(config)
     } else {
         None
     };
