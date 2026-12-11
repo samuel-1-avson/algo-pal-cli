@@ -9,7 +9,8 @@
 | Autonomy mode | `gated` (stop at each phase end for human approval) |
 | Active branch | `phase-5/engine-oms-risk` (stacked on `phase-4/tui-v1`, D-030) |
 | Reference tag | `web-reference-v0` → `1689d0f` (frozen reference) |
-| Last updated | 2026-12-10 by the lead (P2 soak gate recorded; `PHASE` = 5; P5b engine slice E01–E05 landed) |
+| Latest assessment | [DEEP-DIVE-2026-12-11](reports/DEEP-DIVE-2026-12-11.md) - independent deep dive, 7.6/10, supersedes the 2026-12-10 edition |
+| Last updated | 2026-12-11 by the lead (deep-dive report refreshed; P2 soak gate recorded; `PHASE` = 5; P5b engine slice E01–E07 landed) |
 
 ---
 
