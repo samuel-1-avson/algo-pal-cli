@@ -427,6 +427,21 @@ impl Core {
         let mut outcomes = 0;
         let mut halted = false;
         for bar in bars {
+            // One audited mark per symbol per closed bar, written before any
+            // bot can trade on that bar: the projection refuses to value an
+            // unmarked position, and the feed's prints stay in memory (D-077,
+            // D-086). A stored mark newer than this bar's close is not a fault;
+            // anything else is reported like any other pump failure.
+            match ap_engine::record_bar_mark(&mut service, bar, now) {
+                Ok(())
+                | Err(ap_oms::OmsError::Ledger {
+                    source: ap_store::projection::ProjectionError::StaleMark { .. },
+                    ..
+                }) => {}
+                Err(error) => {
+                    lock_health(&self.health).last_pump_error = Some(error.to_string());
+                }
+            }
             for outcome in engine.on_bar(bar, &mut service, now) {
                 outcomes += 1;
                 halted |= outcome.executed.is_err();

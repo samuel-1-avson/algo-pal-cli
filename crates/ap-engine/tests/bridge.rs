@@ -27,7 +27,7 @@ use ap_engine::{
 };
 use ap_oms::{L2Book, Level, OmsConfig, OmsService, PaperVenue, QuoteError, QuoteSource};
 use ap_store::EventStore;
-use ap_store::projection::InstrumentSpec;
+use ap_store::projection::{InstrumentSpec, ProjectionError};
 use ap_strategy::{StrategyId, StrategySignal};
 use jiff::Timestamp;
 use serde_json::json;
@@ -508,5 +508,87 @@ fn a_running_runner_sees_the_closed_bar_it_trades() {
             .len(),
         traded,
         "one order per submitted decision, no phantom writes"
+    );
+}
+
+/// A bar that closed on the grid its timeframe defines.
+fn candle(time: Timestamp, close: &str) -> ap_core::types::Candle {
+    ap_core::types::Candle {
+        time,
+        open: price("60000"),
+        high: price("60010"),
+        low: price("59990"),
+        close: price(close),
+        volume: qty("1"),
+        trades: Some(1),
+    }
+}
+
+#[test]
+fn a_closed_bar_marks_its_symbol_before_a_position_needs_valued() {
+    let harness = Harness::new("mark", permissive());
+    let mut oms = harness.open();
+    let mut runner = runner();
+    runner.apply(&BotControl::Start).expect("start");
+
+    let outcome =
+        execute(&mut oms, &runner, &decision(StrategySignal::Buy), ts(0)).expect("execute");
+    assert!(
+        matches!(outcome, Executed::Submitted { .. }),
+        "the buy must reach the venue, got {outcome:?}"
+    );
+    oms.pump(ts(2_000)).expect("pump");
+    let filled: usize = oms
+        .projection()
+        .account(&account())
+        .expect("account")
+        .ledger
+        .books
+        .values()
+        .map(|book| book.positions.len())
+        .sum();
+    assert_eq!(filled, 1, "the paper venue filled the order");
+
+    // Nothing has marked the symbol yet, so the projection cannot value the
+    // open position: this is the state that halted every bot in P5b-E07 run 2.
+    assert!(
+        matches!(
+            oms.projection().valuation(&account()),
+            Err(ProjectionError::MissingMark { .. })
+        ),
+        "an unmarked position has no valuation"
+    );
+
+    // The bar that closes for the traded symbol marks it, and the position
+    // values at that mark.
+    let bar = BarClose {
+        symbol: SYMBOL.to_owned(),
+        timeframe: Timeframe::M5,
+        candle: candle(ts(0), "60005"),
+    };
+    ap_engine::record_bar_mark(&mut oms, &bar, ts(300_001)).expect("record mark");
+    let valuation = oms.projection().valuation(&account()).expect("valuation");
+    assert!(
+        valuation.books.contains_key(&BookId::Bot(bot_id())),
+        "the bot's book is valued at the bar's close"
+    );
+
+    // A second bar with a later close moves the mark; an older one is refused
+    // as stale and leaves the newer mark in place.
+    let later = BarClose {
+        symbol: SYMBOL.to_owned(),
+        timeframe: Timeframe::M5,
+        candle: candle(ts(300_000), "60050"),
+    };
+    ap_engine::record_bar_mark(&mut oms, &later, ts(600_001)).expect("record later mark");
+    assert!(
+        matches!(
+            ap_engine::record_bar_mark(&mut oms, &bar, ts(600_002)),
+            Err(ap_oms::OmsError::Ledger {
+                source: ProjectionError::StaleMark { .. },
+                ..
+            })
+        ),
+        "an older bar cannot overwrite a newer mark"
     );
 }

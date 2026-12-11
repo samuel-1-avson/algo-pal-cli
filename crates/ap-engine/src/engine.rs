@@ -38,9 +38,9 @@
 use std::collections::BTreeMap;
 
 use ap_core::BotId;
-use ap_core::enums::Timeframe;
+use ap_core::enums::{Actor, Timeframe};
 use ap_core::money::Price;
-use ap_oms::OmsService;
+use ap_oms::{OmsError, OmsService};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -50,6 +50,41 @@ use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, S
 use crate::event::{BarClose, BotDecision};
 use crate::execution::{Executed, execute};
 use crate::runner::BotRunner;
+
+/// Records a closed bar's close as its symbol's mark.
+///
+/// The projection values every non-flat position at its stored mark and
+/// refuses an append that would leave one unmarked. Feed prints are not
+/// audited (D-077), so without this the first fill opens a position the ledger
+/// cannot value and every later append fails — that is how P5b-E07 run 2 died
+/// (D-086). One mark per symbol per closed bar is bounded (three symbols at 1m
+/// is about 4.3k events a day) and keeps day-roll equity fresh.
+///
+/// # Errors
+///
+/// [`OmsError`] from the append: a mark older than the stored one, a symbol
+/// outside the registry, or a store fault.
+pub fn record_bar_mark(
+    oms: &mut OmsService,
+    bar: &BarClose,
+    now: Timestamp,
+) -> Result<(), OmsError> {
+    let observed_at = bar_closed_at(bar).map_or(now, |closed_at| closed_at.min(now));
+    oms.update_mark(
+        Actor::System,
+        &bar.symbol,
+        bar.candle.close,
+        observed_at,
+        now,
+    )
+}
+
+/// The instant `bar` closed, when its width is known.
+fn bar_closed_at(bar: &BarClose) -> Option<Timestamp> {
+    let width = crate::bars::bar_millis(bar.timeframe)?;
+    let closed = bar.candle.time.as_millisecond().checked_add(width)?;
+    Timestamp::from_millisecond(closed).ok()
+}
 
 /// Why an engine operation was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
