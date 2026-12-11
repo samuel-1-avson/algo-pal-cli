@@ -289,6 +289,13 @@ impl MarketDataSource for KrakenRest {
         let received_at = self.clock.now();
         let mut bars = Vec::with_capacity(rows.len());
         for row in rows {
+            // A delisted or halted pair can answer `OHLC` rows priced at zero.
+            // `Price` is positive-only, so one dead row would fail the whole
+            // page; a row with no price is a minute with no trade, not
+            // malformed data. Skip it and keep the rest of the series.
+            if row_is_unpriced(row) {
+                continue;
+            }
             let bar = parse_ohlc_row(row, &request.symbol, request.timeframe, received_at)?;
             // Half-open range and closed bars only: the venue's final entry is
             // the current interval and returning it would leak the future.
@@ -634,6 +641,18 @@ fn parse_depth_level(
     Ok((BookLevel::new(price, qty), seconds))
 }
 
+/// True when an `OHLC` row carries the venue's zero "no trade" price.
+///
+/// Kraken answers `0.0000000` for a pair it no longer trades; the decimals
+/// parse fine, but no positive [`Price`] exists for them.
+fn row_is_unpriced(raw: &Value) -> bool {
+    raw.as_array()
+        .and_then(|row| row.get(1))
+        .and_then(Value::as_str)
+        .and_then(|open| rust_decimal::Decimal::from_str_exact(open).ok())
+        .is_some_and(|open| !open.is_sign_positive() || open.is_zero())
+}
+
 /// Reads one `OHLC` row field as a decimal string.
 fn row_text<'a>(value: &'a Value, field: &'static str) -> Result<&'a str, DataError> {
     value.as_str().ok_or_else(|| DataError::Protocol {
@@ -718,4 +737,48 @@ struct WireTicker {
 struct WireDepth {
     bids: Vec<Value>,
     asks: Vec<Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use serde_json::json;
+
+    use super::row_is_unpriced;
+
+    #[test]
+    fn a_zero_priced_ohlc_row_is_unpriced_not_an_error() {
+        // Kraken answers `0.0000000` for a pair it no longer trades; that is a
+        // minute with no trade, and must not fail the whole page.
+        let dead = json!([
+            1_767_225_600,
+            "0.0000000",
+            "0.0000000",
+            "0.0000000",
+            "0.0000000",
+            "0.0",
+            "0.0",
+            0
+        ]);
+        assert!(row_is_unpriced(&dead));
+
+        let live = json!([
+            1_767_225_600,
+            "0.00001000",
+            "0.00001000",
+            "0.00001000",
+            "0.00001000",
+            "0.0",
+            "1.0",
+            1
+        ]);
+        assert!(!row_is_unpriced(&live));
+
+        let negative = json!([1, "-1.0", "0", "0", "0", "0", "0", 0]);
+        assert!(row_is_unpriced(&negative));
+
+        // Anything not shaped like a row is left to the row parser to reject.
+        assert!(!row_is_unpriced(&json!("last")));
+    }
 }
