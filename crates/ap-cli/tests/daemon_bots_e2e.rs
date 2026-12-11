@@ -364,6 +364,20 @@ fn bots_and_the_engine_are_owned_by_the_daemon() {
     assert_eq!(bots[0]["state"], "halted", "{relisted}");
     assert_eq!(bots[0]["haltReason"], "operator drill", "{relisted}");
 
+    // Clearing the halt is the operator's way back: it leaves the bot paused
+    // with no stale reason, and a paused bot resumes.
+    let (clear_output, cleared) = sandbox.json(&["bots", "clear-halt", &id, "--store", store]);
+    expect_exit(&clear_output, 0, "bots clear-halt");
+    assert_eq!(cleared["data"]["bot"]["state"], "paused", "{cleared}");
+    assert_eq!(
+        cleared["data"]["bot"]["haltReason"], "operator drill",
+        "a cleared halt still remembers why it happened: {cleared}"
+    );
+
+    let (resume_output, resumed) = sandbox.json(&["bots", "resume", &id, "--store", store]);
+    expect_exit(&resume_output, 0, "bots resume after a cleared halt");
+    assert_eq!(resumed["data"]["bot"]["state"], "running", "{resumed}");
+
     // 5. `bots logs` is a stub, and says so.
     let (logs_output, logs) = sandbox.json(&["bots", "logs", &id, "--store", store]);
     assert_eq!(

@@ -68,6 +68,7 @@ pub fn run(args: &BotsArgs, out: &mut Output) -> Result<Dispatched, CliError> {
         BotsCommand::Halt(args) => {
             control(&context, &args.id, "halt", Some(args.reason.clone()), out)
         }
+        BotsCommand::ClearHalt(args) => control(&context, &args.id, "clear_halt", None, out),
     }
 }
 

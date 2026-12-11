@@ -621,6 +621,8 @@ pub enum BotsCommand {
     Stop(BotIdArgs),
     /// Halt a bot and record why.
     Halt(BotHaltArgs),
+    /// Clear a bot's halt and leave it paused.
+    ClearHalt(BotIdArgs),
     /// Print or follow a bot's log.
     Logs(BotLogsArgs),
 }

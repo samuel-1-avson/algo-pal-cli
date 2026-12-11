@@ -717,11 +717,12 @@ impl Core {
             "halt" => BotControl::Halt {
                 reason: request.reason.unwrap_or_else(|| "operator".to_owned()),
             },
+            "clear_halt" => BotControl::ClearHalt,
             other => {
                 return Err(CliError::validation(
                     "control",
                     format!(
-                        "unknown control {other:?}: expected start, pause, resume, stop or halt"
+                        "unknown control {other:?}: expected start, pause, resume, stop, halt or clear_halt"
                     ),
                 ));
             }
