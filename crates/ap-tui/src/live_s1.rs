@@ -104,11 +104,25 @@ impl S1Writer {
     /// `None` in tests and in contexts with no action channel.
     #[must_use]
     pub fn spawn(root: PathBuf, notices: Option<tokio_mpsc::Sender<Action>>) -> Self {
+        Self::spawn_for(root, notices, "Local 1 s bars")
+    }
+
+    /// Spawns the writer with a label for its failure toasts.
+    ///
+    /// The machinery is the same for any closed-bar series: the local 1 s build
+    /// written by the trade stream, and the venue's candle frames that the live
+    /// feed streams for the session's symbols.
+    #[must_use]
+    pub fn spawn_for(
+        root: PathBuf,
+        notices: Option<tokio_mpsc::Sender<Action>>,
+        label: &'static str,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let announce = notices.clone();
         let handle = thread::Builder::new()
-            .name("ap-s1-writer".to_owned())
-            .spawn(move || run_writer(&root, &receiver, notices.as_ref()));
+            .name("ap-bar-writer".to_owned())
+            .spawn(move || run_writer(&root, &receiver, notices.as_ref(), label));
         match handle {
             Ok(handle) => Self {
                 sender,
@@ -118,7 +132,7 @@ impl S1Writer {
                 if let Some(actions) = announce {
                     let _ = actions.try_send(Action::Notify {
                         severity: ToastSeverity::Error,
-                        message: format!("Local 1 s bars cannot be saved: {error}"),
+                        message: format!("{label} cannot be saved: {error}"),
                     });
                 }
                 Self {
@@ -152,6 +166,7 @@ fn run_writer(
     root: &PathBuf,
     receiver: &Receiver<Bar>,
     notices: Option<&tokio_mpsc::Sender<Action>>,
+    label: &'static str,
 ) {
     let store = HistoryStore::new(root);
     let mut pending: Vec<Bar> = Vec::new();
@@ -161,16 +176,16 @@ fn run_writer(
             Ok(bar) => {
                 pending.push(bar);
                 if pending.len() >= FLUSH_BATCH {
-                    flush(&store, &mut pending, notices, &mut reported);
+                    flush(&store, &mut pending, notices, &mut reported, label);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                flush(&store, &mut pending, notices, &mut reported);
+                flush(&store, &mut pending, notices, &mut reported, label);
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    flush(&store, &mut pending, notices, &mut reported);
+    flush(&store, &mut pending, notices, &mut reported, label);
 }
 
 /// Appends the buffer, reporting the first failure and dropping the rows.
@@ -179,6 +194,7 @@ fn flush(
     pending: &mut Vec<Bar>,
     notices: Option<&tokio_mpsc::Sender<Action>>,
     reported: &mut bool,
+    label: &'static str,
 ) {
     if pending.is_empty() {
         return;
@@ -194,7 +210,7 @@ fn flush(
     if let Some(actions) = notices {
         let _ = actions.try_send(Action::Notify {
             severity: ToastSeverity::Error,
-            message: format!("Local 1 s bars are not being saved: {error}"),
+            message: format!("{label} are not being saved: {error}"),
         });
     }
 }

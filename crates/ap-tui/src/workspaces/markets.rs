@@ -1272,8 +1272,21 @@ fn chart_placeholder_lines(
         lines.push(muted_line(message, width, theme));
     }
     if height > lines.len() {
+        // The chart never invents a series: it draws closed bars from the store
+        // and bars the live feed streams. Saying which one is missing is the
+        // difference between "broken" and "not subscribed" (D-088).
+        let why = if state.data().live.tape {
+            "Tape mode streams prices, not bars; this chart draws stored history."
+        } else if state.data().live.active {
+            "The live feed fills this symbol one closed bar at a time."
+        } else {
+            "Enter on a watchlist row, or :candles <symbol>"
+        };
+        lines.push(muted_line(why, width, theme));
+    }
+    if height > lines.len() && state.data().live.tape {
         lines.push(muted_line(
-            "Enter on a watchlist row, or :candles <symbol>",
+            "Only a live session with SYMBOLs subscribes candles (e.g. BTC, ETH, SOL).",
             width,
             theme,
         ));

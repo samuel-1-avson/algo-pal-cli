@@ -122,6 +122,13 @@ pub struct LiveFeedConfig {
     /// root its [`InProcessClient`](crate::InProcessClient) reads, so a saved
     /// bar reloads through `:candles … --tf 1s`.
     pub s1_history_root: Option<PathBuf>,
+    /// History store the venue's own candle frames are appended to.
+    ///
+    /// The live feed subscribes a candle channel for [`Self::symbols`] only, so
+    /// exactly those symbols accumulate bars here, and the chart reloads them
+    /// next session through the history store. The multi-venue tape sets no
+    /// root: it subscribes prices, never candles, and must not write bars.
+    pub bar_history_root: Option<PathBuf>,
 }
 
 /// Candle interval subscribed on adapters that stream candles (Hyperliquid).
@@ -152,7 +159,18 @@ impl LiveFeedConfig {
             candle_timeframe: DEFAULT_LIVE_CANDLE_TIMEFRAME,
             universe: false,
             s1_history_root: None,
+            bar_history_root: None,
         }
+    }
+
+    /// Saves the venue's candle frames under `root` as they close.
+    ///
+    /// Only the symbols the feed subscribes candles for reach this writer, so
+    /// the store grows for the session's instruments and nothing else.
+    #[must_use]
+    pub fn with_bar_history(mut self, root: PathBuf) -> Self {
+        self.bar_history_root = Some(root);
+        self
     }
 
     /// Saves the locally built 1 s series under `root` so the next session
@@ -170,6 +188,11 @@ impl LiveFeedConfig {
     #[must_use]
     pub fn with_universe(mut self, universe: bool) -> Self {
         self.universe = universe;
+        if universe {
+            // The tape streams prices for the whole universe and subscribes no
+            // candles, so a bar store here would only collect dust.
+            self.bar_history_root = None;
+        }
         self
     }
 
@@ -337,6 +360,7 @@ fn venue_of(event: &MarketEvent) -> Option<ProviderId> {
 
 /// The task body: announce the chain, subscribe through it, and report every
 /// promotion the supervisor makes.
+#[allow(clippy::too_many_lines)]
 async fn run_chain(
     config: LiveFeedConfig,
     actions: mpsc::Sender<Action>,
@@ -392,6 +416,14 @@ async fn run_chain(
         .s1_history_root
         .clone()
         .map(|root| S1Writer::spawn(root, Some(actions.clone())));
+    // The venue's own bars are the chart's only source for symbols the store
+    // has never seen: saving them is what makes the next session's chart open
+    // with history instead of an empty pane (D-088).
+    let bar_writer = config
+        .bar_history_root
+        .clone()
+        .filter(|_| !config.universe)
+        .map(|root| S1Writer::spawn_for(root, Some(actions.clone()), "Live venue bars"));
     loop {
         // The select keeps the borrow of `state` inside the future, so the
         // branch only decides *what* woke the loop.
@@ -419,6 +451,11 @@ async fn run_chain(
                 {
                     break;
                 }
+                if let MarketEvent::Bar(bar) = event.as_ref()
+                    && let Some(sink) = bar_writer.as_ref()
+                {
+                    sink.enqueue(bar.clone());
+                }
                 if actions.send(Action::LiveMarketEvent(event)).await.is_err() {
                     break;
                 }
@@ -442,6 +479,9 @@ async fn run_chain(
 
     if let Some(writer) = writer {
         writer.finish();
+    }
+    if let Some(sink) = bar_writer {
+        sink.finish();
     }
     if let Ok(Err(err)) = source_task.await
         && !*shutdown.borrow()

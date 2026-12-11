@@ -181,7 +181,9 @@ fn build_startup(
         // what the last session built. A root that cannot be resolved already
         // fails the TUI start two lines later.
         if let Ok(root) = commands::discover_history_root() {
-            config = config.with_s1_history(root);
+            // The chart reads the same store, so the venue bars the feed
+            // streams for BTC/ETH/SOL are still there next session (D-088).
+            config = config.with_bar_history(root.clone()).with_s1_history(root);
         }
         Some(config)
     } else {
