@@ -284,7 +284,10 @@ fn pane_badge(pane: &PaneState, state: &AppState, pane_width: u16, title: &str) 
             let compact = format!("[{}]", state.chart_style().label());
             fits(&compact).then_some(compact)
         }
-        (Workspace::Markets, "Watchlist") => fits("[5 SYM]").then(|| "[5 SYM]".to_owned()),
+        (Workspace::Markets, "Watchlist") => {
+            let badge = format!("[{} SYM]", state.visible_watchlist().len());
+            fits(&badge).then_some(badge)
+        }
         (Workspace::Intelligence, "Strategies") => {
             fits("[14 BUILT-IN]").then(|| "[14 BUILT-IN]".to_owned())
         }

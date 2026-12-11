@@ -16,6 +16,7 @@
 //! than the one under the cursor.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::widgets::strategy_table::StrategyView;
@@ -25,7 +26,8 @@ use ap_api::{
 };
 use ap_backtest::BacktestResult;
 use ap_core::Price;
-use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
+use ap_core::enums::{AssetClass, OperationalMode, ProviderId, Timeframe};
+use ap_core::instruments::InstrumentRegistry;
 use ap_core::types::Candle;
 use ap_data::{Bar, BookDelta, BookLevel, BookSnapshot, MarketEvent, timeframe_millis};
 use ap_strategy::IndicatorSnapshot;
@@ -146,7 +148,7 @@ impl Workspace {
     pub const fn panes(self) -> &'static [&'static str] {
         match self {
             Self::Research => &["Backtest", "Strategy Lab", "Report"],
-            Self::Markets => &["Watchlist", "Chart", "Order Book", "News", "Calendar"],
+            Self::Markets => &[WATCHLIST_TITLE, "Chart", "Order Book", "News", "Calendar"],
             Self::Execution => &["Order Ticket", "Blotter", "Positions"],
             Self::Intelligence => &["Bots", "Strategies", "Agent Console"],
             Self::Governance => &["Risk Policy", "Audit", "Health"],
@@ -518,8 +520,52 @@ pub enum WatchFilter {
     Eq,
 }
 
-/// The five fixed watchlist symbols, in display order.
-pub const WATCHLIST_SYMBOLS: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
+/// Title of the Markets watchlist pane.
+///
+/// The watchlist is the one pane whose rows the app owns end to end, so its
+/// title is how selection clamping and page scrolling recognise it.
+pub(crate) const WATCHLIST_TITLE: &str = "Watchlist";
+
+/// The watchlist rows the Markets pane opens on, in display order.
+///
+/// The generated universe follows them, so the headline cross-asset rows stay
+/// at the top and every other row is a symbol one of the three venues lists.
+const WATCHLIST_HEAD: [&str; 5] = ["BTC/USD", "ETH/USD", "SOL/USD", "XAU/USD", "PAXG/USD"];
+
+/// Every row the watchlist can draw: [`WATCHLIST_HEAD`] first, then the
+/// generated venue universe in liquidity order, without duplicates.
+///
+/// Built once. `ap_data::UNIVERSE` is sorted most-liquid-first by 24 h traded
+/// value, so the top of the list is what a trader scrolls first.
+#[must_use]
+pub fn watchlist_symbols() -> &'static [&'static str] {
+    static ROWS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        let mut rows = WATCHLIST_HEAD.to_vec();
+        rows.extend(
+            ap_data::UNIVERSE
+                .iter()
+                .map(|entry| entry.symbol)
+                .filter(|symbol| !WATCHLIST_HEAD.iter().any(|head| head == symbol)),
+        );
+        rows
+    })
+}
+
+/// Asset class of `symbol`, or `None` when nothing classifies it.
+///
+/// The instrument registry wins where it carries an entry — `PAXG/USD` is a
+/// commodity there even though the venues list it as a perp — and the
+/// generated universe classifies everything else.
+fn asset_class_of(symbol: &str) -> Option<AssetClass> {
+    static REGISTRY: OnceLock<Option<InstrumentRegistry>> = OnceLock::new();
+    REGISTRY
+        .get_or_init(|| InstrumentRegistry::load().ok())
+        .as_ref()
+        .and_then(|registry| registry.get(symbol))
+        .map(|instrument| instrument.asset_class)
+        .or_else(|| ap_data::universe_entry(symbol).map(|entry| entry.asset_class))
+}
 
 impl WatchFilter {
     /// Every filter, in pill order.
@@ -550,13 +596,20 @@ impl WatchFilter {
     }
 
     /// True when `symbol` belongs to this class.
+    ///
+    /// A symbol nothing classifies shows under `ALL` only, so a filter never
+    /// hides a row behind a guess.
     #[must_use]
     pub fn matches(self, symbol: &str) -> bool {
+        let Some(class) = asset_class_of(symbol) else {
+            return self == Self::All;
+        };
         match self {
             Self::All => true,
-            Self::Crypto => matches!(symbol, "BTC/USD" | "ETH/USD" | "SOL/USD"),
-            Self::Cmd => matches!(symbol, "XAU/USD" | "PAXG/USD"),
-            Self::Fx | Self::Eq => false,
+            Self::Crypto => class == AssetClass::Crypto,
+            Self::Fx => class == AssetClass::Forex,
+            Self::Cmd => class == AssetClass::Commodities,
+            Self::Eq => matches!(class, AssetClass::Stocks | AssetClass::Indices),
         }
     }
 }
@@ -1763,6 +1816,34 @@ impl AppState {
         self.watch_stars.contains(symbol)
     }
 
+    /// Watchlist symbols after the class filter and the starred-only toggle, in
+    /// display order.
+    ///
+    /// The Watchlist pane's selected row indexes this list, so the renderer and
+    /// the Enter handler resolve a row through the same call.
+    #[must_use]
+    pub fn visible_watchlist(&self) -> Vec<&'static str> {
+        watchlist_symbols()
+            .iter()
+            .copied()
+            .filter(|symbol| self.watch_filter.matches(symbol))
+            .filter(|symbol| !self.watch_stars_only || self.watch_stars.contains(*symbol))
+            .collect()
+    }
+
+    /// Keeps the Watchlist selection inside the rows the filters leave.
+    fn clamp_watch_selection(&mut self) {
+        let focus = self.current_tab().focus;
+        let Some(limit) = self.row_limit(focus) else {
+            return;
+        };
+        if let Some(pane) = self.current_tab_mut().panes.get_mut(focus.index())
+            && pane.selected_row.is_some_and(|row| row > limit)
+        {
+            pane.selected_row = Some(limit);
+        }
+    }
+
     /// Cycles the watchlist asset-class filter.
     pub(crate) fn cycle_watch_filter(&mut self) {
         let next = self.watch_filter.next();
@@ -1770,6 +1851,7 @@ impl AppState {
             return;
         }
         self.watch_filter = next;
+        self.clamp_watch_selection();
         self.dirty = true;
     }
 
@@ -1784,6 +1866,7 @@ impl AppState {
     /// Shows only starred rows, or every row in the active filter.
     pub(crate) fn toggle_watch_stars_only(&mut self) {
         self.watch_stars_only = !self.watch_stars_only;
+        self.clamp_watch_selection();
         self.dirty = true;
     }
 
@@ -1793,7 +1876,7 @@ impl AppState {
         let tab = self.current_tab();
         let pane = tab.panes.get(tab.focus.index())?;
         let row = usize::from(pane.selected_row.unwrap_or(0));
-        WATCHLIST_SYMBOLS.get(row).copied()
+        self.visible_watchlist().get(row).copied()
     }
 
     /// Sets the chart indicator overlay preset.
@@ -2531,7 +2614,12 @@ impl AppState {
     }
 
     /// Scrolls one pane by `delta` rows, clamped at zero.
+    ///
+    /// The watchlist cursor rides the viewport top, so a page key or wheel tick
+    /// moves the window and the highlight points at the first row it shows.
+    /// Every other pane scrolls its own viewport and nothing else.
     pub(crate) fn scroll_pane(&mut self, pane: PaneId, delta: i16) {
+        let limit = self.row_limit(pane);
         let changed = {
             let tab = self.current_tab_mut();
             let Some(state) = tab.panes.get_mut(pane.index()) else {
@@ -2542,13 +2630,31 @@ impl AppState {
             } else {
                 state.scroll.saturating_sub(delta.unsigned_abs())
             };
-            let changed = next != state.scroll;
+            let next = limit.map_or(next, |limit| next.min(limit));
+            let watchlist = state.title == WATCHLIST_TITLE;
+            let changed = next != state.scroll || (watchlist && state.selected_row != Some(next));
             state.scroll = next;
+            if watchlist {
+                state.selected_row = Some(next);
+            }
             changed
         };
         if changed {
             self.dirty = true;
         }
+    }
+
+    /// Highest row `pane` can select, when the app owns that pane's rows.
+    ///
+    /// Only the Markets watchlist qualifies: every other pane's selected row is
+    /// a best-effort index into its own rendering.
+    fn row_limit(&self, pane: PaneId) -> Option<u16> {
+        let state = self.current_tab().panes.get(pane.index())?;
+        if state.title != WATCHLIST_TITLE {
+            return None;
+        }
+        let last = self.visible_watchlist().len().saturating_sub(1);
+        Some(u16::try_from(last).unwrap_or(u16::MAX))
     }
 
     /// Scrolls the focused pane by `delta` rows.
@@ -2559,6 +2665,7 @@ impl AppState {
 
     /// Moves the selected row of the focused pane by `delta` rows.
     pub(crate) fn select_row(&mut self, delta: i16) {
+        let limit = self.row_limit(self.current_tab().focus);
         let changed = {
             let tab = self.current_tab_mut();
             let Some(pane) = tab.panes.get_mut(tab.focus.index()) else {
@@ -2570,6 +2677,7 @@ impl AppState {
             } else {
                 current.saturating_sub(delta.unsigned_abs())
             };
+            let next = limit.map_or(next, |limit| next.min(limit));
             let changed = pane.selected_row != Some(next);
             pane.selected_row = Some(next);
             changed
@@ -2954,5 +3062,25 @@ mod tests {
             chart,
             "coming back finds the scale where it was left"
         );
+    }
+
+    #[test]
+    fn the_watchlist_covers_the_generated_universe_row_for_row() {
+        let rows = watchlist_symbols();
+        assert_eq!(
+            rows.len(),
+            ap_data::UNIVERSE.len() + 1,
+            "XAU/USD is the only headline row the venue tables do not carry"
+        );
+        assert_eq!(&rows[..WATCHLIST_HEAD.len()], &WATCHLIST_HEAD);
+        let unique: std::collections::BTreeSet<&&str> = rows.iter().collect();
+        assert_eq!(unique.len(), rows.len(), "a symbol is listed twice");
+        for entry in ap_data::UNIVERSE {
+            assert!(
+                unique.contains(&&entry.symbol),
+                "{} is in the universe but not the watchlist",
+                entry.symbol
+            );
+        }
     }
 }

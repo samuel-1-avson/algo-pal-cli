@@ -1043,7 +1043,7 @@ fn activate_selection(state: &mut AppState, now: Timestamp) -> Vec<Effect> {
         return Vec::new();
     }
     let row = usize::from(pane.selected_row.unwrap_or(0));
-    let Some(symbol) = markets::watchlist_symbol(row) else {
+    let Some(symbol) = markets::watchlist_view(state).get(row).copied() else {
         return Vec::new();
     };
 

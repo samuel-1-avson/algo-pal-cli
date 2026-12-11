@@ -24,9 +24,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::state::{
-    AppState, ChartStyle, OverlayPreset, PaneState, WATCHLIST_SYMBOLS, WatchFilter,
-};
+use crate::state::{AppState, ChartStyle, OverlayPreset, PaneState, WatchFilter};
 use crate::theme::{ColorRole, Movement, ResolvedTheme};
 use crate::widgets::chart::{
     Cell, ChartCandle, ChartIndicators, ChartMode, ChartOverlays, ChartScale, MarketChartParams,
@@ -50,10 +48,14 @@ pub const DEFAULT_CANDLE_LIMIT: u32 = 500;
 /// `algopal candles` and of `:candles`.
 pub const DEFAULT_CANDLE_TIMEFRAME: Timeframe = Timeframe::H1;
 
-/// The watchlist symbol shown at `row`, or `None` past the last row.
+/// The watchlist symbols the pane draws, after the active class filter and the
+/// starred-only toggle, in display order.
+///
+/// The pane's selected row indexes this list, so Enter resolves the row through
+/// the same call the renderer uses.
 #[must_use]
-pub fn watchlist_symbol(row: usize) -> Option<&'static str> {
-    WATCHLIST_SYMBOLS.get(row).copied()
+pub fn watchlist_view(state: &AppState) -> Vec<&'static str> {
+    state.visible_watchlist()
 }
 
 /// The closed-candle query for the latest `limit` bars of `symbol` up to
@@ -216,17 +218,14 @@ struct WatchRow {
     sparkline: Option<String>,
 }
 
-/// Builds the five fixed watchlist rows.
+/// Builds one row per visible watchlist symbol.
 ///
 /// Only a loaded [`CandlesResponse`] whose symbol matches a row supplies a
 /// price. Every other row stays explicitly empty rather than showing a
 /// made-up quote.
 fn watchlist_rows(state: &AppState) -> Vec<WatchRow> {
-    WATCHLIST_SYMBOLS
-        .iter()
-        .copied()
-        .filter(|symbol| state.watch_filter().matches(symbol))
-        .filter(|symbol| !state.watch_stars_only() || state.is_starred(symbol))
+    watchlist_view(state)
+        .into_iter()
         .map(|symbol| {
             let live_quote = state.data().live.quote_for(symbol);
             let window = state
@@ -339,9 +338,9 @@ const WATCH_CHANGE_WIDTH: usize = 19;
 /// Shortest body that still shows the filter pills.
 ///
 /// The pill row takes one line. With it, a body needs 12 rows: heading, status,
-/// pills, table header, five symbols, two legend lines, and the focus hint. Below
-/// 12 rows the pills are hidden, so all five symbols still fit at 80×24. The filter
-/// keeps working on `Alt+g` either way.
+/// pills, table header, body rows, two legend lines, and the focus hint. Below
+/// 12 rows the pills are hidden so more symbols stay on screen. The filter keeps
+/// working on `Alt+g` either way.
 const WATCH_PILLS_MIN_HEIGHT: usize = 12;
 
 /// Renders the watchlist body.
@@ -355,11 +354,73 @@ fn watchlist_lines(
     let height = usize::from(area.height);
     let focused = is_focused(pane, state);
     let rows = watchlist_rows(state);
-    let scroll = usize::from(pane.scroll).min(rows.len().saturating_sub(1));
+    let mut lines = watchlist_head(area, &rows, state, theme);
+
+    // The legend, plus one key-hint row while focused, stay pinned to the
+    // bottom so scrolling never hides the meaning of the glyphs.
+    let legend: &[&str] = if text_width(WATCH_LEGEND) <= width {
+        &[WATCH_LEGEND]
+    } else {
+        &WATCH_LEGEND_NARROW
+    };
+    let footer_rows = legend.len() + usize::from(focused);
+    let body_rows = height
+        .saturating_sub(lines.len().saturating_add(footer_rows))
+        .max(1);
+    let scroll = watch_scroll(rows.len(), pane, body_rows);
+    lines[0] = header_line(&watchlist_heading(rows.len(), scroll, width), width, theme);
+    for (index, row) in rows.iter().enumerate().skip(scroll) {
+        if lines.len() >= height.saturating_sub(footer_rows) {
+            break;
+        }
+        lines.push(watch_row_line(
+            row,
+            index,
+            pane,
+            state.is_starred(row.symbol),
+            width,
+            theme,
+        ));
+    }
+
+    for text in legend {
+        if height > lines.len() {
+            push_footer(&mut lines, text, width, theme);
+        }
+    }
+    if focused && height > lines.len() {
+        let hint = if text_width(WATCH_HINT) <= width {
+            WATCH_HINT
+        } else {
+            WATCH_HINT_NARROW
+        };
+        push_footer(&mut lines, hint, width, theme);
+    }
+
+    lines
+}
+
+/// The fixed rows above the symbol list: heading, feed status, filter pills and
+/// the column header.
+///
+/// The heading is written with a zero scroll offset because the usable body
+/// height, and with it the real offset, is only known after these rows exist;
+/// the caller rewrites line 0 once it has them.
+fn watchlist_head(
+    area: Rect,
+    rows: &[WatchRow],
+    state: &AppState,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
     let loaded = rows.iter().filter(|row| row.last.is_some()).count();
 
-    let heading = watchlist_heading(rows.len(), scroll, width);
-    let mut lines = vec![header_line(&heading, width, theme)];
+    let mut lines = vec![header_line(
+        &watchlist_heading(rows.len(), 0, width),
+        width,
+        theme,
+    )];
     if state.data().live.active {
         let venue_tag = state.data().live.venue.map_or("WS", provider_label);
         lines.push(Line::from(vec![
@@ -418,43 +479,6 @@ fn watchlist_lines(
         };
         lines.push(muted_line(&table, width, theme));
     }
-
-    // The legend, plus one key-hint row while focused, stay pinned to the
-    // bottom so scrolling never hides the meaning of the glyphs.
-    let legend: &[&str] = if text_width(WATCH_LEGEND) <= width {
-        &[WATCH_LEGEND]
-    } else {
-        &WATCH_LEGEND_NARROW
-    };
-    let footer_rows = legend.len() + usize::from(focused);
-    for (index, row) in rows.iter().enumerate().skip(scroll) {
-        if lines.len() >= height.saturating_sub(footer_rows) {
-            break;
-        }
-        lines.push(watch_row_line(
-            row,
-            index,
-            pane,
-            state.is_starred(row.symbol),
-            width,
-            theme,
-        ));
-    }
-
-    for text in legend {
-        if height > lines.len() {
-            push_footer(&mut lines, text, width, theme);
-        }
-    }
-    if focused && height > lines.len() {
-        let hint = if text_width(WATCH_HINT) <= width {
-            WATCH_HINT
-        } else {
-            WATCH_HINT_NARROW
-        };
-        push_footer(&mut lines, hint, width, theme);
-    }
-
     lines
 }
 
@@ -473,6 +497,28 @@ fn watchlist_heading(symbols: usize, scroll: usize, width: usize) -> String {
     .into_iter()
     .find(|candidate| text_width(candidate) <= width)
     .unwrap_or_else(|| "WATCHLIST".to_owned())
+}
+
+/// The first row the viewport draws.
+///
+/// The watchlist is longer than any pane, so the selected row drives the
+/// window: the offset moves down just enough to keep it on screen, and back up
+/// when the selection is above it. Without a selection the pane's own scroll
+/// offset applies unchanged.
+fn watch_scroll(rows: usize, pane: &PaneState, body_rows: usize) -> usize {
+    let last_row = rows.saturating_sub(1);
+    let manual = usize::from(pane.scroll).min(last_row);
+    let Some(selected) = pane.selected_row.map(|row| usize::from(row).min(last_row)) else {
+        return manual;
+    };
+    let body_rows = body_rows.max(1);
+    if selected < manual {
+        selected
+    } else if selected >= manual.saturating_add(body_rows) {
+        selected + 1 - body_rows
+    } else {
+        manual
+    }
 }
 
 /// Renders one watchlist row at the widest tier that fits.
@@ -1965,9 +2011,41 @@ fn range_text(candles: &[ChartCandle]) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{chart_scale_note, span_label, timeframe_millis};
+    use super::{chart_scale_note, span_label, timeframe_millis, watch_scroll};
+    use crate::state::{PaneId, PaneState};
     use crate::widgets::chart::ChartScale;
     use ap_core::enums::Timeframe;
+
+    #[test]
+    fn the_watchlist_window_follows_the_selected_row() {
+        let mut pane = PaneState {
+            id: PaneId::new(1),
+            title: crate::state::WATCHLIST_TITLE,
+            scroll: 0,
+            selected_row: None,
+            chart_scale: ChartScale::snap(1),
+        };
+
+        // A row already inside the window leaves the offset alone.
+        pane.selected_row = Some(3);
+        assert_eq!(watch_scroll(763, &pane, 10), 0);
+
+        // The first row past the window moves it by exactly one, so the
+        // selection lands on the last drawn line.
+        pane.selected_row = Some(10);
+        assert_eq!(watch_scroll(763, &pane, 10), 1);
+
+        // A selection above the window snaps the window up onto it.
+        pane.scroll = 40;
+        pane.selected_row = Some(12);
+        assert_eq!(watch_scroll(763, &pane, 10), 12);
+
+        // Without a selection the pane's own offset applies, clamped to the
+        // last row so the viewport never scrolls into blank space.
+        pane.selected_row = None;
+        pane.scroll = 900;
+        assert_eq!(watch_scroll(763, &pane, 10), 762);
+    }
 
     #[test]
     fn the_header_note_counts_columns_and_the_span_they_cover() {

@@ -170,7 +170,7 @@ fn has_depth_glyph(text: &str) -> bool {
 }
 
 #[test]
-fn the_watchlist_lists_all_five_symbols_at_both_terminal_sizes() {
+fn the_watchlist_lists_the_headline_symbols_at_both_terminal_sizes() {
     for (width, height) in [(80_u16, 24_u16), (200, 60)] {
         let state = markets_state(width, height);
         let text = render_layout(&state, width, height);

@@ -1,11 +1,10 @@
 ---
 source: crates/ap-tui/tests/snapshot_test.rs
-assertion_line: 294
 expression: terminal.backend()
 ---
 " ◈ QUANT//OS   PAPER  │ Markets │ ●◐○◌ │ api 0.1.0 online    14:32:07 UTC [KILL]"
 "╭───╮┏ ◈ Watchlist ━━━━━━━┓╭ Chart ─────────── [HD CANDLE] ╮╭ Order Book ──────╮"
-"│ R │┃WATCHLIST · 5       ┃│CHART · no data                ││ORDER BOOK · -- ·…│"
+"│ R │┃WATCHLIST · 760     ┃│CHART · no data                ││ORDER BOOK · -- ·…│"
 "│▌M │┃no quote feed       ┃│No closed candles loaded.      ││ASKS              │"
 "│ E │┃    SYMBOL      CHG ┃│Enter on a watchlist row, or :…││a5  ████████████  │"
 "│ I │┃  · BTC/USD      -- ┃│Feed: online                   ││a4  █████████▓░░  │"

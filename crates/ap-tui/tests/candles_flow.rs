@@ -104,7 +104,7 @@ fn enter_on_the_focused_watchlist_loads_the_selected_symbol() {
 }
 
 #[test]
-fn enter_outside_the_watchlist_does_nothing() {
+fn enter_opens_only_a_selected_watchlist_row() {
     // Research is the start workspace; Enter has no open action there.
     let mut state = AppState::new();
     assert!(press(&mut state, KeyCode::Enter, instant(OPEN_MS)).is_empty());
@@ -114,12 +114,17 @@ fn enter_outside_the_watchlist_does_nothing() {
     let _ = reduce(&mut state, Action::FocusPaneNamed("Chart".into()));
     assert!(press(&mut state, KeyCode::Enter, instant(OPEN_MS)).is_empty());
 
-    // A selection past the last symbol is ignored rather than guessed.
+    // The selection clamps at the last symbol instead of walking past it, so
+    // Enter always resolves the row the highlight sits on.
     let mut state = markets_state();
-    for _ in 0..9 {
+    for _ in 0..5_000 {
         let _ = reduce(&mut state, Action::SelectRow(1));
     }
-    assert!(press(&mut state, KeyCode::Enter, instant(OPEN_MS)).is_empty());
+    let selected = state
+        .selected_watch_symbol()
+        .expect("the last watchlist row stays selectable");
+    let effects = press(&mut state, KeyCode::Enter, instant(OPEN_MS));
+    assert_eq!(only_candles_query(&effects).symbol, selected);
 }
 
 #[test]
