@@ -55,7 +55,7 @@ mod sql;
 mod strategy;
 mod tape;
 
-pub use live_history::backfill_live_chart;
+pub use live_history::{WARM_BARS, backfill_live_chart, warm_is_fresh, warm_universe};
 
 use std::path::PathBuf;
 use std::time::Duration;

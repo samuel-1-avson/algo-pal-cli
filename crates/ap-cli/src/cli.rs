@@ -13,6 +13,10 @@ use clap_complete::Shell;
 
 /// Terminal-first quantitative research and paper-trading platform.
 ///
+/// A bare `algopal` opens the terminal UI already streaming the whole public
+/// universe: every symbol ticks, folds into one `1m` bar a minute, charts on
+/// demand, and is saved to history. `--offline` opens it with no market feed.
+///
 /// Paper and testnet only: live trading is a compile-time feature that is
 /// never enabled in a released binary.
 #[derive(Debug, Parser)]
@@ -39,14 +43,23 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, default_value = "paper")]
     pub mode: ModeChoice,
 
-    /// Stream live public WebSocket market data directly into Markets on TUI startup.
+    /// Stream the documented trio (`BTC`, `ETH`, `SOL`) instead of the tape.
+    ///
+    /// A bare start already streams the public tape (every compiled symbol), so
+    /// this flag only narrows the feed; `algopal live` uses it for its symbols.
     #[arg(long = "live", alias = "live-feed")]
     pub live: bool,
 
-    /// With `--live`, stream one public quote for every compiled symbol (759)
-    /// instead of the requested instruments. Same feed as `algopal tape`.
+    /// Stream the whole universe's public tape (the default; kept for scripts).
     #[arg(long)]
     pub universe: bool,
+
+    /// Open the TUI with no market feed at all.
+    ///
+    /// Every TUI start streams the public tape — one quote per compiled symbol
+    /// and a `1m` bar per symbol — unless this flag or `--venue` is given.
+    #[arg(long)]
+    pub offline: bool,
 
     /// Venue for `--live` WebSocket preview (`hyperliquid`, `hl-testnet`, `kraken`).
     /// Without it, the configured `[data].streaming` chain is used, in order.
@@ -351,6 +364,19 @@ pub enum DataCommand {
     Backfill(BackfillArgs),
     /// List the symbol universe and the venue spellings of each symbol.
     Symbols(SymbolsArgs),
+    /// Fill one day of `1m` history for every symbol the public tape streams.
+    Warm(WarmArgs),
+}
+
+/// Options of `data warm`.
+#[derive(Debug, Args)]
+pub struct WarmArgs {
+    /// Bars to ask each venue for per symbol.
+    #[arg(long, value_name = "BARS", default_value_t = 1_440)]
+    pub bars: u32,
+    /// Warm even when a recent warm is still fresh.
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// Options of `data symbols`.
@@ -1016,9 +1042,13 @@ pub struct SecretNameArgs {
 /// Options for `algopal tui` (`ui`).
 #[derive(Debug, Args)]
 pub struct TuiArgs {
-    /// Stream live public WebSocket market data into Markets.
+    /// Stream the documented trio (`BTC`, `ETH`, `SOL`) instead of the tape.
     #[arg(long = "live", alias = "live-feed")]
     pub live: bool,
+
+    /// Open the TUI with no market feed at all.
+    #[arg(long)]
+    pub offline: bool,
 
     /// Venue for `--live` WebSocket preview (`hyperliquid`, `hl-testnet`, `kraken`).
     /// Without it, the configured `[data].streaming` chain is used, in order.

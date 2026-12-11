@@ -79,9 +79,14 @@ fn run() -> anyhow::Result<ExitCode> {
 
     match cli.command {
         None => {
+            // A bare start streams the whole universe: that is the reference
+            // screen (D-089). `--plain` is one static snapshot, so only an
+            // explicit `--live`/`--venue` opens a feed there, and `--offline`
+            // always wins.
+            let explicit_feed = cli.live || cli.universe || cli.venue.is_some();
             let startup = build_startup(
-                cli.live,
-                cli.universe,
+                !cli.offline && (explicit_feed || !cli.plain),
+                !cli.offline && (cli.universe || (!explicit_feed && !cli.plain)),
                 cli.venue.as_deref(),
                 cli.symbol.map(|s| vec![s]).unwrap_or_default(),
                 cli.mtf,
@@ -90,7 +95,7 @@ fn run() -> anyhow::Result<ExitCode> {
             )?;
             launch_tui(cli.plain, startup, true)
         }
-        Some(Command::Tui(args)) => launch_tui_from_args(cli.plain, &args, cli.universe),
+        Some(Command::Tui(args)) => launch_tui_from_args(cli.plain, &args),
         Some(Command::Live(args)) => launch_live_from_args(cli.plain, &args, cli.universe),
         Some(other) => {
             let stdout = std::io::stdout();
@@ -115,10 +120,12 @@ fn run() -> anyhow::Result<ExitCode> {
     }
 }
 
-fn launch_tui_from_args(plain: bool, args: &TuiArgs, universe: bool) -> anyhow::Result<ExitCode> {
+fn launch_tui_from_args(plain: bool, args: &TuiArgs) -> anyhow::Result<ExitCode> {
+    // Same defaults as a bare start: the tape unless a feed flag is explicit.
+    let explicit_feed = args.live || args.venue.is_some();
     let startup = build_startup(
-        args.live,
-        universe,
+        !args.offline && (explicit_feed || !plain),
+        !args.offline && !plain && !explicit_feed,
         args.venue.as_deref(),
         args.symbol
             .as_ref()
@@ -154,8 +161,9 @@ fn build_startup(
     theme: Option<&str>,
 ) -> anyhow::Result<StartupOptions> {
     // `algopal live` with no symbols streams the documented trio; an empty
-    // subscription would open a chart with nothing behind it.
-    let symbols = if live && symbols.is_empty() {
+    // subscription would open a chart with nothing behind it. The tape streams
+    // the whole universe instead, so it never defaults to the trio (D-089).
+    let symbols = if live && !universe && symbols.is_empty() {
         default_live_symbols()
     } else {
         symbols
@@ -296,9 +304,53 @@ fn launch_tui(plain: bool, startup: StartupOptions, backfill: bool) -> anyhow::R
         return Ok(ExitCode::SUCCESS);
     }
     let history_root = commands::discover_history_root()?;
+    if startup.live.as_ref().is_some_and(|live| live.universe) {
+        spawn_universe_warm(history_root.clone());
+    }
     let client = Arc::new(InProcessClient::new(history_root));
     run_with_startup(client, Keymap::default(), LoopOptions::default(), startup)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Fills `1m` history for every tape symbol behind the running TUI.
+///
+/// The tape makes every symbol live immediately, but a series with nothing
+/// stored opens as one bar and grows a bar a minute. This thread asks each
+/// venue for the day of `1m` bars behind every streamed symbol once, at venue
+/// pace, so a click on any row finds a full window. It shares the process with
+/// the TUI, writes straight to the same store (part names carry a process-wide
+/// sequence), and never touches the terminal: the outcome lands in
+/// `warm-universe.log` beside the history parts.
+fn spawn_universe_warm(root: std::path::PathBuf) {
+    if commands::warm_is_fresh(&root) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("ap-universe-warm".to_owned())
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            let line = match runtime
+                .block_on(commands::warm_universe(root.clone(), commands::WARM_BARS))
+            {
+                Ok(summary) => {
+                    let mut line = summary.line();
+                    for (symbol, reason) in summary.skipped.iter().take(20) {
+                        line.push('\n');
+                        line.push_str(symbol);
+                        line.push_str(": ");
+                        line.push_str(reason);
+                    }
+                    line
+                }
+                Err(error) => format!("history warm failed: {error}"),
+            };
+            let _ = std::fs::write(root.join("warm-universe.log"), format!("{line}\n"));
+        });
 }
 
 /// Map clap's exit code to a process exit code (0 success, 2 usage).

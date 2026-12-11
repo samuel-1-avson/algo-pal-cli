@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::task::spawn_blocking;
 
 use super::{ProviderSet, backfill_page, canonical_symbol, parse_date, parse_timeframe};
-use crate::cli::{BackfillArgs, DataArgs, DataCommand, ProviderChoice, SymbolsArgs};
+use crate::cli::{BackfillArgs, DataArgs, DataCommand, ProviderChoice, SymbolsArgs, WarmArgs};
 use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
 
@@ -28,7 +28,38 @@ pub async fn run(args: &DataArgs, out: &mut Output) -> Result<Outcome, CliError>
     match &args.command {
         DataCommand::Backfill(backfill) => backfill_history(backfill, out).await,
         DataCommand::Symbols(symbols) => list_symbols(symbols, out),
+        DataCommand::Warm(warm) => warm_history(warm, out).await,
     }
+}
+
+/// Run `data warm`: fill `1m` history for every tape symbol, at venue pace.
+///
+/// The TUI runs the same warm in the background when it starts; this command is
+/// the foreground spelling, for a terminal that wants to watch it finish or a
+/// cron that keeps the store current.
+async fn warm_history(args: &WarmArgs, out: &mut Output) -> Result<Outcome, CliError> {
+    let root = super::discover_history_root()?;
+    if !args.force && super::live_history::warm_is_fresh(&root) {
+        out.text("history warm: skipped, the last warm is still fresh")?;
+        return Ok(Outcome::Done {
+            data: json!({"status": "fresh", "root": root.to_string_lossy()}),
+        });
+    }
+    let summary = super::live_history::warm_universe(root.clone(), args.bars).await?;
+    out.text(&summary.line())?;
+    for (symbol, reason) in summary.skipped.iter().take(10) {
+        out.text(&format!("  skipped {symbol}: {reason}"))?;
+    }
+    Ok(Outcome::Done {
+        data: json!({
+            "series": summary.series,
+            "stored": summary.stored,
+            "current": summary.current,
+            "skipped": summary.skipped.len(),
+            "seconds": summary.elapsed.as_secs(),
+            "root": root.to_string_lossy(),
+        }),
+    })
 }
 
 /// A venue the universe tracks.

@@ -232,6 +232,200 @@ pub async fn backfill_live_chart(
     Ok(summary)
 }
 
+/// The 1 m depth a universe warm asks a venue for: one day of bars.
+///
+/// One day is what the chart's `1m` window draws, so a warm fills exactly the
+/// window a click needs; older depth stays the job of `data backfill`.
+pub const WARM_BARS: u32 = 1_440;
+
+/// Kraken's public REST allowance is about one call a second; stay under it.
+const KRAKEN_WARM_PACE: Duration = Duration::from_millis(1_100);
+/// Hyperliquid's weight budget allows several candle reads a second.
+const HYPERLIQUID_WARM_PACE: Duration = Duration::from_millis(250);
+/// Coinbase's public allowance is far above this; keep the burst civil.
+const COINBASE_WARM_PACE: Duration = Duration::from_millis(300);
+/// A completed warm is reused for this long before another start repeats it.
+pub const WARM_VALID_FOR: Duration = Duration::from_hours(6);
+/// Marker file, next to the history parts, naming when the last warm finished.
+const WARM_STAMP: &str = "warm-universe.stamp";
+
+/// What one universe warm did, per venue and in total.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WarmSummary {
+    /// Series this warm looked at.
+    pub series: usize,
+    /// Bars written to the store.
+    pub stored: usize,
+    /// Series already current enough to skip.
+    pub current: usize,
+    /// Series a venue or the store refused, with the reason.
+    pub skipped: Vec<(String, String)>,
+    /// Wall time the warm took.
+    pub elapsed: Duration,
+}
+
+impl WarmSummary {
+    /// Folds another venue's outcome into this one.
+    pub fn merge(&mut self, other: Self) {
+        self.series += other.series;
+        self.stored += other.stored;
+        self.current += other.current;
+        self.skipped.extend(other.skipped);
+        self.elapsed = self.elapsed.max(other.elapsed);
+    }
+
+    /// One line for the terminal or the log.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "history warm: {} series, {} bars stored, {} already current, {} skipped in {}s",
+            self.series,
+            self.stored,
+            self.current,
+            self.skipped.len(),
+            self.elapsed.as_secs()
+        )
+    }
+}
+
+/// Whether a completed warm is recent enough to reuse.
+#[must_use]
+pub fn warm_is_fresh(root: &std::path::Path) -> bool {
+    std::fs::metadata(root.join(WARM_STAMP))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age < WARM_VALID_FOR)
+}
+
+/// Records that a warm finished at `now`, so a restart can reuse it.
+fn stamp_warm(root: &std::path::Path) {
+    let _ = std::fs::write(root.join(WARM_STAMP), WallClock.now().to_string());
+}
+
+/// Fills `1 m` history for every symbol the public tape streams.
+///
+/// The tape gives every symbol a live chart, but a series that starts empty
+/// draws one bar a minute until a day has passed. This warm asks each venue for
+/// the day of `1 m` bars behind every streamed symbol, once, so a click on any
+/// row finds a full window. It is incremental: a series whose newest stored bar
+/// is fresher than two intervals costs no network call.
+///
+/// The venues warm concurrently, each at its own pace, so the slow one (Kraken,
+/// one call a second for its hundreds of pairs) does not hold the others up.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the history root cannot be resolved or the
+/// provider adapters cannot be built. A venue that refuses one symbol adds it
+/// to [`WarmSummary::skipped`] and the warm continues.
+pub async fn warm_universe(root: std::path::PathBuf, bars: u32) -> Result<WarmSummary, CliError> {
+    let started = Instant::now();
+    let plan = ap_data::tape::universe_plan();
+    let providers = ProviderSet::from_env()?;
+    let now = WallClock.now();
+    let (kraken, hyperliquid, coinbase) = tokio::join!(
+        warm_venue(
+            &providers,
+            &root,
+            ProviderId::Kraken,
+            ProviderChoice::Kraken,
+            &plan.kraken,
+            bars,
+            KRAKEN_WARM_PACE,
+            now,
+        ),
+        warm_venue(
+            &providers,
+            &root,
+            ProviderId::Hyperliquid,
+            ProviderChoice::Hyperliquid,
+            &plan.hyperliquid,
+            bars,
+            HYPERLIQUID_WARM_PACE,
+            now,
+        ),
+        warm_venue(
+            &providers,
+            &root,
+            ProviderId::Coinbase,
+            ProviderChoice::Coinbase,
+            &plan.coinbase,
+            bars,
+            COINBASE_WARM_PACE,
+            now,
+        ),
+    );
+    let mut summary = kraken?;
+    summary.merge(hyperliquid?);
+    summary.merge(coinbase?);
+    summary.elapsed = started.elapsed();
+    if summary.skipped.is_empty() {
+        stamp_warm(&root);
+    }
+    Ok(summary)
+}
+
+/// Warms one venue's symbols at one pace.
+#[allow(clippy::too_many_arguments)]
+async fn warm_venue(
+    providers: &ProviderSet,
+    root: &std::path::Path,
+    venue: ProviderId,
+    choice: ProviderChoice,
+    symbols: &[String],
+    bars: u32,
+    pace: Duration,
+    now: Timestamp,
+) -> Result<WarmSummary, CliError> {
+    let started = Instant::now();
+    let mut summary = WarmSummary {
+        series: symbols.len(),
+        ..WarmSummary::default()
+    };
+    let store = HistoryStore::new(root.to_path_buf());
+    let series: Vec<Series> = symbols
+        .iter()
+        .map(|symbol| Series {
+            symbol: symbol.clone(),
+            timeframe: Timeframe::M1,
+            bars,
+        })
+        .collect();
+    let newest = newest_by_series(&store, venue, &series).await?;
+    let fresh_after = now
+        .checked_sub(SignedDuration::from_millis(
+            2 * timeframe_millis(Timeframe::M1),
+        ))
+        .unwrap_or(Timestamp::UNIX_EPOCH);
+    for series in series {
+        if newest
+            .get(&(series.symbol.clone(), series.timeframe))
+            .is_some_and(|open| *open >= fresh_after)
+        {
+            summary.current += 1;
+            continue;
+        }
+        let provider = match ProviderSet::resolve(&series.symbol, Some(choice)) {
+            Ok(provider) => provider,
+            Err(error) => {
+                summary.skipped.push((series.symbol, error.to_string()));
+                continue;
+            }
+        };
+        let last_open = newest
+            .get(&(series.symbol.clone(), series.timeframe))
+            .copied();
+        match collect(providers, &store, provider, &series, now, last_open).await {
+            Ok(stored) => summary.stored += stored,
+            Err(error) => summary.skipped.push((series.symbol, error.to_string())),
+        }
+        tokio::time::sleep(pace).await;
+    }
+    summary.elapsed = started.elapsed();
+    Ok(summary)
+}
+
 /// The newest stored open time of every planned series, keyed by symbol and
 /// interval.
 async fn newest_by_series(
