@@ -149,7 +149,7 @@ try {
     }
     if (-not (Test-Path -LiteralPath $exe)) { throw "No release binary at $exe (run without -SkipBuild)." }
     $built = (& $exe --version) 2>$null
-    if ($built -notlike "*$version*") { throw "The binary reports '$built' but the manifest says $version; rebuild." }
+    if ($built -notlike "*$manifestVersion*") { throw "The binary reports '$built' but the manifest says $manifestVersion; rebuild." }
     Write-Host "  $built"
 
     Step 'packaging'
