@@ -342,6 +342,19 @@ pub struct DataArgs {
 pub enum DataCommand {
     /// Download historical bars into the local history store.
     Backfill(BackfillArgs),
+    /// List the symbol universe and the venue spellings of each symbol.
+    Symbols(SymbolsArgs),
+}
+
+/// Options of `data symbols`.
+#[derive(Debug, Args)]
+pub struct SymbolsArgs {
+    /// Only symbols this venue lists.
+    #[arg(long, value_enum, value_name = "VENUE")]
+    pub venue: Option<ProviderChoice>,
+    /// Only symbols containing this text, ignoring case.
+    #[arg(long, value_name = "TEXT")]
+    pub search: Option<String>,
 }
 
 /// Options of `data backfill`.

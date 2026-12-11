@@ -422,6 +422,33 @@ impl ProviderSet {
         }
     }
 
+    /// Resolves the provider for a historical backfill.
+    ///
+    /// Same rule as [`Self::resolve`], plus one fallback: a symbol only
+    /// Coinbase lists seeds from Coinbase instead of failing, because Coinbase
+    /// exists here to seed history (D-016) and `data backfill` is its one
+    /// supported surface. An explicit `--provider` still decides alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Self::resolve`] error when the fallback does not apply.
+    pub fn resolve_backfill(
+        symbol: &str,
+        choice: Option<ProviderChoice>,
+    ) -> Result<Provider, CliError> {
+        match Self::resolve(symbol, choice) {
+            Ok(provider) => Ok(provider),
+            Err(error) => {
+                if choice.is_some() {
+                    return Err(error);
+                }
+                CoinbaseRest::product_for_symbol(symbol)
+                    .map(|_| Provider::Coinbase)
+                    .map_err(|_| error)
+            }
+        }
+    }
+
     /// Fetches a top-of-book quote for `symbol`.
     ///
     /// Hyperliquid publishes no ticker endpoint; its quote is one `l2Book`
@@ -798,6 +825,30 @@ mod tests {
         let error = ProviderSet::resolve("SPY", None).unwrap_err();
         assert_eq!(error.field(), Some("symbol"));
         assert!(error.to_string().contains("unofficial-sources"));
+    }
+
+    #[test]
+    fn backfill_falls_back_to_coinbase_for_coinbase_only_symbols() {
+        let only_coinbase = ap_data::UNIVERSE
+            .iter()
+            .find(|entry| {
+                entry.kraken.is_none() && entry.hyperliquid.is_none() && entry.coinbase.is_some()
+            })
+            .expect("the universe carries a Coinbase-only symbol");
+        assert!(
+            ProviderSet::resolve(only_coinbase.symbol, None).is_err(),
+            "{} must stay unsupported for quote/candles",
+            only_coinbase.symbol
+        );
+        assert_eq!(
+            ProviderSet::resolve_backfill(only_coinbase.symbol, None).unwrap(),
+            Provider::Coinbase
+        );
+        assert!(
+            ProviderSet::resolve_backfill(only_coinbase.symbol, Some(ProviderChoice::Kraken))
+                .is_err(),
+            "an explicit venue decides alone"
+        );
     }
 
     #[test]

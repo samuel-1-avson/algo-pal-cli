@@ -1,19 +1,20 @@
-//! `algopal data backfill`: fetch closed bars and append them to the local
-//! Parquet history store.
+//! `algopal data`: inspect the symbol universe and fetch closed bars into the
+//! local Parquet history store.
 //!
-//! The request range is `[from, to)` in UTC. `--to` defaults to the caller's
-//! clock. Pages are bounded by [`backfill_page`] and spaced by
+//! The backfill request range is `[from, to)` in UTC. `--to` defaults to the
+//! caller's clock. Pages are bounded by [`backfill_page`] and spaced by
 //! [`BACKFILL_PAGE_SPACING`], so a long range never turns into an unpaced burst
 //! of venue calls. Nothing here touches an order, account, or credential path.
 
 use ap_config::AppPaths;
+use ap_core::enums::AssetClass;
 use ap_core::{Clock, WallClock};
-use ap_data::{BackfillRequest, HistoryError, HistoryStore};
+use ap_data::{BackfillRequest, HistoryError, HistoryStore, UniverseEntry};
 use serde_json::json;
 use tokio::task::spawn_blocking;
 
 use super::{ProviderSet, backfill_page, canonical_symbol, parse_date, parse_timeframe};
-use crate::cli::{BackfillArgs, DataArgs, DataCommand};
+use crate::cli::{BackfillArgs, DataArgs, DataCommand, ProviderChoice, SymbolsArgs};
 use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
 
@@ -26,6 +27,99 @@ use crate::output::{Outcome, Output};
 pub async fn run(args: &DataArgs, out: &mut Output) -> Result<Outcome, CliError> {
     match &args.command {
         DataCommand::Backfill(backfill) => backfill_history(backfill, out).await,
+        DataCommand::Symbols(symbols) => list_symbols(symbols, out),
+    }
+}
+
+/// A venue the universe tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SymbolVenue {
+    /// Kraken public Spot REST.
+    Kraken,
+    /// Hyperliquid public `POST /info`.
+    Hyperliquid,
+    /// Coinbase Exchange public products.
+    Coinbase,
+}
+
+/// Run `data symbols`.
+fn list_symbols(args: &SymbolsArgs, out: &mut Output) -> Result<Outcome, CliError> {
+    let venue = match args.venue {
+        None => None,
+        Some(ProviderChoice::Kraken) => Some(SymbolVenue::Kraken),
+        Some(ProviderChoice::Hyperliquid) => Some(SymbolVenue::Hyperliquid),
+        Some(ProviderChoice::Coinbase) => Some(SymbolVenue::Coinbase),
+        Some(ProviderChoice::Yahoo) => {
+            return Err(CliError::validation(
+                "venue",
+                "the universe covers kraken, hyperliquid, and coinbase",
+            ));
+        }
+    };
+    let rows = universe_rows(venue, args.search.as_deref());
+
+    out.text(&format!(
+        "{:<16}  {:<9}  {:<14}  {:<14}  {}",
+        "SYMBOL", "CLASS", "HYPERLIQUID", "KRAKEN", "COINBASE"
+    ))?;
+    for entry in &rows {
+        out.text(&format!(
+            "{:<16}  {:<9}  {:<14}  {:<14}  {}",
+            entry.symbol,
+            class_label(entry.asset_class),
+            entry.hyperliquid.unwrap_or("-"),
+            entry.kraken.unwrap_or("-"),
+            entry.coinbase.unwrap_or("-"),
+        ))?;
+    }
+
+    Ok(Outcome::Done {
+        data: json!({
+            "count": rows.len(),
+            "symbols": rows
+                .iter()
+                .map(|entry| json!({
+                    "symbol": entry.symbol,
+                    "class": class_label(entry.asset_class),
+                    "hyperliquid": entry.hyperliquid,
+                    "kraken": entry.kraken,
+                    "coinbase": entry.coinbase,
+                }))
+                .collect::<Vec<_>>(),
+        }),
+    })
+}
+
+/// Universe rows for one venue, narrowed by a case-insensitive substring.
+fn universe_rows(venue: Option<SymbolVenue>, search: Option<&str>) -> Vec<&'static UniverseEntry> {
+    let needle = search
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_ascii_uppercase);
+    ap_data::UNIVERSE
+        .iter()
+        .filter(|entry| match venue {
+            None => true,
+            Some(SymbolVenue::Kraken) => entry.kraken.is_some(),
+            Some(SymbolVenue::Hyperliquid) => entry.hyperliquid.is_some(),
+            Some(SymbolVenue::Coinbase) => entry.coinbase.is_some(),
+        })
+        .filter(|entry| match &needle {
+            None => true,
+            Some(needle) => entry.symbol.to_ascii_uppercase().contains(needle.as_str()),
+        })
+        .collect()
+}
+
+/// Lower-case asset-class label used by the table and the JSON payload.
+fn class_label(class: AssetClass) -> &'static str {
+    match class {
+        AssetClass::Crypto => "crypto",
+        AssetClass::Forex => "fx",
+        AssetClass::Commodities => "commodity",
+        AssetClass::Stocks => "stock",
+        AssetClass::Indices => "index",
+        _ => "other",
     }
 }
 
@@ -45,7 +139,7 @@ async fn backfill_history(args: &BackfillArgs, out: &mut Output) -> Result<Outco
     }
 
     let symbol = canonical_symbol(&args.symbol);
-    let provider = ProviderSet::resolve(&symbol, args.provider)?;
+    let provider = ProviderSet::resolve_backfill(&symbol, args.provider)?;
     let providers = ProviderSet::from_env()?;
     let request = BackfillRequest::new(symbol, timeframe, start, end);
     let bars = providers
@@ -89,10 +183,40 @@ fn history_error(error: &HistoryError) -> CliError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::history_error;
+    use super::{SymbolVenue, history_error, universe_rows};
     use crate::error::ErrorKind;
     use ap_data::HistoryError;
     use std::path::PathBuf;
+
+    #[test]
+    fn universe_rows_filter_by_venue_and_search() {
+        assert_eq!(universe_rows(None, None).len(), ap_data::UNIVERSE.len());
+        assert_eq!(
+            universe_rows(None, Some("   ")).len(),
+            ap_data::UNIVERSE.len(),
+            "blank search is no search"
+        );
+
+        let perps = universe_rows(Some(SymbolVenue::Hyperliquid), None);
+        assert!(perps.iter().all(|entry| entry.hyperliquid.is_some()));
+        assert!(perps.iter().any(|entry| entry.symbol == "BTC/USD"));
+        assert!(
+            !perps.iter().any(|entry| entry.symbol == "EUR/USD"),
+            "the fx pair is not a Hyperliquid perp"
+        );
+
+        let kraken = universe_rows(Some(SymbolVenue::Kraken), None);
+        assert!(kraken.iter().any(|entry| entry.symbol == "EUR/USD"));
+
+        let coinbase = universe_rows(Some(SymbolVenue::Coinbase), None);
+        assert!(coinbase.iter().all(|entry| entry.coinbase.is_some()));
+        assert!(!coinbase.iter().any(|entry| entry.symbol == "EUR/USD"));
+
+        let found = universe_rows(None, Some("pAxG"));
+        assert_eq!(found.len(), 1, "the search ignores case");
+        assert_eq!(found[0].symbol, "PAXG/USD");
+        assert!(universe_rows(None, Some("no-such-symbol")).is_empty());
+    }
 
     #[test]
     fn io_failures_are_path_errors() {
