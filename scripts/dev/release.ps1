@@ -197,8 +197,13 @@ try {
     }
 
     Step 'verifying the published assets'
-    & $ghExe release view $Version --json tagName,url,assets --jq '"  " + .tagName + "  " + .url, (.assets[] | "  " + .name + "  " + (.size|tostring) + " bytes")'
+    # Don't pass --jq: PowerShell word-splits the expression into extra
+    # positionals and gh rejects the call after a successful publish.
+    $view = & $ghExe release view $Version --json tagName,url,assets
     if ($LASTEXITCODE -ne 0) { throw 'gh release view failed' }
+    $info = $view | ConvertFrom-Json
+    Write-Host "  $($info.tagName)  $($info.url)"
+    foreach ($asset in $info.assets) { Write-Host "  $($asset.name)  $($asset.size) bytes" }
 
     Step 'done'
     Write-Host "  install or update any machine with:" -ForegroundColor Green
