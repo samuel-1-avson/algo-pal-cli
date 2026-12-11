@@ -890,6 +890,10 @@ fn parse_provider(text: &str) -> Result<ProviderId, CommandError> {
 
 fn parse_timeframe(text: &str) -> Result<Timeframe, CommandError> {
     match text {
+        // `1s` is accepted here because the chart reads it from the local
+        // history store, never from a venue: the preview builds the interval
+        // from its own trade prints (P5c-T06, D-074).
+        "1s" => Ok(Timeframe::S1),
         "1m" => Ok(Timeframe::M1),
         "5m" => Ok(Timeframe::M5),
         "15m" => Ok(Timeframe::M15),
@@ -897,7 +901,7 @@ fn parse_timeframe(text: &str) -> Result<Timeframe, CommandError> {
         "4h" => Ok(Timeframe::H4),
         "1d" => Ok(Timeframe::D1),
         other => Err(CommandError::new(format!(
-            "unsupported timeframe `{other}`; expected 1m, 5m, 15m, 1h, 4h or 1d"
+            "unsupported timeframe `{other}`; expected 1s, 1m, 5m, 15m, 1h, 4h or 1d"
         ))),
     }
 }
@@ -1260,6 +1264,24 @@ mod tests {
         assert_eq!(query.start.to_string(), "2025-12-31T00:00:00Z");
         assert_eq!(query.venue, Some(ap_core::enums::ProviderId::Hyperliquid));
         assert_eq!(query.limit, None);
+    }
+
+    #[test]
+    fn candles_accepts_one_second_because_the_store_serves_it() {
+        let now = "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let actions = parse(":candles BTC/USD --tf 1s --limit 120")
+            .unwrap()
+            .into_actions(now)
+            .unwrap();
+        let [
+            crate::Action::SelectWorkspace(Workspace::Markets),
+            crate::Action::LoadCandles(query),
+        ] = actions.as_slice()
+        else {
+            panic!("expected a Markets switch and one candle load, got {actions:?}");
+        };
+        assert_eq!(query.timeframe, ap_core::enums::Timeframe::S1);
+        assert_eq!(query.start.to_string(), "2025-12-31T23:58:00Z");
     }
 
     #[test]

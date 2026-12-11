@@ -1396,7 +1396,21 @@ fn chart_header_text(
     width_cols: usize,
 ) -> String {
     let timeframe = timeframe_label(response.timeframe);
-    let mut heading = if scale.bars() > 1 {
+    let mut heading = if response.timeframe == Timeframe::S1 {
+        // No venue serves 1 s history: the series is built locally from the
+        // trade prints (D-074), so the header says where it starts instead of
+        // implying a venue's window.
+        // The start of the stored series, not of the visible slice: a pan
+        // must not move the claim about when the local build began.
+        let since = response.candles.first().map_or_else(
+            || "now".to_owned(),
+            |candle| utc_hhmmss(candle.time.as_millisecond()),
+        );
+        format!(
+            "CHART · {} · S1 · trades since {since} (local) · {source_bars} bars",
+            response.symbol
+        )
+    } else if scale.bars() > 1 {
         format!(
             "CHART · {} · {timeframe} {scale} · {source_bars} bars",
             response.symbol
@@ -1421,6 +1435,17 @@ fn chart_header_text(
         let _ = write!(heading, " · {note}");
     }
     heading
+}
+
+/// The `HH:MM:SSZ` clock of one bar open, for headers that name an instant.
+fn utc_hhmmss(millis: i64) -> String {
+    let second = millis.div_euclid(1_000).rem_euclid(86_400);
+    format!(
+        "{:02}:{:02}:{:02}Z",
+        second / 3_600,
+        (second % 3_600) / 60,
+        second % 60
+    )
 }
 
 /// The view-scale note: how many columns the loaded history makes, how many of
@@ -2048,10 +2073,56 @@ fn range_text(candles: &[ChartCandle]) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{chart_scale_note, span_label, timeframe_millis, watch_scroll};
+    use super::{
+        chart_candles, chart_header_text, chart_scale_note, span_label, timeframe_millis,
+        watch_scroll,
+    };
     use crate::state::{PaneId, PaneState};
     use crate::widgets::chart::ChartScale;
     use ap_core::enums::Timeframe;
+
+    #[test]
+    fn an_s1_header_says_when_the_local_series_began() {
+        use ap_api::CandlesResponse;
+        use ap_core::enums::ProviderId;
+        use std::str::FromStr;
+
+        use ap_core::money::{Price, Qty};
+        use ap_core::types::Candle;
+
+        let candle = |second: i64| Candle {
+            time: jiff::Timestamp::from_millisecond(1_766_000_000_000 + second * 1_000)
+                .expect("timestamp"),
+            open: Price::from_str("100").expect("open"),
+            high: Price::from_str("101").expect("high"),
+            low: Price::from_str("99").expect("low"),
+            close: Price::from_str("100.5").expect("close"),
+            volume: Qty::from_str("2").expect("volume"),
+            trades: Some(3),
+        };
+        let response = CandlesResponse {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: Timeframe::S1,
+            venue: Some(ProviderId::Hyperliquid),
+            candles: vec![candle(0), candle(1)],
+        };
+        let visible = chart_candles(&response);
+        let heading = chart_header_text(
+            &response,
+            response.candles.len(),
+            &visible,
+            0,
+            ChartScale::ONE,
+            120,
+        );
+        let stamp = super::utc_hhmmss(1_766_000_000_000);
+        assert!(
+            heading.starts_with(&format!(
+                "CHART · BTC/USD · S1 · trades since {stamp} (local) · 2 bars"
+            )),
+            "unexpected heading: {heading}"
+        );
+    }
 
     #[test]
     fn the_watchlist_window_follows_the_selected_row() {
