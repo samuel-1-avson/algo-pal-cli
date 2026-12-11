@@ -24,6 +24,7 @@ use ap_core::types::Candle;
 use ap_core::{Price, Qty};
 use ap_data::{Bar, HistoryStore, MarketEvent};
 use ap_strategy::StrategyId;
+use ap_tui::workspaces::markets;
 use ap_tui::{
     Action, AppState, Effect, InProcessClient, Keymap, UtcClock, Workspace, clock_actions,
     normal_mode_action, reduce,
@@ -293,6 +294,126 @@ fn a_live_bar_only_lands_in_a_series_from_its_own_venue() {
     assert_eq!(
         series.candles.last().map(|bar| bar.close),
         Some(Price::try_from("101").unwrap())
+    );
+}
+
+#[test]
+fn a_typed_candles_load_follows_the_tape_venue() {
+    let mut state = markets_state();
+    let _ = reduce(&mut state, Action::EnableTapeFeed);
+    let query = markets::latest_candles_query(
+        "A8/USD",
+        Timeframe::M1,
+        markets::DEFAULT_CANDLE_LIMIT,
+        None,
+        instant(OPEN_MS),
+    )
+    .unwrap();
+    let effects = reduce(&mut state, Action::LoadCandles(Box::new(query)));
+    let sent = only_candles_query(&effects);
+    assert_eq!(sent.symbol, "A8/USD");
+    assert_eq!(
+        sent.venue,
+        Some(ProviderId::Coinbase),
+        "a typed load reads the venue the tape quotes the symbol from"
+    );
+}
+
+#[test]
+fn a_tape_bar_backfills_a_short_chart_at_the_symbols_own_venue() {
+    /// One closed minute bar for a singular tape symbol.
+    fn minute_bar(symbol: &str, minute: i64, close: &str) -> Bar {
+        let open_ms = OPEN_MS + minute * 60_000;
+        Bar {
+            symbol: symbol.to_owned(),
+            venue: ProviderId::Coinbase,
+            timeframe: Timeframe::M1,
+            open_time: instant(open_ms),
+            open: Price::try_from(close).unwrap(),
+            high: Price::try_from(close).unwrap(),
+            low: Price::try_from(close).unwrap(),
+            close: Price::try_from(close).unwrap(),
+            volume: Qty::try_from("1").unwrap(),
+            trades: Some(1),
+            received_at: instant(open_ms + 60_000),
+        }
+    }
+
+    let mut state = markets_state();
+    // The tape carries a symbol only Coinbase serves, and the chart opened with
+    // a single stored minute: the rest of the window is still missing.
+    let _ = reduce(&mut state, Action::EnableTapeFeed);
+    let _ = reduce(
+        &mut state,
+        Action::CandlesLoaded(Box::new(CandlesResponse {
+            symbol: "A8/USD".to_owned(),
+            timeframe: Timeframe::M1,
+            venue: Some(ProviderId::Coinbase),
+            candles: vec![Candle {
+                time: instant(OPEN_MS),
+                open: Price::try_from("1").unwrap(),
+                high: Price::try_from("1").unwrap(),
+                low: Price::try_from("1").unwrap(),
+                close: Price::try_from("1").unwrap(),
+                volume: Qty::try_from("1").unwrap(),
+                trades: Some(1),
+            }],
+        })),
+    );
+
+    // The next closed tape minute asks the store to fill the window, at the
+    // venue that actually carries the symbol.
+    let bar = minute_bar("A8/USD", 1, "1.1");
+    let effects = reduce(
+        &mut state,
+        Action::LiveMarketEvent(Box::new(MarketEvent::Bar(bar))),
+    );
+    let query = only_candles_query(&effects);
+    assert_eq!(query.symbol, "A8/USD");
+    assert_eq!(query.timeframe, Timeframe::M1);
+    assert_eq!(query.venue, Some(ProviderId::Coinbase));
+    assert_eq!(
+        query.end,
+        instant(OPEN_MS + 2 * 60_000),
+        "the window ends at the bar's close"
+    );
+    let window = markets::timeframe_bars(Timeframe::M1);
+    assert_eq!(
+        query.start,
+        instant(OPEN_MS + 2 * 60_000 - i64::from(window) * 60_000),
+        "the reload asks for the whole window"
+    );
+
+    // A chart that already holds the full window is left alone.
+    let full = (0..i64::from(window))
+        .map(|minute| Candle {
+            time: instant(OPEN_MS + minute * 60_000),
+            open: Price::try_from("1").unwrap(),
+            high: Price::try_from("1").unwrap(),
+            low: Price::try_from("1").unwrap(),
+            close: Price::try_from("1").unwrap(),
+            volume: Qty::try_from("1").unwrap(),
+            trades: Some(1),
+        })
+        .collect();
+    let _ = reduce(
+        &mut state,
+        Action::CandlesLoaded(Box::new(CandlesResponse {
+            symbol: "A8/USD".to_owned(),
+            timeframe: Timeframe::M1,
+            venue: Some(ProviderId::Coinbase),
+            candles: full,
+        })),
+    );
+    let effects = reduce(
+        &mut state,
+        Action::LiveMarketEvent(Box::new(MarketEvent::Bar(minute_bar("A8/USD", 2, "1.2")))),
+    );
+    assert!(
+        effects
+            .iter()
+            .all(|effect| !matches!(effect, Effect::Candles(_))),
+        "a full window is not reloaded"
     );
 }
 
