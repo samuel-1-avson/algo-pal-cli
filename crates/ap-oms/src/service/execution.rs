@@ -211,7 +211,12 @@ impl OmsService {
             .ok_or(OmsError::UnknownOrder {
                 order: draft.order_id,
             })?;
-        let fill_id = self.new_fill_id(draft.at)?;
+        // A taker fill is stamped at the tape print's instant, which the live
+        // adapters derive from a nanosecond receive clock. The ledger stores
+        // milliseconds, so truncate once here: an untruncated `at` would be
+        // rejected as non-canonical after the round trip through the log.
+        let at = truncate(draft.at);
+        let fill_id = self.new_fill_id(at)?;
         let fill = Fill {
             id: fill_id,
             order_id: draft.order_id,
@@ -226,7 +231,7 @@ impl OmsService {
             realized_pnl_usd: None,
             provider: order.provider,
             bot_id: order.bot_id,
-            filled_at: draft.at,
+            filled_at: at,
         };
         let book = book_of(order.bot_id);
         let fill_seq = self.append(
@@ -236,7 +241,7 @@ impl OmsService {
                 book,
                 fill: Box::new(fill),
             },
-            draft.at,
+            at,
         )?;
         if draft.fee.amount.is_zero() {
             // A zero fee changes no balance and no fee total; the fill's own
@@ -254,7 +259,7 @@ impl OmsService {
                 amount: draft.fee.amount,
             },
             Some(fill_seq),
-            draft.at,
+            at,
         )?;
         self.commit(&entry)?;
         Ok(())

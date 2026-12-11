@@ -1582,6 +1582,73 @@ fn n_the_tape_fills_a_resting_limit_through_the_service() {
     );
 }
 
+// --- Live-clock precision: a nanosecond stamp must not poison the log --------
+
+#[test]
+fn a_sub_millisecond_quote_stamp_is_recorded_at_millisecond_precision() {
+    // A live adapter stamps `receivedAt`/`timestamp` from a nanosecond clock;
+    // the ledger stores Unix milliseconds and refuses an event that changes
+    // value across its own canonical form. The soak died on exactly this:
+    // `INTENT_CREATED ... does not survive a canonical JSON round trip`.
+    let setup = Setup::new("p5-subms-quote", &[BTC], tight_notional());
+    let base = ts(0);
+    let mut stale = quote(BTC, "PERPETUAL", 60_000, base);
+    stale.timestamp = base
+        .checked_add(SignedDuration::from_nanos(500_000))
+        .expect("instant");
+    setup.quotes.set_quote(stale);
+    let mut service = setup.open(None);
+    let now = base
+        .checked_add(SignedDuration::from_millis(2))
+        .expect("instant");
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.01", "p5-subms-1"),
+            now,
+        )
+        .expect("preview survives the round trip");
+    assert_eq!(
+        intent.price_timestamp, base,
+        "the record keeps the millisecond"
+    );
+    assert!(kinds(service.store()).contains(&"INTENT_CREATED"));
+}
+
+#[test]
+fn a_sub_millisecond_trade_print_still_fills_through_the_service() {
+    // Same clock, different door: the paper venue stamps the fill at the tape
+    // print's instant, so `FILL_APPENDED` would carry the nanoseconds too.
+    let setup = Setup::new("p5-subms-fill", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let entry = ts(0);
+    let intent = service
+        .preview(
+            Actor::Operator,
+            limit_request(manual(), BTC, OrderSide::Buy, "0.1", "59000", "p5-subms-2"),
+            entry,
+        )
+        .expect("preview");
+    confirmed_order(&mut service, Actor::Operator, intent.id, entry);
+    service.pump(ts(50)).expect("accept");
+    let finer = ts(100)
+        .checked_add(SignedDuration::from_nanos(250_000))
+        .expect("instant");
+    service
+        .on_trade(&TradePrint {
+            symbol: BTC.to_owned(),
+            price: price("59000"),
+            qty: qty("1"),
+            at: finer,
+        })
+        .expect("tape");
+    service.pump(finer).expect("pump");
+    assert!(
+        kinds(service.store()).contains(&"ORDER_FILLED"),
+        "the tape print fills the resting limit"
+    );
+}
+
 // --- REM-T08b: funding boundary checkpoints and restart-safe ids -------------
 
 /// Refreshes the scripted quote at `mark` and records the same mark, so a

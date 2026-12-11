@@ -126,7 +126,12 @@ impl OmsService {
             gtd_expires_at: request.expires_at.map(truncate),
             reference_price,
             provider: quote.provider,
-            price_timestamp: quote.timestamp,
+            // The ledger keeps milliseconds. A live quote arrives stamped with
+            // the adapter's receive instant, which carries nanoseconds; writing
+            // those digits back as milliseconds would change the value, and the
+            // store rightly refuses an event that cannot survive its own
+            // canonical form. Truncate where market data enters the record.
+            price_timestamp: truncate(quote.timestamp),
             reduce_only: request.reduce_only,
             mode: OperationalMode::Paper,
             bot_id: bot_of(request.book),
