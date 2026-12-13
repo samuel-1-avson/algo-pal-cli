@@ -9,9 +9,16 @@
 //!
 //! Rehydration reads the terms from the `ORDER_SUBMITTED` payload (the
 //! projection carries no order terms), and the book and authoritative phase
-//! from the restored projection. Each still-live order is then submitted to
-//! the venue again, stamped with its original `created_at`, so the venue's
-//! accept action is already due when the first tick arrives.
+//! from the restored projection. What happens next depends on how far the order
+//! had come (AP-009):
+//!
+//! - an order the venue had accepted and that was resting is put back as resting;
+//! - any other order was still on its way, and is submitted again.
+//!
+//! Both happen at the resume instant: the clock the caller opened with, and never
+//! before the last entry in the log. An order keeps its original submission time
+//! in the ledger, but nothing it does from here on is stamped before the process
+//! that did it existed.
 //!
 //! It writes no ledger events: the log already records every one of these
 //! orders, and a failed re-registration leaves the order exactly as the log
@@ -38,7 +45,12 @@ use ap_core::enums::{OrderType, TimeInForce};
 use ap_core::ledger::{BookId, LedgerEvent};
 use ap_core::types::Order;
 
+use ap_store::projection::OrderState;
+
+use jiff::Timestamp;
+
 use super::OmsService;
+use super::commit::truncate;
 use super::error::OmsError;
 use crate::venue::{ExecutionVenue, SubmitRequest};
 
@@ -101,14 +113,24 @@ impl OmsService {
                     continue;
                 };
                 if state.phase.is_open() {
-                    live.push((order_id, state.book, state.filled_qty, order));
+                    live.push((order_id, state.clone(), order));
                 }
             }
         }
 
+        let resumed_at = self.resumed_at()?;
         let mut rehydrated = Rehydrated::default();
-        for (order_id, book, filled, order) in live {
-            let request = match submit_request(book, &order, filled) {
+        for (order_id, state, order) in live {
+            // The venue that took the cancel is gone with its process. Handing
+            // the order to a new one would undo the cancel.
+            if state.cancel_requested {
+                rehydrated.skipped.push(SkippedOrder {
+                    order_id,
+                    reason: "a cancel was already requested".to_owned(),
+                });
+                continue;
+            }
+            let request = match submit_request(state.book, &order, state.filled_qty) {
                 Ok(request) => request,
                 Err(reason) => {
                     rehydrated.skipped.push(SkippedOrder { order_id, reason });
@@ -125,8 +147,13 @@ impl OmsService {
                 });
                 continue;
             }
-            match self.venue.submit(request, order_id, order.created_at) {
-                Ok(_) => rehydrated.restored.push(order_id),
+            let returned = if was_resting(&state, &request) {
+                self.venue.restore(request, order_id, resumed_at)
+            } else {
+                self.venue.submit(request, order_id, resumed_at).map(drop)
+            };
+            match returned {
+                Ok(()) => rehydrated.restored.push(order_id),
                 Err(source) => rehydrated.skipped.push(SkippedOrder {
                     order_id,
                     reason: source.to_string(),
@@ -134,6 +161,16 @@ impl OmsService {
             }
         }
         Ok(rehydrated)
+    }
+
+    /// The instant this process takes over: the configured one, but never before
+    /// the last entry of the account.
+    fn resumed_at(&self) -> Result<Timestamp, OmsError> {
+        let last = self.account_state()?.last_at;
+        Ok(self
+            .config
+            .opened_at
+            .map_or(last, |opened| truncate(opened).max(last)))
     }
 
     /// Every order id with its first `ORDER_SUBMITTED` payload in the log.
@@ -166,6 +203,20 @@ impl OmsService {
         }
         Ok(orders)
     }
+}
+
+/// Whether the order was waiting at the venue when the last process ended.
+///
+/// The ledger says that the venue had accepted it. Only an order that can wait
+/// was then resting: a market or an immediate order that is accepted but not
+/// finished was cut off between two entries, and still has to execute.
+fn was_resting(state: &OrderState, request: &SubmitRequest) -> bool {
+    state.phase.accepts_fills()
+        && matches!(
+            request.order_type,
+            OrderType::Limit | OrderType::StopLoss | OrderType::StopLimit
+        )
+        && !matches!(request.time_in_force, TimeInForce::Ioc | TimeInForce::Fok)
 }
 
 /// The venue request that re-registers `order` for `book`.
@@ -214,5 +265,6 @@ fn submit_request(book: BookId, order: &Order, filled: Qty) -> Result<SubmitRequ
         trailing: None,
         time_in_force,
         expires_at: None,
+        reduce_only: order.reduce_only,
     })
 }

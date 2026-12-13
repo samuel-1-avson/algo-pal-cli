@@ -22,9 +22,18 @@
 //! # Durability
 //!
 //! Every acknowledged write is an appended event, so a `SIGKILL` loses no event
-//! that a reply reported. The paper venue is in memory. An order that was
-//! accepted but not filled when the daemon died stays `SUBMITTED` in the
-//! ledger: nothing reconciles open orders on restart yet.
+//! that a reply reported. The paper venue is in memory, so the next start hands
+//! it the orders the ledger still calls open: a resting one rests again, one that
+//! was on its way is submitted at the time of the start, and one that cannot come
+//! back, or had a cancel pending, is recorded as canceled with the reason.
+//!
+//! # Log
+//!
+//! A running daemon writes a daily log under the configured log directory
+//! (`algopal config path`), through the redacting subscriber of
+//! [`ap_config::logging`]. It records the start, the stop, faults, recoveries,
+//! halted bots, feed changes and kill-switch changes: a paper run that dies
+//! overnight has to leave a reason (AP-011). One-shot commands do not log.
 //!
 //! # Wire contract
 //!
@@ -49,11 +58,13 @@ use ap_api::{
     METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS,
     METHOD_KILL_SET, METHOD_KILL_STATUS, SeriesView,
 };
+use ap_config::AppPaths;
+use ap_config::logging::{LoggingConfig, LoggingGuard, init_logging};
 use ap_core::BotId;
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::money::{Price, Qty};
 use ap_engine::{BotControl, BotRecord, BotSpec, Engine, EngineStatus, RegistryFile};
-use ap_oms::OmsService;
+use ap_oms::{OmsService, TradePrint};
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -64,17 +75,21 @@ use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
 
 use super::Dispatched;
+use super::daemon_health::Health;
 use super::feed;
 use super::kill::{parse_level, set_in, status_in};
 use super::ledger::{
-    EXIT_STATE, LedgerContext, StoreQuotes, ensure_parent, now_ms, open_service_with_quotes,
-    parse_book, path_text,
+    EXIT_STATE, LedgerContext, StoreQuotes, big_qty, ensure_parent, now_ms,
+    open_service_with_quotes, parse_book, path_text,
 };
 use super::mark::mark_set_in;
 use super::order::{PreviewInput, confirm_in, parse_intent_id, parse_price, preview_in};
 
 /// How often the venue advances when no request is in flight.
 const PUMP_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How many daily log files a daemon keeps.
+const LOG_FILES: usize = 14;
 
 /// Run a `daemon` subcommand.
 ///
@@ -140,6 +155,7 @@ fn endpoint_for(context: &LedgerContext) -> Endpoint {
 async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.store.as_deref())?;
     ensure_parent(&context.store_path)?;
+    let _logging = start_logging(out)?;
     let endpoint = endpoint_for(&context);
 
     // Claim the endpoint before the ledger is opened. Once it is ours, a CLI that
@@ -150,7 +166,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
             format!("the daemon cannot take its endpoint: {error}"),
         )
     })?;
-    let (service, quotes) = open_service_with_quotes(&context, None)?;
+    let (mut service, quotes) = open_service_with_quotes(&context, None)?;
     let (engine, bots) = open_engine(&context.store_path, out)?;
     let registry = InstrumentRegistry::load().map_err(|error| {
         CliError::new(ErrorKind::Config, format!("instrument registry: {error}"))
@@ -161,6 +177,27 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
         endpoint.as_str(),
         path_text(&context.store_path)
     ))?;
+    tracing::info!(
+        store = %path_text(&context.store_path),
+        pid = std::process::id(),
+        version = env!("CARGO_PKG_VERSION"),
+        live = args.live,
+        "daemon started"
+    );
+    // An order the venue cannot take back can neither fill nor be canceled
+    // there. This process owns the ledger from here on, so it closes the record.
+    match service.settle_skipped_orders(now_ms()) {
+        Ok(settled) => {
+            for order in settled {
+                tracing::warn!(order = %order.order_id, reason = %order.reason, "order canceled at startup");
+                out.text(&format!(
+                    "order {} canceled at startup: {}",
+                    order.order_id, order.reason
+                ))?;
+            }
+        }
+        Err(error) => tracing::error!(%error, "orders from the last run could not be settled"),
+    }
     let shutdown = Arc::new(Shutdown::default());
     let core = Arc::new(Core::new(Parts {
         service,
@@ -171,6 +208,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
         context,
         endpoint,
         shutdown: Arc::clone(&shutdown),
+        live: args.live,
     }));
     tokio::spawn(pump(Arc::clone(&core)));
 
@@ -200,10 +238,12 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
     tokio::select! {
         served = listener.run(Arc::clone(&core)) => {
             served.map_err(|error| {
+                tracing::error!(%error, "daemon stopped: the endpoint failed");
                 CliError::new(ErrorKind::Config, format!("the daemon stopped: {error}"))
             })?;
         }
         () = &mut stopped => {
+            tracing::info!("daemon stopped");
             out.text("daemon stopped")?;
         }
     }
@@ -214,6 +254,29 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
         let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
     }
     Ok(Dispatched::done(json!({ "stopped": true })))
+}
+
+/// Installs the daily log, and says where it is.
+///
+/// A log that cannot be opened is reported and the daemon runs without it: the
+/// ledger, the exits and the kill switch matter more than the trace.
+fn start_logging(out: &mut Output) -> Result<Option<LoggingGuard>, CliError> {
+    let directory = AppPaths::discover()?.log_dir;
+    let config = LoggingConfig {
+        log_dir: Some(directory.clone()),
+        max_files: Some(LOG_FILES),
+        ..LoggingConfig::default()
+    };
+    match init_logging(&config) {
+        Ok(guard) => {
+            out.text(&format!("logging to {}", path_text(&directory)))?;
+            Ok(Some(guard))
+        }
+        Err(error) => {
+            out.text(&format!("logging is off: {error}"))?;
+            Ok(None)
+        }
+    }
 }
 
 /// Builds the feed spec from the run flags, or `None` when `--live` is absent.
@@ -296,16 +359,8 @@ pub struct Core {
     started_at: Timestamp,
     health: Mutex<Health>,
     shutdown: Arc<Shutdown>,
-}
-
-/// Counters the health reply reports.
-#[derive(Debug, Default)]
-struct Health {
-    pumps: u64,
-    events: u64,
-    last_pump_error: Option<String>,
-    /// Last thing the market feed said about itself, for `daemon status`.
-    feed: Option<String>,
+    /// Whether a venue feed supplies the trades; see [`Core::mark_set`].
+    live: bool,
 }
 
 /// The pieces `serve_store` opens before the daemon starts serving.
@@ -318,6 +373,7 @@ struct Parts {
     context: LedgerContext,
     endpoint: Endpoint,
     shutdown: Arc<Shutdown>,
+    live: bool,
 }
 
 impl Core {
@@ -333,6 +389,7 @@ impl Core {
             started_at: now_ms(),
             health: Mutex::new(Health::default()),
             shutdown: parts.shutdown,
+            live: parts.live,
         }
     }
 
@@ -360,10 +417,7 @@ impl Core {
         };
         let bars = self.close_bars(now);
         let routed = self.route_bars(&bars, now).map_err(|error| error.message);
-        let mut health = lock_health(&self.health);
-        health.pumps += 1;
-        health.events += u64::try_from(drained).unwrap_or(u64::MAX);
-        health.last_pump_error = result.err().or(routed.err());
+        lock_health(&self.health).tick(drained, result.err().or(routed.err()), now);
     }
 
     /// The engine, or a refusal when its lock was poisoned.
@@ -381,11 +435,6 @@ impl Core {
         }
     }
 
-    /// Folds one mark into the builder, then routes whatever closed.
-    ///
-    /// A failure here is engine trouble, not a trade refusal: the mark itself
-    /// was written, so it is reported through the health counters instead of
-    /// changing the reply the caller gets for the write.
     /// Folds one venue print into the quote source and the bar builder.
     ///
     /// The feed never writes the ledger: a transient quote is not an audited
@@ -399,16 +448,44 @@ impl Core {
         self.observe_mark(symbol, price, at);
     }
 
+    /// Folds one venue trade like [`ingest_mark`](Self::ingest_mark), then offers
+    /// it to the orders resting at the paper venue (AP-004).
+    ///
+    /// The venue buffers the fills and the next tick records them. The quote goes
+    /// first, so a stop that this trade triggers executes against the market
+    /// that triggered it.
+    fn ingest_trade(&self, symbol: &str, price: Price, qty: Qty, at: Timestamp) {
+        self.ingest_mark(symbol, price, at);
+        let offered = self.lock_service().and_then(|mut service| {
+            service
+                .on_trade(&TradePrint {
+                    symbol: symbol.to_owned(),
+                    price,
+                    qty,
+                    at,
+                })
+                .map_err(|error| RpcError::domain(error.to_string()))
+        });
+        if let Err(error) = offered {
+            lock_health(&self.health).fault(error.message, at);
+        }
+    }
+
+    /// Folds one mark into the builder, then routes whatever closed.
+    ///
+    /// A failure here is engine trouble, not a trade refusal: the mark itself
+    /// was written, so it is reported through the health counters instead of
+    /// changing the reply the caller gets for the write.
     fn observe_mark(&self, symbol: &str, price: ap_core::money::Price, now: Timestamp) {
         let bars = match self.lock_engine() {
             Ok(mut engine) => engine.observe_mark(symbol, price, now),
             Err(error) => {
-                lock_health(&self.health).last_pump_error = Some(error.message);
+                lock_health(&self.health).fault(error.message, now);
                 return;
             }
         };
         if let Err(error) = self.route_bars(&bars, now) {
-            lock_health(&self.health).last_pump_error = Some(error.message);
+            lock_health(&self.health).fault(error.message, now);
         }
     }
 
@@ -439,12 +516,15 @@ impl Core {
                     ..
                 }) => {}
                 Err(error) => {
-                    lock_health(&self.health).last_pump_error = Some(error.to_string());
+                    lock_health(&self.health).fault(error.to_string(), now);
                 }
             }
             for outcome in engine.on_bar(bar, &mut service, now) {
                 outcomes += 1;
-                halted |= outcome.executed.is_err();
+                if let Err(reason) = &outcome.executed {
+                    halted = true;
+                    tracing::error!(bot = %outcome.bot, %reason, "bot halted");
+                }
             }
         }
         drop(service);
@@ -472,11 +552,20 @@ impl Core {
             "startedAt": self.started_at.as_millisecond(),
             "pumps": health.pumps,
             "events": health.events,
-            "lastPumpError": health.last_pump_error,
+            "lastPumpError": health.last_fault.as_ref().map(|fault| fault.message.as_str()),
+            "lastPumpErrorAt": health.last_fault.as_ref().map(|fault| fault.at.as_millisecond()),
+            "pumpErrors": health.faults,
+            "pumpFailing": health.failing,
             "feed": health.feed,
         })
     }
 
+    /// Records an operator's mark.
+    ///
+    /// Without a live feed this is the only market the daemon has, so the mark
+    /// also trades: a resting order it reaches fills. With a feed it does not.
+    /// The venue's own trades decide there, and a mark typed by hand must not
+    /// fill an order at a price nobody traded (AP-004).
     fn mark_set(&self, params: &Value) -> Result<Value, RpcError> {
         let symbol = super::canonical_symbol(wire_text(params, "symbol")?);
         let price = parse_price(wire_text(params, "price")?)
@@ -498,6 +587,17 @@ impl Core {
             ) && let Some(instrument) = self.registry.get(&symbol)
             {
                 self.quotes.record_mark(instrument, price, now);
+                if !self.live {
+                    let offered = service.on_trade(&TradePrint {
+                        symbol: symbol.clone(),
+                        price,
+                        qty: big_qty(),
+                        at: now,
+                    });
+                    if let Err(error) = offered {
+                        lock_health(&self.health).fault(error.to_string(), now);
+                    }
+                }
             }
             result
         };
@@ -572,7 +672,14 @@ impl Core {
         let capture = Capture::default();
         let mut out = capture.output();
         let result = set_in(&mut service, &self.context, level, &reason, book, &mut out);
-        Ok(envelope(&capture, result))
+        let reply = envelope(&capture, result);
+        tracing::warn!(
+            level = raw_level,
+            %reason,
+            outcome = %reply["outcome"],
+            "kill switch"
+        );
+        Ok(reply)
     }
 
     /// Report the kill switch from the ledger this daemon owns.
@@ -606,6 +713,19 @@ impl Core {
             .qty
             .parse()
             .map_err(|error| CliError::validation("qty", format!("{:?}: {error}", request.qty)))?;
+        // A bot that could never trade its size would be halted by its first
+        // signal; say so now instead.
+        if let Some(instrument) = self.registry.get(&super::canonical_symbol(&request.symbol))
+            && !instrument.is_whole_lots(qty)
+        {
+            return Err(CliError::validation(
+                "qty",
+                format!(
+                    "{qty} is not a whole number of lots: {} trades in steps of {}",
+                    instrument.symbol, instrument.lot_size
+                ),
+            ));
+        }
         let id = BotId::from_timestamp(now_ms(), ulid::Ulid::new().random())
             .map_err(|error| CliError::validation("id", error.to_string()))?;
         let mut spec = BotSpec::new(
@@ -897,12 +1017,16 @@ fn engine_status(status: &EngineStatus) -> EngineStatusResponse {
 }
 
 impl feed::Ingest for Core {
+    fn trade(&self, symbol: &str, price: Price, qty: Qty, at: Timestamp) {
+        self.ingest_trade(symbol, price, qty, at);
+    }
+
     fn mark(&self, symbol: &str, price: Price, at: Timestamp) {
         self.ingest_mark(symbol, price, at);
     }
 
     fn status(&self, text: String) {
-        lock_health(&self.health).feed = Some(text);
+        lock_health(&self.health).feed(text);
     }
 }
 
@@ -954,7 +1078,19 @@ fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         out.text(&format!("feed {feed}"))?;
     }
     if let Some(error) = health["lastPumpError"].as_str() {
-        out.text(&format!("last pump error: {error}"))?;
+        let at = health["lastPumpErrorAt"]
+            .as_i64()
+            .and_then(|millis| Timestamp::from_millisecond(millis).ok())
+            .map_or_else(|| "an unknown time".to_owned(), |at| at.to_string());
+        let state = if health["pumpFailing"].as_bool() == Some(true) {
+            "still failing"
+        } else {
+            "recovered"
+        };
+        out.text(&format!(
+            "last pump error ({state}, {} since start, at {at}): {error}",
+            health["pumpErrors"]
+        ))?;
     }
     Ok(Dispatched::done(health))
 }
@@ -1140,3 +1276,7 @@ fn wire_text<'a>(params: &'a Value, key: &str) -> Result<&'a str, RpcError> {
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_params(format!("missing string parameter `{key}`")))
 }
+
+#[cfg(test)]
+#[path = "daemon_tests.rs"]
+mod tests;

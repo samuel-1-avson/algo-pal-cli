@@ -216,7 +216,9 @@ pub fn projection_error(error: ProjectionError) -> CliError {
 #[allow(clippy::needless_pass_by_value)]
 pub fn oms_failure(error: OmsError) -> (CliError, u8) {
     let exit = match &error {
-        OmsError::KillSwitch { .. } | OmsError::FlattenRejected { .. } => EXIT_BLOCKED,
+        OmsError::KillSwitch { .. }
+        | OmsError::FlattenRejected { .. }
+        | OmsError::Incomplete { .. } => EXIT_BLOCKED,
         OmsError::Expired { .. }
         | OmsError::UnknownIntent { .. }
         | OmsError::Transition { .. }
@@ -332,7 +334,8 @@ pub fn open_service_with_quotes(
             context.account,
             context.timezone.clone(),
             context.snapshot_every,
-        ),
+        )
+        .opened_at(now_ms()),
     )
     .map_err(|error| oms_failure(error).0)?;
     Ok((service, quotes))
@@ -540,9 +543,10 @@ fn touch(instrument: &Instrument, mark: Price) -> (Price, Price) {
     }
 }
 
-/// Depth the synthetic book advertises; enough for any single paper order the
-/// CLI can preview under the default order-notional limit.
-fn big_qty() -> ap_core::money::Qty {
+/// Depth the synthetic book advertises, and the size of the trade an operator's
+/// mark stands for; enough for any single paper order the CLI can preview under
+/// the default order-notional limit.
+pub fn big_qty() -> ap_core::money::Qty {
     // A literal decimal string keeps this exact without linking rust_decimal
     // in the CLI; `Qty`'s parser is the public constructor.
     "1000000".parse().unwrap_or(ap_core::money::Qty::ZERO)

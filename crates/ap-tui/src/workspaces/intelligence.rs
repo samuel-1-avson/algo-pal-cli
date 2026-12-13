@@ -2,8 +2,8 @@
 //!
 //! `Strategies` renders the real [`ap_strategy::StrategyRegistry`] (all 14
 //! built-in strategies with category badges, parameter counts, and `Enter` to
-//! inspect inside Research). `Bots` and `Agent Console` show honest structured
-//! views until Phase 5b (`ap-engine`) and Phase 6 (`ap-ai`) connect.
+//! inspect inside Research). `Bots` says that the TUI is not connected to the
+//! daemon that runs them, and `Agent Console` waits for Phase 6 (`ap-ai`).
 
 #![allow(clippy::items_after_test_module)]
 
@@ -72,14 +72,11 @@ fn bots_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
         Line::styled("─".repeat(width), theme.style(ColorRole::Border)),
         Line::default(),
         Line::styled(
-            elide("No paper bots running.", width),
-            theme.style(ColorRole::Muted),
+            elide("Not connected to the daemon: bots are not shown.", width),
+            theme.style(ColorRole::Warn),
         ),
         Line::styled(
-            elide(
-                "Closed-bar bot runners & scheduler arrive in Phase 5b (ap-engine).",
-                width,
-            ),
+            elide("CLI: algopal bots list | engine status", width),
             theme.info_style(),
         ),
     ]
@@ -424,7 +421,7 @@ fn empty_message(filter: StrategyFilter) -> &'static str {
     match filter {
         StrategyFilter::All => "No built-in strategies are registered.",
         StrategyFilter::Active | StrategyFilter::Paused => {
-            "No bots run in this build. Bot runners arrive in Phase 5b (ap-engine). Alt+f shows ALL."
+            "Not connected to the daemon, so this list cannot show running bots. CLI: algopal bots list. Alt+f shows ALL."
         }
     }
 }

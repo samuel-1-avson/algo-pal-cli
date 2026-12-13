@@ -262,6 +262,48 @@ fn the_lifecycle_is_the_table() {
 }
 
 #[test]
+fn stopping_a_bot_leaves_the_series_of_the_others_alone() {
+    let mut engine = Engine::new();
+    for n in [1, 2, 3] {
+        engine.create(spec(bot_id(n))).expect("create");
+        engine
+            .control(bot_id(n), &BotControl::Start)
+            .expect("start");
+    }
+    pump(&mut engine, 5, rising);
+    let bars_after = |engine: &mut Engine, from: i64| {
+        (from..from + 5)
+            .flat_map(|i| {
+                let now = ts(i * MINUTE + 10);
+                engine.observe_mark(SYMBOL, price(&rising(i).to_string()), now)
+            })
+            .count()
+    };
+
+    engine
+        .control(bot_id(1), &BotControl::Stop)
+        .expect("stop one");
+    assert!(
+        bars_after(&mut engine, 5) > 0,
+        "bot 2 is running on a series that no longer closes bars"
+    );
+    // A halted bot comes back, so it still needs its series.
+    let reason = "test".to_owned();
+    engine
+        .control(bot_id(2), &BotControl::Halt { reason })
+        .expect("halt");
+    engine
+        .control(bot_id(3), &BotControl::Stop)
+        .expect("stop the last running one");
+    assert!(bars_after(&mut engine, 10) > 0);
+
+    // Once nobody needs it, the series goes.
+    assert_eq!(engine.control_all(&BotControl::Stop), vec![bot_id(2)]);
+    assert_eq!(engine.status().series.len(), 0);
+    assert_eq!(bars_after(&mut engine, 15), 0);
+}
+
+#[test]
 fn engine_pause_skips_the_bots_the_table_refuses() {
     let mut engine = Engine::new();
     engine.create(spec(bot_id(1))).expect("create");

@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
+use ap_core::enums::OrderSide;
 use ap_core::ledger::BookId;
 use ap_core::money::{Price, Qty};
 use ap_core::{AccountId, IntentId, OrderId};
 use ap_store::projection::{AccountState, IntentState};
-use ap_store::{EventStore, Projection, RestorePath};
+use ap_store::{EventStore, Projection, RestorePath, StoreError};
 
 use crate::borrow::BorrowModel;
 use crate::funding::FundingModel;
@@ -66,6 +67,15 @@ impl OmsService {
         std::mem::take(&mut self.buffered)
     }
 
+    /// Why the last snapshot that was due is missing, or `None`.
+    ///
+    /// A snapshot only makes the next open faster; the events it would cover
+    /// are stored either way, so a failed one fails no operation.
+    #[must_use]
+    pub const fn snapshot_error(&self) -> Option<&StoreError> {
+        self.snapshot_error.as_ref()
+    }
+
     /// Replaces the economic-calendar source. The default is [`NoCalendar`](super::quote::NoCalendar),
     /// which refuses while the policy's blackout window is on.
     pub fn set_blackout_source(&mut self, source: Arc<dyn BlackoutSource>) {
@@ -94,6 +104,14 @@ impl OmsService {
     #[must_use]
     pub const fn borrow_model(&self) -> &BorrowModel {
         &self.borrow_model
+    }
+
+    /// The nearest tick to `price` that is no worse for the order's owner, or
+    /// `None` for an unknown instrument; see
+    /// [`Instrument::passive_tick`](ap_core::types::Instrument::passive_tick).
+    #[must_use]
+    pub fn passive_tick(&self, symbol: &str, side: OrderSide, price: Price) -> Option<Price> {
+        self.instruments.get(symbol)?.passive_tick(side, price)
     }
 
     /// The projection's state for the configured account.

@@ -46,7 +46,9 @@
 //!
 //! # What the venue does not do
 //!
-//! It holds no positions or balances (D-041 (2)); the ledger owns them. It emits
+//! It owns no positions or balances (D-041 (2)); the ledger does. The caller
+//! tells it what each book holds ([`PaperVenue::sync_positions`]), only so that a
+//! reduce-only order can stop at flat. It emits
 //! [`FillDraft`]s, not ledger fills, so it cannot mint identifiers (D-041 (6)).
 //! It never reads a clock: every method takes the instant it happens at.
 //!
@@ -72,6 +74,7 @@ use std::collections::BTreeMap;
 
 use ap_core::OrderId;
 use ap_core::enums::{OrderSide, OrderType, TimeInForce};
+use ap_core::ledger::BookId;
 use ap_core::money::{Money, Price, Qty};
 use jiff::Timestamp;
 
@@ -163,6 +166,8 @@ pub struct PaperVenue {
     pending: BTreeMap<OrderId, PendingOrder>,
     /// Accepted orders resting at the venue.
     open: BTreeMap<OrderId, RestingOrder>,
+    /// What each book holds: the caller's figures plus the fills since.
+    positions: BTreeMap<(BookId, String), Qty>,
     /// Events produced since the last drain.
     events: Vec<VenueEvent>,
     /// The next venue order number.
@@ -179,6 +184,7 @@ impl PaperVenue {
             latency,
             pending: BTreeMap::new(),
             open: BTreeMap::new(),
+            positions: BTreeMap::new(),
             events: Vec::new(),
             next_venue_id: 1,
         }
@@ -200,6 +206,148 @@ impl PaperVenue {
         self.book.apply_book(book, received_at)
     }
 
+    /// Replaces what the venue believes each book holds, by book and symbol.
+    ///
+    /// Only reduce-only orders read it: they fill up to the position and no
+    /// further. The venue adds its own fills to these figures as they happen,
+    /// and it ignores a call while it has events that were not
+    /// [drained](ExecutionVenue::drain), because the caller cannot have counted
+    /// the fills among them.
+    pub fn sync_positions(&mut self, positions: BTreeMap<(BookId, String), Qty>) {
+        if self.events.is_empty() {
+            self.positions = positions;
+        }
+    }
+
+    /// How much of `order` may still execute: all that remains of it, or for a
+    /// reduce-only order no more than the position it closes.
+    fn workable(&self, order: &RestingOrder) -> Result<Qty, VenueError> {
+        let request = &order.request;
+        if !request.reduce_only {
+            return Ok(order.remaining);
+        }
+        let held = self
+            .positions
+            .get(&(request.book, request.symbol.clone()))
+            .copied()
+            .unwrap_or(Qty::ZERO);
+        let closes = match request.side {
+            OrderSide::Buy => held.is_negative(),
+            _ => held.is_positive(),
+        };
+        if !closes {
+            return Ok(Qty::ZERO);
+        }
+        let size = held.checked_abs().map_err(|_| VenueError::Overflow {
+            what: "position size",
+        })?;
+        Ok(matcher::min_qty(order.remaining, size))
+    }
+
+    /// Ends an order that has nothing left to close.
+    fn expire_unneeded(&mut self, order_id: OrderId, at: Timestamp) {
+        self.open.remove(&order_id);
+        self.events.push(VenueEvent::Expired {
+            order_id,
+            at,
+            reason: ExpiryReason::NothingToReduce,
+        });
+    }
+
+    /// Ends every resting reduce-only order whose position is gone. Left alone,
+    /// yesterday's target would close part of tomorrow's position.
+    fn expire_all_unneeded(&mut self, at: Timestamp) {
+        let unneeded: Vec<OrderId> = self
+            .open
+            .values()
+            .filter(|order| self.workable(order).is_ok_and(|qty| qty.is_zero()))
+            .map(|order| order.order_id)
+            .collect();
+        for order_id in unneeded {
+            self.expire_unneeded(order_id, at);
+        }
+    }
+
+    /// Puts back an order that a venue had accepted before the process ended.
+    ///
+    /// The order rests at its limit, or is armed if it is a stop, as of `at`. It
+    /// is not acknowledged again and not matched against the book: it was
+    /// already resting, so it trades as a maker when a print reaches it, as it
+    /// would have if nothing had restarted (AP-009). `request.qty` is the
+    /// quantity still unfilled.
+    ///
+    /// # Errors
+    ///
+    /// The validation errors of [`submit`](ExecutionVenue::submit);
+    /// [`VenueError::InvalidOrder`] for an order that cannot rest; and
+    /// [`VenueError::DuplicateOrderId`] or
+    /// [`VenueError::DuplicateClientOrderId`].
+    pub fn restore(
+        &mut self,
+        request: SubmitRequest,
+        order_id: OrderId,
+        at: Timestamp,
+    ) -> Result<(), VenueError> {
+        validate_request(&request, at)?;
+        self.refuse_duplicate(&request, order_id)?;
+        let stop = if stops::is_stop(request.order_type) {
+            Some(stops::arm(&request)?)
+        } else {
+            None
+        };
+        let queue_ahead = match request.limit_price {
+            Some(price) if stop.is_none() => {
+                self.book.level_qty(&request.symbol, request.side, price)
+            }
+            None if stop.is_none() => {
+                return Err(VenueError::InvalidOrder {
+                    reason: "an order without a limit or a trigger cannot rest",
+                });
+            }
+            _ => Qty::ZERO,
+        };
+        let venue_order_id = self.next_venue_id()?;
+        self.open.insert(
+            order_id,
+            RestingOrder {
+                order_id,
+                venue_order_id,
+                remaining: request.qty,
+                request,
+                accepted_at: at,
+                filled_qty: Qty::ZERO,
+                queue_ahead,
+                stop,
+                cancel_at: None,
+                amend: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Refuses an order id or a client order id that is already live.
+    fn refuse_duplicate(
+        &self,
+        request: &SubmitRequest,
+        order_id: OrderId,
+    ) -> Result<(), VenueError> {
+        if self.pending.contains_key(&order_id) || self.open.contains_key(&order_id) {
+            return Err(VenueError::DuplicateOrderId { order_id });
+        }
+        let duplicate = self
+            .pending
+            .values()
+            .map(|pending| &pending.request)
+            .chain(self.open.values().map(|order| &order.request))
+            .any(|live| live.client_order_id == request.client_order_id);
+        if duplicate {
+            return Err(VenueError::DuplicateClientOrderId {
+                client_order_id: request.client_order_id.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// Applies one trade print to the resting orders of its instrument.
     ///
     /// Only accepted orders on the same symbol react, and only when the order
@@ -215,9 +363,9 @@ impl PaperVenue {
     /// # Errors
     ///
     /// [`VenueError::InvalidQuantity`] when the print's quantity is not
-    /// positive, [`VenueError::InvalidPrice`] when its price is not positive,
-    /// and [`VenueError::Overflow`] when the resulting arithmetic leaves the
-    /// exact range.
+    /// positive, and [`VenueError::InvalidPrice`] when its price is not positive.
+    /// An order whose own arithmetic leaves the exact range is ended with
+    /// [`VenueEvent::Rejected`]; the print still reaches every other order.
     pub fn on_trade(&mut self, print: &TradePrint) -> Result<(), VenueError> {
         if !print.qty.is_positive() {
             return Err(VenueError::InvalidQuantity {
@@ -258,28 +406,9 @@ impl PaperVenue {
             if available.is_zero() {
                 break;
             }
-            let Some(order) = self.open.get_mut(&order_id) else {
-                continue;
-            };
-            let Some(limit) = order.request.limit_price else {
-                continue;
-            };
-            let outcome = matcher::fill_from_trade(
-                order.request.side,
-                limit,
-                print.price,
-                available,
-                &mut order.queue_ahead,
-                &mut order.remaining,
-                &mut order.filled_qty,
-            )?;
-            let finished = order.remaining.is_zero();
-            available = matcher::qty_sub(available, outcome.consumed, "trade quantity")?;
-            if outcome.filled.is_positive() {
-                self.push_fill(order_id, outcome.filled, limit, Liquidity::Maker, print.at)?;
-            }
-            if finished {
-                self.open.remove(&order_id);
+            match self.fill_resting(order_id, print, available) {
+                Ok(left) => available = left,
+                Err(error) => self.reject_failed(order_id, &error, print.at),
             }
         }
 
@@ -289,6 +418,7 @@ impl PaperVenue {
         // print. The extremes move on every print at or after acceptance, in
         // order id order, which is the `BTreeMap` order.
         let mut triggered: Vec<OrderId> = Vec::new();
+        let mut failed: Vec<(OrderId, VenueError)> = Vec::new();
         for order in self.open.values_mut() {
             if order.request.symbol != print.symbol || order.accepted_at > print.at {
                 continue;
@@ -302,14 +432,86 @@ impl PaperVenue {
             let Some(state) = stop.as_mut() else {
                 continue;
             };
-            if stops::observe(state, request, print.price)? {
-                triggered.push(*order_id);
+            match stops::observe(state, request, print.price) {
+                Ok(true) => triggered.push(*order_id),
+                Ok(false) => {}
+                Err(error) => failed.push((*order_id, error)),
             }
         }
         for order_id in triggered {
-            self.execute_stop(order_id, print.at)?;
+            if let Err(error) = self.execute_stop(order_id, print.at) {
+                failed.push((order_id, error));
+            }
         }
+        for (order_id, error) in failed {
+            self.reject_failed(order_id, &error, print.at);
+        }
+        self.expire_all_unneeded(print.at);
         Ok(())
+    }
+
+    /// Offers `available` of a print to one resting order and returns what is
+    /// left of it.
+    fn fill_resting(
+        &mut self,
+        order_id: OrderId,
+        print: &TradePrint,
+        available: Qty,
+    ) -> Result<Qty, VenueError> {
+        let Some(order) = self.open.get(&order_id) else {
+            return Ok(available);
+        };
+        // The order may be allowed less than it has left. The print is not cut
+        // to that: the queue ahead of the order still takes its share.
+        let mut workable = self.workable(order)?;
+        let Some(order) = self.open.get_mut(&order_id) else {
+            return Ok(available);
+        };
+        let Some(limit) = order.request.limit_price else {
+            return Ok(available);
+        };
+        let outcome = matcher::fill_from_trade(
+            order.request.side,
+            limit,
+            print.price,
+            available,
+            &mut order.queue_ahead,
+            &mut workable,
+            &mut order.filled_qty,
+        )?;
+        order.remaining = matcher::qty_sub(order.remaining, outcome.filled, "order remaining")?;
+        let finished = order.remaining.is_zero();
+        let left = matcher::qty_sub(available, outcome.consumed, "trade quantity")?;
+        if outcome.filled.is_positive() {
+            let request = order.request.clone();
+            self.push_fill(
+                &request,
+                order_id,
+                outcome.filled,
+                limit,
+                Liquidity::Maker,
+                print.at,
+            )?;
+        }
+        if finished {
+            self.open.remove(&order_id);
+        }
+        Ok(left)
+    }
+
+    /// Ends an order the venue took and then could not execute.
+    ///
+    /// The ledger calls an order open until the venue says otherwise, so an
+    /// execution error is reported as the end of that one order. It never makes
+    /// the order disappear, and it never holds back another one (AP-006).
+    fn reject_failed(&mut self, order_id: OrderId, error: &VenueError, at: Timestamp) {
+        self.pending.remove(&order_id);
+        self.open.remove(&order_id);
+        self.events.push(VenueEvent::Rejected {
+            order_id,
+            reason: error.to_string(),
+            at,
+        });
     }
 
     /// Applies every queued action whose effective instant is at or before
@@ -327,19 +529,28 @@ impl PaperVenue {
     ///
     /// # Errors
     ///
-    /// [`VenueError::Overflow`] when an exact quantity or money computation
-    /// inside an action leaves the representable range, or when a fill's fee
-    /// cannot be represented. Actions applied before the failure stay applied,
-    /// so a caller that sees an error must reconcile.
+    /// None today. An order that cannot be executed, for example because its
+    /// notional or fee leaves the exact range, is ended with
+    /// [`VenueEvent::Rejected`] and the remaining actions are still applied.
     pub fn advance(&mut self, now: Timestamp) -> Result<(), VenueError> {
         while let Some((due_at, order_id, kind)) = self.next_action(now) {
-            match kind {
-                ActionKind::Accept => self.apply_accept(order_id, due_at)?,
-                ActionKind::Expire => self.apply_expire(order_id, due_at),
-                ActionKind::Amend => self.apply_amend(order_id, due_at)?,
-                ActionKind::Cancel => self.apply_cancel(order_id, due_at),
+            let applied = match kind {
+                ActionKind::Accept => self.apply_accept(order_id, due_at),
+                ActionKind::Amend => self.apply_amend(order_id, due_at),
+                ActionKind::Expire => {
+                    self.apply_expire(order_id, due_at);
+                    Ok(())
+                }
+                ActionKind::Cancel => {
+                    self.apply_cancel(order_id, due_at);
+                    Ok(())
+                }
+            };
+            if let Err(error) = applied {
+                self.reject_failed(order_id, &error, due_at);
             }
         }
+        self.expire_all_unneeded(now);
         Ok(())
     }
 
@@ -480,6 +691,11 @@ impl PaperVenue {
             self.open.insert(order.order_id, order.clone());
             return Ok(());
         }
+        let workable = self.workable(order)?;
+        if workable.is_zero() {
+            self.expire_unneeded(order.order_id, at);
+            return Ok(());
+        }
         let side = order.request.side;
         let limit = order.request.limit_price;
         let levels: &[Level] = match side {
@@ -518,7 +734,7 @@ impl PaperVenue {
                 for fill in &fills {
                     available = matcher::qty_add(available, fill.qty, "FOK quantity")?;
                 }
-                if available < order.remaining {
+                if available < order.remaining || workable < order.remaining {
                     self.events.push(VenueEvent::Rejected {
                         order_id: order.order_id,
                         reason: REASON_FOK_UNFILLABLE.to_owned(),
@@ -529,50 +745,70 @@ impl PaperVenue {
                 self.apply_walk(order, &fills, at)?;
             }
             tif::Plan::Walk { expire_remainder } => {
-                let market = matches!(order.request.order_type, OrderType::Market);
-                let crosses = limit.is_some_and(|price| {
-                    levels
-                        .first()
-                        .is_some_and(|best| tif::crosses(side, price, *best))
-                });
-                if market || crosses {
-                    let fills = matcher::walk(levels, side, limit, order.remaining)?;
-                    self.apply_walk(order, &fills, at)?;
-                    if order.remaining.is_zero() {
-                        return Ok(());
-                    }
-                    if market || expire_remainder {
-                        let reason = if market {
-                            ExpiryReason::NoLiquidity
-                        } else {
-                            ExpiryReason::IocRemainder
-                        };
-                        self.events.push(VenueEvent::Expired {
-                            order_id: order.order_id,
-                            at,
-                            reason,
-                        });
-                        return Ok(());
-                    }
-                    // The walk consumed every level at or through the limit,
-                    // so the remainder sits at the front of a level the book
-                    // no longer shows.
-                    order.queue_ahead = Qty::ZERO;
-                    self.open.insert(order.order_id, order.clone());
-                    return Ok(());
-                }
-                if expire_remainder {
-                    self.events.push(VenueEvent::Expired {
-                        order_id: order.order_id,
-                        at,
-                        reason: ExpiryReason::IocRemainder,
-                    });
-                    return Ok(());
-                }
-                self.rest(order, &symbol, side)?;
+                self.take_or_rest(order, levels, workable, expire_remainder, at)?;
             }
         }
         Ok(())
+    }
+
+    /// Takes what `levels` offer within the order's limit, up to `workable`, and
+    /// rests or expires the remainder.
+    fn take_or_rest(
+        &mut self,
+        order: &mut RestingOrder,
+        levels: &[Level],
+        workable: Qty,
+        expire_remainder: bool,
+        at: Timestamp,
+    ) -> Result<(), VenueError> {
+        let side = order.request.side;
+        let limit = order.request.limit_price;
+        let market = matches!(order.request.order_type, OrderType::Market);
+        let crosses = limit.is_some_and(|price| {
+            levels
+                .first()
+                .is_some_and(|best| tif::crosses(side, price, *best))
+        });
+        if market || crosses {
+            let fills = matcher::walk(levels, side, limit, workable)?;
+            self.apply_walk(order, &fills, at)?;
+            if order.remaining.is_zero() {
+                return Ok(());
+            }
+            if self.workable(order)?.is_zero() {
+                self.expire_unneeded(order.order_id, at);
+                return Ok(());
+            }
+            if market || expire_remainder {
+                let reason = if market {
+                    ExpiryReason::NoLiquidity
+                } else {
+                    ExpiryReason::IocRemainder
+                };
+                self.events.push(VenueEvent::Expired {
+                    order_id: order.order_id,
+                    at,
+                    reason,
+                });
+                return Ok(());
+            }
+            // The walk consumed every level at or through the limit,
+            // so the remainder sits at the front of a level the book
+            // no longer shows.
+            order.queue_ahead = Qty::ZERO;
+            self.open.insert(order.order_id, order.clone());
+            return Ok(());
+        }
+        if expire_remainder {
+            self.events.push(VenueEvent::Expired {
+                order_id: order.order_id,
+                at,
+                reason: ExpiryReason::IocRemainder,
+            });
+            return Ok(());
+        }
+        let symbol = order.request.symbol.clone();
+        self.rest(order, &symbol, side)
     }
 
     /// Applies the taker fills of one book walk to `order`.
@@ -585,7 +821,14 @@ impl PaperVenue {
         for fill in fills {
             order.remaining = matcher::qty_sub(order.remaining, fill.qty, "order remaining")?;
             order.filled_qty = matcher::qty_add(order.filled_qty, fill.qty, "order filled")?;
-            self.push_fill(order.order_id, fill.qty, fill.price, Liquidity::Taker, at)?;
+            self.push_fill(
+                &order.request,
+                order.order_id,
+                fill.qty,
+                fill.price,
+                Liquidity::Taker,
+                at,
+            )?;
         }
         Ok(())
     }
@@ -633,6 +876,11 @@ impl PaperVenue {
             });
             return Ok(());
         };
+        let workable = self.workable(&order)?;
+        if workable.is_zero() {
+            self.expire_unneeded(order_id, at);
+            return Ok(());
+        }
         let side = order.request.side;
         let levels: &[Level] = match side {
             OrderSide::Buy => &book.asks,
@@ -649,7 +897,7 @@ impl PaperVenue {
                 .first()
                 .is_some_and(|best| tif::crosses(side, limit, *best));
             if crosses {
-                let fills = matcher::walk(levels, side, Some(limit), order.remaining)?;
+                let fills = matcher::walk(levels, side, Some(limit), workable)?;
                 self.apply_walk(&mut order, &fills, at)?;
                 if order.remaining.is_zero() {
                     return Ok(());
@@ -672,21 +920,28 @@ impl PaperVenue {
             });
             return Ok(());
         }
-        let fills = matcher::walk(levels, side, None, order.remaining)?;
+        let fills = matcher::walk(levels, side, None, workable)?;
         self.apply_walk(&mut order, &fills, at)?;
         if order.remaining.is_positive() {
+            let reason = if self.workable(&order)?.is_zero() {
+                ExpiryReason::NothingToReduce
+            } else {
+                ExpiryReason::NoLiquidity
+            };
             self.events.push(VenueEvent::Expired {
                 order_id,
                 at,
-                reason: ExpiryReason::NoLiquidity,
+                reason,
             });
         }
         Ok(())
     }
 
-    /// Appends one fill event with its exact fee.
+    /// Appends one fill event with its exact fee, and carries the book's
+    /// position forward.
     fn push_fill(
         &mut self,
+        request: &SubmitRequest,
         order_id: OrderId,
         qty: Qty,
         price: Price,
@@ -698,6 +953,14 @@ impl PaperVenue {
                 what: "fill notional",
             })?;
         let fee = self.fees.fee(notional, liquidity)?;
+        let held = self
+            .positions
+            .entry((request.book, request.symbol.clone()))
+            .or_insert(Qty::ZERO);
+        *held = match request.side {
+            OrderSide::Buy => matcher::qty_add(*held, qty, "position size")?,
+            _ => matcher::qty_sub(*held, qty, "position size")?,
+        };
         self.events.push(VenueEvent::Fill(FillDraft {
             order_id,
             qty,
@@ -738,22 +1001,7 @@ impl ExecutionVenue for PaperVenue {
     ) -> Result<Ack, VenueError> {
         let accepts_at = self.latency.accepts_at(at)?;
         validate_request(&request, accepts_at)?;
-        if self.pending.contains_key(&order_id) || self.open.contains_key(&order_id) {
-            return Err(VenueError::DuplicateOrderId { order_id });
-        }
-        let duplicate = self
-            .pending
-            .values()
-            .any(|pending| pending.request.client_order_id == request.client_order_id)
-            || self
-                .open
-                .values()
-                .any(|order| order.request.client_order_id == request.client_order_id);
-        if duplicate {
-            return Err(VenueError::DuplicateClientOrderId {
-                client_order_id: request.client_order_id,
-            });
-        }
+        self.refuse_duplicate(&request, order_id)?;
         if self.book.latest(&request.symbol).is_none() {
             return Err(VenueError::NoBook {
                 symbol: request.symbol,

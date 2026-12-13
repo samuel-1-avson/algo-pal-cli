@@ -1,10 +1,11 @@
-//! Governance workspace body: live risk policy defaults, audit spec, and health.
+//! Governance workspace body: what governs trading, audit spec, and health.
 //!
-//! `Risk Policy` reads the real [`ap_core::types::RiskPolicy::default()`]
-//! values and safety invariants; `Health` reads live status and feed metrics
-//! from [`AppState`]; `Audit` surfaces the BLAKE3 hash-chain contract.
+//! The TUI reads neither the ledger nor the daemon, so `Risk Policy` says that
+//! the kill switch and the limits are unknown here and names the commands that
+//! do read them. It used to print the built-in defaults, which are not the
+//! limits the daemon enforces (AP-012). `Health` reads live status and feed
+//! metrics from [`AppState`]; `Audit` surfaces the BLAKE3 hash-chain contract.
 
-use ap_core::types::RiskPolicy;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -47,11 +48,11 @@ pub fn render_pane_content(
 }
 
 fn risk_policy_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
-    let policy = RiskPolicy::default();
+    const UNKNOWN: &str = "unknown here";
     let surfaces = theme.surfaces();
     let palette = theme.theme();
 
-    let mut lines = vec![
+    vec![
         Line::from(vec![
             Span::styled(
                 " LIVE LOCKED ",
@@ -59,131 +60,33 @@ fn risk_policy_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> 
             ),
             Span::raw(" "),
             Span::styled(
-                elide(
-                    "CORE RISK POLICY (ap-core defaults)",
-                    width.saturating_sub(14),
-                ),
+                elide("RISK POLICY", width.saturating_sub(14)),
                 theme.bright_style(),
             ),
         ]),
         Line::default(),
         kv_colored(
             "Live Lock",
-            if policy.live_trading_locked {
-                "ENFORCED (true)"
-            } else {
-                "UNLOCKED"
-            },
+            "ENFORCED (not in this build)",
             ColorRole::Up,
             width,
             theme,
         ),
-        kv_colored(
-            "Kill Switch",
-            if policy.kill_switch_active {
-                "ACTIVE"
-            } else {
-                "OFF (HALT_NEW / FLATTEN / DISCONNECT)"
-            },
-            if policy.kill_switch_active {
-                ColorRole::Danger
-            } else {
-                ColorRole::Up
-            },
-            width,
-            theme,
-        ),
-        kv_colored(
-            "Shorting",
-            if policy.allow_shorting {
-                "ALLOWED"
-            } else {
-                "DISABLED (allow_shorting = false)"
-            },
-            ColorRole::Warn,
-            width,
-            theme,
-        ),
+        kv_colored("Kill Switch", UNKNOWN, ColorRole::Warn, width, theme),
+        kv_colored("Risk Limits", UNKNOWN, ColorRole::Warn, width, theme),
         Line::default(),
-    ];
-    lines.extend(risk_policy_cap_rows(&policy, width, theme));
-    lines
-}
-
-fn risk_policy_cap_rows(
-    policy: &RiskPolicy,
-    width: usize,
-    theme: &ResolvedTheme,
-) -> Vec<Line<'static>> {
-    vec![
-        kv_plain(
-            "Max Notional",
-            &format!("${}", policy.max_order_notional_usd),
-            width,
-            theme,
+        Line::styled(
+            elide("Not connected to the daemon.", width),
+            theme.style(ColorRole::Warn),
         ),
-        kv_plain(
-            "Daily Loss Cap",
-            &format!("{:.1}%", policy.max_daily_loss_pct),
-            width,
-            theme,
+        Line::styled(
+            elide("What is in force, from a shell:", width),
+            theme.style(ColorRole::Muted),
         ),
-        kv_plain(
-            "Max Drawdown",
-            &format!("{:.1}%", policy.max_account_drawdown_pct),
-            width,
-            theme,
-        ),
-        kv_plain(
-            "Concentration",
-            &format!("{:.1}%", policy.max_position_concentration_pct),
-            width,
-            theme,
-        ),
-        kv_plain(
-            "Max Positions",
-            &policy.max_open_positions.to_string(),
-            width,
-            theme,
-        ),
-        kv_plain(
-            "Leverage Caps",
-            &format!(
-                "gross {:.1}x · net {:.1}x",
-                policy.max_gross_leverage, policy.max_net_leverage
-            ),
-            width,
-            theme,
-        ),
-        kv_plain(
-            "Trading Day TZ",
-            &policy.trading_day_time_zone,
-            width,
-            theme,
-        ),
-        kv_plain(
-            "Spread / Age",
-            &format!(
-                "{:.0} bps · {} s",
-                policy.max_spread_bps, policy.max_data_age_seconds
-            ),
-            width,
-            theme,
-        ),
-        kv_plain(
-            "Blackout Window",
-            &format!(
-                "{} (±{} m)",
-                if policy.blackout_window_enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                },
-                policy.blackout_minutes_before_after
-            ),
-            width,
-            theme,
-        ),
+        kv_plain("Kill switch", "algopal kill status", width, theme),
+        kv_plain("Limits, P&L", "algopal risk show", width, theme),
+        kv_plain("Stop trading", "algopal kill halt", width, theme),
+        kv_plain("Close all", "algopal kill flatten", width, theme),
     ]
 }
 
@@ -224,10 +127,7 @@ fn audit_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
             theme.info_style(),
         ),
         Line::styled(
-            elide(
-                "Live daemon event stream connects to TUI in Phase 5b.",
-                width,
-            ),
+            elide("Not connected to the daemon: no events here.", width),
             theme.style(ColorRole::Muted),
         ),
     ]

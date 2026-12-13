@@ -1,8 +1,11 @@
 //! Periodic and account-level work: marks, the lazy day roll and the tick.
 
+use std::collections::BTreeSet;
+
 use ap_core::enums::Actor;
 use ap_core::ledger::{BookId, LedgerEvent};
 use ap_core::money::{Money, Price};
+use ap_core::types::MarketQuote;
 use ap_risk::day_roll::trading_day;
 
 use jiff::Timestamp;
@@ -10,8 +13,77 @@ use jiff::Timestamp;
 use super::OmsService;
 use super::commit::truncate;
 use super::error::OmsError;
+use super::risk_bridge::positive_price;
+
+/// How far a stored mark may fall behind the quote source, in milliseconds,
+/// before an open position is marked again.
+///
+/// One mark a minute per held symbol is about 1,440 events a day, and it is
+/// what the loss and drawdown breakers see (AP-002).
+pub const MARK_REFRESH_MS: i64 = 60_000;
 
 impl OmsService {
+    /// The event that brings a symbol's mark up to `quote`, when one is due:
+    /// the symbol has no mark, or its mark is [`MARK_REFRESH_MS`] behind.
+    ///
+    /// The mark is the observed quote at the instant it was observed, never a
+    /// fill price: a fill includes the spread and would value the position at
+    /// the trade that opened it.
+    pub(super) fn due_mark(&self, quote: &MarketQuote) -> Result<Option<LedgerEvent>, OmsError> {
+        let Some(price) = positive_price(quote) else {
+            return Ok(None);
+        };
+        let observed_at = truncate(quote.timestamp);
+        let due = self
+            .account_state()?
+            .marks
+            .get(&quote.symbol)
+            .is_none_or(|stored| {
+                observed_at
+                    .as_millisecond()
+                    .saturating_sub(stored.observed_at.as_millisecond())
+                    >= MARK_REFRESH_MS
+            });
+        Ok(due.then(|| LedgerEvent::MarkUpdated {
+            symbol: quote.symbol.clone(),
+            mark: price,
+            observed_at,
+        }))
+    }
+
+    /// Marks every open position whose mark is missing or behind the quote
+    /// source (AP-002).
+    ///
+    /// A position without a mark has no value, and an account with one such
+    /// position can be neither reported, traded nor flattened. A symbol the
+    /// source has no quote for is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// The first append error. The remaining symbols are still attempted.
+    pub fn refresh_marks(&mut self, now: Timestamp) -> Result<(), OmsError> {
+        let held: BTreeSet<String> = self
+            .account_state()?
+            .ledger
+            .books
+            .values()
+            .flat_map(|book| book.positions.keys().cloned())
+            .collect();
+        let mut outcome = Ok(());
+        for symbol in held {
+            let Ok(Some(quote)) = self.quotes.quote(&symbol) else {
+                continue;
+            };
+            if let Some(event) = self.due_mark(&quote)?
+                && let Err(error) = self.append(Actor::System, BookId::Manual, event, now)
+                && outcome.is_ok()
+            {
+                outcome = Err(error);
+            }
+        }
+        outcome
+    }
+
     /// Records one mark price for valuation.
     ///
     /// The venue cannot be a book of record (D-041 (2)), so the engine feeds
@@ -103,8 +175,14 @@ impl OmsService {
         Ok(())
     }
 
-    /// Runs the periodic work: the lazy day roll, funding and borrow accrual on
-    /// interval boundaries, then the venue pump.
+    /// Runs the periodic work: fresh marks for the open positions, the lazy day
+    /// roll, funding and borrow accrual on interval boundaries, the venue pump,
+    /// then whatever the kill switch in force still demands.
+    ///
+    /// The steps are independent. A position that cannot be valued stops the
+    /// day roll, and it must not also stop the venue: the pump is what records
+    /// the fills that could close it (AP-002). The first error is returned
+    /// after every step was tried.
     ///
     /// Accrual is settled **before** the tick's fills are applied: a fill
     /// rewrites the position's `updated_at`, and funding must never be anchored
@@ -128,9 +206,11 @@ impl OmsService {
     /// the exact range, and [`OmsError::Venue`] from a funding or borrow model.
     pub fn tick(&mut self, now: Timestamp) -> Result<(), OmsError> {
         let now = truncate(now);
-        self.ensure_day_rolled(now)?;
-        self.accrue(now)?;
-        self.pump(now)?;
-        Ok(())
+        let marked = self.refresh_marks(now);
+        let rolled = self.ensure_day_rolled(now);
+        let accrued = self.accrue(now);
+        let pumped = self.pump(now).map(drop);
+        let upheld = self.uphold_kill_switch(now);
+        marked.and(rolled).and(accrued).and(pumped).and(upheld)
     }
 }

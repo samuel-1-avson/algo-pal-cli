@@ -53,6 +53,7 @@ impl OmsService {
         };
         let limit_price = positive("a limit price", request.limit_price)?;
         let stop_price = positive("a stop price", request.stop_price)?;
+        self.check_increments(&instrument, request)?;
         match request.order_type {
             OrderType::Market => {
                 if limit_price.is_some() || stop_price.is_some() || request.trailing.is_some() {
@@ -154,6 +155,46 @@ impl OmsService {
             (_, None) => {}
         }
         Ok(instrument)
+    }
+
+    /// Refuses a quantity or a price the instrument does not trade in (AP-015).
+    ///
+    /// A quantity finer than a lot is not only unrealistic: its notional can
+    /// need more digits than exact money holds, and the venue then cannot fill
+    /// the order it accepted. One order is exempt. A reduce-only order for
+    /// exactly the book's whole position always passes, because a position
+    /// opened before this rule may hold part of a lot and must stay closable.
+    fn check_increments(
+        &self,
+        instrument: &Instrument,
+        request: &PreviewRequest,
+    ) -> Result<(), OmsError> {
+        if !instrument.is_whole_lots(request.qty) {
+            let held = self.book_position(request.book, &request.symbol)?;
+            let closes_all =
+                request.reduce_only && held.amount().abs() == request.qty.amount().abs();
+            if !closes_all {
+                return Err(OmsError::InvalidOrder {
+                    reason: format!(
+                        "quantity {} is not a whole number of lots: {} trades in steps of {}",
+                        request.qty, request.symbol, instrument.lot_size
+                    ),
+                });
+            }
+        }
+        for (what, price) in [("limit", request.limit_price), ("stop", request.stop_price)] {
+            if let Some(price) = price
+                && !instrument.is_on_tick(price)
+            {
+                return Err(OmsError::InvalidOrder {
+                    reason: format!(
+                        "{what} price {price} is between ticks: {} has a tick of {}",
+                        request.symbol, instrument.tick_size
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Fetches `symbol`'s quote, refusing a missing or non-positive price.

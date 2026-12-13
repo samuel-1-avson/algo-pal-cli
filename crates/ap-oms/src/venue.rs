@@ -164,6 +164,8 @@ pub enum ExpiryReason {
     IocRemainder,
     /// A `GTD` order reached its `expires_at` instant.
     GtdElapsed,
+    /// A reduce-only order has no position left to close.
+    NothingToReduce,
 }
 
 /// Something a venue did to an order.
@@ -190,11 +192,14 @@ pub enum VenueEvent {
     /// book at acceptance: a `FOK` order whose whole quantity is unavailable
     /// ([`REASON_FOK_UNFILLABLE`]), a `POST_ONLY` order that would cross
     /// ([`REASON_WOULD_TAKE_LIQUIDITY`]), and a triggered stop that finds no
-    /// book ([`REASON_NO_BOOK`]).
+    /// book ([`REASON_NO_BOOK`]). An order whose execution fails, for example
+    /// because its notional leaves the exact range, ends here too, with the
+    /// error as its reason (AP-006).
     Rejected {
         /// The order the caller submitted.
         order_id: OrderId,
-        /// Why the venue refused it, one of the `REASON_*` constants.
+        /// Why the venue refused it: one of the `REASON_*` constants, or the
+        /// [`VenueError`] that stopped its execution.
         reason: String,
         /// The instant of the rejection.
         at: Timestamp,
@@ -324,6 +329,10 @@ pub struct SubmitRequest {
     pub time_in_force: TimeInForce,
     /// When a `GTD` order expires; `None` for every other time in force.
     pub expires_at: Option<Timestamp>,
+    /// Whether the order may only close what its book holds. Such an order
+    /// fills up to the position and then expires
+    /// ([`ExpiryReason::NothingToReduce`]).
+    pub reduce_only: bool,
 }
 
 /// The venue's answer to a submission.

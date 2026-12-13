@@ -759,7 +759,7 @@ pub enum KillCommand {
 /// Options shared by the state-changing kill-switch actions.
 #[derive(Debug, Args)]
 pub struct KillSetArgs {
-    /// Why the level changed; recorded in the command output.
+    /// Why the level changed; recorded in the ledger with the change.
     #[arg(long, value_name = "TEXT", default_value = "cli")]
     pub reason: String,
     /// Book to report (and to flatten when present): `manual` (the default)

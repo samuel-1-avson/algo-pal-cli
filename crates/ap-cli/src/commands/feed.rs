@@ -7,7 +7,9 @@
 //!
 //! - A [`Trade`](ap_data::Trade) marks at its price, stamped with its local
 //!   receipt time. Receipt time is never ahead of the process clock, so a bar
-//!   cannot close early on a venue-stamped future print.
+//!   cannot close early on a venue-stamped future print. It also goes to the
+//!   paper venue with its quantity: trades are the only thing that fills a
+//!   resting order or triggers a stop there (AP-004).
 //! - A [`Tick`](ap_data::Tick) marks only when the venue reports `last`; a
 //!   bare bid/ask is a quote, not a print, and the strategy layer already
 //!   prices its own book from the quote source.
@@ -26,7 +28,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ap_core::money::Price;
+use ap_core::money::{Price, Qty};
 use ap_data::hyperliquid::{HyperliquidWs, WsChannels as HyperliquidChannels};
 use ap_data::kraken::KrakenWs;
 use ap_data::{MarketDataSource, MarketEvent};
@@ -110,16 +112,20 @@ pub(crate) struct FeedSpec {
     pub(crate) symbols: Vec<String>,
 }
 
-/// One mark a market event implies, if any.
+/// Hands one market event to the daemon, if it says anything the daemon uses.
 ///
-/// Kept pure so the mapping is testable without a socket or a daemon.
-pub(crate) fn mark_of(event: &MarketEvent) -> Option<(&str, Price, Timestamp)> {
+/// Apart from the task so the mapping is testable without a socket.
+pub(crate) fn deliver(ingest: &dyn Ingest, event: &MarketEvent) {
     match event {
-        MarketEvent::Trade(trade) => Some((trade.symbol.as_str(), trade.price, trade.received_at)),
-        MarketEvent::Tick(tick) => tick
-            .last
-            .map(|last| (tick.symbol.as_str(), last, tick.received_at)),
-        _ => None,
+        MarketEvent::Trade(trade) => {
+            ingest.trade(&trade.symbol, trade.price, trade.qty, trade.received_at);
+        }
+        MarketEvent::Tick(tick) => {
+            if let Some(last) = tick.last {
+                ingest.mark(&tick.symbol, last, tick.received_at);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -138,6 +144,10 @@ pub(crate) fn spawn(
 pub(crate) trait Ingest: Send + Sync + 'static {
     /// Prices `symbol` at `price` as of `at`.
     fn mark(&self, symbol: &str, price: Price, at: Timestamp);
+
+    /// Prices `symbol` like [`mark`](Self::mark), and lets `qty` trade at that
+    /// price against the orders resting at the paper venue.
+    fn trade(&self, symbol: &str, price: Price, qty: Qty, at: Timestamp);
 
     /// Reports feed state (`starting`, `live on Kraken`, `down: …`).
     fn status(&self, text: String);
@@ -200,9 +210,7 @@ async fn pump(
                                 spec.symbols.len()
                             ));
                         }
-                        if let Some((symbol, price, at)) = mark_of(&event) {
-                            ingest.mark(symbol, price, at);
-                        }
+                        deliver(ingest.as_ref(), &event);
                     }
                     None => break,
                 }
@@ -234,11 +242,42 @@ async fn pump(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use std::sync::Mutex;
+
     use ap_core::enums::ProviderId;
     use ap_data::Trade;
     use serde_json::json;
 
     use super::*;
+
+    /// A symbol, a price, the quantity if it was a trade, and the instant.
+    type Heard = (String, String, Option<String>, Timestamp);
+
+    /// Writes down what it is handed.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<Heard>>);
+
+    impl Ingest for Recorder {
+        fn mark(&self, symbol: &str, price: Price, at: Timestamp) {
+            let entry = (symbol.to_owned(), price.to_string(), None, at);
+            self.0.lock().unwrap().push(entry);
+        }
+
+        fn trade(&self, symbol: &str, price: Price, qty: Qty, at: Timestamp) {
+            let qty = Some(qty.to_string());
+            let entry = (symbol.to_owned(), price.to_string(), qty, at);
+            self.0.lock().unwrap().push(entry);
+        }
+
+        fn status(&self, _: String) {}
+    }
+
+    /// What `event` makes the daemon hear.
+    fn heard(event: &MarketEvent) -> Vec<Heard> {
+        let recorder = Recorder::default();
+        deliver(&recorder, event);
+        recorder.0.into_inner().unwrap()
+    }
 
     fn instant(millis: i64) -> Timestamp {
         Timestamp::from_millisecond(millis).expect("valid instant")
@@ -256,12 +295,16 @@ mod tests {
     }
 
     #[test]
-    fn a_trade_marks_at_its_price_and_its_receipt_time() {
-        let event = trade();
-        let (symbol, price, at) = mark_of(&event).expect("a trade is a mark");
-        assert_eq!(symbol, "BTC/USD");
-        assert_eq!(price.to_string(), "60000.5");
-        assert_eq!(at, instant(1_796_904_000_000));
+    fn a_trade_keeps_its_price_its_quantity_and_its_receipt_time() {
+        assert_eq!(
+            heard(&trade()),
+            [(
+                "BTC/USD".to_owned(),
+                "60000.5".to_owned(),
+                Some("0.01".to_owned()),
+                instant(1_796_904_000_000)
+            )]
+        );
     }
 
     #[test]
@@ -275,7 +318,7 @@ mod tests {
         });
         let bare: MarketEvent =
             MarketEvent::Tick(serde_json::from_value(bare).expect("valid tick"));
-        assert!(mark_of(&bare).is_none(), "a bid/ask quote is not a print");
+        assert!(heard(&bare).is_empty(), "a bid/ask quote is not a print");
 
         let printed = json!({
             "symbol": "BTC/USD",
@@ -285,8 +328,9 @@ mod tests {
         });
         let printed: MarketEvent =
             MarketEvent::Tick(serde_json::from_value(printed).expect("valid tick"));
-        let (_, price, _) = mark_of(&printed).expect("a last is a mark");
-        assert_eq!(price.to_string(), "60000.5");
+        let heard = heard(&printed);
+        assert_eq!(heard[0].1, "60000.5");
+        assert_eq!(heard[0].2, None, "a ticker's last price is not a new trade");
     }
 
     #[test]
@@ -305,7 +349,7 @@ mod tests {
             received_at: instant(1_766_323_200_000),
         });
         assert!(
-            mark_of(&bar).is_none(),
+            heard(&bar).is_empty(),
             "the engine's builder owns bar boundaries"
         );
     }

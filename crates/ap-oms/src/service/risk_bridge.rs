@@ -2,7 +2,7 @@
 //! portfolio the evaluator reads, and the worst-case risk price.
 
 use ap_core::enums::{Actor, OperationalMode, OrderSide, OrderType};
-use ap_core::ledger::{BookId, BudgetSubject};
+use ap_core::ledger::{BookId, Budget, BudgetSubject};
 use ap_core::money::{MAX_PRICE_SCALE, Money, Price, Qty};
 use ap_core::types::{
     Instrument, MarketQuote, PortfolioState, Position, RiskEvaluation, RiskPolicy,
@@ -56,7 +56,8 @@ impl OmsService {
         Ok(EvalContext::for_policy(policy, now, events.iter()))
     }
 
-    /// Runs the pre-trade evaluator with the subject's budget when one exists.
+    /// Runs the pre-trade evaluator with the subject's budget when one exists,
+    /// as if every order already working had filled in the worst way (AP-003).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn evaluate_risk(
         &self,
@@ -68,31 +69,87 @@ impl OmsService {
         context: &EvalContext,
         actor: Actor,
     ) -> Result<RiskEvaluation, OmsError> {
-        let order_price = risk_price(request.order_type, request.limit_price, request.side, quote)?;
+        let order_price = worst_price(
+            request.order_type,
+            request.limit_price,
+            request.stop_price,
+            request.trailing.map(|trailing| trailing.distance_bps),
+            request.side,
+            quote,
+        )?;
+        // The caps value a position at the market. A stop fills in a market that
+        // has moved to its trigger, so for a buy stop that is the market to
+        // value it in.
+        let fires_higher = matches!(
+            request.order_type,
+            OrderType::StopLoss | OrderType::StopLimit
+        ) && request.side == OrderSide::Buy
+            && quote.price.is_some_and(|price| order_price > price);
+        let moved = fires_higher.then(|| MarketQuote {
+            price: Some(order_price),
+            ..quote.clone()
+        });
+        let valued_at = moved.as_ref().unwrap_or(quote);
         // P0-2: the book that would take the risk answers whether the order
         // reduces; never the account-wide net, which lets one book's position
         // buy cover for another's.
-        let book_position_qty = self.book_position(request.book, &request.symbol)?;
-        let pre_trade = PreTradeRequest {
-            instrument,
-            quote,
-            portfolio,
-            policy,
-            side: request.side,
-            qty: request.qty,
-            order_price,
-            spread_bps: quote_spread_bps(quote),
-            reduce_only: request.reduce_only,
-            book_position_qty,
-            requested_mode: RequestedMode::Paper,
+        let book_position_qty = self.closable_position(request)?;
+        let limits = self.budget_limits(request, actor)?;
+        let judge = |portfolio: &PortfolioState| {
+            let pre_trade = PreTradeRequest {
+                instrument,
+                quote: valued_at,
+                portfolio,
+                policy,
+                side: request.side,
+                qty: request.qty,
+                order_price,
+                spread_bps: quote_spread_bps(quote),
+                reduce_only: request.reduce_only,
+                book_position_qty,
+                requested_mode: RequestedMode::Paper,
+            };
+            match &limits {
+                None => evaluate_corrected(&pre_trade, context),
+                Some(limits) => evaluate_corrected_with_budget(
+                    &pre_trade,
+                    context,
+                    &BudgetContext {
+                        subject: &limits.subject,
+                        budget: &limits.budget,
+                        usage: &limits.usage,
+                        today: limits.today,
+                    },
+                ),
+            }
         };
+        let (largest, same_side) = self.worst_cases(portfolio, request)?;
+        let verdict = judge(&largest);
+        if let Some(same_side) = same_side
+            && verdict.approved
+        {
+            let second = judge(&same_side);
+            if !second.approved {
+                return Ok(second);
+            }
+        }
+        Ok(verdict)
+    }
+
+    /// The budget `request` is charged to, with what is already used of it, or
+    /// `None` when no budget gates the order.
+    fn budget_limits(
+        &self,
+        request: &PreviewRequest,
+        actor: Actor,
+    ) -> Result<Option<BudgetLimits>, OmsError> {
         // A reduce-only order only closes exposure, so budgets do not gate it.
         // A budget that refused a close (a bot that spent its daily loss, or an
         // expired bot) would leave the position open exactly when the kill
         // switch or the flatten must close it (reviewer finding 2; budget.rs
         // leaves closing to the engine's FLATTEN action).
         if request.reduce_only {
-            return Ok(evaluate_corrected(&pre_trade, context));
+            return Ok(None);
         }
         // A bot's book spends the bot's budget even when the operator confirms
         // its order; an agent's budget follows the agent actor.
@@ -109,7 +166,7 @@ impl OmsService {
                 .copied()
                 .map(|budget| (subject, budget))
         }) else {
-            return Ok(evaluate_corrected(&pre_trade, context));
+            return Ok(None);
         };
         let usage = self.budget_usage(&subject)?;
         let today = account
@@ -123,17 +180,12 @@ impl OmsService {
                     account: self.config.account,
                 },
             })?;
-        let budget_context = BudgetContext {
-            subject: &subject,
-            budget: &budget,
-            usage: &usage,
+        Ok(Some(BudgetLimits {
+            subject,
+            budget,
+            usage,
             today,
-        };
-        Ok(evaluate_corrected_with_budget(
-            &pre_trade,
-            context,
-            &budget_context,
-        ))
+        }))
     }
 
     /// The ledger-derived counters one budget reads.
@@ -209,7 +261,7 @@ impl OmsService {
         match self.projection.to_portfolio_state(&self.config.account) {
             Ok(portfolio) => Ok(portfolio),
             Err(ProjectionError::UndefinedRatio { .. })
-                if reduce_only && self.strictly_reduces(book, symbol, side, qty)? =>
+                if reduce_only && reduces(self.book_position(book, symbol)?, side, qty) =>
             {
                 self.fallback_portfolio()
             }
@@ -230,7 +282,7 @@ impl OmsService {
     /// manual book is written when the epoch opens and can never be absent; if
     /// it is, the epoch is corrupt and the order is refused rather than risked
     /// against a position the ledger does not hold.
-    fn book_position(&self, book: BookId, symbol: &str) -> Result<Qty, OmsError> {
+    pub(super) fn book_position(&self, book: BookId, symbol: &str) -> Result<Qty, OmsError> {
         let account = self.account_state()?;
         match account.ledger.books.get(&book) {
             Some(state) => Ok(state
@@ -244,33 +296,6 @@ impl OmsService {
                 ),
             }),
         }
-    }
-
-    /// Whether `side`/`qty` strictly reduces `book`'s own position in `symbol`,
-    /// using the evaluator's exact definition. Positions of other books are
-    /// never summed in (P0-2).
-    fn strictly_reduces(
-        &self,
-        book: BookId,
-        symbol: &str,
-        side: OrderSide,
-        qty: Qty,
-    ) -> Result<bool, OmsError> {
-        let current = self.book_position(book, symbol)?.amount();
-        let delta = match side {
-            OrderSide::Buy => qty.amount(),
-            OrderSide::Sell => {
-                Decimal::ZERO
-                    .checked_sub(qty.amount())
-                    .ok_or(OmsError::Overflow {
-                        what: "order quantity",
-                    })?
-            }
-            _ => return Ok(false),
-        };
-        Ok(!current.is_zero()
-            && sign(delta) == -sign(current)
-            && qty.amount().abs() <= current.abs())
     }
 
     /// A [`PortfolioState`] with zeros for the ratios the projection cannot
@@ -360,6 +385,25 @@ impl OmsService {
     }
 }
 
+/// One subject's budget and what is already used of it.
+struct BudgetLimits {
+    subject: BudgetSubject,
+    budget: Budget,
+    usage: BudgetUsage,
+    today: jiff::civil::Date,
+}
+
+/// Whether an order strictly reduces `position`, using the evaluator's exact
+/// definition: it moves against the position and is no larger than it.
+pub(super) fn reduces(position: Qty, side: OrderSide, qty: Qty) -> bool {
+    let against = match side {
+        OrderSide::Buy => position.is_negative(),
+        OrderSide::Sell => position.is_positive(),
+        _ => false,
+    };
+    against && qty.amount().abs() <= position.amount().abs()
+}
+
 /// The quote's price when it is strictly positive.
 pub(super) fn positive_price(quote: &MarketQuote) -> Option<Price> {
     quote.price.filter(Price::is_positive)
@@ -418,6 +462,51 @@ pub(super) fn risk_price(
     }
 }
 
+/// [`risk_price`], for an order that may first wait for a trigger (AP-017).
+///
+/// A buy stop does not trade at today's price. It trades once the market has
+/// risen to its trigger, and the order it becomes takes whatever that costs, so
+/// the trigger is what it is risked at. A trailing buy stop follows the market
+/// down and never up: the highest trigger it can have is its distance above the
+/// current quote. A sell stop fires below the market and is risked at the quote,
+/// the larger figure. A stop-limit cannot pay more than its limit.
+///
+/// # Errors
+///
+/// Those of [`risk_price`], and [`OmsError::Overflow`] when a trailing trigger
+/// leaves the exact range.
+pub(super) fn worst_price(
+    order_type: OrderType,
+    limit_price: Option<Price>,
+    stop_price: Option<Price>,
+    trailing_bps: Option<u32>,
+    side: OrderSide,
+    quote: &MarketQuote,
+) -> Result<Price, OmsError> {
+    const OVERFLOW: OmsError = OmsError::Overflow {
+        what: "trailing stop trigger",
+    };
+    let price = risk_price(order_type, limit_price, side, quote)?;
+    if order_type != OrderType::StopLoss {
+        return Ok(price);
+    }
+    let trigger = match (stop_price, trailing_bps) {
+        (Some(stop), _) => stop,
+        (None, Some(bps)) if side == OrderSide::Buy => {
+            let factor = Decimal::ONE
+                .checked_add(Decimal::new(i64::from(bps), 4))
+                .ok_or(OVERFLOW)?;
+            price
+                .amount()
+                .checked_mul(factor)
+                .and_then(|trigger| Price::new(trigger).ok())
+                .ok_or(OVERFLOW)?
+        }
+        _ => price,
+    };
+    Ok(price.max(trigger))
+}
+
 /// The quoted spread in basis points, when both sides are usable.
 pub(super) fn quote_spread_bps(quote: &MarketQuote) -> Option<f64> {
     let bid = quote.bid.filter(Price::is_positive)?;
@@ -437,15 +526,4 @@ pub(super) fn quote_spread_bps(quote: &MarketQuote) -> Option<f64> {
         .checked_mul(Decimal::from(10_000))?
         .checked_div(mid)?
         .to_f64()
-}
-
-/// `Math.sign` for a decimal: `-1`, `0` or `1`.
-fn sign(value: Decimal) -> i8 {
-    if value.is_zero() {
-        0
-    } else if value.is_sign_negative() {
-        -1
-    } else {
-        1
-    }
 }

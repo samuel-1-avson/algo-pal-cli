@@ -1,9 +1,10 @@
 //! Execution workspace body: order ticket, blotter, and positions.
 //!
 //! Renders structured institutional layouts with the active paper-mode safety
-//! invariants (`Intent → Confirm`, 120 s TTL, 16-rule pre-trade risk gate)
-//! without fabricating any working orders, fills, or positions before the
-//! Phase 5b OMS daemon connects.
+//! invariants (`Intent → Confirm`, 120 s TTL, 16-rule pre-trade risk gate).
+//! The TUI reads neither the ledger nor the daemon, so the blotter and the
+//! positions say that they are not connected. An empty table would read as "you
+//! hold nothing", which this screen cannot know (AP-012).
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -102,7 +103,10 @@ fn order_ticket_lines(state: &AppState, width: usize, theme: &ResolvedTheme) -> 
         ),
         Line::default(),
         Line::styled(
-            elide("OMS daemon connects in Phase 5b.", width),
+            elide(
+                "Not connected to the daemon: this ticket sends nothing.",
+                width,
+            ),
             theme.info_style(),
         ),
         Line::styled(
@@ -136,14 +140,11 @@ fn blotter_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
         Line::styled("─".repeat(width), theme.style(ColorRole::Border)),
         Line::default(),
         Line::styled(
-            elide("No working paper orders.", width),
-            theme.style(ColorRole::Muted),
+            elide("Not connected to the daemon: orders are not shown.", width),
+            theme.style(ColorRole::Warn),
         ),
         Line::styled(
-            elide(
-                "Every order state transition is hash-chained in ap-store.",
-                width,
-            ),
+            elide("CLI: algopal risk show (open orders) | audit tail", width),
             theme.style(ColorRole::Muted),
         ),
     ]
@@ -174,14 +175,14 @@ fn positions_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
         Line::styled("─".repeat(width), theme.style(ColorRole::Border)),
         Line::default(),
         Line::styled(
-            elide("No open positions.", width),
-            theme.style(ColorRole::Muted),
-        ),
-        Line::styled(
             elide(
-                "Bot sub-accounts isolate each strategy's book (audit M3).",
+                "Not connected to the daemon: positions are not shown.",
                 width,
             ),
+            theme.style(ColorRole::Warn),
+        ),
+        Line::styled(
+            elide("CLI: algopal risk show (exposure and P&L)", width),
             theme.style(ColorRole::Muted),
         ),
     ]

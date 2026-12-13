@@ -22,8 +22,43 @@ use ap_store::error::StoreError;
 use ap_store::projection::{OrderPhase, ProjectionError, SpecError};
 use jiff::Timestamp;
 
+use std::fmt;
+
 use crate::error::TransitionError;
 use crate::service::quote::{BlackoutError, QuoteError};
+
+/// One step of a flatten or a disconnect that did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedStep {
+    /// The book the step was for.
+    pub book: BookId,
+    /// The order or the symbol the step was for.
+    pub target: String,
+    /// Why it failed.
+    pub reason: String,
+}
+
+impl fmt::Display for FailedStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}: {}", self.book, self.target, self.reason)
+    }
+}
+
+/// The text of [`OmsError::Incomplete`].
+fn describe_incomplete(submitted: &[OrderId], failures: &[FailedStep]) -> String {
+    let failed: Vec<String> = failures.iter().map(ToString::to_string).collect();
+    let orders: Vec<String> = submitted.iter().map(ToString::to_string).collect();
+    let closing = if orders.is_empty() {
+        "no closing order was submitted".to_owned()
+    } else {
+        format!("closing orders submitted: {}", orders.join(", "))
+    };
+    format!(
+        "INCOMPLETE, {} step(s) failed: {}; {closing}. Everything else was done; run it again to retry the rest",
+        failures.len(),
+        failed.join("; ")
+    )
+}
 
 /// Why an OMS service operation failed.
 ///
@@ -174,6 +209,16 @@ pub enum OmsError {
         reason: String,
     },
 
+    /// A flatten or a disconnect did everything it could, and part of it
+    /// failed (AP-001). The steps that succeeded stand.
+    #[error("{}", describe_incomplete(.submitted, .failures))]
+    Incomplete {
+        /// The closing orders that were submitted.
+        submitted: Vec<OrderId>,
+        /// What could not be done.
+        failures: Vec<FailedStep>,
+    },
+
     /// The account named by the configuration has no `ACCOUNT_OPENED` entry.
     #[error("account {account} is not open in this log")]
     AccountNotOpen {
@@ -217,6 +262,17 @@ pub enum OmsError {
     Overflow {
         /// Which computation overflowed.
         what: &'static str,
+    },
+
+    /// The ledger refuses something the venue did. The event is not recorded and
+    /// not retried, because it would be refused every time; the events after it
+    /// are recorded as usual.
+    #[error("the venue reported an event for order {order} that the ledger refuses: {source}")]
+    VenueEventRefused {
+        /// The order the event was about.
+        order: OrderId,
+        /// Why the ledger refused it.
+        source: Box<OmsError>,
     },
 
     /// The ledger refused a confirm and the venue would not take the order

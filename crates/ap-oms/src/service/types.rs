@@ -34,8 +34,10 @@ pub struct OmsConfig {
     /// Write a snapshot whenever the projection's `last_seq` is a multiple of
     /// this cadence, or `None` to never snapshot.
     pub snapshot_every: Option<u64>,
-    /// The instant `ACCOUNT_OPENED` is stamped with, or `None` for the wall
-    /// clock. A fixed instant makes an opening replayable (B-55 (b)).
+    /// The instant the service opens. `ACCOUNT_OPENED` is stamped with it, or
+    /// with the wall clock for `None`, and an account that already exists
+    /// resumes its open orders at it, or at its last entry for `None` (AP-009).
+    /// A fixed instant makes an opening replayable (B-55 (b)).
     pub opened_at: Option<Timestamp>,
 }
 
@@ -55,7 +57,7 @@ impl OmsConfig {
         }
     }
 
-    /// Stamps `ACCOUNT_OPENED` with `at` instead of the wall clock.
+    /// Opens the service at `at` instead of at the wall clock.
     #[must_use]
     pub fn opened_at(mut self, at: Timestamp) -> Self {
         self.opened_at = Some(at);

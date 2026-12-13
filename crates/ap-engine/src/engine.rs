@@ -233,10 +233,26 @@ impl Engine {
         };
         runner.apply(control)?;
         if runner.state() == BotState::Stopped {
-            let (symbol, timeframe) = (runner.spec().symbol.clone(), runner.spec().timeframe);
-            self.bars.unwatch(&symbol, timeframe);
+            let record = runner.record().clone();
+            self.release_series(record.spec());
+            return Ok(record);
         }
         Ok(runner.record().clone())
+    }
+
+    /// Stops building the series of a stopped bot, unless another bot needs it.
+    ///
+    /// Every bot that is not stopped for good may evaluate it again: a paused
+    /// one resumes and a halted one is cleared (AP-008).
+    fn release_series(&mut self, stopped: &BotSpec) {
+        let needed = self.bots.values().any(|runner| {
+            runner.state() != BotState::Stopped
+                && runner.spec().symbol == stopped.symbol
+                && runner.spec().timeframe == stopped.timeframe
+        });
+        if !needed {
+            self.bars.unwatch(&stopped.symbol, stopped.timeframe);
+        }
     }
 
     /// Applies a control to every bot the lifecycle accepts it for.
@@ -253,9 +269,8 @@ impl Engine {
             };
             if runner.apply(control).is_ok() {
                 if runner.state() == BotState::Stopped {
-                    let (symbol, timeframe) =
-                        (runner.spec().symbol.clone(), runner.spec().timeframe);
-                    self.bars.unwatch(&symbol, timeframe);
+                    let spec = runner.spec().clone();
+                    self.release_series(&spec);
                 }
                 changed.push(id);
             }

@@ -10,11 +10,12 @@ use ap_store::projection::OrderPhase;
 use jiff::Timestamp;
 use rust_decimal::Decimal;
 
-use crate::venue::{ExecutionVenue, FillDraft, L2Book, TradePrint, VenueEvent};
+use crate::venue::{ExecutionVenue, FillDraft, L2Book, TradePrint, VenueError, VenueEvent};
 
 use super::OmsService;
 use super::commit::{book_of, check_actor_book, truncate};
 use super::error::OmsError;
+use super::rehydrate::SkippedOrder;
 
 impl OmsService {
     /// Requests cancellation of a live order.
@@ -23,12 +24,16 @@ impl OmsService {
     /// becomes effective after its latency and [`pump`](Self::pump) appends the
     /// `ORDER_CANCELED` when it does.
     ///
+    /// An order the ledger calls open and the venue does not hold has nothing
+    /// left to cancel there. The ledger is settled on the spot instead, so one
+    /// forgotten order can never block a cancel, a flatten or a reset (AP-001).
+    ///
     /// # Errors
     ///
     /// [`OmsError::UnknownOrder`], [`OmsError::ActorNotAllowed`],
     /// [`OmsError::OrderNotOpen`] for a terminal order, [`OmsError::Venue`]
-    /// when the venue has no live order with that id, and the append errors of
-    /// the private writer.
+    /// when the venue refuses for another reason, and the append errors of the
+    /// private writer.
     pub fn cancel(
         &mut self,
         actor: Actor,
@@ -44,7 +49,14 @@ impl OmsService {
                 phase: state.phase,
             });
         }
-        self.venue.cancel(order_id, now)?;
+        match self.venue.cancel(order_id, now) {
+            Ok(()) => {}
+            Err(VenueError::UnknownOrder { .. }) => {
+                let reason = format!("cancel requested by {actor}; the venue no longer holds it");
+                return self.settle_forgotten(actor, order_id, reason, now);
+            }
+            Err(source) => return Err(OmsError::Venue { source }),
+        }
         let reason = format!("cancel requested by {actor}");
         self.append(
             actor,
@@ -55,6 +67,81 @@ impl OmsService {
         Ok(())
     }
 
+    /// Records the end of an order the venue does not hold.
+    ///
+    /// The venue may have finished the order without having reported it yet:
+    /// a print fills an order at once, and the next pump records the fill. What
+    /// it has buffered is therefore recorded first, and only an order that is
+    /// still open after that is canceled.
+    fn settle_forgotten(
+        &mut self,
+        actor: Actor,
+        order_id: OrderId,
+        reason: String,
+        now: Timestamp,
+    ) -> Result<(), OmsError> {
+        self.record_venue_events()?;
+        let state = self.order_state(order_id)?;
+        if !state.phase.is_open() {
+            return Err(OmsError::OrderNotOpen {
+                order: order_id,
+                phase: state.phase,
+            });
+        }
+        let mut entries = Vec::with_capacity(2);
+        let mut cause = None;
+        if !state.cancel_requested {
+            entries.push(self.prepare(
+                actor,
+                state.book,
+                LedgerEvent::OrderCancelRequested { order_id, reason },
+                None,
+                now,
+            )?);
+            cause = Some(
+                self.projection
+                    .last_seq()
+                    .checked_add(1)
+                    .ok_or(OmsError::Overflow { what: "seq" })?,
+            );
+        }
+        entries.push(self.prepare(
+            Actor::System,
+            state.book,
+            LedgerEvent::OrderCanceled { order_id },
+            cause,
+            now,
+        )?);
+        self.commit_batch(&entries)
+    }
+
+    /// Cancels every order [`rehydrate`](Self::rehydrated) could not hand back
+    /// to the venue, and returns them.
+    ///
+    /// Opening a ledger writes nothing, so this is a separate step for the
+    /// process that owns the ledger for its whole life: an order that can
+    /// neither fill nor be canceled must not stay open (AP-001).
+    ///
+    /// # Errors
+    ///
+    /// The append errors of the private writer. Orders settled before the
+    /// failure stay settled.
+    pub fn settle_skipped_orders(&mut self, now: Timestamp) -> Result<Vec<SkippedOrder>, OmsError> {
+        let now = truncate(now);
+        let skipped = self.rehydrated.skipped.clone();
+        for order in &skipped {
+            let reason = format!(
+                "the venue could not take the order back after a restart: {}",
+                order.reason
+            );
+            match self.settle_forgotten(Actor::System, order.order_id, reason, now) {
+                Ok(()) | Err(OmsError::OrderNotOpen { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(skipped)
+    }
+
     /// Feeds one trade print to the venue.
     ///
     /// The tape is the price path that triggers stops and fills resting limit
@@ -62,11 +149,21 @@ impl OmsService {
     /// The venue buffers whatever the print produces, and
     /// [`pump`](Self::pump) appends it.
     ///
+    /// The venue gets the quote source's latest book first: a stop that this
+    /// print triggers trades against it, and a book from the last confirmation
+    /// can be hours old.
+    ///
     /// # Errors
     ///
-    /// [`OmsError::Venue`] when the print is not positive or the matching
-    /// arithmetic leaves the exact range.
+    /// [`OmsError::Quote`] when the quote source fails, and [`OmsError::Venue`]
+    /// when the print is not positive or the book is malformed.
     pub fn on_trade(&mut self, print: &TradePrint) -> Result<(), OmsError> {
+        self.feed_book(&print.symbol)?;
+        self.sync_venue_positions()?;
+        // A trade happens at its own instant, after everything that was due by
+        // then. Without this a cancel that has taken effect would still lose to
+        // a later trade that arrives before the next pump (AP-005).
+        self.venue.advance(print.at)?;
         self.venue.on_trade(print)?;
         Ok(())
     }
@@ -98,19 +195,79 @@ impl OmsService {
     ///
     /// # Errors
     ///
-    /// [`OmsError::Venue`] when `advance` fails, [`OmsError::UnknownOrder`] for
-    /// an event naming an order the epoch does not hold, and the append errors
-    /// of the private writer.
+    /// [`OmsError::Venue`] when `advance` fails; the append errors of the private
+    /// writer, after which the events not yet recorded stay queued for the next
+    /// call; and [`OmsError::VenueEventRefused`] for an event the ledger can
+    /// never accept, after every other event was recorded.
     pub fn pump(&mut self, now: Timestamp) -> Result<Vec<VenueEvent>, OmsError> {
         let now = truncate(now);
+        self.sync_venue_positions()?;
         self.venue.advance(now)?;
-        let events = self.venue.drain();
-        for event in &events {
-            self.apply_venue_event(event)?;
-        }
-        self.buffered.extend(events.iter().cloned());
+        let events = self.record_venue_events()?;
         self.release_finished_flattens();
         Ok(events)
+    }
+
+    /// Tells the venue what every book holds, so that it can stop a reduce-only
+    /// order at flat (AP-003).
+    ///
+    /// While events wait to be recorded the ledger is behind the venue, and the
+    /// venue keeps the figures it has carried forward itself.
+    fn sync_venue_positions(&mut self) -> Result<(), OmsError> {
+        if !self.outbox.is_empty() {
+            return Ok(());
+        }
+        let positions = self
+            .account_state()?
+            .ledger
+            .books
+            .iter()
+            .flat_map(|(book, state)| {
+                state
+                    .positions
+                    .iter()
+                    .map(|(symbol, position)| ((*book, symbol.clone()), position.qty))
+            })
+            .collect();
+        self.venue.sync_positions(positions);
+        Ok(())
+    }
+
+    /// Moves what the venue reported into the ledger, in order.
+    ///
+    /// An event leaves the queue only once its entries are stored. When the
+    /// store cannot write (it is locked, or the disk is full) the event and
+    /// everything behind it wait for the next call, so a failed write never
+    /// loses a fill (AP-006). An event the ledger itself refuses would be
+    /// refused again every time, so it is dropped and reported instead of
+    /// holding back the events behind it.
+    fn record_venue_events(&mut self) -> Result<Vec<VenueEvent>, OmsError> {
+        self.outbox.extend(self.venue.drain());
+        let mut recorded = Vec::new();
+        let mut refused = None;
+        while let Some(event) = self.outbox.pop_front() {
+            let order = order_of(&event);
+            if self.rolled_back.contains(&order) {
+                continue;
+            }
+            match self.apply_venue_event(&event) {
+                Ok(()) => {
+                    self.buffered.push(event.clone());
+                    recorded.push(event);
+                }
+                Err(source @ OmsError::Store { .. }) => {
+                    self.outbox.push_front(event);
+                    return Err(source);
+                }
+                Err(source) => {
+                    refused.get_or_insert(OmsError::VenueEventRefused {
+                        order,
+                        source: Box::new(source),
+                    });
+                }
+            }
+        }
+        refused.map_or(Ok(recorded), Err)
     }
 
     /// Maps one venue event to its ledger entries.
@@ -202,7 +359,8 @@ impl OmsService {
     }
 
     /// Appends `ORDER_FILLED` and, for a positive fee, a separate
-    /// `FEE_CHARGED`.
+    /// `FEE_CHARGED`, in one transaction: a crash between them would overstate
+    /// the cash for good (AP-018).
     fn apply_fill(&mut self, draft: &FillDraft) -> Result<(), OmsError> {
         let order = self
             .orders
@@ -234,34 +392,49 @@ impl OmsService {
             filled_at: at,
         };
         let book = book_of(order.bot_id);
-        let fill_seq = self.append(
+        let mut entries = vec![self.prepare(
             Actor::System,
             book,
             LedgerEvent::OrderFilled {
                 book,
                 fill: Box::new(fill),
             },
+            None,
             at,
-        )?;
-        if draft.fee.amount.is_zero() {
-            // A zero fee changes no balance and no fee total; the fill's own
-            // `fee_usd` already records it. Appending `FEE_CHARGED 0` would only
-            // add noise to every replay.
-            return Ok(());
-        }
-        let entry = self.prepare(
-            Actor::System,
-            book,
-            LedgerEvent::FeeCharged {
+        )?];
+        // A zero fee changes no balance and no fee total; the fill's own
+        // `fee_usd` already records it. Appending `FEE_CHARGED 0` would only add
+        // noise to every replay.
+        if !draft.fee.amount.is_zero() {
+            let fill_seq = self
+                .projection
+                .last_seq()
+                .checked_add(1)
+                .ok_or(OmsError::Overflow { what: "seq" })?;
+            entries.push(self.prepare(
+                Actor::System,
                 book,
-                order_id: draft.order_id,
-                fill_id,
-                amount: draft.fee.amount,
-            },
-            Some(fill_seq),
-            at,
-        )?;
-        self.commit(&entry)?;
-        Ok(())
+                LedgerEvent::FeeCharged {
+                    book,
+                    order_id: draft.order_id,
+                    fill_id,
+                    amount: draft.fee.amount,
+                },
+                Some(fill_seq),
+                at,
+            )?);
+        }
+        self.commit_batch(&entries)
+    }
+}
+
+/// The order a venue event is about.
+const fn order_of(event: &VenueEvent) -> OrderId {
+    match event {
+        VenueEvent::Accepted { order_id, .. }
+        | VenueEvent::Rejected { order_id, .. }
+        | VenueEvent::Canceled { order_id, .. }
+        | VenueEvent::Expired { order_id, .. } => *order_id,
+        VenueEvent::Fill(draft) => draft.order_id,
     }
 }

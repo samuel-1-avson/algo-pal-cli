@@ -188,19 +188,22 @@ pub fn preview_in(
     // using the latest mark is the only non-invented default. Only a limit
     // order carries a limit price: for any other type `--price` is the quote
     // override (the reference price), not a limit, and the OMS refuses a
-    // market order that carries one.
+    // market order that carries one. A mark may sit between ticks, so the
+    // default moves to the nearest tick that costs the operator no more.
     let limit_price = match input.order_type {
         OrderType::Limit => Some(match input.price {
             Some(price) => price,
-            None => mark_of(service, context, &input.symbol).ok_or_else(|| {
-                CliError::validation(
-                    "price",
-                    format!(
-                        "{} has no mark in the ledger; pass --price for a limit order",
-                        input.symbol
-                    ),
-                )
-            })?,
+            None => mark_of(service, context, &input.symbol)
+                .and_then(|mark| service.passive_tick(&input.symbol, input.side, mark))
+                .ok_or_else(|| {
+                    CliError::validation(
+                        "price",
+                        format!(
+                            "{} has no mark in the ledger; pass --price for a limit order",
+                            input.symbol
+                        ),
+                    )
+                })?,
         }),
         _ => None,
     };

@@ -850,11 +850,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::KillSwitchRequested => {
-            // The engine daemon owns the halt (Phase 5b). Until it answers,
-            // the request is acknowledged, logged, and nothing is faked.
+            // The daemon owns the halt and this session does not talk to it, so
+            // the answer is that nothing stopped, and what does stop it.
             state.notify(
                 ToastSeverity::Warning,
-                "KILL: AWAITING DAEMON. ap-engine owns the halt; this session holds no orders (PAPER MODE · LIVE LOCKED)",
+                "KILL STOPPED NOTHING: not connected to the daemon. Run: algopal kill halt",
             );
             Vec::new()
         }

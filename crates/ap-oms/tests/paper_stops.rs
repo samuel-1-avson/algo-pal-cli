@@ -85,6 +85,7 @@ fn request(client: &str, side: OrderSide, order_type: OrderType, qty_text: &str)
         trailing: None,
         time_in_force: TimeInForce::Gtc,
         expires_at: None,
+        reduce_only: false,
     }
 }
 

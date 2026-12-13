@@ -14,7 +14,7 @@ use crate::intent::{
 
 use super::commit::{bot_of, check_actor_book, needs_approval, truncate};
 use super::error::OmsError;
-use super::risk_bridge::risk_price;
+use super::risk_bridge::worst_price;
 use super::{OmsService, PreviewRequest};
 
 impl OmsService {
@@ -72,15 +72,17 @@ impl OmsService {
             }));
         }
         let policy = self.effective_policy()?;
-        check_kill_switch(&policy, request.reduce_only)?;
+        check_kill_switch(&policy, self.only_closes(&request)?)?;
         self.ensure_day_rolled(now)?;
         let quote = self.fetch_quote(&request.symbol)?;
         // P0-3: a limit-style order is risked at its worst case, not at the
         // mark, so the caps see the most the order can cost and the recorded
         // intent agrees with the verdict it carries.
-        let reference_price = risk_price(
+        let reference_price = worst_price(
             request.order_type,
             request.limit_price,
+            request.stop_price,
+            request.trailing.map(|trailing| trailing.distance_bps),
             request.side,
             &quote,
         )?;
@@ -287,16 +289,21 @@ impl OmsService {
 
 /// Refuses an order the effective kill-switch level forbids before any intent
 /// is written.
-fn check_kill_switch(policy: &RiskPolicy, reduce_only: bool) -> Result<(), OmsError> {
+///
+/// What counts is whether the order can only close, not whether its sender said
+/// so: a bot never sets the flag, and a halt must not trap its position
+/// (AP-013, D-035).
+fn check_kill_switch(policy: &RiskPolicy, only_closes: bool) -> Result<(), OmsError> {
     match policy.kill_switch_level {
         Some(KillSwitchLevel::Disconnect) => Err(OmsError::KillSwitch {
             level: KillSwitchLevel::Disconnect,
             detail: "every order is refused, including a strictly reducing close".to_owned(),
         }),
-        Some(level @ (KillSwitchLevel::HaltNew | KillSwitchLevel::Flatten)) if !reduce_only => {
+        Some(level @ (KillSwitchLevel::HaltNew | KillSwitchLevel::Flatten)) if !only_closes => {
             Err(OmsError::KillSwitch {
                 level,
-                detail: "new risk is blocked; only a reduce-only order passes".to_owned(),
+                detail: "new risk is blocked; only an order that closes part of a position passes"
+                    .to_owned(),
             })
         }
         _ => Ok(()),

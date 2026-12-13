@@ -43,21 +43,10 @@ impl OmsService {
         })
     }
 
-    /// Dry-runs `entry`, appends it, applies it and snapshots when due.
+    /// [`commit_batch`](Self::commit_batch) for one entry, returning its `seq`.
     pub(super) fn commit(&mut self, entry: &LedgerEntry) -> Result<u64, OmsError> {
-        let seq = self
-            .projection
-            .last_seq()
-            .checked_add(1)
-            .ok_or(OmsError::Overflow { what: "seq" })?;
-        let mut trial = self.projection.clone();
-        trial.apply_entry(seq, entry)?;
-        let stored = self.store.append(entry)?;
-        self.projection.apply_entry(seq, &stored.entry)?;
-        if let Some(every) = self.config.snapshot_every {
-            self.store.maybe_snapshot(&self.projection, every)?;
-        }
-        Ok(seq)
+        self.commit_batch(std::slice::from_ref(entry))?;
+        Ok(self.projection.last_seq())
     }
 
     /// Dry-runs and appends several entries in one store transaction.
@@ -66,10 +55,14 @@ impl OmsService {
     /// batch committed, so a multi-event operation (for example
     /// `INTENT_CONFIRMED` plus `ORDER_SUBMITTED`) is atomic in the log: a crash
     /// can never leave the confirmed intent without its order.
+    ///
+    /// The dry run is only as good as the state it ran on, so the store takes
+    /// the batch only while the log still ends where this projection does. A
+    /// second writer gets [`StoreError::HeadMoved`](ap_store::StoreError::HeadMoved)
+    /// instead of an entry the next open would refuse (AP-007).
     pub(super) fn commit_batch(&mut self, entries: &[LedgerEntry]) -> Result<(), OmsError> {
-        let start = self
-            .projection
-            .last_seq()
+        let head = self.projection.last_seq();
+        let start = head
             .checked_add(1)
             .ok_or(OmsError::Overflow { what: "seq" })?;
         let mut trial = self.projection.clone();
@@ -81,7 +74,7 @@ impl OmsService {
                 .ok_or(OmsError::Overflow { what: "batch seq" })?;
             trial.apply_entry(seq, entry)?;
         }
-        let stored = self.store.append_batch(entries)?;
+        let stored = self.store.append_after(head, entries)?;
         for (offset, event) in stored.iter().enumerate() {
             let seq = start
                 .checked_add(
@@ -90,8 +83,14 @@ impl OmsService {
                 .ok_or(OmsError::Overflow { what: "batch seq" })?;
             self.projection.apply_entry(seq, &event.entry)?;
         }
+        // The events are durable from here on. Reporting a failed snapshot as a
+        // failed write would make the caller write them again (AP-006).
         if let Some(every) = self.config.snapshot_every {
-            self.store.maybe_snapshot(&self.projection, every)?;
+            match self.store.maybe_snapshot(&self.projection, every) {
+                Ok(Some(_)) => self.snapshot_error = None,
+                Ok(None) => {}
+                Err(error) => self.snapshot_error = Some(error),
+            }
         }
         Ok(())
     }

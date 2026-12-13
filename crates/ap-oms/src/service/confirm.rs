@@ -2,7 +2,7 @@
 
 use ap_core::IntentId;
 use ap_core::enums::{Actor, OperationalMode, OrderStatus, OrderType, TimeInForce};
-use ap_core::ledger::LedgerEvent;
+use ap_core::ledger::{BookId, LedgerEvent};
 use ap_core::money::Qty;
 use ap_core::types::Order;
 use ap_store::projection::IntentPhase;
@@ -18,7 +18,7 @@ use crate::venue::{ExecutionVenue, SubmitRequest, TrailingStop};
 
 use super::commit::{book_of, check_actor_book, truncate};
 use super::error::OmsError;
-use super::risk_bridge::risk_price;
+use super::risk_bridge::worst_price;
 use super::{ConfirmOutcome, OmsService, PreviewRequest};
 
 impl OmsService {
@@ -98,8 +98,14 @@ impl OmsService {
         // P0-3: confirm re-risks at the same worst-case price as preview, and
         // against the quote as it is now. If the market has moved past the caps
         // the evaluation below refuses, and no order is created.
-        let reference_price =
-            risk_price(intent.order_type, intent.limit_price, intent.side, &quote)?;
+        let reference_price = worst_price(
+            intent.order_type,
+            intent.limit_price,
+            intent.stop_price,
+            intent.trailing_distance_bps,
+            intent.side,
+            &quote,
+        )?;
         self.feed_book(&intent.symbol)?;
         self.ensure_day_rolled(now)?;
         // P0-2: the submitting book's own position decides "reducing".
@@ -155,6 +161,10 @@ impl OmsService {
             return Ok(ConfirmOutcome::Rejected { reasons });
         }
 
+        // An order that can only close has skipped the exposure checks, flagged or
+        // not. It is recorded and worked as reduce-only, so that nothing that
+        // fills before it can turn it into an opening order (AP-003).
+        let only_closes = self.only_closes(&request)?;
         let time_in_force = intent.time_in_force.unwrap_or(TimeInForce::Gtc);
         let expires_at = if time_in_force == TimeInForce::Gtd {
             Some(
@@ -198,7 +208,7 @@ impl OmsService {
             mode: OperationalMode::Paper,
             provider: intent.provider,
             bot_id: intent.bot_id,
-            reduce_only: intent.reduce_only,
+            reduce_only: only_closes,
             realized_pnl_usd: None,
             exit_reason: None,
             rejection_reason: None,
@@ -217,11 +227,19 @@ impl OmsService {
             trailing,
             time_in_force,
             expires_at,
+            reduce_only: only_closes,
         };
+        // The position this order may open has to be valued from its first
+        // fill, so the quote it was risked at is recorded as the mark when the
+        // ledger has none, or only an old one (AP-002).
+        let mut batch = Vec::with_capacity(3);
+        if let Some(mark) = self.due_mark(&quote)? {
+            batch.push(self.prepare(Actor::System, BookId::Manual, mark, None, now)?);
+        }
         let confirmed_seq = self
             .projection
             .last_seq()
-            .checked_add(1)
+            .checked_add(if batch.is_empty() { 1 } else { 2 })
             .ok_or(OmsError::Overflow { what: "seq" })?;
         let confirmed_entry = self.prepare(
             actor,
@@ -243,13 +261,14 @@ impl OmsService {
             Some(confirmed_seq),
             now,
         )?;
-        // Both events must be acceptable before the venue sees the order, so a
+        // Every event must be acceptable before the venue sees the order, so a
         // ledger refusal cannot leave a live order behind. They are also
         // appended in one transaction, so a crash cannot confirm an intent
         // without recording its order (the log is the truth on restart).
-        self.dry_run_chain(&[confirmed_entry.clone(), submitted_entry.clone()])?;
+        batch.extend([confirmed_entry, submitted_entry]);
+        self.dry_run_chain(&batch)?;
         self.venue.submit(submit, order_id, now)?;
-        if let Err(source) = self.commit_batch(&[confirmed_entry, submitted_entry]) {
+        if let Err(source) = self.commit_batch(&batch) {
             // The ledger refused the batch; take the venue order back rather
             // than leave an untracked live order. If the venue refuses too, the
             // order stays live with no ledger record, so report both failures
@@ -261,6 +280,7 @@ impl OmsService {
                     cancel,
                 });
             }
+            self.rolled_back.insert(order_id);
             return Err(source);
         }
         self.orders.insert(order_id, order);

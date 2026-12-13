@@ -346,15 +346,46 @@ fn the_kill_control_and_the_ai_button_answer_without_faking_a_daemon() {
     );
     assert!(!state.chrome().halted, "the TUI never halts by itself");
     let last = state.toasts().visible().last().expect("acknowledged");
-    assert!(
-        last.message().contains("AWAITING DAEMON"),
-        "{}",
-        last.message()
-    );
+    // Somebody who presses this in an emergency has to learn two things at
+    // once: nothing stopped, and what does stop it.
+    for part in ["STOPPED NOTHING", "algopal kill halt"] {
+        assert!(last.message().contains(part), "{}", last.message());
+    }
 
     let _ = reduce(&mut state, Action::AiTerminalRequested);
     let last = state.toasts().visible().last().expect("acknowledged");
     assert!(last.message().contains("Phase 6"), "{}", last.message());
+}
+
+#[test]
+fn a_screen_that_reads_no_ledger_claims_nothing_about_it() {
+    // The daemon on the same machine may hold positions, run bots, enforce
+    // other limits and be halted. None of that reaches this screen (AP-012).
+    for (workspace, claims) in [
+        (
+            Workspace::Governance,
+            &["$25000", "Max Drawdown", "OFF (HALT_NEW", "DISABLED (allow"][..],
+        ),
+        (
+            Workspace::Execution,
+            &["No working paper orders", "No open positions"][..],
+        ),
+        (Workspace::Intelligence, &["No paper bots running"][..]),
+    ] {
+        let mut state = chrome_state();
+        let _ = reduce(&mut state, Action::SelectWorkspace(workspace));
+        let text = rows(&draw(&state, 200, 60, false)).join("\n");
+        for claim in claims.iter().chain(&["Phase 5b"]) {
+            assert!(
+                !text.contains(claim),
+                "{workspace:?} says {claim:?}:\n{text}"
+            );
+        }
+        assert!(
+            text.contains("Not connected to the daemon"),
+            "{workspace:?}:\n{text}"
+        );
+    }
 }
 
 #[test]

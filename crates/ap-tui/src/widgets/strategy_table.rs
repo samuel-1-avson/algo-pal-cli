@@ -1,9 +1,9 @@
 //! The Strategies table model: the port of `lib/terminal/strategy-manager.ts`
 //! for the 14 built-in strategies.
 //!
-//! The reference lists live bots. This build has no bot runtime (Phase 5b), so
-//! every row is a built-in strategy with status `IDLE`, and the `ACTIVE` and
-//! `PAUSED` filters stay empty until a runner exists. The metrics are real and
+//! The reference lists live bots. Here the daemon runs them, and the TUI is not
+//! connected to it, so every row is a built-in strategy with status `IDLE`, and
+//! the `ACTIVE` and `PAUSED` filters stay empty. The metrics are real and
 //! are never invented. Directional accuracy is computed causally from the loaded
 //! candles. Win rate, trades and net `PnL` come from the last backtest, and only
 //! when that backtest ran this strategy. An unknown metric is `None`, shown as `--`.
@@ -26,14 +26,15 @@ pub const ACCURACY_HORIZON: usize = 3;
 /// Fewest bars the accuracy check needs (the reference's warm-up floor).
 pub const MIN_ACCURACY_BARS: usize = 36;
 
-/// Whether a strategy has a live bot. This build has no bot runtime, so every row is `Idle`.
+/// Whether a strategy has a live bot in this screen. The TUI is not connected to
+/// the daemon that runs bots, so every row is `Idle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveStatus {
-    /// No bot runs this strategy.
+    /// No bot is known to run this strategy.
     Idle,
-    /// A bot is running this strategy (Phase 5b).
+    /// A bot is running this strategy.
     Active,
-    /// A bot exists but is paused (Phase 5b).
+    /// A bot exists but is paused.
     Paused,
 }
 

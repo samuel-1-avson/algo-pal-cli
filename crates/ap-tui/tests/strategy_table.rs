@@ -195,13 +195,13 @@ fn filters_for_bots_show_an_honest_empty_state() {
     let text = render(&state, 200, 60);
     assert!(text.contains("ACCURACY"), "the column header:\n{text}");
     assert!(text.contains("IDLE"), "every row is idle:\n{text}");
-    assert!(!text.contains("No bots run in this build"), "ALL has rows");
+    assert!(!text.contains("cannot show running bots"), "ALL has rows");
 
     let _ = reduce(&mut state, Action::CycleStrategyFilter);
     let text = render(&state, 200, 60);
     assert!(
-        text.contains("No bots run in this build"),
-        "ACTIVE has no bots in this build:\n{text}"
+        text.contains("cannot show running bots"),
+        "ACTIVE says why it is empty:\n{text}"
     );
 }
 

@@ -38,7 +38,7 @@ use ap_store::{EventStore, StoredEvent};
 use serde_json::{Value, json};
 
 use crate::cli::{KillArgs, KillCommand, KillSetArgs};
-use crate::error::CliError;
+use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
 use super::Dispatched;
@@ -224,19 +224,35 @@ pub fn set_in(
     out: &mut Output,
 ) -> Result<Dispatched, CliError> {
     let now = now_ms();
+    let before = service
+        .store()
+        .head()
+        .map_err(super::ledger::store_error)?
+        .seq;
 
-    let order_ids = match service.set_kill_switch(cli_actor(), level, now) {
+    let order_ids = match service.set_kill_switch_because(cli_actor(), level, reason, now) {
         Ok(order_ids) => order_ids,
         Err(error) => {
             let (error, exit) = oms_failure(error);
             return Ok(Dispatched::failure(error, exit));
         }
     };
-    let seq = service
+    // Report the entry itself. A flatten or a halt writes more after it, and the
+    // service may have recorded the reason in a cleaner form than it was given.
+    let recorded = service
         .store()
-        .head()
+        .read_range(before.saturating_add(1), SCAN_BATCH)
         .map_err(super::ledger::store_error)?
-        .seq;
+        .into_iter()
+        .find(|event| matches!(event.entry.event, LedgerEvent::KillSwitchSet { .. }))
+        .ok_or_else(|| {
+            CliError::new(
+                ErrorKind::Config,
+                "the kill switch was set, but its ledger entry cannot be found".to_owned(),
+            )
+        })?;
+    let seq = recorded.seq;
+    let (_, reason) = kill_switch_facts(&recorded);
 
     let orders = flatten_orders(service, context, &order_ids);
     out.text(&format!(

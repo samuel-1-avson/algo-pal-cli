@@ -67,6 +67,7 @@ mod commit;
 mod confirm;
 mod control;
 mod execution;
+mod exposure;
 mod funding;
 mod maintenance;
 mod open;
@@ -77,17 +78,20 @@ mod risk_bridge;
 mod types;
 mod validation;
 
+pub use self::control::MAX_REASON_CHARS;
+pub use self::error::FailedStep;
+pub use self::maintenance::MARK_REFRESH_MS;
 pub use self::rehydrate::{Rehydrated, SkippedOrder};
 pub use self::types::{ConfirmOutcome, DEFAULT_STARTING_CASH_USD, OmsConfig, PreviewRequest};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::ledger::BookId;
 use ap_core::types::{Order, OrderIntent, RiskPolicy};
 use ap_core::{IntentId, OrderId};
-use ap_store::{EventStore, Projection, RestorePath};
+use ap_store::{EventStore, Projection, RestorePath, StoreError};
 
 use jiff::Timestamp;
 
@@ -152,6 +156,16 @@ pub struct OmsService {
     restore_path: RestorePath,
     /// Counter for the random half of every new identifier.
     next_id: u128,
+    /// When a `FLATTEN` in force looks again for something to close.
+    flatten_again_at: Option<Timestamp>,
+    /// Venue events the ledger does not hold yet, oldest first. An event leaves
+    /// the queue only when its entries are stored (AP-006).
+    outbox: VecDeque<VenueEvent>,
+    /// Orders a failed confirm took back from the venue. The ledger never had
+    /// them, so whatever the venue still says about them is not recorded.
+    rolled_back: BTreeSet<OrderId>,
+    /// Why the last due snapshot was not written, until one is.
+    snapshot_error: Option<StoreError>,
     /// Venue events already mapped to ledger entries, for
     /// [`drain_events`](Self::drain_events).
     buffered: Vec<VenueEvent>,
@@ -171,6 +185,65 @@ mod tests {
     use ap_core::types::MarketQuote;
     use jiff::{SignedDuration, Timestamp};
     use rust_decimal::Decimal;
+
+    /// A source with no prices: enough for a service that places no order.
+    #[derive(Debug)]
+    struct NoMarket;
+
+    impl super::quote::QuoteSource for NoMarket {
+        fn quote(&self, _: &str) -> Result<Option<MarketQuote>, super::quote::QuoteError> {
+            Ok(None)
+        }
+
+        fn book(&self, _: &str) -> Result<Option<crate::venue::L2Book>, super::quote::QuoteError> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn an_event_the_ledger_refuses_is_reported_once_and_blocks_nothing() {
+        let path = std::env::temp_dir().join(format!(
+            "algopal-oms-refused-event-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut service = super::OmsService::open(
+            ap_store::EventStore::open(&path).expect("store"),
+            Vec::new(),
+            ap_core::instruments::InstrumentRegistry::load().expect("registry"),
+            ap_core::types::RiskPolicy::default(),
+            crate::paper::PaperVenue::default(),
+            std::sync::Arc::new(NoMarket),
+            super::OmsConfig::new(
+                ap_core::AccountId::from_parts(1, 1).expect("id"),
+                "UTC",
+                None,
+            ),
+        )
+        .expect("service");
+        let at = Timestamp::from_millisecond(1_767_225_600_000).expect("instant");
+        for random in [1, 2] {
+            service
+                .outbox
+                .push_back(crate::venue::VenueEvent::Canceled {
+                    order_id: ap_core::OrderId::from_parts(2, random).expect("id"),
+                    at,
+                });
+        }
+        let first = service.pump(at).expect_err("an order the ledger never had");
+        assert!(
+            matches!(first, OmsError::VenueEventRefused { .. }),
+            "{first:?}"
+        );
+        assert!(service.outbox.is_empty(), "the second event was held back");
+        assert!(service.pump(at).expect("pump").is_empty());
+        drop(service);
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path.clone().into_os_string();
+            file.push(suffix);
+            let _ = std::fs::remove_file(file);
+        }
+    }
 
     /// A BTC quote at `price` with a one-unit spread around it.
     fn quote_at(price: i64) -> MarketQuote {

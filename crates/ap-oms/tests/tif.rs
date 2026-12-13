@@ -94,6 +94,7 @@ fn limit(
         trailing: None,
         time_in_force,
         expires_at,
+        reduce_only: false,
     }
 }
 

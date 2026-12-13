@@ -187,7 +187,10 @@ const SELECT_EVENT: &str = "SELECT seq, payload, prev_hash, hash FROM events";
 /// Two handles on the same file are still safe. Each append reads the head
 /// inside a `BEGIN IMMEDIATE` transaction, which holds the file's write lock,
 /// so a second writer waits (up to [`schema::BUSY_TIMEOUT`]) and then extends
-/// the chain instead of forking it.
+/// the chain instead of forking it. An unforked chain can still hold an event
+/// that makes no sense after the one before it, so a writer that validates
+/// against its own copy of the state uses [`EventStore::append_after`], which
+/// refuses when that copy is no longer current.
 ///
 /// # Durability
 ///
@@ -267,6 +270,35 @@ impl EventStore {
         &mut self,
         entries: &[LedgerEntry],
     ) -> Result<Vec<StoredEvent>, StoreError> {
+        self.append_checked(None, entries)
+    }
+
+    /// [`append_batch`](Self::append_batch), refused when the log's head is not
+    /// `expected_seq` (0 for an empty log).
+    ///
+    /// The head is read inside the write transaction, so no other writer can
+    /// move it between the check and the append.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::HeadMoved`] when another writer appended since the caller
+    /// read `expected_seq`, or the errors of
+    /// [`append_batch`](Self::append_batch). Nothing is written either way.
+    pub fn append_after(
+        &mut self,
+        expected_seq: u64,
+        entries: &[LedgerEntry],
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        self.append_checked(Some(expected_seq), entries)
+    }
+
+    /// Appends `entries` in one transaction, after checking the head when the
+    /// caller expects one.
+    fn append_checked(
+        &mut self,
+        expected_seq: Option<u64>,
+        entries: &[LedgerEntry],
+    ) -> Result<Vec<StoredEvent>, StoreError> {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
@@ -274,6 +306,14 @@ impl EventStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut head = read_head(&tx)?;
+        if let Some(expected) = expected_seq
+            && head.seq != expected
+        {
+            return Err(StoreError::HeadMoved {
+                expected,
+                found: head.seq,
+            });
+        }
         let mut stored = Vec::with_capacity(entries.len());
         for entry in entries {
             let event = append_one(&tx, head, entry)?;

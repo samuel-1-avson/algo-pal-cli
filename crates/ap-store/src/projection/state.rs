@@ -211,6 +211,11 @@ pub struct IntentState {
 
 /// The execution terms an order must copy from its intent.
 ///
+/// There is one exception, and it only goes one way: an order may be
+/// reduce-only when its intent did not ask for it. The OMS does that to an order
+/// that was admitted because it closes, and the record has to say so, or a
+/// restart would let the order open a position (AP-003).
+///
 /// Prices that the OMS may legitimately refine (`limit_price` and
 /// `reference_price` against `requested_price`) are not part of it; T13
 /// compares those.
@@ -264,12 +269,13 @@ impl OrderTerms {
         }
     }
 
-    /// The name of the first field in which `other` differs, if any.
+    /// The name of the first field in which the order's terms `other` do not
+    /// honour these terms of its intent, if any.
     pub(crate) fn first_difference(&self, other: &Self) -> Option<&'static str> {
         [
             ("order_type", self.order_type == other.order_type),
             ("time_in_force", self.time_in_force == other.time_in_force),
-            ("reduce_only", self.reduce_only == other.reduce_only),
+            ("reduce_only", other.reduce_only || !self.reduce_only),
             ("stop_price", self.stop_price == other.stop_price),
             (
                 "take_profit_price",

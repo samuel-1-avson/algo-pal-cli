@@ -39,6 +39,7 @@ mod candles;
 mod completions;
 mod config;
 mod daemon;
+mod daemon_health;
 mod data;
 mod doctor;
 mod engine;

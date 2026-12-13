@@ -43,10 +43,11 @@
 //! # Defaults
 //!
 //! The two types do **not** share defaults, and this mapping does not hide that:
-//! the config defaults are `5_000` USD and `2.0x` gross leverage, while
-//! `RiskPolicy::default` is `25_000` USD and `1.0x`. With the config as the
-//! source, [`to_policy`] returns the config's values (stricter on the order
-//! limit, looser on leverage). The unmapped
+//! the config defaults to a `5_000` USD order, a 2% daily loss and a 10%
+//! drawdown, while `RiskPolicy::default` has `25_000` USD, 5% and 12%. Both
+//! default to `1.0x` gross leverage. With the config as the source,
+//! [`to_policy`] returns the config's values, which are the stricter ones. The
+//! unmapped
 //! fields still come from `RiskPolicy::default`, including
 //! `trading_day_time_zone = "UTC"`, which is also the config default.
 

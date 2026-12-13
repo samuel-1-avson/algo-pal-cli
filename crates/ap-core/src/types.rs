@@ -91,6 +91,49 @@ pub struct Instrument {
     pub has_order_book: bool,
 }
 
+impl Instrument {
+    /// Whether `qty` is a whole number of lots.
+    #[must_use]
+    pub fn is_whole_lots(&self, qty: Qty) -> bool {
+        is_multiple(qty.amount(), self.lot_size.amount())
+    }
+
+    /// Whether `price` sits on a tick.
+    #[must_use]
+    pub fn is_on_tick(&self, price: Price) -> bool {
+        is_multiple(price.amount(), self.tick_size.amount())
+    }
+
+    /// The nearest tick to `price` that is no worse for the order's owner:
+    /// down for a buy, up for a sell.
+    ///
+    /// `None` when the tick size is not positive, when the result leaves the
+    /// exact range, or when rounding down reaches zero, which is not a price.
+    #[must_use]
+    pub fn passive_tick(&self, side: OrderSide, price: Price) -> Option<Price> {
+        let tick = self.tick_size.amount();
+        if tick <= Decimal::ZERO {
+            return None;
+        }
+        let excess = price.amount().checked_rem(tick)?;
+        let below = price.amount().checked_sub(excess)?;
+        let rounded = if excess.is_zero() || side == OrderSide::Buy {
+            below
+        } else {
+            below.checked_add(tick)?
+        };
+        Price::new(rounded).ok().filter(Price::is_positive)
+    }
+}
+
+/// Whether `value` is an exact multiple of a positive `step`.
+fn is_multiple(value: Decimal, step: Decimal) -> bool {
+    step > Decimal::ZERO
+        && value
+            .checked_rem(step)
+            .is_some_and(|excess| excess.is_zero())
+}
+
 /// Normalized top-of-book snapshot for one instrument.
 ///
 /// Mirrors `MarketQuote` in the reference. Provider fields that the venue does

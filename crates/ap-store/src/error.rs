@@ -115,6 +115,19 @@ pub enum StoreError {
     #[error("snapshot cadence must be at least 1, got 0")]
     InvalidCadence,
 
+    /// The log is not at the head the writer validated against, so another
+    /// writer appended in between (AP-007). Nothing was written.
+    #[error(
+        "the ledger is at seq {found}, not at {expected} where this process left it: another process wrote to it. \
+         Nothing was written; run the command again, or restart the daemon if it reports this"
+    )]
+    HeadMoved {
+        /// The head the writer validated its entries against.
+        expected: u64,
+        /// The head the log has.
+        found: u64,
+    },
+
     /// A number does not fit in a SQLite `INTEGER` (a signed 64-bit value).
     #[error("{what} {value} does not fit in a SQLite integer")]
     OutOfRange {

@@ -2308,9 +2308,6 @@ fn an_order_must_copy_its_intents_execution_terms() {
     h.confirm(&ticket);
     let mut cases = Vec::new();
     let mut order = ticket.order();
-    order.reduce_only = true;
-    cases.push((order, "reduce_only"));
-    let mut order = ticket.order();
     order.order_type = ap_core::enums::OrderType::Limit;
     cases.push((order, "order_type"));
     let mut order = ticket.order();
@@ -2339,13 +2336,39 @@ fn an_order_must_copy_its_intents_execution_terms() {
             ProjectionError::OrderIntentMismatch { field, .. } if *field == expected
         );
     }
-    // Prices the OMS refines are not compared here (T13).
+    // Prices the OMS refines are not compared here (T13), and an order may be
+    // stricter than its intent about opening a position (AP-003).
     let mut order = ticket.order();
     order.requested_price = price("123");
+    order.reduce_only = true;
     h.ok(LedgerEvent::OrderSubmitted {
         book: BookId::Manual,
         order: Box::new(order),
     });
+}
+
+#[test]
+fn an_order_cannot_drop_its_intents_reduce_only_flag() {
+    let mut h = Harness::opened("100");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Sell, "1");
+    let mut intent = ticket.intent();
+    intent.reduce_only = true;
+    h.ok(LedgerEvent::IntentCreated {
+        book: BookId::Manual,
+        intent: Box::new(intent),
+    });
+    h.confirm(&ticket);
+    let err = h.reject(
+        Actor::Operator,
+        LedgerEvent::OrderSubmitted {
+            book: BookId::Manual,
+            order: Box::new(ticket.order()),
+        },
+    );
+    assert_rejects!(
+        &err,
+        ProjectionError::OrderIntentMismatch { field, .. } if *field == "reduce_only"
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Opening the service and the per-epoch identifier counters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use ap_core::enums::Actor;
@@ -43,8 +43,9 @@ impl OmsService {
     ///
     /// The paper venue is in memory, so after a restart it has never seen the
     /// orders the restored projection still calls live. Opening therefore
-    /// re-submits every such order to the venue, stamped with its original
-    /// `created_at` so the accept action is already due, and records the
+    /// hands every such order back to the venue as of the configured
+    /// [`opened_at`](OmsConfig::opened_at), or of the last entry in the log when
+    /// that is later or none is set, and records the
     /// outcome in [`rehydrated`](Self::rehydrated). The step writes no ledger
     /// events — the log already records these orders — and a venue refusal
     /// never fails the open; it is reported in the summary instead (REM-T04a).
@@ -106,6 +107,10 @@ impl OmsService {
             },
             restore_path: restored.path,
             next_id: 1,
+            flatten_again_at: None,
+            outbox: VecDeque::new(),
+            rolled_back: BTreeSet::new(),
+            snapshot_error: None,
             buffered: Vec::new(),
             rehydrated: Rehydrated::default(),
         };

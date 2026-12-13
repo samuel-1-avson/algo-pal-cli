@@ -17,7 +17,9 @@
 //! - J: maker and taker fees are exact, half-even and never negative;
 //! - K: a cancel after acceptance takes effect at the cancel latency;
 //! - L: a replacement amends a resting order in place after the accept latency;
-//! - M: one print is allocated across resting orders in price priority.
+//! - M: one print is allocated across resting orders in price priority;
+//! - N: an order the venue cannot execute is reported as rejected, never lost;
+//! - O: a reduce-only order stops at flat.
 //!
 //! Every number is an exact decimal string. There is no floating point in this
 //! file and no comparison against a computed value: expected events are written
@@ -37,8 +39,9 @@ use ap_core::enums::{OrderSide, OrderType, TimeInForce};
 use ap_core::ledger::BookId;
 use ap_core::money::{Currency, Money, Price, Qty};
 use ap_oms::{
-    Ack, ExecutionVenue, FeeDraft, FeeSchedule, FillDraft, L2Book, LatencyModel, Level, Liquidity,
-    OpenOrder, PaperVenue, SETTLEMENT_CURRENCY, SubmitRequest, TradePrint, VenueError, VenueEvent,
+    Ack, ExecutionVenue, ExpiryReason, FeeDraft, FeeSchedule, FillDraft, L2Book, LatencyModel,
+    Level, Liquidity, OpenOrder, PaperVenue, SETTLEMENT_CURRENCY, SubmitRequest, TradePrint,
+    VenueError, VenueEvent,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -110,6 +113,7 @@ fn request(
         trailing: None,
         time_in_force: TimeInForce::Gtc,
         expires_at: None,
+        reduce_only: false,
     }
 }
 
@@ -1049,4 +1053,274 @@ fn m_one_print_is_allocated_across_resting_orders_in_price_priority() {
     assert_eq!(open.len(), 1, "the 100 bid filled completely");
     assert_eq!(open[0].order_id, order_id(111));
     assert_eq!(open[0].remaining, qty("1"));
+}
+
+// --- N: an order the venue cannot execute -------------------------------------
+
+/// With a price on a half unit, this quantity's notional needs 19 decimal
+/// places: one more than exact money holds.
+const TOO_FINE: &str = "0.012345678901234567";
+
+fn rejected(events: &[VenueEvent], order: OrderId) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, VenueEvent::Rejected { order_id, .. } if *order_id == order))
+}
+
+#[test]
+fn n_an_order_that_fails_at_acceptance_is_rejected_and_stops_nothing_else() {
+    let mut venue = venue();
+    venue
+        .on_book(book(
+            vec![level("60000", "10")],
+            vec![level("60000.5", "10")],
+            ts(0),
+        ))
+        .expect("book accepted");
+    venue
+        .submit(
+            market("c-n1", OrderSide::Buy, TOO_FINE),
+            order_id(120),
+            ts(0),
+        )
+        .expect("submitted");
+    venue
+        .submit(market("c-n2", OrderSide::Buy, "1"), order_id(121), ts(0))
+        .expect("submitted");
+    let advanced = venue.advance(ts(50));
+    let events = venue.drain();
+    assert_eq!(advanced, Ok(()), "one bad order stopped the venue");
+    assert!(rejected(&events, order_id(120)), "{events:?}");
+    assert!(
+        events.iter().any(
+            |event| matches!(event, VenueEvent::Fill(draft) if draft.order_id == order_id(121))
+        ),
+        "{events:?}"
+    );
+    assert!(venue.open_orders().is_empty());
+}
+
+#[test]
+fn n_a_resting_order_that_fails_on_a_print_is_rejected_and_stops_nothing_else() {
+    let mut venue = venue();
+    venue
+        .on_book(book(
+            vec![level("59999", "1")],
+            vec![level("60001", "10")],
+            ts(0),
+        ))
+        .expect("book accepted");
+    venue
+        .submit(
+            limit("c-n3", OrderSide::Buy, TOO_FINE, "60000.5"),
+            order_id(122),
+            ts(0),
+        )
+        .expect("submitted");
+    venue
+        .submit(
+            limit("c-n4", OrderSide::Buy, "1", "60000"),
+            order_id(123),
+            ts(0),
+        )
+        .expect("submitted");
+    let mut stop = request("c-n5", OrderSide::Sell, OrderType::StopLoss, TOO_FINE, None);
+    stop.stop_price = Some(price("59998"));
+    venue.submit(stop, order_id(124), ts(0)).expect("submitted");
+    venue.advance(ts(50)).expect("advance");
+    let _ = venue.drain();
+    // The stop sells into a half-unit bid, which it cannot be exact about.
+    venue
+        .on_book(book(
+            vec![level("59997.5", "10")],
+            vec![level("60001", "10")],
+            ts(55),
+        ))
+        .expect("book accepted");
+
+    let printed = venue.on_trade(&print("59998", "5", ts(60)));
+    let events = venue.drain();
+    assert_eq!(printed, Ok(()), "one bad order stopped the print");
+    assert!(rejected(&events, order_id(122)), "{events:?}");
+    assert!(rejected(&events, order_id(124)), "{events:?}");
+    assert!(
+        events.iter().any(
+            |event| matches!(event, VenueEvent::Fill(draft) if draft.order_id == order_id(123))
+        ),
+        "{events:?}"
+    );
+    assert!(venue.open_orders().is_empty());
+}
+
+// --- O: reduce-only ------------------------------------------------------------
+
+/// A venue with a 100/101 book, whose manual book holds `held`.
+fn holding(held: &str) -> PaperVenue {
+    let mut venue = venue();
+    venue
+        .on_book(book(
+            vec![level("100", "50")],
+            vec![level("101", "50")],
+            ts(0),
+        ))
+        .expect("book accepted");
+    venue.sync_positions([((BookId::Manual, SYMBOL.to_owned()), qty(held))].into());
+    venue
+}
+
+fn closing(mut request: SubmitRequest) -> SubmitRequest {
+    request.reduce_only = true;
+    request
+}
+
+/// The filled quantity of `order` and how it ended.
+fn outcome(events: &[VenueEvent], order: OrderId) -> (Qty, Option<ExpiryReason>) {
+    let mut filled = Qty::ZERO;
+    let mut ended = None;
+    for event in events {
+        match event {
+            VenueEvent::Fill(draft) if draft.order_id == order => {
+                filled = filled.checked_add(draft.qty).expect("sum");
+            }
+            VenueEvent::Expired {
+                order_id, reason, ..
+            } if *order_id == order => ended = Some(*reason),
+            _ => {}
+        }
+    }
+    (filled, ended)
+}
+
+#[test]
+fn o_a_market_close_fills_the_position_and_expires_the_rest() {
+    for (held, side, expected) in [
+        ("2", OrderSide::Sell, "2"),
+        ("-3", OrderSide::Buy, "3"),
+        ("0", OrderSide::Sell, "0"),
+        // The wrong side closes nothing.
+        ("2", OrderSide::Buy, "0"),
+    ] {
+        let mut venue = holding(held);
+        venue
+            .submit(closing(market("c-o1", side, "5")), order_id(130), ts(0))
+            .expect("submitted");
+        venue.advance(ts(50)).expect("advance");
+        assert_eq!(
+            outcome(&venue.drain(), order_id(130)),
+            (qty(expected), Some(ExpiryReason::NothingToReduce)),
+            "{held} {side:?}"
+        );
+        assert!(venue.open_orders().is_empty());
+    }
+}
+
+#[test]
+fn o_a_resting_close_leaves_the_rest_of_the_print_to_the_next_order() {
+    let mut venue = holding("1");
+    venue
+        .submit(
+            closing(limit("c-o2", OrderSide::Sell, "5", "101")),
+            order_id(131),
+            ts(0),
+        )
+        .expect("submitted");
+    venue
+        .submit(
+            limit("c-o3", OrderSide::Sell, "9", "102"),
+            order_id(132),
+            ts(0),
+        )
+        .expect("submitted");
+    venue.advance(ts(50)).expect("advance");
+    let _ = venue.drain();
+    venue
+        .on_trade(&print("103", "5", ts(60)))
+        .expect("print applied");
+    let events = venue.drain();
+    assert_eq!(
+        outcome(&events, order_id(131)),
+        (qty("1"), Some(ExpiryReason::NothingToReduce))
+    );
+    assert_eq!(outcome(&events, order_id(132)), (qty("4"), None));
+}
+
+#[test]
+fn o_a_resting_close_still_waits_its_turn_in_the_queue() {
+    let mut venue = holding("1");
+    venue
+        .submit(
+            closing(limit("c-o8", OrderSide::Sell, "5", "101")),
+            order_id(137),
+            ts(0),
+        )
+        .expect("submitted");
+    venue.advance(ts(50)).expect("advance");
+    let _ = venue.drain();
+    // Fifty units are ahead of it at 101.
+    venue
+        .on_trade(&print("101", "45", ts(60)))
+        .expect("print applied");
+    assert!(venue.drain().is_empty());
+    venue
+        .on_trade(&print("101", "45", ts(70)))
+        .expect("print applied");
+    assert_eq!(
+        outcome(&venue.drain(), order_id(137)),
+        (qty("1"), Some(ExpiryReason::NothingToReduce))
+    );
+}
+
+#[test]
+fn o_a_close_ends_when_another_order_takes_its_position() {
+    let mut venue = holding("2");
+    let mut stop = closing(request(
+        "c-o4",
+        OrderSide::Sell,
+        OrderType::StopLoss,
+        "2",
+        None,
+    ));
+    stop.stop_price = Some(price("90"));
+    venue.submit(stop, order_id(133), ts(0)).expect("submitted");
+    venue.advance(ts(50)).expect("advance");
+    assert_eq!(venue.open_orders().len(), 1);
+    venue
+        .submit(market("c-o5", OrderSide::Sell, "2"), order_id(134), ts(60))
+        .expect("submitted");
+    venue.advance(ts(200)).expect("advance");
+    let events = venue.drain();
+    assert_eq!(outcome(&events, order_id(134)), (qty("2"), None));
+    assert_eq!(
+        outcome(&events, order_id(133)),
+        (Qty::ZERO, Some(ExpiryReason::NothingToReduce)),
+        "a stop without a position would hit the next one"
+    );
+    assert!(venue.open_orders().is_empty());
+}
+
+#[test]
+fn o_positions_are_not_replaced_while_fills_are_undelivered() {
+    let mut venue = holding("2");
+    venue
+        .submit(
+            closing(market("c-o6", OrderSide::Sell, "2")),
+            order_id(135),
+            ts(0),
+        )
+        .expect("submitted");
+    venue.advance(ts(50)).expect("advance");
+    // The caller has not seen the fill, so it still believes it holds two.
+    venue.sync_positions([((BookId::Manual, SYMBOL.to_owned()), qty("2"))].into());
+    venue
+        .submit(
+            closing(market("c-o7", OrderSide::Sell, "2")),
+            order_id(136),
+            ts(60),
+        )
+        .expect("submitted");
+    venue.advance(ts(200)).expect("advance");
+    assert_eq!(
+        outcome(&venue.drain(), order_id(136)),
+        (Qty::ZERO, Some(ExpiryReason::NothingToReduce))
+    );
 }

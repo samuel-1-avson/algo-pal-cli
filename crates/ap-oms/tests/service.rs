@@ -405,6 +405,7 @@ fn a_end_to_end_preview_confirm_pump_and_exact_sequence() {
             "ACCOUNT_OPENED",
             "DAY_ROLLED",
             "INTENT_CREATED",
+            "MARK_UPDATED",
             "INTENT_CONFIRMED",
             "ORDER_SUBMITTED",
             "ORDER_ACCEPTED",
@@ -415,10 +416,12 @@ fn a_end_to_end_preview_confirm_pump_and_exact_sequence() {
     );
     let stored = service.store().read_range(1, 100).expect("log");
     let seqs: Vec<u64> = stored.iter().map(|stored| stored.seq).collect();
-    assert_eq!(seqs, (1..=8).collect::<Vec<u64>>());
-    // INTENT_CONFIRMED and ORDER_SUBMITTED are one atomic batch, and the order
-    // names the confirmation as its cause.
-    assert_eq!(stored[4].entry.causation_seq, Some(stored[3].seq));
+    assert_eq!(seqs, (1..=9).collect::<Vec<u64>>());
+    // The first order on a symbol records the quote it was risked at, so the
+    // position it opens can be valued (D-091). INTENT_CONFIRMED and
+    // ORDER_SUBMITTED are in the same atomic batch, and the order names the
+    // confirmation as its cause.
+    assert_eq!(stored[5].entry.causation_seq, Some(stored[4].seq));
 
     let account = service
         .projection()

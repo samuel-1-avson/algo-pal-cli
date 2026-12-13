@@ -549,15 +549,12 @@ fn a_closed_bar_marks_its_symbol_before_a_position_needs_valued() {
         .sum();
     assert_eq!(filled, 1, "the paper venue filled the order");
 
-    // Nothing has marked the symbol yet, so the projection cannot value the
-    // open position: this is the state that halted every bot in P5b-E07 run 2.
-    assert!(
-        matches!(
-            oms.projection().valuation(&account()),
-            Err(ProjectionError::MissingMark { .. })
-        ),
-        "an unmarked position has no valuation"
-    );
+    // The confirm recorded the quote it was risked at, so the position can be
+    // valued from its first fill. Without that mark it could not be, which is
+    // the state that halted every bot in P5b-E07 run 2 (D-086, D-091).
+    oms.projection()
+        .valuation(&account())
+        .expect("a filled position always has a mark");
 
     // The bar that closes for the traded symbol marks it, and the position
     // values at that mark.
