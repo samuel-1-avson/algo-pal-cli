@@ -35,8 +35,8 @@ pub(super) struct Health {
     pub(super) failing: bool,
     /// Last thing the market feed said about itself, for `daemon status`.
     pub(super) feed: Option<String>,
-    /// Which running bots lack the bars from before they started, and why, for
-    /// as long as they do.
+    /// Which running bots lack bars from before they started or from a gap since,
+    /// and why, for as long as they do.
     pub(super) history: Option<String>,
 }
 
@@ -85,7 +85,7 @@ impl Health {
         self.feed = Some(text);
     }
 
-    /// Records whether the bots' past could be loaded, and logs a change.
+    /// Records whether the bars the bots lack could be loaded, and logs a change.
     ///
     /// This is not a fault of a tick: the next good tick would call it recovered
     /// while the bots still go without.

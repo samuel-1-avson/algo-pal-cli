@@ -122,3 +122,16 @@ I wrote these fixes, so treat the new scores as provisional until somebody else 
 What still differs from a bot that never stopped: a signal from a bar that closed while the daemon was off is not acted on, and the bar in which the daemon starts is built from the rest of its interval (B-65). The replay restarts exactly between two bars, so it does not cover either.
 
 New behaviour: a daemon with `--live` now reads the venue's public history and writes it to the history store.
+
+## 8. Follow-up on 2026-12-14: gaps while the daemon runs (B-68)
+
+| | |
+| --- | --- |
+| Problem | After the computer slept or the feed was down, the bots went on with a hole in their windows. And the bar that was being built when the computer fell asleep was decided on when it woke |
+| Correction | Missing bars are loaded as soon as the first price after the gap arrives. A bar that closes more than a minute after its end causes no order (D-105) |
+| Files | `ap-engine`: `runner.rs`, `engine.rs`, `lib.rs`. `ap-cli`: `daemon.rs`, and comments in `daemon_health.rs` and `windows.rs` |
+| Failed first | A two-hour gap was not noticed. After a three-hour sleep a bot bought on the signal from before it |
+| After | `cargo nextest run --workspace`: 2,214 passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0 |
+| Real program | A daemon on the live Hyperliquid feed was frozen for 190 s. When it went on, the half-built bar closed without an order, and 3 s later the bot had all 2,000 bars |
+
+Not tested: a real sleep of the computer. A bar that closes in the few seconds in which the missing ones are loaded is still decided on with the hole.

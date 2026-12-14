@@ -31,7 +31,9 @@
 //! A bot's window is in memory too. With `--live`, a running bot gets the closed
 //! bars from before the daemon (or the bot) started, from the history store and
 //! the feed's venue, see `super::windows`. It does not trade on them: a signal
-//! from a bar that closed while the daemon was off is not acted on (B-66).
+//! from a bar that closed while the daemon was off is not acted on (B-66). The
+//! same goes for the bars it misses while the computer sleeps or the feed is down
+//! (B-68).
 //!
 //! # Log
 //!
@@ -102,10 +104,10 @@ use super::{BACKFILL_PAGE_SPACING, timeframe_name};
 /// How often the venue advances when no request is in flight.
 const PUMP_INTERVAL: Duration = Duration::from_millis(250);
 
-/// How often the daemon looks for a bot that has not got its past yet.
+/// How often the daemon looks for a bot that lacks bars.
 const WINDOW_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Wait after a past could not be loaded.
+/// Wait after bars could not be loaded.
 const WINDOW_RETRY: Duration = Duration::from_secs(30);
 
 /// How many daily log files a daemon keeps.
@@ -389,7 +391,7 @@ fn start_windows(
     }
 }
 
-/// Gives every bot that starts its past, for as long as the daemon runs.
+/// Gives every bot the bars it lacks, for as long as the daemon runs.
 ///
 /// After a failure the bots go on, on the bars they have seen.
 async fn fill_windows(core: Arc<Core>, windows: Windows) {
@@ -537,7 +539,7 @@ impl Core {
                 }
                 Err(reason) => {
                     failed.get_or_insert(format!(
-                        "bots on {} {timeframe} run without the bars from before they started: {reason}",
+                        "bots on {} {timeframe} lack earlier bars: {reason}",
                         series.symbol
                     ));
                 }
@@ -649,6 +651,14 @@ impl Core {
         let mut outcomes = 0;
         let mut halted = false;
         for bar in bars {
+            if ap_engine::closed_late(bar, now) {
+                tracing::warn!(
+                    symbol = %bar.symbol,
+                    timeframe = timeframe_name(bar.timeframe),
+                    opened = %bar.candle.time,
+                    "bar closed late, no bot acts on it"
+                );
+            }
             // One audited mark per symbol per closed bar, written before any
             // bot can trade on that bar: the projection refuses to value an
             // unmarked position, and the feed's prints stay in memory (D-077,

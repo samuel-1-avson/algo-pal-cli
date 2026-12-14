@@ -1,10 +1,12 @@
-//! The closed bars a bot needs from before it started (B-66).
+//! The closed bars a bot has not seen (B-66, B-68).
 //!
 //! A bot decides on a window of closed bars that lives in memory. One that has
 //! just been started or resumed, or that came back with the daemon, knows nothing
-//! about the market before that moment, while its backtest does. When the daemon
-//! has a live feed it therefore hands such a bot the bars it missed: those in the
-//! history store, and from the feed's own venue the ones the store lacks.
+//! about the market before that moment, while its backtest does. One that was
+//! running while the computer slept or the feed was down has a hole in its window.
+//! When the daemon has a live feed it therefore hands such a bot the bars it
+//! missed: those in the history store, and from the feed's own venue the ones the
+//! store lacks.
 //!
 //! - The bars end where the bot's live bars begin. The engine puts them in front
 //!   and evaluates none of them, so a bar that closed while the bot was off never
@@ -307,7 +309,10 @@ pub(super) mod tests {
     }
 
     /// What `server` was asked for, as minutes before `until`.
-    async fn asked(server: &MockServer, until: Timestamp) -> Vec<(i64, i64)> {
+    pub(in crate::commands) async fn asked(
+        server: &MockServer,
+        until: Timestamp,
+    ) -> Vec<(i64, i64)> {
         let requests = server.received_requests().await.unwrap();
         requests
             .iter()

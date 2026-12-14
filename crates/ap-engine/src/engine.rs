@@ -32,6 +32,13 @@
 //! whoever can look them up (B-66). Until then, and without such a source, a bot
 //! warms up from the bars that close while it runs.
 //!
+//! # Gaps
+//!
+//! A computer that sleeps and a feed that is down leave bars out of the windows
+//! of bots that go on running. `unfilled` names their series too (B-68). The bar
+//! that was being built when the computer fell asleep closes when it wakes; no
+//! bot acts on a bar that [closed late](closed_late).
+//!
 //! # Failures
 //!
 //! A control the lifecycle refuses (pause a stopped bot) is an error and leaves
@@ -47,7 +54,7 @@ use ap_core::types::Candle;
 use ap_core::{BotId, OrderId};
 use ap_oms::{OmsError, OmsService};
 use ap_strategy::StrategySignal;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -56,6 +63,9 @@ use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, S
 use crate::event::{BarClose, BotDecision};
 use crate::execution::{Executed, execute, protect};
 use crate::runner::{BotRunner, WarmUpError};
+
+/// How long after its end a bar may still cause an order.
+const LATEST_DECISION: SignedDuration = SignedDuration::from_mins(1);
 
 /// Records a closed bar's close as its symbol's mark.
 ///
@@ -83,6 +93,15 @@ pub fn record_bar_mark(
         observed_at,
         now,
     )
+}
+
+/// Whether `bar` ended too long before `now` to act on it.
+///
+/// A backtest trades at the open that follows the bar. A minute later the price
+/// is another one, and after a night's sleep so is the market.
+#[must_use]
+pub fn closed_late(bar: &BarClose, now: Timestamp) -> bool {
+    bar_closed_at(bar).is_some_and(|closed_at| now.duration_since(closed_at) > LATEST_DECISION)
 }
 
 /// The instant `bar` closed, when its width is known.
@@ -169,7 +188,7 @@ pub struct SeriesStatus {
     pub bars: u64,
 }
 
-/// The past that running bots on one series have not seen; see
+/// The bars that running bots on one series have not seen; see
 /// [`Engine::unfilled`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnfilledSeries {
@@ -377,22 +396,27 @@ impl Engine {
             .collect()
     }
 
-    /// Whether any running bot still lacks the bars from before it started or
-    /// resumed, on whatever series.
+    /// Whether any running bot still lacks bars from before it started or
+    /// resumed, or from a gap since, on whatever series.
     #[must_use]
     pub fn needs_history(&self) -> bool {
-        self.bots.values().any(BotRunner::needs_history)
+        self.bots.values().any(|runner| self.lacks_bars(runner))
     }
 
-    /// The series whose running bots started or resumed without the bars from
-    /// before that, once a price has started a bar there.
+    fn lacks_bars(&self, runner: &BotRunner) -> bool {
+        let spec = runner.spec();
+        runner.needs_history(self.bars.forming_open(&spec.symbol, spec.timeframe))
+    }
+
+    /// The series whose running bots lack bars from before they started or
+    /// resumed, or from a gap since, once a price has started a bar there.
     ///
     /// Waiting for that bar is what makes the past and the live bars meet: the
     /// past ends exactly where it opens.
     #[must_use]
     pub fn unfilled(&self) -> Vec<UnfilledSeries> {
         let mut wanted: BTreeMap<(&str, Timeframe), usize> = BTreeMap::new();
-        for runner in self.bots.values().filter(|runner| runner.needs_history()) {
+        for runner in self.bots.values().filter(|runner| self.lacks_bars(runner)) {
             let spec = runner.spec();
             let bars = wanted.entry((&spec.symbol, spec.timeframe)).or_default();
             *bars = spec.window_bars.max(*bars);
@@ -429,9 +453,9 @@ impl Engine {
         let forming = self.bars.forming_open(&series.symbol, series.timeframe);
         let mut filled = Vec::new();
         for (id, runner) in &mut self.bots {
-            if runner.needs_history()
-                && runner.spec().symbol == series.symbol
+            if runner.spec().symbol == series.symbol
                 && runner.spec().timeframe == series.timeframe
+                && runner.needs_history(forming)
                 && runner.fill(history, series.until, forming)?
             {
                 filled.push((*id, runner.window().len()));
@@ -446,7 +470,8 @@ impl Engine {
         self.bars.close_due(now)
     }
 
-    /// Evaluates every running bot on `bar` and routes its decision.
+    /// Evaluates every running bot on `bar` and routes its decision. A bar that
+    /// [closed late](closed_late) only goes into the windows.
     ///
     /// A bot whose bridge fails (not a risk block: those are outcomes) is
     /// halted with the error as its reason and appears in the result with the
@@ -467,11 +492,16 @@ impl Engine {
             })
             .map(|runner| runner.spec().id)
             .collect();
+        let late = closed_late(bar, now);
         let mut outcomes = Vec::new();
         for id in ids {
             let Some(runner) = self.bots.get_mut(&id) else {
                 continue;
             };
+            if late {
+                runner.keep(bar.candle);
+                continue;
+            }
             let Some(decision) = runner.on_bar(bar) else {
                 continue;
             };

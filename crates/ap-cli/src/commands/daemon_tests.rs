@@ -505,19 +505,21 @@ fn running_bot(core: &Core) -> BotId {
     id.parse().unwrap()
 }
 
-#[tokio::test]
-async fn a_restarted_bot_trades_before_fifty_new_bars_have_closed() {
-    let first = Rig::with_feed("bot-restart", true);
+/// Restarts a daemon with a crossover bot, after a market that fell for hours has
+/// turned, and returns the minute in which the bot buys. With `asleep_before`, the
+/// computer sleeps for three hours right before that minute, which is then the
+/// last one.
+async fn minute_of_entry(tag: &str, asleep_before: Option<i64>) -> Option<i64> {
+    let first = Rig::with_feed(tag, true);
     let bot = running_bot(&first.core);
-
-    // The market fell for hours, and it turns as the daemon comes back.
     let venue = super::super::windows::tests::falling_market().await;
     let windows = super::super::windows::tests::windows(&venue, &first.root);
     let core = open_core(&first.root, true);
     let start = now_ms();
-    let mut entered = None;
     for minute in 0..40 {
-        let at = later(start, minute * 60_000);
+        let woken = asleep_before == Some(minute);
+        let slept = if woken { 3 * 3_600_000 } else { 0 };
+        let at = later(start, minute * 60_000 + slept);
         let price = (53_000 + 100 * minute).to_string().parse().unwrap();
         core.ingest_trade("BTC/USD", price, "1".parse().unwrap(), at);
         if minute == 0 {
@@ -527,14 +529,61 @@ async fn a_restarted_bot_trades_before_fifty_new_bars_have_closed() {
         for millis in [250, 500] {
             core.tick_once(later(at, millis));
         }
+        assert_eq!(core.health_json()["pumpErrors"], 0);
         if bot_book(&core, bot).held != "0" {
-            entered = Some(minute);
+            return Some(minute);
+        }
+        if woken {
             break;
         }
     }
-    let entered = entered.expect("forty bars of a rising market, no entry");
+    None
+}
+
+#[tokio::test]
+async fn a_restarted_bot_trades_before_fifty_new_bars_have_closed() {
+    let entered = minute_of_entry("bot-restart", None)
+        .await
+        .expect("forty bars of a rising market, no entry");
     assert!(entered > 1, "the past itself must not cause an order");
-    assert_eq!(core.health_json()["pumpErrors"], 0);
+}
+
+#[tokio::test]
+async fn a_signal_from_before_the_computer_slept_is_not_acted_on() {
+    // Awake, the bot buys when this minute's first trade closes the bar before it.
+    let minute = minute_of_entry("bot-awake", None).await;
+    assert!(minute.is_some());
+    // The same trade three hours later closes the same bar, with a fresh price.
+    assert_eq!(minute_of_entry("bot-asleep", minute).await, None);
+}
+
+#[tokio::test]
+async fn a_gap_while_the_daemon_runs_is_loaded_from_the_venue() {
+    let rig = Rig::with_feed("bot-gap", true);
+    running_bot(&rig.core);
+    let venue = super::super::windows::tests::falling_market().await;
+    let windows = super::super::windows::tests::windows(&venue, &rig.root);
+    let needs_history = || rig.core.lock_engine().unwrap().needs_history();
+    let price: Price = "53000".parse().unwrap();
+    // Three hours ago, so that the venue has closed every bar of this test.
+    let start = ap_engine::bars::bucket_start(later(now_ms(), -3 * 3_600_000), 60_000);
+    let see = |minute: i64| {
+        let at = later(start, minute * 60_000 + 5_000);
+        rig.core.ingest_mark("BTC/USD", price, at);
+    };
+
+    see(0);
+    assert!(rig.core.fill_windows(&windows).await);
+    see(1);
+    assert!(!needs_history(), "minute 0 was seen live");
+
+    see(121);
+    assert!(needs_history(), "two hours are missing");
+    assert!(rig.core.fill_windows(&windows).await);
+    assert!(!needs_history());
+    let until = later(start, 121 * 60_000);
+    let asked = super::super::windows::tests::asked(&venue, until).await;
+    assert_eq!(asked.last(), Some(&(121, 0)), "{asked:?}");
 }
 
 #[tokio::test]

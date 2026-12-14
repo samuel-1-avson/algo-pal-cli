@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+use crate::bars::bar_millis;
 use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError};
 use crate::event::{BarClose, BotDecision};
 use crate::position::decimal_atr;
@@ -39,8 +40,12 @@ pub struct BotRunner {
     record: BotRecord,
     window: Vec<Candle>,
     last_closed: Option<Timestamp>,
-    /// Whether the window may lack bars from before the bot started or resumed.
+    /// Whether the window may lack bars: those from before the bot started or
+    /// resumed, or some in between that never arrived.
     unfilled: bool,
+    /// The live bar that history was last loaded for. A bar that is still missing
+    /// right before it is one the venue does not have either.
+    filled_to: Option<Timestamp>,
     dropped: u64,
     /// ATR of the newest bar in the window.
     atr: Option<Decimal>,
@@ -61,6 +66,7 @@ impl BotRunner {
             window: Vec::with_capacity(capacity),
             last_closed: None,
             unfilled: true,
+            filled_to: None,
             dropped: 0,
             atr: None,
             entry_atr: None,
@@ -179,10 +185,29 @@ impl BotRunner {
         Ok(accepted)
     }
 
-    /// Whether this bot runs on a window that may lack the bars from before it
-    /// started or resumed.
-    pub(crate) const fn needs_history(&self) -> bool {
-        self.unfilled && self.record.state().can_evaluate()
+    /// Takes a closed bar into the window without deciding on it.
+    pub(crate) fn keep(&mut self, candle: Candle) {
+        self.unfilled |= self.misses_bars_before(candle.time);
+        // A bar that is not newer than the window is in it already.
+        let _ = self.warm_up([candle]);
+    }
+
+    /// Whether this bot runs on a window that may lack bars, when the bar being
+    /// built opened at `forming`.
+    pub(crate) fn needs_history(&self, forming: Option<Timestamp>) -> bool {
+        self.record.state().can_evaluate()
+            && (self.unfilled || forming.is_some_and(|open| self.misses_bars_before(open)))
+    }
+
+    /// Whether bars are missing between the newest one in the window and the one
+    /// that opens at `next`: the computer slept, or the feed was down (B-68).
+    fn misses_bars_before(&self, next: Timestamp) -> bool {
+        let (Some(last), Some(width)) = (self.last_closed, bar_millis(self.spec().timeframe))
+        else {
+            return false;
+        };
+        let apart = next.as_millisecond().saturating_sub(last.as_millisecond());
+        apart > width && self.filled_to != Some(next)
     }
 
     /// Replaces this bot's bars with the closed ones of `history` from before
@@ -219,6 +244,7 @@ impl BotRunner {
             *self = filled;
         }
         self.unfilled = false;
+        self.filled_to = Some(until);
         Ok(true)
     }
 
@@ -246,6 +272,7 @@ impl BotRunner {
             self.dropped += 1;
             return None;
         }
+        self.unfilled |= self.misses_bars_before(bar.candle.time);
         self.push(bar.candle);
         self.record.record_bar(bar.candle.time);
         let spec = self.record.spec();
@@ -465,9 +492,9 @@ mod tests {
         let mut runner = runner(20)?;
         let series = (0..30).map(candle).collect::<Result<Vec<_>, _>>()?;
         let forming = Some(series[23].time);
-        assert!(!runner.needs_history(), "created");
+        assert!(!runner.needs_history(None), "created");
         runner.apply(&BotControl::Start)?;
-        assert!(runner.needs_history());
+        assert!(runner.needs_history(None));
         for index in 20..23 {
             assert!(runner.on_bar(&bar(index)?).is_some());
         }
@@ -477,7 +504,7 @@ mod tests {
         assert!(runner.fill(&series, series[20].time, forming)?);
         assert_eq!(runner.window(), &series[3..23]);
         assert_eq!(runner.record().bars_seen(), seen, "none was evaluated");
-        assert!(!runner.needs_history());
+        assert!(!runner.needs_history(forming));
         let atr = |bars: &[Candle]| {
             decimal_atr(
                 IndicatorSnapshot::from_candles(bars)
@@ -521,17 +548,17 @@ mod tests {
         // Bar 21 closed while the past was loaded, before this bot ran.
         assert!(!runner.fill(&series[..21], series[21].time, Some(series[23].time))?);
         assert_eq!(runner.window().len(), 1, "nothing changed");
-        assert!(runner.needs_history(), "it is asked for again");
+        assert!(runner.needs_history(None), "it is asked for again");
 
         let backwards = [series[3], series[2]];
         assert!(runner.fill(&backwards, series[22].time, None).is_err());
         assert_eq!(runner.window().len(), 1);
-        assert!(runner.needs_history());
+        assert!(runner.needs_history(None));
 
         // A market without a past is not asked about for ever.
         assert!(runner.fill(&[], series[22].time, None)?);
         assert_eq!(runner.window().len(), 1);
-        assert!(!runner.needs_history());
+        assert!(!runner.needs_history(Some(series[23].time)));
         Ok(())
     }
 
@@ -545,11 +572,69 @@ mod tests {
         assert!(runner.on_bar(&bar(10)?).is_some());
         runner.apply(&BotControl::Pause)?;
         assert!(runner.on_bar(&bar(11)?).is_none());
-        assert!(!runner.needs_history(), "a paused bot decides nothing");
+        assert!(!runner.needs_history(None), "a paused bot decides nothing");
         runner.apply(&BotControl::Resume)?;
-        assert!(runner.needs_history());
+        assert!(runner.needs_history(None));
         assert!(runner.fill(&series[..20], series[20].time, Some(series[20].time))?);
         assert_eq!(runner.window(), &series[..20], "no hole where it paused");
+        Ok(())
+    }
+
+    #[test]
+    fn after_a_gap_a_bot_decides_like_one_that_saw_every_bar()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let series = (0..120).map(candle).collect::<Result<Vec<_>, _>>()?;
+        let at = |index: usize| series[index].time;
+        let start = |runner: &mut BotRunner| -> Result<(), Box<dyn std::error::Error>> {
+            runner.apply(&BotControl::Start)?;
+            assert!(runner.fill(&series[..60], at(60), Some(at(60)))?);
+            Ok(())
+        };
+        let mut awake = runner(64)?;
+        start(&mut awake)?;
+        for index in 60..90 {
+            assert!(awake.on_bar(&bar(index)?).is_some());
+        }
+
+        // This one misses bars 62 to 79.
+        let mut slept = runner(64)?;
+        start(&mut slept)?;
+        for index in [60, 61] {
+            assert!(slept.on_bar(&bar(index)?).is_some());
+        }
+        assert!(!slept.needs_history(Some(at(62))), "nothing is missing yet");
+        assert!(!slept.needs_history(None), "no price since");
+        assert!(slept.needs_history(Some(at(80))));
+        // The gap is not forgotten when bars go on before it can be loaded.
+        for index in 80..90 {
+            assert!(slept.on_bar(&bar(index)?).is_some());
+        }
+        assert!(slept.needs_history(Some(at(90))));
+        assert!(slept.fill(&series[..90], at(90), Some(at(90)))?);
+        assert!(!slept.needs_history(Some(at(90))));
+
+        assert_eq!(slept.window(), awake.window());
+        for index in 90..120 {
+            assert_eq!(slept.on_bar(&bar(index)?), awake.on_bar(&bar(index)?));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_bar_that_the_venue_never_had_is_asked_for_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let series = (0..30).map(candle).collect::<Result<Vec<_>, _>>()?;
+        let at = |index: usize| series[index].time;
+        let mut runner = runner(64)?;
+        runner.apply(&BotControl::Start)?;
+        assert!(runner.fill(&series[..10], at(10), Some(at(10)))?);
+        assert!(runner.on_bar(&bar(10)?).is_some());
+        // Nobody traded in bar 11.
+        assert!(runner.needs_history(Some(at(12))));
+        assert!(runner.fill(&series[..11], at(12), Some(at(12)))?);
+        assert!(!runner.needs_history(Some(at(12))));
+        assert!(runner.on_bar(&bar(12)?).is_some());
+        assert!(!runner.needs_history(Some(at(13))));
         Ok(())
     }
 
