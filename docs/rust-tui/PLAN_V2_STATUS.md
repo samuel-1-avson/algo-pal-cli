@@ -7,22 +7,23 @@
 
 | Field | Value |
 | --- | --- |
-| **Active branch** | `phase-5/engine-oms-risk` (local only, unpushed) |
-| **Baseline commit** | `03815e2` (`AP-027` + `D-113` on `257ce17` execution board on `cef9f65` `D-112`; `T-00a` slices 0–1 committed) |
-| **Active package / slice** | `T-00a` Slices 0–8 + `O-01` docs **DONE, uncommitted** — awaiting owner approval to commit; next wave: `V-01`, `V-02a`, `O-01a` (safe during Run 4) |
+| **Active branch** | `phase-5/engine-oms-risk` (tracked by `origin/phase-5/engine-oms-risk`, pushed through `6c5ab04`) |
+| **Baseline commit** | `6c5ab04` (`O-01` docs on `55137b5` `T-00a` slices 2–8 + gate env fix on `03815e2` `AP-027` + `D-113` on `257ce17` execution board on `cef9f65` `D-112`) |
+| **Active package / slice** | `T-00a` Slices 0–8 + `O-01` docs **DONE + COMMITTED + PUSHED** (`55137b5`, `6c5ab04`); next: `V-01`, then parallel wave `V-02a`, `V-02`, `V-03`, `O-01a`, `O-04`, `P-00a` (all safe during Run 4) |
 | **Active Run 4 Guardrail** | **DO NOT TOUCH** `C:\Users\samue\.algopal\soak-e07c` (pid 19480, scheduled task `Algo Pal daemon check (7-day run)`, `bin\algopal-20261214.exe`). Ends **`2026-12-21T03:30Z`**. Read-only inspection only. |
-| **Next doc IDs** | Decision: **`D-119`** · Backlog: **`B-74`** (B-73 reserved for O-04 News/Calendar empty state) |
+| **Next doc IDs** | Decision: **`D-122`** · Backlog: **`B-75`** (B-73 reserved for O-04 News/Calendar empty state) |
 | **Last known full gate** | `2026-12-14 18:52Z` (`T-00a` slices 2–8 + `plan-gate.sh` env fix): 2,346 passed, 10 skipped; parity 6/6; fmt/clippy/doctests/deny/audit exit 0 |
 | **Build target & cleanup** | `CARGO_TARGET_DIR` = `C:/Users/samue/.algopal-audit-20261213/target` (~12 GB, C: 41 GB free after full gate) · Cleanup: `bash scripts/dev/plan-gate.sh cleanup --dry-run` |
+| **Owner-approved operating protocol (2026-12-14, `D-120`)** | Lead commits each finished gated slice locally without a per-commit ask; approved commits are pushed to `origin/phase-5/engine-oms-risk` as we go; merge, tags/releases, branch ops, deletes, history rewrites and stopping live services still need a fresh yes (one action each). Cleanup `--apply` freely; `--prune-pdbs` only when C: free < 15 GB. Up to 5 parallel subagents on disjoint crates; one full gate per integrated wave; branch stays `phase-5/engine-oms-risk`; `T-01` closeout pre-approved at `2026-12-21T03:30Z` (never before). |
 
 ### Gate Progress Summary (45 Core + 2 Optional = 47 Packages)
 
 | Gate | Scope | Done | In Progress | Remaining | Status |
 | --- | --- | ---: | ---: | ---: | --- |
-| **G1 — Trust Loop** | `T-00a..T-07a` (10 pkgs) | 0 | 1 (`T-00a` slices 0–8 done; slices 2–8 uncommitted) | 9 | Sprint 0 active (`T-00a` safe during Run 4) |
-| **G2 — Prove & Ship** | `V-01..V-06` (7 pkgs) | 0 | 0 | 7 | `V-01`, `V-02a` safe during Run 4 |
+| **G1 — Trust Loop** | `T-00a..T-07a` (10 pkgs) | 1 (`T-00a`, `55137b5`) | 0 | 9 | `T-00a` done; `T-01` waits for Run 4 end (`2026-12-21T03:30Z`) |
+| **G2 — Prove & Ship** | `V-01..V-06` (7 pkgs) | 0 | 0 | 7 | Starting with `V-01`; `V-02a`/`V-02`/`V-03` safe during Run 4 (hosted runners blocked by owner's GitHub billing lock until fixed, `DEC-01`) |
 | **G3 — Research Depth** | `R-01a..R-04` (+ opt `R-05`) | 0 | 0 | 5 (+1 opt) | Queued after `T-01` |
-| **G4 — Onboarding & Ops** | `O-01..O-05` (6 pkgs) | 1 (`O-01` done, uncommitted) | 0 | 5 | `O-01a` safe during Run 4 |
+| **G4 — Onboarding & Ops** | `O-01..O-05` (6 pkgs) | 1 (`O-01`, `6c5ab04`) | 0 | 5 | `O-01a`, `O-04` safe during Run 4 |
 | **G5 — Audited MCP** | `M-01..M-07` (+ opt `M-08`) | 0 | 0 | 7 (+1 opt) | Queued after `V-04` + `T-04` |
 | **G6 — Plugins & Hosts** | `P-00a..P-05` (6 pkgs) | 0 | 0 | 6 | Queued after `V-01` / `M-05` |
 | **G7 — Venue Realism** | `N-01..N-04` (4 pkgs) | 0 | 0 | 4 | Queued after `T-03`, `T-07a`, `P-00a` |
@@ -31,7 +32,7 @@
 
 ## 2. Active Package Micro-Slices (`T-00a` — All Safe During Run 4)
 
-Work **strictly one slice at a time** (RED failing test -> smallest fix -> targeted test -> full gate once -> real binary on practice ledger -> update docs/memory -> review diff -> ask owner before commit):
+Work **strictly one slice at a time** (RED failing test -> smallest fix -> targeted test -> full gate once -> real binary on practice ledger -> update docs/memory -> review diff -> commit locally per `D-120` standing approval; push and any destructive action per fresh yes):
 
 - [x] **Slice 0 (`D-112`):** App `[KILL]` button & `Tier::Guard` halt-only access — committed at `cef9f65`
 - [x] **Slice 1 (`AP-027`):** `algopal audit verify --store <missing>` fails closed with non-zero exit — **DONE + COMMITTED `03815e2` (D-113)**
@@ -53,7 +54,7 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 ### WS1 — Trust Loop & Phase 5 Closeout (Gate G1)
 | Status | ID | Package | Deps | Run 4 Constraint | Commit(s) | Notes |
 | :---: | --- | --- | --- | --- | --- | --- |
-| `[~]` | `T-00a` | Quick AP/B bugs & TUI polish (`AP-027/028/031`, `B-67`, stale token, wrap, 500-bar, `SYS CRITICAL`) | — | **SAFE NOW** | `cef9f65` (`D-112`), `03815e2` (`AP-027`) | Slices 0–8 all done; slices 2–8 uncommitted, awaiting owner approval |
+| `[x]` | `T-00a` | Quick AP/B bugs & TUI polish (`AP-027/028/031`, `B-67`, stale token, wrap, 500-bar, `SYS CRITICAL`) | — | **SAFE NOW** | `cef9f65` (`D-112`), `03815e2` (`AP-027`), `55137b5` (slices 2–8 + gate env fix) | Slices 0–8 all done, committed and pushed (`D-113`–`D-118`); B-74 governance pane elision recorded in backlog |
 | `[ ]` | `T-01` | Close & publish 7-day Run 4 (`docs/rust-tui/reports/PHASE-5.md`) | — | **WAIT `2026-12-21T03:30Z`** | — | Remove scheduled task after close |
 | `[ ]` | `T-02` | Exact per-book/actor daily budgets (`B-54`) | `T-01` | After Run 4 | — | — |
 | `[ ]` | `T-03` | Complete restart reconciliation (GTD/trailing/venue drift) + `B-70` | `T-02` | After Run 4 | — | — |
@@ -88,7 +89,7 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 ### WS4 — Onboarding, Docs & Operations (Gate G4)
 | Status | ID | Package | Deps | Run 4 Constraint | Commit(s) | Notes |
 | :---: | --- | --- | --- | --- | --- | --- |
-| `[~]` | `O-01` | Rewrite `README.md`, `SECURITY.md`, `PRIVACY.md` | — | **SAFE NOW** | — | README.md + docs/PRIVACY.md done 2026-12-14 (uncommitted); `SECURITY.md` lands with `V-02a` |
+| `[x]` | `O-01` | Rewrite `README.md`, `SECURITY.md`, `PRIVACY.md` | — | **SAFE NOW** | `6c5ab04` | README.md (Rust-first) + `docs/PRIVACY.md` committed 2026-12-14; `SECURITY.md` lands with `V-02a` per its package scope |
 | `[ ]` | `O-01a` | Fix installer (`AP-029`) + Homebrew/Scoop/Winget manifests | `O-01` | **SAFE NOW** | — | — |
 | `[ ]` | `O-02` | `algopal tour` interactive offline onboarding | `O-01`, `T-01` | — | — | — |
 | `[ ]` | `O-03` | `doctor --json` (incl. stale tokens), `daemon health --json`, price alerts + webhooks, `OPERATIONS.md` + 4 runbooks | `T-03`, `T-07a` | — | — | — |
@@ -149,7 +150,7 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 - **Next exact step:** **`T-00a` Slice 2 (`AP-028`)** — failing test for bot registry naming per ledger + fail-closed read/write errors.
 
 ### Entry 002 — 2026-12-14 (`T-00a` / Slices 2–8 + `O-01` docs + gate env fix)
-- **Status:** DONE, uncommitted — awaiting owner approval to commit. Parallel subagent wave `deleg_6a3a6d8e` (5 leaf agents) implemented Slices 2–8 on disjoint crates; a separate delegated agent wrote `README.md` + `docs/PRIVACY.md`.
+- **Status:** DONE, committed `55137b5` (T-00a slices 2–8 + gate env fix + board docs) and `6c5ab04` (O-01 README + PRIVACY), pushed to origin. Parallel subagent wave `deleg_6a3a6d8e` (5 leaf agents) implemented Slices 2–8 on disjoint crates; a separate delegated agent wrote `README.md` + `docs/PRIVACY.md`.
 - **RED test proof (from each subagent, all seen failing first):**
   - `AP-028`: `ap-engine::registry` failed on old `/data/bots.json` path; `ap-cli::open_engine` failed on equal path / I/O error moving a directory aside.
   - `AP-031`: `flatten` after restart reused `"flatten-69"` (`left == right`).
@@ -169,8 +170,16 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 - **Verification:** targeted tests green per subagent (ap-api 50/50, ap-config 81/81, ap-oms 163/163, ap-tui 497 passed/3 skipped, ap-engine 77/77); after rebuilding DuckDB sequentially (`-j 1`, fixing MSVC `cl.exe` `0xc0000142` under memory pressure) full gate `FULL GATE PASSED`: fmt/clippy/doctests/deny/audit exit 0, `2346 passed, 10 skipped`, parity 6/6. Rebuilt real `algopal.exe` (previous binary was stale, so earlier e2e ran old binary); real binary on isolated practice env: venue URL vars accepted (`config validate` exit 0), unknown var refused; per-ledger `ledger.sqlite.bots.json` created by daemon `bot.create`; legacy `bots.json` moved to per-ledger on daemon start and bot restored (`bots list` shows alpha; WARN log adoption); corrupt registry moved aside `.bots.json.bad` and daemon starts empty; directory at registry path → daemon refuses exit 1, `bot registry <path>: Access is denied. (os error 5)`; `tui --offline --plain` renders and exits 0.
 - **Cleanup:** DuckDB preserved; target ~12 GB after runs; C: 41 GB free.
 - **Not tested:** Unix-only token assertions (`0600`, rename semantics, Unix `call_blocking`); release-profile test run for `frame_band_for(true)`; 5 000-bar eviction through live AppState; full O-01 doc link check (`docs/DATA_LICENSING.md` comes with `V-02a`); governance pane elision at 80x24 (backlog B-74); Run 4 untouched.
-- **Commit:** uncommitted — awaiting owner approval (suggested split: O-01 docs; AP-028; AP-031; B-67; token ACLs; TUI slices; plan-gate fix + docs).
-- **Next exact step:** on approval, commit the work (per-slice commits), then dispatch parallel wave: `V-01` (preflight), `V-02a` (licenses + supply chain), `O-01a` (installer + manifests).
+- **Commit:** `55137b5` (T-00a slices 2–8 + gate env fix + board docs) and `6c5ab04` (O-01 README + PRIVACY), pushed to `origin/phase-5/engine-oms-risk`.
+- **Next exact step:** `V-01` (hash-stamped preflight), then parallel wave `V-02a`, `V-02`, `V-03`, `O-01a`, `O-04`, `P-00a`.
+
+### Entry 003 — 2026-12-14 (Owner approvals `D-119`–`D-121`, commits + push)
+- **Status:** owner answered the full question list with the recommended options; `T-00a` and `O-01` are committed and pushed.
+- **Commits:** `55137b5` `fix(ap-workspace): finish T-00a quick fixes, token hygiene and TUI polish [T-00a]` (25 files, +1840/−178: slices 2–8, `plan-gate.sh` env fix, `AGENTS.md` ID pointer, plan/status/PROGRESS docs); `6c5ab04` `docs(readme): rewrite README as Rust-first and add the privacy notice [O-01]` (`README.md`, `docs/PRIVACY.md`). Pushed `35d376e..6c5ab04` to `origin/phase-5/engine-oms-risk`.
+- **Decisions:** `D-119` (AP-025: no history rewrite; legacy passcode treated as exposed and retired); `D-120` (DEC-01..DEC-10 accepted: hosted 3-OS CI once the owner clears the GitHub billing lock; dual MIT/Apache with "The Algo Pal Authors"; all 47 packages in dependency order; explicit schema migrate after backup; SignPath OSS signing; adapters + offline conformance first, no testnet order until a separate go + owner keys; MCP T0+T1 default; signed Git plugin index; `ap-ai` dormant); `D-121` (operating protocol: standing local-commit approval, push approved commits as we go, branch stays, cleanup policy, 5-agent waves, `T-01` closeout pre-approved at `2026-12-21T03:30Z`).
+- **External finding:** GitHub Actions jobs fail in ~3 s; annotation on run `48828005447`: "The job was not started because your account is locked due to a billing issue." The owner will fix billing; pinned workflows can be prepared but hosted runs cannot execute until then.
+- **Not tested:** nothing new in this entry; push verified (`git status -sb` shows in sync). Run 4 untouched.
+- **Next exact step:** `V-01` (hash-stamped `scripts/dev/preflight.ps1`/`.sh` and stamp verification), then parallel wave `V-02a`, `V-02`, `V-03`, `O-01a`, `O-04`, `P-00a`.
 
 <!-- APPEND NEW ENTRIES BELOW USING THIS FORMAT:
 ### Entry NNN — YYYY-MM-DD (<Task ID> / <Slice>)
