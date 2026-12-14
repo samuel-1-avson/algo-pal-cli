@@ -620,6 +620,220 @@ async fn a_past_that_cannot_be_loaded_is_reported_and_asked_for_again() {
     assert!(problem().is_null(), "{}", problem());
 }
 
+/// Minutes of the past that the venue has before a [`PaperRun`] starts.
+const PAST: i64 = 2_100;
+
+/// The price in a minute of a market that swings by two percent and back every
+/// 160 minutes.
+fn swing(minute: i64) -> Price {
+    let turns = f64::from(i32::try_from(minute).unwrap()) / 160.0;
+    let price = 50_000.0 + 1_000.0 * (turns * std::f64::consts::TAU).sin();
+    format!("{price:.0}").parse().unwrap()
+}
+
+/// One bot that traded on [`swing`], and the venue's candles of it.
+struct PaperRun {
+    rig: Rig,
+    venue: wiremock::MockServer,
+    /// When minute zero starts.
+    start: Timestamp,
+    /// When the run ended.
+    end: Timestamp,
+}
+
+impl PaperRun {
+    /// Trades `capital` for `minutes`; the computer sleeps in those of `asleep`.
+    async fn new(tag: &str, capital: &str, minutes: i64, asleep: std::ops::Range<i64>) -> Self {
+        let rig = Rig::with_feed(tag, true);
+        let created = rig.core.bots_create(&json!({
+            "name": "swinger", "symbol": "BTC/USD", "timeframe": "1m",
+            "strategy": "ema_crossover", "capitalUsd": capital,
+        }));
+        let id = created["data"]["bot"]["id"].as_str().unwrap();
+        let started = rig
+            .core
+            .bots_control(&json!({ "id": id, "control": "start" }));
+        assert_eq!(started["outcome"], "done", "{started}");
+
+        // Nobody asks this venue: the store has every bar.
+        let venue = wiremock::MockServer::start().await;
+        let start = later(ap_engine::bars::bucket_start(now_ms(), 60_000), 60_000);
+        let run = Self {
+            end: later(start, minutes * 60_000 + 500),
+            rig,
+            venue,
+            start,
+        };
+        run.store_candles("history", minutes, swing);
+        let windows = run.windows("");
+        for minute in 0..minutes {
+            if asleep.contains(&minute) {
+                continue;
+            }
+            let at = later(start, minute * 60_000 + 1_000);
+            let core = &run.rig.core;
+            core.ingest_trade("BTC/USD", swing(minute), "1".parse().unwrap(), at);
+            if core.lock_engine().unwrap().needs_history() {
+                assert!(core.fill_windows(&windows).await);
+            }
+            for millis in [250, 500, 750] {
+                core.tick_once(later(at, millis));
+            }
+        }
+        run.rig.core.tick_once(run.end);
+        assert_eq!(run.rig.core.health_json()["pumpErrors"], 0);
+        run
+    }
+
+    /// Writes the venue's candles for `minutes` and [`PAST`] into `folder`.
+    fn store_candles(&self, folder: &str, minutes: i64, price: impl Fn(i64) -> Price) {
+        let bars: Vec<ap_data::Bar> = (-PAST..minutes)
+            .map(|minute| {
+                let (open_time, price) = (later(self.start, minute * 60_000), price(minute));
+                ap_data::Bar {
+                    symbol: "BTC/USD".to_owned(),
+                    venue: ProviderId::Hyperliquid,
+                    timeframe: ap_core::enums::Timeframe::M1,
+                    open_time,
+                    open: price,
+                    high: price,
+                    low: price,
+                    close: price,
+                    volume: "1".parse().unwrap(),
+                    trades: Some(1),
+                    received_at: later(open_time, 60_000),
+                }
+            })
+            .collect();
+        ap_data::HistoryStore::new(self.rig.root.join(folder))
+            .append(&bars)
+            .unwrap();
+    }
+
+    /// The history under `folder` of the run's own directory.
+    fn windows(&self, folder: &str) -> Windows {
+        super::super::windows::tests::windows(&self.venue, &self.rig.root.join(folder))
+    }
+
+    /// Runs `bots compare`, and returns its exit status, lines and data.
+    async fn compare(&self, windows: &Windows) -> (u8, String, Value) {
+        self.compare_at(windows, self.end).await
+    }
+
+    /// [`compare`](Self::compare), at another time than the end of the run.
+    async fn compare_at(&self, windows: &Windows, now: Timestamp) -> (u8, String, Value) {
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let context = &self.rig.core.context;
+        let done = super::super::compare::compare_bots(context, &[], windows, now, &mut out)
+            .await
+            .unwrap();
+        let Outcome::Done { data } = done.outcome else {
+            panic!("{:?}", done.outcome);
+        };
+        (done.exit, capture.lines().join("\n"), data)
+    }
+}
+
+#[tokio::test]
+async fn a_paper_run_is_the_same_as_its_backtest() {
+    let run = PaperRun::new("compare-same", "5000", 400, 0..0).await;
+    let (exit, text, data) = run.compare(&run.windows("")).await;
+    let bot = &data["bots"][0];
+    assert_eq!(exit, 0, "{text}");
+    assert_eq!(data["withinCosts"], true, "{text}");
+    let trades = &bot["trades"];
+    assert!(trades["same"].as_u64().unwrap() >= 2, "{text}");
+    for other in ["different", "paperOnly", "backtestOnly"] {
+        assert_eq!(trades[other], 0, "{other}: {text}");
+    }
+    // The bar in which the bot was created closed before the first price.
+    assert_eq!(
+        bot["bars"],
+        json!({ "closed": 401, "seen": 400, "missing": 0 })
+    );
+    assert_eq!(bot["closesApartBps"]["max"], 0.0);
+    assert!(bot["worstPriceGapBps"].as_f64().unwrap() < 1.0, "{text}");
+    assert!(text.contains("within the cost model"), "{text}");
+    assert!(run.venue.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_trade_in_the_bar_that_is_not_over_does_not_count_yet() {
+    let run = PaperRun::new("compare-now", "5000", 400, 0..0).await;
+    let windows = run.windows("");
+    let (_, _, data) = run.compare(&windows).await;
+    let trade = data["bots"][0]["pairs"][0]["paper"].clone();
+    // The minute in which the bot sold, and then the one in which it bought. The
+    // backtest cannot have traded in either.
+    for (bar, open) in [(&trade["exit"]["time"], 1), (&trade["entryTime"], 0)] {
+        let bar = Timestamp::from_millisecond(bar.as_i64().unwrap()).unwrap();
+        let (exit, text, data) = run.compare_at(&windows, later(bar, 30_000)).await;
+        let trades = &data["bots"][0]["trades"];
+        assert_eq!((exit, &trades["open"]), (0, &json!(open)), "{text}");
+        assert!(!text.contains("different:"), "{text}");
+        assert!(!text.contains("only in paper:"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_backtest_does_not_trade_while_the_computer_sleeps_either() {
+    let awake = PaperRun::new("compare-awake", "5000", 400, 0..0).await;
+    let (_, _, data) = awake.compare(&awake.windows("")).await;
+    let first = data["bots"][0]["pairs"][0]["paper"]["entryTime"]
+        .as_i64()
+        .unwrap();
+    let entry = (first - awake.start.as_millisecond()) / 60_000;
+
+    // Asleep from before the signal of the first trade until well after it.
+    let asleep = entry - 5..entry + 20;
+    let run = PaperRun::new("compare-asleep", "5000", 400, asleep).await;
+    let (exit, text, data) = run.compare(&run.windows("")).await;
+    let bot = &data["bots"][0];
+    assert_eq!(exit, 0, "{text}");
+    // The bar before it was being built when the computer fell asleep.
+    assert_eq!(bot["bars"]["seen"], 400 - 25 - 1, "{text}");
+    let entries: Vec<i64> = bot["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| pair["paper"]["entryTime"].as_i64().unwrap())
+        .map(|at| (at - run.start.as_millisecond()) / 60_000)
+        .collect();
+    assert!(!entries.contains(&entry), "{text}");
+    for other in ["different", "paperOnly", "backtestOnly"] {
+        assert_eq!(bot["trades"][other], 0, "{other}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn trades_the_backtest_does_not_make_are_named_and_fail_the_comparison() {
+    let run = PaperRun::new("compare-other", "5000", 400, 0..0).await;
+    // A venue whose market stood still from the start of the run on.
+    run.store_candles("other/history", 400, |minute| swing(minute.min(0)));
+    let (exit, text, data) = run.compare(&run.windows("other")).await;
+    assert_eq!(exit, 2, "{text}");
+    assert_eq!(data["withinCosts"], false);
+    assert_eq!(data["bots"][0]["trades"]["same"], 0, "{text}");
+    assert!(text.contains("only in paper"), "{text}");
+    assert!(text.contains("bps apart"), "the bars are to blame: {text}");
+    assert!(text.contains("outside the cost model: swinger"), "{text}");
+}
+
+#[tokio::test]
+async fn an_order_that_was_refused_explains_the_missing_trade() {
+    // Nineteen thousand dollars is more than the five thousand one order may be.
+    let run = PaperRun::new("compare-refused", "20000", 400, 0..0).await;
+    let (exit, text, data) = run.compare(&run.windows("")).await;
+    let pair = &data["bots"][0]["pairs"][0];
+    assert_eq!(pair["agreement"], "BACKTEST_ONLY", "{text}");
+    assert!(
+        pair["reason"].as_str().unwrap().contains("refused"),
+        "{pair}"
+    );
+    assert_eq!(exit, 2, "{text}");
+}
+
 #[test]
 fn a_bot_is_sized_by_quantity_or_by_risk() {
     let rig = Rig::new("bot-size");

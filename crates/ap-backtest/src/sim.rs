@@ -6,6 +6,7 @@ use ap_core::types::Candle;
 use ap_indicators::CandleView;
 use ap_strategy::{IndicatorSnapshot, StrategyRegistry, StrategySignal, evaluate_strategy_at_bar};
 use jiff::Timestamp;
+use rayon::prelude::*;
 
 use crate::error::{BacktestError, MINIMUM_CANDLES};
 use crate::metrics::{self, Annualization};
@@ -93,6 +94,60 @@ pub fn run_historical_backtest_with(
     Ok(Session::new(request, candles, provider, generated_at, annualization).run())
 }
 
+/// What a bot had to work with, for a backtest that is compared with its trades.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveConditions<'a> {
+    /// How many closed bars the bot decides on.
+    pub window_bars: usize,
+    /// For every candle, whether the bot was there when it closed. One that is
+    /// missing at the end counts as `false`.
+    pub seen: &'a [bool],
+}
+
+/// [`run_historical_backtest`] under the conditions a bot traded in.
+///
+/// - The strategy sees the last [`LiveConditions::window_bars`] bars and not the
+///   whole series. It matters to a strategy that reads the series-anchored VWAP.
+/// - No signal comes from a bar that the bot was not there for, so the candles
+///   before its start only fill the window.
+/// - A stop that such a bar reached fills at the first open after it, because the
+///   paper venue stands still while the daemon does.
+///
+/// # Errors
+///
+/// The same as [`run_historical_backtest`].
+pub fn run_backtest_under(
+    request: &BacktestRequest,
+    candles: &[Candle],
+    provider: ProviderId,
+    generated_at: Timestamp,
+    conditions: &LiveConditions<'_>,
+) -> Result<BacktestResult, BacktestError> {
+    if candles.len() < MINIMUM_CANDLES {
+        return Err(BacktestError::InsufficientCandles {
+            symbol: request.symbol.clone(),
+            received: candles.len(),
+            minimum: MINIMUM_CANDLES,
+        });
+    }
+    let signals = (0..candles.len())
+        .into_par_iter()
+        .map(|index| {
+            let seen = conditions.seen.get(index).copied().unwrap_or(false);
+            seen.then(|| {
+                let start = (index + 1).saturating_sub(conditions.window_bars);
+                let window = &candles[start..=index];
+                let snapshot = IndicatorSnapshot::from_candles(window);
+                evaluate_strategy_at_bar(request.strategy_id, window, &snapshot, window.len() - 1)
+            })
+        })
+        .collect();
+    let annualization = Annualization::reference(request.timeframe);
+    let mut session = Session::new(request, candles, provider, generated_at, &annualization);
+    session.live = Some(signals);
+    Ok(session.run())
+}
+
 /// A queued signal: the reference's `'BUY' | 'SELL' | null`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingOrder {
@@ -139,6 +194,9 @@ struct Session<'a> {
     generated_at: Timestamp,
     /// How many bars make a year.
     annualization: &'a Annualization,
+    /// The signal of every bar a bot was there for, when the run follows a bot;
+    /// see [`run_backtest_under`].
+    live: Option<Vec<Option<StrategySignal>>>,
     /// `max(0, feeBps) / 10_000`.
     fee_rate: f64,
     /// `max(0, slippageBps) / 10_000`.
@@ -188,6 +246,7 @@ impl<'a> Session<'a> {
             provider,
             generated_at,
             annualization,
+            live: None,
             fee_rate: request.fee_bps.max(0.0) / 10_000.0,
             slip_rate: request.slippage_bps.max(0.0) / 10_000.0,
             risk_pct: request.risk_per_trade_pct.clamp(0.1, 5.0) / 100.0,
@@ -272,6 +331,9 @@ impl<'a> Session<'a> {
     /// fill at the stop itself, and a bar that opens below it fills at the
     /// open.
     fn check_stop(&mut self, index: usize, time: Timestamp) {
+        if self.live.as_ref().is_some_and(|bars| bars[index].is_none()) {
+            return;
+        }
         let bar = self.views[index];
         let raw_price = {
             let Some(position) = self.open.as_ref() else {
@@ -290,12 +352,15 @@ impl<'a> Session<'a> {
         if index + 1 >= self.candles.len() {
             return;
         }
-        let signal = evaluate_strategy_at_bar(
-            self.request.strategy_id,
-            self.candles,
-            &self.snapshot,
-            index,
-        );
+        let signal = match &self.live {
+            Some(bars) => bars[index].unwrap_or(StrategySignal::Hold),
+            None => evaluate_strategy_at_bar(
+                self.request.strategy_id,
+                self.candles,
+                &self.snapshot,
+                index,
+            ),
+        };
         match signal {
             StrategySignal::Buy if self.open.is_none() => self.pending = Some(PendingOrder::Buy),
             StrategySignal::Sell if self.open.is_some() => self.pending = Some(PendingOrder::Sell),
@@ -458,6 +523,120 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::float_cmp)]
 
     use super::*;
+
+    /// Hourly bars of a market that swings by a tenth every 80 hours.
+    fn swings(count: i32) -> Vec<Candle> {
+        (0..count)
+            .map(|hour| {
+                let price = |hour: i32| {
+                    let wave = (f64::from(hour) / 80.0 * std::f64::consts::TAU).sin();
+                    let cents = ((50_000.0 + 5_000.0 * wave) * 100.0).round();
+                    rust_decimal::Decimal::from_f64_retain(cents / 100.0)
+                        .unwrap()
+                        .round_dp(2)
+                };
+                let (open, close) = (price(hour), price(hour + 1));
+                let exact = |value| ap_core::money::Price::new(value).unwrap();
+                Candle {
+                    time: Timestamp::from_second(1_767_225_600 + i64::from(hour) * 3_600).unwrap(),
+                    open: exact(open),
+                    high: exact(open.max(close)),
+                    low: exact(open.min(close)),
+                    close: exact(close),
+                    volume: "1".parse().unwrap(),
+                    trades: None,
+                }
+            })
+            .collect()
+    }
+
+    fn request() -> BacktestRequest {
+        BacktestRequest {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: ap_core::enums::Timeframe::H1,
+            strategy_id: ap_strategy::StrategyId::EmaCrossover,
+            initial_capital: 5_000.0,
+            fee_bps: 4.0,
+            slippage_bps: 3.0,
+            risk_per_trade_pct: 1.0,
+            stop_loss_atr_mult: 2.0,
+        }
+    }
+
+    fn under(candles: &[Candle], seen: &[bool]) -> Vec<BacktestTrade> {
+        let conditions = LiveConditions {
+            window_bars: candles.len(),
+            seen,
+        };
+        let now = Timestamp::UNIX_EPOCH;
+        run_backtest_under(&request(), candles, ProviderId::Kraken, now, &conditions)
+            .unwrap()
+            .trades
+    }
+
+    #[test]
+    fn a_bot_that_saw_every_bar_is_the_plain_backtest() {
+        let candles = swings(600);
+        let plain = run_historical_backtest(
+            &request(),
+            &candles,
+            ProviderId::Kraken,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        assert!(plain.trades.len() >= 4, "{}", plain.trades.len());
+        assert_eq!(under(&candles, &vec![true; candles.len()]), plain.trades);
+    }
+
+    #[test]
+    fn nothing_is_decided_in_a_bar_the_bot_was_not_there_for() {
+        let candles = swings(600);
+        let all = under(&candles, &vec![true; candles.len()]);
+        let hour = |at: Timestamp| {
+            usize::try_from((at.as_second() - candles[0].time.as_second()) / 3_600).unwrap()
+        };
+
+        // The bot starts in the middle: what came before only fills its window.
+        let start = hour(all[1].entry_time) + 1;
+        let seen: Vec<bool> = (0..candles.len()).map(|index| index >= start).collect();
+        let later = under(&candles, &seen);
+        assert!(!later.is_empty());
+        assert!(later.iter().all(|trade| hour(trade.entry_time) > start));
+
+        // Asleep when a signal closes: that trade is not made.
+        let signal = hour(all[1].entry_time) - 1;
+        let seen: Vec<bool> = (0..candles.len()).map(|index| index != signal).collect();
+        let missed = under(&candles, &seen);
+        assert_eq!(missed[0].entry_time, all[0].entry_time);
+        assert_ne!(missed[1].entry_time, all[1].entry_time);
+    }
+
+    #[test]
+    fn a_stop_that_is_reached_while_the_daemon_is_off_fills_when_it_is_back() {
+        // The market falls through the stop two bars after the first entry.
+        let mut candles = swings(600);
+        let first = under(&candles, &vec![true; candles.len()])[0].clone();
+        let entry = candles
+            .iter()
+            .position(|bar| bar.time == first.entry_time)
+            .unwrap();
+        let crash = entry + 2;
+        for (index, price) in [(crash, "40000"), (crash + 1, "39000"), (crash + 2, "41000")] {
+            let price: ap_core::money::Price = price.parse().unwrap();
+            let bar = &mut candles[index];
+            (bar.open, bar.high, bar.low, bar.close) = (price, price, price, price);
+        }
+        let exit = |seen: &[bool]| {
+            let trade = under(&candles, seen)[0].clone();
+            assert_eq!(trade.exit_reason, ExitReason::StopLoss);
+            (trade.exit_time, trade.exit_price)
+        };
+        let mut seen = vec![true; candles.len()];
+        assert_eq!(exit(&seen), (candles[crash].time, 40_000.0 * 0.9997));
+        seen[crash] = false;
+        seen[crash + 1] = false;
+        assert_eq!(exit(&seen), (candles[crash + 2].time, 41_000.0 * 0.9997));
+    }
 
     #[test]
     fn base36_matches_javascript_for_the_frozen_clock() {

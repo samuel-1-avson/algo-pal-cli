@@ -27,6 +27,11 @@
 //! reference, golden fixtures included. Their `_with` forms take the market's own
 //! [`Annualization`], which is what the CLI and the TUI use by default (AP-020).
 //!
+//! # Comparing with a paper run
+//!
+//! [`run_backtest_under`] replays a bot's bars under the conditions the bot had:
+//! its window, and the bars it was there for. [`divergence`] compares the trades.
+//!
 //! # Numeric domain
 //!
 //! This crate is a *research* simulator: it produces a report and has no order,
@@ -37,6 +42,7 @@
 
 #![allow(clippy::suboptimal_flops)] // `mul_add` rounds once; the reference does not
 
+pub mod divergence;
 pub mod error;
 pub mod margin;
 pub mod metrics;
@@ -44,6 +50,7 @@ pub mod model;
 pub mod research;
 pub mod sim;
 
+pub use divergence::{Agreement, Divergence, Exit, Pair, RoundTrip, compare, round_trips};
 pub use error::{BacktestError, MINIMUM_CANDLES};
 pub use margin::{
     AccountMode, BacktestOutput, EntryRejectionReason, FundingCharge, LiquidationEvent,
@@ -61,4 +68,6 @@ pub use research::{
     run_block_bootstrap_monte_carlo, run_parameter_grid, run_walk_forward_validation,
     run_walk_forward_validation_with, walk_forward_splits,
 };
-pub use sim::{run_historical_backtest, run_historical_backtest_with};
+pub use sim::{
+    LiveConditions, run_backtest_under, run_historical_backtest, run_historical_backtest_with,
+};

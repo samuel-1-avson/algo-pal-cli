@@ -92,6 +92,11 @@ impl Windows {
         }
     }
 
+    /// The venue the bars come from.
+    pub(super) const fn venue(&self) -> ProviderId {
+        self.venue
+    }
+
     /// The bars of `series` that closed before its live bars begin, oldest first.
     ///
     /// # Errors

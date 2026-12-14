@@ -6,6 +6,9 @@
 //! — so a CLI that wrote `bots.json` itself would be describing a bot to
 //! nobody. The daemon prints the human lines; this command replays them and
 //! returns its `data` document for `--json`.
+//!
+//! `bots compare` is the exception: it only reads, and needs no daemon (see
+//! `super::compare`).
 
 use ap_api::{
     BotControlParams, BotCreateParams, BotInfoParams, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE,
@@ -18,7 +21,7 @@ use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
 use super::ledger::{EXIT_STATE, LedgerContext, path_text};
-use super::{Dispatched, daemon, phase};
+use super::{Dispatched, compare, daemon, phase};
 
 /// The strategy `bots create` uses when `--strategy` is omitted.
 const DEFAULT_STRATEGY: &str = "ema_crossover";
@@ -29,7 +32,7 @@ const DEFAULT_STRATEGY: &str = "ema_crossover";
 ///
 /// Returns a [`CliError`] when the ledger path cannot be resolved, the daemon
 /// cannot be reached, or a reply cannot be replayed.
-pub fn run(args: &BotsArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+pub async fn run(args: &BotsArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
     match &args.command {
         BotsCommand::Logs(_) => {
@@ -38,6 +41,7 @@ pub fn run(args: &BotsArgs, out: &mut Output) -> Result<Dispatched, CliError> {
             // happened" rather than "not implemented".
             Ok(Dispatched::stub(phase::ENGINE))
         }
+        BotsCommand::Compare(args) => compare::run(&context, args, out).await,
         BotsCommand::List => routed(&context, METHOD_BOTS_LIST, &json!({}), out),
         BotsCommand::Create(args) => {
             let params = BotCreateParams {

@@ -373,3 +373,19 @@ fn a_missing_ledger_is_reported_and_not_created() {
     assert!(reply.to_string().contains("no ledger"), "{reply}");
     assert!(!sandbox.store.exists(), "`order cancel` created a ledger");
 }
+
+#[test]
+fn bots_compare_reads_a_ledger_without_a_daemon_and_creates_none() {
+    let sandbox = Sandbox::new("compare");
+    let reply = sandbox.json(&["bots", "compare"], 1);
+    assert!(reply.to_string().contains("no ledger"), "{reply}");
+    assert!(!sandbox.store.exists());
+
+    sandbox.mark("60000");
+    let reply = sandbox.json(&["bots", "compare"], 0);
+    assert_eq!(reply["data"]["bots"], serde_json::json!([]), "{reply}");
+    let reply = sandbox.json(&["bots", "compare", "nobody"], 1);
+    assert!(reply.to_string().contains("unknown bot nobody"), "{reply}");
+    let reply = sandbox.json(&["bots", "compare", "--venue", "hl-testnet"], 1);
+    assert!(reply.to_string().contains("no history endpoint"), "{reply}");
+}

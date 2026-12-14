@@ -37,6 +37,7 @@ mod book;
 mod bots;
 mod calendar;
 mod candles;
+mod compare;
 mod completions;
 mod config;
 mod daemon;
@@ -228,7 +229,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Sql(args)) => sql::run(args, out).await.map(Dispatched::from),
         Some(Command::Daemon(args)) => daemon::run(args, out).await,
         Some(Command::Engine(args)) => engine::run(args, out).await,
-        Some(Command::Bots(args)) => bots::run(args, out),
+        Some(Command::Bots(args)) => bots::run(args, out).await,
         Some(Command::Order(args)) => order::run(args, out),
         Some(Command::Positions(args)) => account::positions(args, out),
         Some(Command::Orders(args)) => account::orders(args, out),

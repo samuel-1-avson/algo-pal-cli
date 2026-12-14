@@ -701,6 +701,8 @@ pub enum BotsCommand {
     List,
     /// Create a bot.
     Create(BotCreateArgs),
+    /// Compare what the bots did with a backtest of the same bars.
+    Compare(BotCompareArgs),
     /// Show one bot.
     Info(BotIdArgs),
     /// Start a bot.
@@ -752,6 +754,18 @@ pub struct BotCreateArgs {
     /// Closed bars kept in the bot's window.
     #[arg(long)]
     pub window: Option<usize>,
+}
+
+/// Arguments of `bots compare`.
+#[derive(Debug, Args)]
+pub struct BotCompareArgs {
+    /// Bots to compare; every bot of the ledger when none is named.
+    #[arg(value_name = "ID")]
+    pub ids: Vec<String>,
+    /// Venue the daemon streamed from. The backtest uses its candles; the ones the
+    /// history store lacks are fetched and stored.
+    #[arg(long, value_name = "VENUE", default_value = "hyperliquid")]
+    pub venue: String,
 }
 
 /// Arguments of `bots halt`.

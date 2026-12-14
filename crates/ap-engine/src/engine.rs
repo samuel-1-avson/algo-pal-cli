@@ -65,7 +65,7 @@ use crate::execution::{Executed, execute, protect};
 use crate::runner::{BotRunner, WarmUpError};
 
 /// How long after its end a bar may still cause an order.
-const LATEST_DECISION: SignedDuration = SignedDuration::from_mins(1);
+pub const LATEST_DECISION: SignedDuration = SignedDuration::from_mins(1);
 
 /// Records a closed bar's close as its symbol's mark.
 ///

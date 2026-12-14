@@ -716,7 +716,7 @@ algopal strategy new|validate|list|show|explain|promote <file|id>
 algopal order preview BTC buy 0.01 --type limit --price 60000      # prints an intent id
 algopal order confirm <intent-id> | order cancel <order-id>
 algopal positions | orders [--all] | fills [--limit 50] [--book manual|bot:<id>]
-algopal bots list|create|start|pause|stop|logs
+algopal bots list|create|start|pause|stop|logs|compare
 algopal risk show | risk set max_daily_loss_pct=2.0
 algopal kill halt|flatten|off
 algopal ask "summarize my risk and today's catalysts"
