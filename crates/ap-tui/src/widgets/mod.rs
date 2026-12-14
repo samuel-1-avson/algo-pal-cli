@@ -17,7 +17,7 @@ pub mod gauge;
 pub mod hd_chart;
 pub mod help;
 pub mod nav_rail;
-mod numfmt;
+pub(crate) mod numfmt;
 pub mod orderbook;
 pub mod palette;
 pub mod price;

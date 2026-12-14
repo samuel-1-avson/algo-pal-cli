@@ -8,8 +8,8 @@
 //! ```
 //!
 //! Every value is real or explicitly absent: `--` before a symbol or sample
-//! exists, `WS off` without a live feed, `OMS AWAIT` until the engine daemon
-//! lands, `SYS ◌ SYNC` before the first measured frame. Nothing is simulated.
+//! exists, `WS off` without a live feed, `OMS AWAIT` until a daemon answers and
+//! `OMS LOST` when it stops, `SYS ◌ SYNC` before the first measured frame. Nothing is simulated.
 //! The bands (`NOMINAL` / `ELEVATED` / `CRITICAL`) are spelled out, so colour
 //! is never the only signal. Fields drop by priority so the row never clips.
 
@@ -23,6 +23,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::chrome::{FRAME_BUDGET_US, Pulse, TelemetryBand, TelemetrySnapshot};
+use crate::daemon::DaemonLink;
 use crate::state::AppState;
 use crate::theme::{ColorRole, Movement, ResolvedTheme};
 use crate::widgets::gauge::render_density_gauge;
@@ -77,7 +78,8 @@ pub fn line(state: &AppState, width: u16, theme: &ResolvedTheme) -> Line<'static
     let live = state.data().live.active;
     let mut fields = Vec::with_capacity(10);
     fields.extend(market_fields(state.chrome().pulse.as_ref(), ascii, theme));
-    fields.extend(system_fields(telemetry, live, ascii, theme));
+    let oms = oms_word(&state.daemon_link());
+    fields.extend(system_fields(telemetry, live, oms, ascii, theme));
 
     let separator = SEPARATOR.chars().count();
     let total = |fields: &[Field]| {
@@ -228,6 +230,7 @@ fn market_fields(pulse: Option<&Pulse>, ascii: bool, theme: &ResolvedTheme) -> V
 fn system_fields(
     telemetry: &TelemetrySnapshot,
     live: bool,
+    (oms, oms_role): (&'static str, ColorRole),
     ascii: bool,
     theme: &ResolvedTheme,
 ) -> Vec<Field> {
@@ -283,10 +286,7 @@ fn system_fields(
     fields.push(Field {
         zone: Zone::System,
         priority: 60,
-        spans: vec![
-            label("OMS "),
-            Span::styled("AWAIT", theme.style(ColorRole::Muted)),
-        ],
+        spans: vec![label("OMS "), Span::styled(oms, theme.style(oms_role))],
     });
     let system = telemetry.system_band();
     fields.push(Field {
@@ -321,6 +321,16 @@ fn system_fields(
         });
     }
     fields
+}
+
+/// The daemon in one word.
+const fn oms_word(link: &DaemonLink<'_>) -> (&'static str, ColorRole) {
+    match link {
+        DaemonLink::Absent => ("AWAIT", ColorRole::Muted),
+        DaemonLink::Lost { .. } => ("LOST", ColorRole::Danger),
+        DaemonLink::Live(daemon) if daemon.health.pump_failing => ("FAILING", ColorRole::Danger),
+        DaemonLink::Live(_) => ("OK", ColorRole::Up),
+    }
 }
 
 /// `1.20ms`, `12.4ms`, `250ms`.

@@ -60,6 +60,7 @@ mod strategy;
 mod tape;
 mod windows;
 
+pub use ledger::resolve_store_path;
 pub use live_history::{WARM_BARS, backfill_live_chart, warm_is_fresh, warm_universe};
 
 use std::path::PathBuf;

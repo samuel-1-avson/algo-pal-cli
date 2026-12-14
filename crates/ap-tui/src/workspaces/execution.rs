@@ -2,9 +2,10 @@
 //!
 //! Renders structured institutional layouts with the active paper-mode safety
 //! invariants (`Intent → Confirm`, 120 s TTL, 16-rule pre-trade risk gate).
-//! The TUI reads neither the ledger nor the daemon, so the blotter and the
-//! positions say that they are not connected. An empty table would read as "you
-//! hold nothing", which this screen cannot know (AP-012).
+//! The blotter and the positions come from the daemon of the watched ledger
+//! ([`super::daemon_panes`]). Until one answers they say that they are not
+//! connected: an empty table would read as "you hold nothing", which this screen
+//! cannot know then (AP-012). The ticket sends nothing either way.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -12,6 +13,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use super::daemon_panes;
 use crate::state::{AppState, PaneState};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::elide;
@@ -28,16 +30,24 @@ pub fn render_pane_content(
         return;
     }
     let width = usize::from(area.width);
-    let mut lines = match pane.title {
-        "Order Ticket" => order_ticket_lines(state, width, theme),
-        "Blotter" => blotter_lines(width, theme),
-        "Positions" => positions_lines(width, theme),
-        _ => vec![Line::styled(
-            elide("Execution pane", width),
-            theme.style(ColorRole::Muted),
-        )],
+    let from_daemon = match pane.title {
+        "Blotter" => daemon_panes::blotter(state, pane, width, theme),
+        "Positions" => daemon_panes::positions(state, pane, width, theme),
+        _ => None,
     };
-    append_pane_telemetry(&mut lines, pane, width, theme);
+    let lines = from_daemon.unwrap_or_else(|| {
+        let mut lines = match pane.title {
+            "Order Ticket" => order_ticket_lines(state, width, theme),
+            "Blotter" => blotter_lines(width, theme),
+            "Positions" => positions_lines(width, theme),
+            _ => vec![Line::styled(
+                elide("Execution pane", width),
+                theme.style(ColorRole::Muted),
+            )],
+        };
+        append_pane_telemetry(&mut lines, pane, width, theme);
+        lines
+    });
     let lines: Vec<Line<'static>> = lines.into_iter().take(usize::from(area.height)).collect();
     frame.render_widget(Paragraph::new(lines).style(theme.surface_style()), area);
 }
@@ -104,7 +114,11 @@ fn order_ticket_lines(state: &AppState, width: usize, theme: &ResolvedTheme) -> 
         Line::default(),
         Line::styled(
             elide(
-                "Not connected to the daemon: this ticket sends nothing.",
+                if state.daemon_link().live().is_some() {
+                    "This app only reads the daemon: this ticket sends nothing."
+                } else {
+                    "Not connected to the daemon: this ticket sends nothing."
+                },
                 width,
             ),
             theme.info_style(),

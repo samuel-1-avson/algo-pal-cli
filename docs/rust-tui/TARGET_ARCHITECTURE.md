@@ -103,7 +103,8 @@ flowchart LR
 | `algopal` | Launches the TUI. Auto-starts a daemon if none is running (optional; configurable) |
 | `algopal daemon run` | Foreground daemon (for services and containers) |
 | `algopal daemon start\|stop\|status\|logs` | Manage the background daemon |
-| `algopal tui --attach <endpoint>` | Attach the TUI to a local or SSH-forwarded daemon |
+| `algopal [tui] --store <ledger>` | Show the daemon of that ledger in the TUI, read only (D-107) |
+| `algopal tui --attach <endpoint>` | Attach the TUI to an SSH-forwarded daemon (not built) |
 | `algopal mcp serve --stdio` | MCP server over stdio. Proxies to the daemon (spawned by agent hosts) |
 | `algopal <noun> <verb> [--json]` | One-shot CLI commands (quote, backtest, order, bots, risk, ask, …) |
 
@@ -705,7 +706,7 @@ This is an Elm-style (TEA) architecture. A pure reducer makes UI logic unit-test
 ### 10.2 CLI surface (abbreviated)
 
 ```text
-algopal                                   # TUI (attaches to or starts the daemon)
+algopal [--store PATH]                    # TUI (shows the ledger's daemon, read only)
 algopal daemon run|start|stop|status|logs
 algopal quote BTC ETH SPY [--json]
 algopal candles BTC --tf 1h --limit 500 [--json|--csv]

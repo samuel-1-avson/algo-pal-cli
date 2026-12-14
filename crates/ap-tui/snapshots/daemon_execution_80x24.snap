@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/daemon.rs
+expression: terminal.backend()
+---
+" ◈ QUANT//OS   PAPER  │ Execution │ ◌◌◌◌◌ │ api ? offline    --:--:-- UTC [KILL]"
+"╭───╮┏ ◈ Order Ticket ━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Blotter ──────────────────╮"
+"│ R │┃ PAPER  INTENT → CONFIRM (120s TTL)         ┃│ORDERS · 1 working         │"
+"│ M │┃                                            ┃│TIME  SYMBOL   SIDE     QTY│"
+"│▌E•│┃Symbol         BTC/USD                      ┃│11:50 BTC/USD  SELL  0.0853│"
+"│ I │┃Mark / Close   --                           ┃│11:50 BTC/USD  SELL  0.0853│"
+"│ G │┃Order Types    MARKET · LIMIT · STOP · STOP…┃│11:50 BTC/USD  BUY   0.0853│"
+"│   │┃Time In Force  GTC · IOC · FOK · POST_ONLY …┃│                           │"
+"│   │┃Live Gate      LOCKED (compile-time off)    ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃PRE-TRADE RISK GATE (16 CHECKS)             ┃│                           │"
+"│   │┃· Intent checked on preview & re-checked on…┃╰───────────────────────────╯"
+"│   │┃· Blackout, spread, staleness, leverage & l…┃╭ Positions ────────────────╮"
+"│   │┃                                            ┃│OPEN POSITIONS             │"
+"│   │┃This app only reads the daemon: this ticket…┃│Equity $99,954.98  ·  Cash…│"
+"│   │┃CLI: algopal order preview|confirm · kill h…┃│SYMBOL   BOOK           QTY│"
+"│   │┃                                            ┃│BTC/USD  btc-trend    0.08…│"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│^K │┃                                            ┃│                           │"
+"│^J │┃                                            ┃│                           │"
+"│ » │┃                                            ┃│                           │"
+"╰───╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────╯"
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (0) "

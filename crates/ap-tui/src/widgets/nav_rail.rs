@@ -192,7 +192,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &AppState, theme: &Resol
     }
 }
 
-/// ` R ` with an accent bar when active; `G!` when halted.
+/// ` R ` with an accent bar when active; `G!` when halted. A count that asks for
+/// nothing, such as open positions, is a dot and not an alarm.
 fn compact_row(
     workspace: Workspace,
     active: bool,
@@ -201,7 +202,11 @@ fn compact_row(
     theme: &ResolvedTheme,
 ) -> Line<'static> {
     let flag = counter(workspace, counts, halted).map(|(_, role)| role);
-    let marker = if flag.is_some() { "!" } else { " " };
+    let marker = match flag {
+        None => " ",
+        Some(ColorRole::Warn | ColorRole::Danger) => "!",
+        Some(_) => "•",
+    };
     let base = if active {
         active_style(theme)
     } else {
@@ -316,6 +321,27 @@ mod tests {
         // Too small for a border: nothing is clickable.
         let tiny = rail_layout(Rect::new(0, 0, 2, 2), false);
         assert!(tiny.workspaces.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_collapsed_rail_marks_an_alarm_and_a_count_differently() {
+        let theme = crate::theme::resolve(
+            crate::theme::Theme::builtin(crate::theme::ThemeName::Obsidian),
+            crate::theme::ResolveOptions::new(false, crate::theme::ColorCapability::TrueColor),
+        );
+        let trading = RailCounts {
+            positions: Some(2),
+            bots: Some(1),
+            alerts: None,
+        };
+        for (workspace, halted, marker) in [
+            (Workspace::Execution, false, "•"),
+            (Workspace::Governance, true, "!"),
+            (Workspace::Governance, false, " "),
+        ] {
+            let row = super::compact_row(workspace, false, trading, halted, &theme);
+            assert_eq!(row.spans[2].content, marker, "{workspace:?}");
+        }
     }
 
     #[test]

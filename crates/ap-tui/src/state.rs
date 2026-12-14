@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use crate::widgets::strategy_table::StrategyView;
 use ap_api::{
-    CandlesResponse, HealthResponse, HealthStatus, SqlQueryResponse, StrategyDetail,
-    StrategySummary,
+    CandlesResponse, DaemonSnapshot, HealthResponse, HealthStatus, SqlQueryResponse,
+    StrategyDetail, StrategySummary,
 };
 use ap_backtest::BacktestResult;
 use ap_core::Price;
@@ -40,6 +40,7 @@ use crate::chrome::{
     Pulse, RailCounts, RailMode, TelemetryMode, price_as_f64,
 };
 use crate::cmdline::CommandLineState;
+use crate::daemon::{DaemonLink, DaemonState, WatchedLedger, is_running};
 use crate::layout::{
     Axis, Direction, FrameOptions, FrameRegions, Geometry, Hit, LayoutTree, MAX_RATIO,
     RAIL_EXPANDED_WIDTH, RAIL_WIDTH, SplitId, Viewport, frame_regions_with,
@@ -1078,6 +1079,7 @@ pub struct AppState {
     active_layout_preset: String,
     saved_layouts: Vec<String>,
     chrome: ChromeState,
+    daemon: DaemonState,
     /// The status-line text a running indicator job replaced, restored when
     /// that job finishes (see [`AppState::begin_indicator_load`]).
     indicator_banner: Option<IndicatorBanner>,
@@ -1131,6 +1133,7 @@ impl AppState {
             active_layout_preset: "default".to_owned(),
             saved_layouts: Vec::new(),
             chrome: ChromeState::default(),
+            daemon: DaemonState::default(),
             indicator_banner: None,
         }
     }
@@ -1293,6 +1296,18 @@ impl AppState {
         &self.chrome
     }
 
+    /// What the session knows about the daemon.
+    #[must_use]
+    pub const fn daemon(&self) -> &DaemonState {
+        &self.daemon
+    }
+
+    /// What a pane may claim about the account at the session's clock.
+    #[must_use]
+    pub fn daemon_link(&self) -> DaemonLink<'_> {
+        self.daemon.link(self.chrome.instant)
+    }
+
     /// Whether the labelled rail is drawn at the current viewport.
     #[must_use]
     pub const fn rail_expanded(&self) -> bool {
@@ -1447,6 +1462,8 @@ impl AppState {
             self.chrome.clock = reading;
             self.dirty = true;
         }
+        // An answer ages even when no failure is reported.
+        self.show_daemon_in_chrome();
     }
 
     /// Pairs the UTC clock with `venue`, re-evaluating immediately.
@@ -1521,6 +1538,69 @@ impl AppState {
     pub(crate) fn toggle_exec_log(&mut self) {
         self.chrome.log_open = !self.chrome.log_open;
         self.dirty = true;
+    }
+
+    /// Starts watching the daemon of `ledger`.
+    pub(crate) fn watch_daemon(&mut self, ledger: WatchedLedger) {
+        self.daemon.watch(ledger);
+        self.show_daemon_in_chrome();
+        self.dirty = true;
+    }
+
+    /// Records one answer of the daemon.
+    pub(crate) fn daemon_heard(&mut self, snapshot: DaemonSnapshot) {
+        let back = matches!(self.daemon_link(), DaemonLink::Lost { .. });
+        let pid = snapshot.health.pid;
+        self.daemon.heard(snapshot);
+        if back {
+            self.notify(
+                ToastSeverity::Success,
+                &format!("Daemon is back (pid {pid})"),
+            );
+        }
+        self.show_daemon_in_chrome();
+        self.dirty = true;
+    }
+
+    /// Records that the daemon did not answer.
+    pub(crate) fn daemon_missed(&mut self, why: &str) {
+        let was_live = self.daemon_link().live().is_some();
+        self.daemon.missed(why.to_owned());
+        if was_live {
+            self.notify(ToastSeverity::Error, &format!("Daemon lost: {why}"));
+        }
+        self.show_daemon_in_chrome();
+        self.dirty = true;
+    }
+
+    /// Puts what the daemon says now into the rail and the status bar, and takes
+    /// it out again when it stops saying it.
+    fn show_daemon_in_chrome(&mut self) {
+        if self.daemon.ledger().is_none() {
+            return;
+        }
+        let count = |rows: usize| u32::try_from(rows).unwrap_or(u32::MAX);
+        let (counts, halted) = self.daemon_link().live().map_or_else(
+            || (RailCounts::default(), false),
+            |daemon| {
+                let counts = RailCounts {
+                    positions: daemon.positions.as_ref().ok().map(|rows| count(rows.len())),
+                    bots: daemon
+                        .bots
+                        .as_ref()
+                        .ok()
+                        .map(|bots| count(bots.iter().filter(|bot| is_running(bot)).count())),
+                    alerts: None,
+                };
+                let halted = daemon
+                    .kill_switch
+                    .as_ref()
+                    .is_ok_and(|level| level != "off");
+                (counts, halted)
+            },
+        );
+        self.set_rail_counts(counts);
+        self.set_halted(halted);
     }
 
     /// Records the engine-reported halt state.

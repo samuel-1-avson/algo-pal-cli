@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/daemon.rs
+expression: terminal.backend()
+---
+" ◈ QUANT//OS   PAPER  │ Intelligence │ ◌◌◌◌◌ │ api ? offline --:--:-- UTC [KILL]"
+"╭───╮┏ ◈ Bots ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Strategies ───────────────╮"
+"│ R │┃BOTS · 1 of 3 running                       ┃│BUILT-IN STRATEGIES · 14 R…│"
+"│ M │┃BOT          STATE    SYMBOL      NET PNL S…┃│  STRATEGY           ACCUR…│"
+"│ E•│┃btc-trend    running  BTC/USD     -$41.05 e…┃│  EMA 20/50 Trend C…     --│"
+"│▌I │┃btc-calm     paused   BTC/USD       $0.00 b…┃│  MACD Histogram Mo…     --│"
+"│ G │┃btc-hurt     halted   BTC/USD       $0.00 m…┃│  Bollinger Band Re…     --│"
+"│   │┃btc-hurt halted: daily loss                 ┃│  RSI(14) Mean Reve…     --│"
+"│   │┃                                            ┃│  Donchian 20-Bar C…     --│"
+"│   │┃                                            ┃│  VWAP Institutiona…     --│"
+"│   │┃                                            ┃│  ATR Volatility Ex…     --│"
+"│   │┃                                            ┃╰───────────────────────────╯"
+"│   │┃                                            ┃╭ Agent Console ────────────╮"
+"│   │┃                                            ┃│AGENT CONSOLE · 8 TIERED R…│"
+"│   │┃                                            ┃│Phase 6 runtime (ap-ai) · …│"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│· [T0] Market Analyst    Re│"
+"│   │┃                                            ┃│· [T1] Risk Officer      Ex│"
+"│   │┃                                            ┃│· [T1] Quant Researcher  DS│"
+"│^K │┃                                            ┃│· [T0] News & Macro      Ca│"
+"│^J │┃                                            ┃│· [T1] Portfolio Mgr     Dr│"
+"│ » │┃                                            ┃│· [T2] Execution Trader  Pa│"
+"╰───╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────╯"
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (0) "

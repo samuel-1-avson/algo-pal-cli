@@ -1,10 +1,11 @@
 //! Governance workspace body: what governs trading, audit spec, and health.
 //!
-//! The TUI reads neither the ledger nor the daemon, so `Risk Policy` says that
-//! the kill switch and the limits are unknown here and names the commands that
-//! do read them. It used to print the built-in defaults, which are not the
-//! limits the daemon enforces (AP-012). `Health` reads live status and feed
-//! metrics from [`AppState`]; `Audit` surfaces the BLAKE3 hash-chain contract.
+//! `Risk Policy` shows the kill switch and the limits the daemon of the watched
+//! ledger enforces ([`super::daemon_panes`]). Until one answers it says that they
+//! are unknown here and names the commands that read them. It used to print the
+//! built-in defaults, which are not the limits the daemon enforces (AP-012).
+//! `Health` reads live status, the daemon's state and feed metrics from
+//! [`AppState`]; `Audit` surfaces the BLAKE3 hash-chain contract.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -12,6 +13,7 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use super::daemon_panes;
 use crate::state::{AppState, ConnectionState, PaneState};
 use crate::theme::{ColorRole, ResolvedTheme, detect_image_protocol_from_env};
 use crate::widgets::elide;
@@ -31,8 +33,9 @@ pub fn render_pane_content(
     let width = usize::from(area.width);
     let scroll = pane.scroll;
     let lines = match pane.title {
-        "Risk Policy" => risk_policy_lines(width, theme),
-        "Audit" => audit_lines(width, theme),
+        "Risk Policy" => daemon_panes::limits(state, width, theme)
+            .unwrap_or_else(|| risk_policy_lines(width, theme)),
+        "Audit" => audit_lines(state, width, theme),
         "Health" => health_lines(state, width, theme),
         _ => vec![Line::styled(
             elide("Governance pane", width),
@@ -90,7 +93,7 @@ fn risk_policy_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> 
     ]
 }
 
-fn audit_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
+fn audit_lines(state: &AppState, width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
     vec![
         Line::styled(
             elide("APPEND-ONLY HASH-CHAINED AUDIT LOG", width),
@@ -127,7 +130,14 @@ fn audit_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
             theme.info_style(),
         ),
         Line::styled(
-            elide("Not connected to the daemon: no events here.", width),
+            elide(
+                if state.daemon_link().live().is_some() {
+                    "This app does not list the daemon's events."
+                } else {
+                    "Not connected to the daemon: no events here."
+                },
+                width,
+            ),
             theme.style(ColorRole::Muted),
         ),
     ]
@@ -169,11 +179,12 @@ fn health_lines(state: &AppState, width: usize, theme: &ResolvedTheme) -> Vec<Li
         ),
         kv_plain("Render Cap", "30 fps (dirty-flag gated)", width, theme),
         Line::default(),
-        Line::styled(
-            elide("MARKET FEEDS", width),
-            theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
-        ),
     ];
+    lines.extend(daemon_panes::health(state, width, theme));
+    lines.push(Line::styled(
+        elide("MARKET FEEDS", width),
+        theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+    ));
 
     for feed in &status.feeds {
         let role = match feed.health {

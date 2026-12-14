@@ -2,8 +2,9 @@
 //!
 //! `Strategies` renders the real [`ap_strategy::StrategyRegistry`] (all 14
 //! built-in strategies with category badges, parameter counts, and `Enter` to
-//! inspect inside Research). `Bots` says that the TUI is not connected to the
-//! daemon that runs them, and `Agent Console` waits for Phase 6 (`ap-ai`).
+//! inspect inside Research). `Bots` lists the bots of the watched ledger's daemon
+//! ([`super::daemon_panes`]), or says that no daemon is connected, and `Agent
+//! Console` waits for Phase 6 (`ap-ai`).
 
 #![allow(clippy::items_after_test_module)]
 
@@ -14,6 +15,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use super::daemon_panes;
 use crate::state::{AppState, PaneState};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::strategy_table::{self, StrategyFilter, StrategyRow};
@@ -35,7 +37,8 @@ pub fn render_pane_content(
     let focused = state.focus() == pane.id;
 
     let lines = match pane.title {
-        "Bots" => bots_lines(width, theme),
+        "Bots" => daemon_panes::bots(state, pane, width, theme)
+            .unwrap_or_else(|| bots_lines(width, theme)),
         "Strategies" => strategies_lines(pane, state, width, height, focused, theme),
         "Agent Console" => agent_console_lines(width, theme),
         _ => vec![Line::styled(
@@ -113,7 +116,10 @@ fn strategies_lines(
     }
     if rows.is_empty() {
         lines.push(Line::styled(
-            elide(empty_message(view.filter), width),
+            elide(
+                empty_message(view.filter, state.daemon_link().live().is_some()),
+                width,
+            ),
             theme.style(ColorRole::Muted),
         ));
     }
@@ -417,9 +423,13 @@ fn cell_style(row: &StrategyRow, column: Column, theme: &ResolvedTheme) -> Style
 }
 
 /// What the pane says when the filter leaves no rows.
-fn empty_message(filter: StrategyFilter) -> &'static str {
+fn empty_message(filter: StrategyFilter, connected: bool) -> &'static str {
     match filter {
         StrategyFilter::All => "No built-in strategies are registered.",
+        StrategyFilter::Active if connected => {
+            "No running bot trades a built-in strategy. Alt+f shows the next filter."
+        }
+        StrategyFilter::Paused if connected => "No strategy has only paused bots. Alt+f shows ALL.",
         StrategyFilter::Active | StrategyFilter::Paused => {
             "Not connected to the daemon, so this list cannot show running bots. CLI: algopal bots list. Alt+f shows ALL."
         }

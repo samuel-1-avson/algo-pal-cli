@@ -40,6 +40,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph};
 
+use crate::daemon::{DaemonLink, is_running};
 use crate::layout::PaneRect;
 use crate::state::{AppState, PaneState, Workspace};
 use crate::theme::{ColorRole, ResolvedTheme};
@@ -48,6 +49,7 @@ use crate::widgets::status::StatusBar;
 use crate::widgets::{
     clock_header, cmdline, display_modal, nav_rail, palette, telemetry_strip, toast,
 };
+use crate::workspaces::daemon_panes::usd;
 use crate::workspaces::{execution, governance, intelligence, markets, research};
 
 /// Environment variable that requests plain output when truthy.
@@ -371,6 +373,7 @@ pub fn render_plain(state: &AppState) -> String {
     lines.push(plain_status_line(state));
     lines.push(plain_clock_line(state));
     lines.push(plain_telemetry_line(state));
+    lines.extend(plain_daemon_line(state));
     lines.push(format!("Workspace: {}", state.workspace().label()));
     lines.push(format!(
         "Tab: {} ({}/{})",
@@ -526,11 +529,59 @@ fn plain_telemetry_line(state: &AppState) -> String {
     let band = telemetry
         .system_band()
         .map_or("SYNC", crate::chrome::TelemetryBand::label);
+    let oms = match state.daemon_link() {
+        DaemonLink::Absent => "AWAITING DAEMON",
+        DaemonLink::Live(_) => "CONNECTED",
+        DaemonLink::Lost { .. } => "LOST",
+    };
     format!(
-        "Telemetry: pulse {pulse} | frame {} | net {} | oms AWAITING DAEMON | sys {band}",
+        "Telemetry: pulse {pulse} | frame {} | net {} | oms {oms} | sys {band}",
         micros(telemetry.frame_last_us),
         micros(telemetry.net_rtt_us)
     )
+}
+
+/// The plain account line. Nothing until a daemon has answered.
+fn plain_daemon_line(state: &AppState) -> Option<String> {
+    let (daemon, lost) = match state.daemon_link() {
+        DaemonLink::Absent => return None,
+        DaemonLink::Live(daemon) => (daemon, String::new()),
+        DaemonLink::Lost { last, why } => (last, format!(" | LAST KNOWN VALUES, lost: {why}")),
+    };
+    let unknown = |what: &str| format!("{what} unknown");
+    let positions = daemon.positions.as_ref().map_or_else(
+        |_| unknown("open positions"),
+        |rows| match rows.len() {
+            1 => "1 open position".to_owned(),
+            count => format!("{count} open positions"),
+        },
+    );
+    let orders = daemon.working.as_ref().map_or_else(
+        |_| unknown("working orders"),
+        |rows| match rows.len() {
+            1 => "1 working order".to_owned(),
+            count => format!("{count} working orders"),
+        },
+    );
+    let bots = daemon.bots.as_ref().map_or_else(
+        |_| unknown("bots"),
+        |bots| {
+            let running = bots.iter().filter(|bot| is_running(bot)).count();
+            format!("{running} of {} bots running", bots.len())
+        },
+    );
+    let equity = daemon.risk.as_ref().map_or_else(
+        |_| unknown("equity"),
+        |risk| format!("equity {}", usd(risk.equity)),
+    );
+    let kill = daemon.kill_switch.as_ref().map_or_else(
+        |_| unknown("kill switch"),
+        |level| format!("kill switch {level}"),
+    );
+    Some(format!(
+        "Daemon: pid {} | {equity} | {positions} | {orders} | {bots} | {kill}{lost}",
+        daemon.health.pid
+    ))
 }
 
 /// Replaces control characters and any box-drawing glyph with ASCII.

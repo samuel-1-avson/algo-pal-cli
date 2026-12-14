@@ -66,7 +66,7 @@ use ap_api::{
     METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE,
     METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL,
     METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS, METHOD_ORDER_CANCEL,
-    OrderCancelParams, SeriesView,
+    METHOD_RISK_STATUS, OrderCancelParams, SeriesView,
 };
 use ap_config::AppPaths;
 use ap_config::logging::{LoggingConfig, LoggingGuard, init_logging};
@@ -98,6 +98,7 @@ use super::mark::mark_set_in;
 use super::order::{
     PreviewInput, cancel_in, confirm_in, parse_intent_id, parse_order_id, parse_price, preview_in,
 };
+use super::risk;
 use super::windows::Windows;
 use super::{BACKFILL_PAGE_SPACING, timeframe_name};
 
@@ -876,6 +877,13 @@ impl Core {
         Ok(envelope(&capture, result))
     }
 
+    /// Report the account and the limits in force.
+    fn risk_status(&self) -> Result<Value, RpcError> {
+        let service = self.lock_service()?;
+        let status = risk::status(&service).map_err(|error| RpcError::domain(error.to_string()))?;
+        serde_json::to_value(status).map_err(|error| RpcError::internal(error.to_string()))
+    }
+
     /// Create a bot and persist the registry.
     fn bots_create(&self, params: &Value) -> Value {
         let capture = Capture::default();
@@ -1287,6 +1295,7 @@ impl Handler for Core {
             METHOD_ACCOUNT_FILLS => self.account_list(Listing::Fills, &params),
             METHOD_KILL_SET => self.kill_set(&params),
             METHOD_KILL_STATUS => self.kill_status(&params),
+            METHOD_RISK_STATUS => self.risk_status(),
             METHOD_BOTS_CREATE => Ok(self.bots_create(&params)),
             METHOD_BOTS_LIST => Ok(self.bots_list()),
             METHOD_BOTS_INFO => Ok(self.bots_info(&params)),

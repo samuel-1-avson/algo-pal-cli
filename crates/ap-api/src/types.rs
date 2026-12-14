@@ -10,9 +10,10 @@
 
 use ap_backtest::{BacktestRequest, BacktestResult};
 use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
-use ap_core::types::Candle;
+use ap_core::types::{Candle, RiskPolicy};
 use ap_strategy::{ParamKind, StrategyId};
 use jiff::Timestamp;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 /// Version of the request/response schema.
@@ -48,6 +49,9 @@ pub const METHOD_ACCOUNT_ORDERS: &str = "account.orders";
 pub const METHOD_ACCOUNT_FILLS: &str = "account.fills";
 /// Cancel one working order: [`OrderCancelParams`] → the order as it stands.
 pub const METHOD_ORDER_CANCEL: &str = "order.cancel";
+/// What the account is worth and what limits it, read only: no parameters →
+/// [`RiskStatusResponse`].
+pub const METHOD_RISK_STATUS: &str = "risk.status";
 
 /// Create a bot: [`BotCreateParams`] → [`BotResponse`].
 pub const METHOD_BOTS_CREATE: &str = "bots.create";
@@ -452,6 +456,128 @@ pub struct AccountListParams {
     /// Keep only the newest rows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+}
+
+/// One open position, as [`METHOD_ACCOUNT_POSITIONS`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionView {
+    /// The book that holds it (`MANUAL` or `BOT:<ulid>`).
+    pub book: String,
+    /// Instrument.
+    pub symbol: String,
+    /// `LONG` or `SHORT`.
+    pub side: String,
+    /// Signed quantity.
+    pub qty: Decimal,
+    /// Average entry price.
+    pub avg_entry: Decimal,
+    /// Price it is valued at.
+    pub mark: Decimal,
+    /// When that price was observed, Unix milliseconds.
+    pub mark_at: Option<i64>,
+    /// Profit or loss at the mark, before fees.
+    pub unrealized_pnl: Decimal,
+}
+
+/// One order, as [`METHOD_ACCOUNT_ORDERS`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderView {
+    /// The order's id.
+    pub order_id: String,
+    /// The book that owns it (`MANUAL` or `BOT:<ulid>`).
+    pub book: String,
+    /// Instrument.
+    pub symbol: String,
+    /// `BUY` or `SELL`.
+    pub side: String,
+    /// `MARKET`, `LIMIT`, `STOP`, ...
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Ordered quantity.
+    pub qty: Decimal,
+    /// Quantity executed so far.
+    pub filled_qty: Decimal,
+    /// Limit price, when the order has one.
+    pub limit_price: Option<Decimal>,
+    /// Stop price, when the order has one.
+    pub stop_price: Option<Decimal>,
+    /// Average price of what was executed.
+    pub avg_fill_price: Option<Decimal>,
+    /// Lifecycle phase (`ACCEPTED`, `FILLED`, `CANCELED`, ...).
+    pub status: String,
+    /// When it was submitted, Unix milliseconds.
+    pub submitted_at: i64,
+}
+
+/// One executed trade, as [`METHOD_ACCOUNT_FILLS`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FillView {
+    /// The order it belongs to.
+    pub order_id: String,
+    /// Executed quantity.
+    pub qty: Decimal,
+    /// Profit or loss it realized, before fees.
+    pub realized_pnl: Decimal,
+}
+
+/// Result document of [`METHOD_RISK_STATUS`].
+///
+/// The daemon answers from the ledger it holds and the policy its order service
+/// applies, so these are the limits in force, not the ones a configuration file
+/// says now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiskStatusResponse {
+    /// What the account is worth at the latest marks, in USD.
+    pub equity: Decimal,
+    /// Cash, in USD.
+    pub cash: Decimal,
+    /// Margin locked by open positions, in USD.
+    pub locked_margin: Decimal,
+    /// Profit or loss of open positions at their marks, before fees.
+    pub unrealized_pnl: Decimal,
+    /// Sum of every position's absolute value, in USD.
+    pub gross_exposure: Decimal,
+    /// The trading day, once the account has one.
+    pub day: Option<RiskDay>,
+    /// Kill switch level: `off`, `halt`, `flatten` or `disconnect`.
+    pub kill_switch: String,
+    /// The limits every order is checked against.
+    pub policy: RiskPolicy,
+    /// Who set them: `ledger` or `config`.
+    pub policy_source: String,
+    /// What each book has made, in book order.
+    pub books: Vec<BookResult>,
+}
+
+/// The trading day of a [`RiskStatusResponse`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiskDay {
+    /// The day, in [`Self::timezone`].
+    pub trading_day: String,
+    /// IANA time zone of the day boundary.
+    pub timezone: String,
+    /// Equity when the day began, in USD.
+    pub start_of_day_equity: Decimal,
+    /// Profit or loss since then, in percent.
+    pub daily_pnl_pct: f64,
+    /// Fall from the account's highest equity, in percent.
+    pub drawdown_pct: f64,
+}
+
+/// What one book has made in a [`RiskStatusResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookResult {
+    /// `MANUAL` or `BOT:<ulid>`.
+    pub book: String,
+    /// Profit or loss in USD, with open positions at their marks and every fee,
+    /// funding payment and borrow charge taken off.
+    pub net_pnl: Decimal,
 }
 
 /// Parameters of [`METHOD_ORDER_CANCEL`].

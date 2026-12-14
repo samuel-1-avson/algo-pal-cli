@@ -850,11 +850,18 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::KillSwitchRequested => {
-            // The daemon owns the halt and this session does not talk to it, so
-            // the answer is that nothing stopped, and what does stop it.
+            // This app only reads the daemon, so the answer is that nothing
+            // stopped, and first of all what does stop it: a toast is cut at the
+            // width of its box.
+            let why = if state.daemon_link().live().is_some() {
+                "this app only reads the daemon"
+            } else {
+                "not connected to the daemon"
+            };
+            let option = state.daemon().store_option();
             state.notify(
                 ToastSeverity::Warning,
-                "KILL STOPPED NOTHING: not connected to the daemon. Run: algopal kill halt",
+                &format!("STOPPED NOTHING: algopal kill halt{option} stops trading; {why}"),
             );
             Vec::new()
         }
@@ -871,6 +878,18 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::SetRailCounts(counts) => {
             state.set_rail_counts(counts);
+            Vec::new()
+        }
+        Action::WatchDaemon(ledger) => {
+            state.watch_daemon(ledger);
+            Vec::new()
+        }
+        Action::DaemonHeard(snapshot) => {
+            state.daemon_heard(*snapshot);
+            Vec::new()
+        }
+        Action::DaemonMissed(why) => {
+            state.daemon_missed(&why);
             Vec::new()
         }
         Action::ApiLatency(elapsed) => {

@@ -24,9 +24,11 @@
 
 use std::path::Path;
 
+use ap_api::{BookResult, RiskDay, RiskStatusResponse};
 use ap_core::KillSwitchLevel;
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::types::{PortfolioState, RiskPolicy};
+use ap_oms::OmsService;
 use ap_risk::day_roll::{self, DayRoll};
 use ap_store::projection::{AccountState, AccountValuation, DayState, OrderPhase, Projection};
 use ap_store::{EventStore, RestorePath};
@@ -38,7 +40,7 @@ use crate::output::Output;
 use super::Dispatched;
 use super::kill::level_name;
 use super::ledger::{
-    LedgerContext, now_ms, path_text, projection_error, registry_specs, store_error,
+    LedgerContext, now_ms, oms_failure, path_text, projection_error, registry_specs, store_error,
 };
 
 /// Run a `risk` subcommand.
@@ -53,6 +55,86 @@ pub fn run(args: &RiskArgs, out: &mut Output) -> Result<Dispatched, CliError> {
         // Changing limits writes `RISK_POLICY_SET`; not part of P5-T15.
         RiskCommand::Set(_) => Ok(Dispatched::stub(super::phase::ENGINE)),
     }
+}
+
+/// The account and the limits in force, for the daemon's `risk.status`.
+///
+/// It reads the projection `service` already holds and the policy `service`
+/// checks orders against, so it costs the same however long the ledger is.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the account is not open or a position cannot be
+/// valued.
+pub fn status(service: &OmsService) -> Result<RiskStatusResponse, CliError> {
+    let account_id = *service.account();
+    let policy = service
+        .effective_policy()
+        .map_err(|error| oms_failure(error).0)?;
+    // A policy written before the levels existed halts with its boolean.
+    let kill_switch = policy.kill_switch_level.or_else(|| {
+        policy
+            .kill_switch_active
+            .then_some(KillSwitchLevel::HaltNew)
+    });
+    let projection = service.projection();
+    let account = projection.account(&account_id).ok_or_else(|| {
+        CliError::new(
+            ErrorKind::Config,
+            format!("account {account_id} is not open"),
+        )
+    })?;
+    let valuation = projection
+        .valuation(&account_id)
+        .map_err(projection_error)?;
+    let day = match &account.ledger.day {
+        Some(day) => {
+            let portfolio = projection
+                .to_portfolio_state(&account_id)
+                .map_err(projection_error)?;
+            Some(RiskDay {
+                trading_day: day.trading_day.to_string(),
+                timezone: day.timezone.clone(),
+                start_of_day_equity: day.start_of_day_equity,
+                daily_pnl_pct: portfolio.daily_pnl_pct,
+                drawdown_pct: portfolio.drawdown_pct,
+            })
+        }
+        None => None,
+    };
+    let books = valuation
+        .books
+        .iter()
+        .map(|(book, value)| {
+            let net_pnl = value.equity.checked_sub(value.contributions);
+            Ok(BookResult {
+                book: book.to_string(),
+                net_pnl: net_pnl.ok_or_else(|| {
+                    CliError::new(
+                        ErrorKind::Config,
+                        format!("the result of book {book} is out of range"),
+                    )
+                })?,
+            })
+        })
+        .collect::<Result<_, CliError>>()?;
+    Ok(RiskStatusResponse {
+        equity: valuation.total.equity,
+        cash: valuation.total.cash,
+        locked_margin: valuation.total.locked_margin,
+        unrealized_pnl: valuation.total.unrealized_pnl,
+        gross_exposure: valuation.total.gross_exposure,
+        day,
+        kill_switch: level_name(kill_switch).to_owned(),
+        policy_source: if account.risk_policy.is_some() {
+            "ledger"
+        } else {
+            "config"
+        }
+        .to_owned(),
+        policy,
+        books,
+    })
 }
 
 /// Everything `show` reports besides the day itself.

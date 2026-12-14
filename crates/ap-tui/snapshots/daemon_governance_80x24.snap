@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/daemon.rs
+expression: terminal.backend()
+---
+" ◈ QUANT//OS   PAPER  │ Governance │ ◌◌◌◌◌ │ api ? offline   --:--:-- UTC [KILL]"
+"╭───╮┏ ◈ Risk Policy ━━━━━━━━━━━━━━ [LIVE LOCKED] ┓╭ Audit ────────────────────╮"
+"│ R │┃RISK · IN FORCE IN THE DAEMON               ┃│APPEND-ONLY HASH-CHAINED A…│"
+"│ M │┃Kill Switch     OFF                         ┃│                           │"
+"│ E•│┃Live Lock       ENFORCED (not in this build)┃│Chain Hash      BLAKE3(pre…│"
+"│ I │┃Equity          $99,954.98                  ┃│SQLite Guards   WAL + sync…│"
+"│▌G │┃Today           -0.04% since $100,000.00 (s…┃│Account Resets  PaperAccou…│"
+"│   │┃Drawdown        0.05% (stops at 12%)        ┃│Attribution     Every even…│"
+"│   │┃                                            ┃│                           │"
+"│   │┃LIMITS · set in the config                  ┃│CLI: algopal audit verify …│"
+"│   │┃One order       at most $5,000.00           ┃│This app does not list the…│"
+"│   │┃One position    at most 35% of equity       ┃╰───────────────────────────╯"
+"│   │┃Open positions  at most 6                   ┃╭ Health ───────────────────╮"
+"│   │┃Leverage        at most 1x gross, 1x net    ┃│SYSTEM HEALTH & TERMINAL C…│"
+"│   │┃Spread          at most 120 bps             ┃│                           │"
+"│   │┃Quote age       at most 180 s               ┃│API Endpoint    offline    │"
+"│   │┃Short sales     not allowed                 ┃│API Schema      unknown    │"
+"│   │┃                                            ┃│Mode            PAPER      │"
+"│   │┃This app only reads the daemon. From a shel…┃│Theme           Obsidian   │"
+"│^K │┃Stop trading    algopal kill halt --store "…┃│Colour Depth    truecolor  │"
+"│^J │┃Close all       algopal kill flatten --stor…┃│Image Proto     none       │"
+"│ » │┃                                            ┃│Render Cap      30 fps (di…│"
+"╰───╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────╯"
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (0) "

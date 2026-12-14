@@ -14,8 +14,8 @@
 #![allow(clippy::module_name_repetitions)]
 
 use ap_api::{
-    BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse, SqlQueryRequest,
-    SqlQueryResponse, StrategyDetail, StrategySummary,
+    BacktestRunRequest, CandlesQuery, CandlesResponse, DaemonSnapshot, HealthResponse,
+    SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategySummary,
 };
 use ap_backtest::BacktestResult;
 use ap_core::enums::{ProviderId, Timeframe};
@@ -26,6 +26,7 @@ use ap_strategy::{IndicatorSnapshot, StrategyId};
 use jiff::Timestamp;
 
 use crate::chrome::{RailCounts, RailMode, TelemetryMode};
+use crate::daemon::WatchedLedger;
 use crate::layout::Direction;
 use crate::preset::{LayoutPreset, LayoutProfile};
 use crate::state::{ChartStyle, OverlayPreset, PaneId, Workspace};
@@ -465,6 +466,12 @@ pub enum Action {
     SetKillSwitch(bool),
     /// Daemons reported rail counters. Never bound to a key.
     SetRailCounts(RailCounts),
+    /// The session watches the daemon of this ledger. Never bound to a key.
+    WatchDaemon(WatchedLedger),
+    /// The daemon answered one look. Never bound to a key.
+    DaemonHeard(Box<DaemonSnapshot>),
+    /// The daemon did not answer, and why. Never bound to a key.
+    DaemonMissed(Box<str>),
     /// One health probe's measured round trip. Never bound to a key.
     ApiLatency(Duration),
     /// One frame draw's measured duration, reported by the shell after the

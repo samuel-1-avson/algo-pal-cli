@@ -1,15 +1,16 @@
 //! The Strategies table model: the port of `lib/terminal/strategy-manager.ts`
 //! for the 14 built-in strategies.
 //!
-//! The reference lists live bots. Here the daemon runs them, and the TUI is not
-//! connected to it, so every row is a built-in strategy with status `IDLE`, and
-//! the `ACTIVE` and `PAUSED` filters stay empty. The metrics are real and
-//! are never invented. Directional accuracy is computed causally from the loaded
+//! The reference lists live bots. Here the daemon runs them: a row is `ACTIVE`
+//! while one of its bots runs a strategy and `PAUSED` when its bots are all held
+//! back. Without a daemon every row is `IDLE`. The metrics are real and are never
+//! invented. Directional accuracy is computed causally from the loaded
 //! candles. Win rate, trades and net `PnL` come from the last backtest, and only
 //! when that backtest ran this strategy. An unknown metric is `None`, shown as `--`.
 
 use std::cmp::Ordering;
 
+use ap_api::BotView;
 use ap_backtest::BacktestResult;
 use ap_core::types::Candle;
 use ap_strategy::{
@@ -17,6 +18,7 @@ use ap_strategy::{
     evaluate_strategy_at_bar,
 };
 
+use crate::daemon::is_running;
 use crate::state::AppState;
 
 /// Most recent bars the accuracy check reads from the loaded window.
@@ -26,15 +28,14 @@ pub const ACCURACY_HORIZON: usize = 3;
 /// Fewest bars the accuracy check needs (the reference's warm-up floor).
 pub const MIN_ACCURACY_BARS: usize = 36;
 
-/// Whether a strategy has a live bot in this screen. The TUI is not connected to
-/// the daemon that runs bots, so every row is `Idle`.
+/// Whether a bot of the connected daemon trades a strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveStatus {
     /// No bot is known to run this strategy.
     Idle,
     /// A bot is running this strategy.
     Active,
-    /// A bot exists but is paused.
+    /// Bots for this strategy exist, and all of them are paused or halted.
     Paused,
 }
 
@@ -176,7 +177,7 @@ pub struct StrategyRow {
     pub category: StrategyCategory,
     /// Number of tunable parameters.
     pub params: usize,
-    /// Live bot status. Always `Idle` until a bot runtime exists.
+    /// What the connected daemon's bots do with it; `Idle` without a daemon.
     pub status: LiveStatus,
     /// Directional accuracy over the loaded window, in percent.
     pub accuracy_pct: Option<f64>,
@@ -331,8 +332,27 @@ pub fn filter_and_sort(rows: &[StrategyRow], view: StrategyView) -> Vec<Strategy
 #[must_use]
 pub fn view_rows(state: &AppState) -> Vec<StrategyRow> {
     let data = state.data();
-    let rows = build_rows(&data.strategy_accuracy, data.backtest.as_ref());
+    let mut rows = build_rows(&data.strategy_accuracy, data.backtest.as_ref());
+    if let Some(Ok(bots)) = state.daemon_link().live().map(|daemon| &daemon.bots) {
+        for row in &mut rows {
+            row.status = live_status(row.id, bots);
+        }
+    }
     filter_and_sort(&rows, state.strategy_view())
+}
+
+/// What `bots` do with strategy `id`. One running bot is enough to be active.
+fn live_status(id: StrategyId, bots: &[BotView]) -> LiveStatus {
+    let mut status = LiveStatus::Idle;
+    for bot in bots.iter().filter(|bot| bot.strategy == id.as_str()) {
+        if is_running(bot) {
+            return LiveStatus::Active;
+        }
+        if matches!(bot.state.as_str(), "paused" | "halted") {
+            status = LiveStatus::Paused;
+        }
+    }
+    status
 }
 
 /// A percentage bar in the reference's glyphs: `[===--.....]` in Unicode mode,

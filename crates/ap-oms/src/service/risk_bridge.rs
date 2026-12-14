@@ -25,8 +25,12 @@ use super::{OmsService, PreviewRequest};
 impl OmsService {
     /// The effective policy: the ledger's policy if one was set, otherwise the
     /// one passed to [`open`](Self::open), with the account's kill switch
-    /// layered on top (D-049 (5)).
-    pub(super) fn effective_policy(&self) -> Result<RiskPolicy, OmsError> {
+    /// layered on top (D-049 (5)). This is what every order is checked against.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::AccountNotOpen`] when the ledger lost its account.
+    pub fn effective_policy(&self) -> Result<RiskPolicy, OmsError> {
         let account = self.account_state()?;
         let mut policy = account
             .risk_policy

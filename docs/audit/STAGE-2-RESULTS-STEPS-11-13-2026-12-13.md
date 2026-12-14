@@ -8,7 +8,7 @@ Continues [the results of steps 1 to 10](STAGE-2-RESULTS-2026-12-13.md). Scope: 
 | --- | --- |
 | Fully fixed | AP-010, AP-014, AP-016, AP-020 |
 | Partly fixed, as planned | AP-019: reading positions, orders and fills, and canceling an order. Budgets, policy changes, deposits, reset, scheduler and snapshots stay open |
-| Still open from the audit | AP-022 to AP-025, AP-027 to AP-031, and the rest of AP-011 and AP-012 |
+| Still open from the audit | AP-022 to AP-025, AP-027 to AP-031, the rest of AP-011, and a working `[KILL]` in the app (AP-012, section 9) |
 | Could not be fixed | None |
 
 Everything the plan puts before the 7-day run (steps 1 to 13) is done. Design choices are D-099 to D-103 in [PROGRESS.md](../rust-tui/PROGRESS.md).
@@ -135,3 +135,16 @@ New behaviour: a daemon with `--live` now reads the venue's public history and w
 | Real program | A daemon on the live Hyperliquid feed was frozen for 190 s. When it went on, the half-built bar closed without an order, and 3 s later the bot had all 2,000 bars |
 
 Not tested: a real sleep of the computer. A bar that closes in the few seconds in which the missing ones are loaded is still decided on with the hole.
+
+## 9. Follow-up on 2026-12-14: the app shows the daemon (AP-012, connection part)
+
+| | |
+| --- | --- |
+| Problem | The terminal app could not show bots, orders, positions, limits or the kill switch. After step 8 it said so honestly |
+| Correction | It looks at the daemon of its ledger once a second and shows all of them. It only reads (D-107) |
+| Files | `ap-api`: `monitor.rs` (new), `types.rs`. `ap-tui`: `daemon.rs` and `workspaces/daemon_panes.rs` (new), the state, the reducer and three workspaces. `ap-cli`: `risk.status` in the daemon, `--store` for the app |
+| Failed first | With a daemon running, `algopal --plain` said it was waiting for one, and the app could not be pointed at another ledger. `algopal --store X kill halt` halted the default ledger: my own first version, found in review |
+| After | 2,253 tests passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0 |
+| Real program | On run 4: five bots, their orders and results, no open position, switch off. 60 looks took 3.7 ms each at the median and 24 ms at most. Equity and limits read as unknown, because that daemon is older than `risk.status` |
+
+Still open: `[KILL]` and the order ticket do nothing in the app. They change the account, and the daemon cannot yet tell who is asking (AP-023). The audit's proof of fix also asks for a working kill, so AP-012 stays partly open.

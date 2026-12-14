@@ -238,7 +238,7 @@ fn fixed_digits(units: u128, digits: usize) -> String {
 }
 
 /// Inserts `,` between each group of three integer digits.
-fn group_thousands(digits: &str) -> String {
+pub(crate) fn group_thousands(digits: &str) -> String {
     let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
     let length = digits.len();
     for (index, digit) in digits.chars().enumerate() {

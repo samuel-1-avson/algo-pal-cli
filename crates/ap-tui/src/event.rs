@@ -33,6 +33,7 @@ use tokio::sync::{mpsc, watch};
 use crate::TuiError;
 use crate::action::{Action, RequestKind};
 use crate::app::TerminalSession;
+use crate::daemon::spawn_daemon_watch;
 use crate::keymap::Keymap;
 use crate::layout::Viewport;
 use crate::live::{StartupOptions, spawn_live_feed};
@@ -574,6 +575,10 @@ async fn run_async(
     let (results, mut actions) = mpsc::channel::<Action>(RESULT_CHANNEL_CAPACITY);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let daemon_handle = startup
+        .daemon
+        .as_ref()
+        .map(|ledger| spawn_daemon_watch(ledger, results.clone(), shutdown_rx.clone()));
     let live_handle = startup
         .live
         .clone()
@@ -640,7 +645,7 @@ async fn run_async(
             let effects = reduce(&mut state, action);
             if effects.iter().any(|effect| matches!(effect, Effect::Quit)) {
                 let _ = shutdown_tx.send(true);
-                if let Some(handle) = live_handle {
+                for handle in live_handle.iter().chain(&daemon_handle) {
                     handle.abort();
                 }
                 session.restore()?;
@@ -692,6 +697,9 @@ pub fn apply_startup_to_state(state: &mut AppState, startup: &StartupOptions) {
     }
     if startup.ascii {
         let _ = reduce(state, Action::SetAscii(true));
+    }
+    if let Some(ledger) = &startup.daemon {
+        let _ = reduce(state, Action::WatchDaemon(ledger.clone()));
     }
 }
 

@@ -16,12 +16,13 @@
 //!
 //! - Every document is `serde` with `camelCase` fields and Unix-millisecond
 //!   timestamps, matching the rest of the workspace.
-//! - Money and quantities are `ap_core::{Price, Qty}`, never `f64`. The only
-//!   `f64` values are research metrics in [`ap_backtest::BacktestResult`],
-//!   which is a report rather than an accounting ledger.
-//! - No credentials, no secret material, and no order, bot, or risk methods
-//!   exist in this phase. The API can read market history and run a research
-//!   backtest, nothing else.
+//! - Money and quantities are `ap_core::{Price, Qty}` or exact decimals, never
+//!   `f64`. The only `f64` values are ratios in percent and the research metrics
+//!   in [`ap_backtest::BacktestResult`], which is a report rather than an
+//!   accounting ledger.
+//! - No credentials and no secret material.
+//! - [`ApiClient`] reads market history and runs a research backtest, nothing
+//!   else. [`Monitor`] reads a running daemon and has no method that changes one.
 //! - The trait is synchronous on purpose; [`ApiClient`] documents the async
 //!   seam.
 
@@ -30,18 +31,22 @@
 pub mod client;
 pub mod error;
 pub mod ipc;
+pub mod monitor;
 pub mod types;
 
 pub use client::ApiClient;
 pub use error::ApiError;
+pub use monitor::{DaemonHealth, DaemonSnapshot, Monitor, Part};
 pub use types::{
     API_VERSION, AccountListParams, ApiCapabilities, BacktestRunRequest, BacktestRunResponse,
-    BotControlParams, BotCreateParams, BotInfoParams, BotResponse, BotView, BotsListResponse,
-    CandlesQuery, CandlesResponse, DaemonStopResponse, EngineControlParams, EngineControlResponse,
-    EngineStatusResponse, HealthResponse, HealthStatus, KillSetParams, KillStatusParams,
-    METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL,
-    METHOD_BOTS_CREATE, METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP,
-    METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS,
-    METHOD_ORDER_CANCEL, OrderCancelParams, ParameterKind, SeriesView, SqlQueryRequest,
-    SqlQueryResponse, StrategyDetail, StrategyParameter, StrategySummary,
+    BookResult, BotControlParams, BotCreateParams, BotInfoParams, BotResponse, BotView,
+    BotsListResponse, CandlesQuery, CandlesResponse, DaemonStopResponse, EngineControlParams,
+    EngineControlResponse, EngineStatusResponse, FillView, HealthResponse, HealthStatus,
+    KillSetParams, KillStatusParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS,
+    METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE, METHOD_BOTS_INFO,
+    METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS,
+    METHOD_KILL_SET, METHOD_KILL_STATUS, METHOD_ORDER_CANCEL, METHOD_RISK_STATUS,
+    OrderCancelParams, OrderView, ParameterKind, PositionView, RiskDay, RiskStatusResponse,
+    SeriesView, SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategyParameter,
+    StrategySummary,
 };

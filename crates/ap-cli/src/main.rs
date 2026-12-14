@@ -13,16 +13,18 @@ mod commands;
 mod error;
 mod output;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use ap_api::Monitor;
 use ap_config::{AppPaths, load as load_config};
 use ap_core::enums::ProviderId;
 use ap_tui::preset::LayoutPreset;
 use ap_tui::theme::ThemeName;
 use ap_tui::{
     AppState, InProcessClient, Keymap, LiveFeedConfig, LiveVenue, LoopOptions, StartupOptions,
-    apply_startup_to_state, render_plain, run_with_startup,
+    WatchedLedger, apply_startup_to_state, reduce, render_plain, run_with_startup,
 };
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 
@@ -61,18 +63,30 @@ fn run() -> anyhow::Result<ExitCode> {
     let command_name = command_path(&matches);
     let cli = Cli::from_arg_matches(&matches)?;
 
-    // Paper only: the mode flag exists so an explicit `--mode live` is refused
-    // with an explanation instead of being ignored or rejected as a typo.
-    if cli.mode != ModeChoice::Paper {
-        let stdout = std::io::stdout();
-        let mut out = Output::new(cli.json, Box::new(stdout.lock()));
-        let error = CliError::validation(
+    let refusal = if cli.mode != ModeChoice::Paper {
+        // Paper only: the mode flag exists so an explicit `--mode live` is refused
+        // with an explanation instead of being ignored or rejected as a typo.
+        Some(CliError::validation(
             "mode",
             format!(
                 "{} is not available; this build is paper only and live trading is a compile-time feature that is off",
                 cli.mode.as_str()
             ),
-        );
+        ))
+    } else if cli.store.is_some() && cli.command.is_some() {
+        // In front of a command the option names the app's ledger, so the command
+        // would run on the default one: `--store run.sqlite kill halt` would stop
+        // the wrong account.
+        Some(CliError::validation(
+            "store",
+            format!("write --store after the command: algopal {command_name} --store <PATH>"),
+        ))
+    } else {
+        None
+    };
+    if let Some(error) = refusal {
+        let stdout = std::io::stdout();
+        let mut out = Output::new(cli.json, Box::new(stdout.lock()));
         out.fail(&command_name, &error)?;
         return Ok(ExitCode::FAILURE);
     }
@@ -93,7 +107,7 @@ fn run() -> anyhow::Result<ExitCode> {
                 cli.preset.as_deref(),
                 cli.theme.as_deref(),
             )?;
-            launch_tui(cli.plain, startup, true)
+            launch_tui(cli.plain, startup, cli.store.as_deref(), true)
         }
         Some(Command::Tui(args)) => launch_tui_from_args(cli.plain, &args),
         Some(Command::Live(args)) => launch_live_from_args(cli.plain, &args, cli.universe),
@@ -135,7 +149,7 @@ fn launch_tui_from_args(plain: bool, args: &TuiArgs) -> anyhow::Result<ExitCode>
         args.preset.as_deref(),
         args.theme.as_deref(),
     )?;
-    launch_tui(plain, startup, true)
+    launch_tui(plain, startup, args.store.as_deref(), true)
 }
 
 fn launch_live_from_args(plain: bool, args: &LiveArgs, universe: bool) -> anyhow::Result<ExitCode> {
@@ -148,7 +162,7 @@ fn launch_live_from_args(plain: bool, args: &LiveArgs, universe: bool) -> anyhow
         args.preset.as_deref(),
         args.theme.as_deref(),
     )?;
-    launch_tui(plain, startup, !args.no_backfill)
+    launch_tui(plain, startup, args.store.as_deref(), !args.no_backfill)
 }
 
 fn build_startup(
@@ -217,6 +231,8 @@ fn build_startup(
         // `--plain` already bypasses the TUI entirely; the renderer keeps its
         // default glyph set for the interactive path.
         ascii: false,
+        // `launch_tui` names the ledger.
+        daemon: None,
     })
 }
 
@@ -270,7 +286,16 @@ const fn live_venue_for(provider: ProviderId) -> Option<LiveVenue> {
     }
 }
 
-fn launch_tui(plain: bool, startup: StartupOptions, backfill: bool) -> anyhow::Result<ExitCode> {
+fn launch_tui(
+    plain: bool,
+    mut startup: StartupOptions,
+    store: Option<&Path>,
+    backfill: bool,
+) -> anyhow::Result<ExitCode> {
+    startup.daemon = Some(WatchedLedger {
+        path: commands::resolve_store_path(store)?,
+        named: store.is_some(),
+    });
     // Prime the chart's own series before the first frame: the venue's history
     // is what makes the open useful, and the TUI then draws one continuous
     // series that the live feed keeps appending to.
@@ -300,6 +325,16 @@ fn launch_tui(plain: bool, startup: StartupOptions, backfill: bool) -> anyhow::R
     if plain {
         let mut state = AppState::new();
         apply_startup_to_state(&mut state, &startup);
+        // One look at the daemon: the snapshot then says what the app would open
+        // on.
+        if let Some(ledger) = &startup.daemon {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let mut monitor = Monitor::new(ledger.path.clone());
+            let report = runtime.block_on(ap_tui::daemon::look(&mut monitor));
+            let _ = reduce(&mut state, report);
+        }
         output::write_stdout(&render_plain(&state))?;
         return Ok(ExitCode::SUCCESS);
     }

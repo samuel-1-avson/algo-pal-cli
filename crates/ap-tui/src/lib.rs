@@ -1,9 +1,9 @@
 //! Ratatui terminal user interface.
 //!
-//! Phase 4 builds the TUI against an [`ap_api::ApiClient`] trait object. Until
-//! the daemon exists, [`InProcessClient`] answers the calls from the local
-//! history store and the pure backtester; the shell and reducer never learn
-//! which client they got.
+//! Phase 4 builds the TUI against an [`ap_api::ApiClient`] trait object:
+//! [`InProcessClient`] answers market-history and backtest calls from the local
+//! store. The account, the bots and the limits belong to the daemon, and
+//! [`daemon`] watches it read only.
 //!
 //! The architecture is Elm-style (`TARGET_ARCHITECTURE` §9.4):
 //!
@@ -30,6 +30,7 @@ pub mod app;
 pub mod chrome;
 pub mod client;
 pub mod cmdline;
+pub mod daemon;
 pub mod event;
 pub mod keymap;
 pub mod layout;
@@ -53,6 +54,7 @@ pub use chrome::{
 };
 pub use client::InProcessClient;
 pub use cmdline::{Command, CommandError, CommandLineState, LayoutCommand};
+pub use daemon::{DaemonLink, DaemonState, WatchedLedger};
 pub use event::{
     FrameLimiter, LoopOptions, SharedClient, WHEEL_ROWS, action_for_event, action_for_input_event,
     apply_startup_to_state, clock_actions, command_line_action, execute_effect,

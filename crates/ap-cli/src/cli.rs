@@ -82,6 +82,13 @@ pub struct Cli {
     #[arg(long)]
     pub theme: Option<String>,
 
+    /// Ledger whose daemon the app shows, read only: bots, orders, positions and
+    /// limits. Defaults to `<data dir>/ledger.sqlite`.
+    // An id of its own: `bots` and `engine` have a global `--store`, and clap
+    // copies a global value into every argument with the same id, this one too.
+    #[arg(id = "app_store", long = "store", value_name = "PATH")]
+    pub store: Option<PathBuf>,
+
     /// Noun to run. Without one, `algopal` opens the TUI (Phase 4).
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -1163,6 +1170,11 @@ pub struct TuiArgs {
     /// Built-in TUI theme (`obsidian`, `alabaster`, `amber`, `green`, `mono`, `dos`, `cyber`, `contrast`).
     #[arg(long)]
     pub theme: Option<String>,
+
+    /// Ledger whose daemon the app shows, read only: bots, orders, positions and
+    /// limits. Defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// Options for `algopal live`.
@@ -1196,6 +1208,11 @@ pub struct LiveArgs {
     /// one live candle.
     #[arg(long)]
     pub no_backfill: bool,
+
+    /// Ledger whose daemon the app shows, read only: bots, orders, positions and
+    /// limits. Defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// Options for `algopal sql` (`query`).

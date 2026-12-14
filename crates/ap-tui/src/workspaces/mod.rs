@@ -5,6 +5,7 @@
 //! borders, focus, zoom, and mouse geometry; a workspace module only fills the
 //! pane bodies.
 
+pub(crate) mod daemon_panes;
 pub mod execution;
 pub mod governance;
 pub mod intelligence;

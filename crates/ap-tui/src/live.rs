@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::action::Action;
+use crate::daemon::WatchedLedger;
 use crate::live_s1::{LocalS1, S1Writer};
 use crate::preset::LayoutPreset;
 use crate::state::Workspace;
@@ -248,6 +249,8 @@ pub struct StartupOptions {
     pub live: Option<LiveFeedConfig>,
     /// Strict 7-bit ASCII glyphs (`--ascii`).
     pub ascii: bool,
+    /// Ledger whose daemon the session watches, read only.
+    pub daemon: Option<WatchedLedger>,
 }
 
 /// Spawns the background read-only WebSocket stream task for `--live-feed`.

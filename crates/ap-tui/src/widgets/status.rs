@@ -33,6 +33,7 @@ use crate::state::{AppState, ConnectionState, Mode, StatusState};
 use crate::theme::{ColorRole, Movement, ResolvedTheme, active as active_theme};
 use crate::widgets::clock::MarketSessionStatus;
 use crate::widgets::{elide, sanitize, text_width};
+use crate::workspaces::daemon_panes::usd;
 
 /// A UTC wall-clock reading for the right edge of the status bar.
 ///
@@ -424,7 +425,7 @@ impl<'a> StatusBar<'a> {
         fields.push(Field::one(
             Zone::Left,
             PRIORITY_EQUITY,
-            Segment::styled(EQUITY_PLACEHOLDER, placeholder_style(theme)),
+            self.equity_segment(theme),
         ));
         fields.push(Field::one(
             Zone::Left,
@@ -467,6 +468,17 @@ impl<'a> StatusBar<'a> {
             self.clock_segment(theme),
         ));
         fields
+    }
+
+    /// The account's equity while the daemon reports it.
+    fn equity_segment(self, theme: &ResolvedTheme) -> Segment {
+        let link = self.state.daemon_link();
+        match link.live().map(|daemon| &daemon.risk) {
+            Some(Ok(risk)) => {
+                Segment::styled(format!("EQ {}", usd(risk.equity)), workspace_style(theme))
+            }
+            _ => Segment::styled(EQUITY_PLACEHOLDER, placeholder_style(theme)),
+        }
     }
 
     /// The UTC clock, or its unset placeholder.
