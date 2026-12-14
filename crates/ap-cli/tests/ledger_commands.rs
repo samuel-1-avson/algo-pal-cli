@@ -709,3 +709,45 @@ fn h_a_market_preview_with_a_price_uses_it_as_the_reference_not_a_limit() {
         "{value}"
     );
 }
+
+/// I: `audit verify --store <missing>` fails closed instead of reporting a
+/// pass (AP-027); the default path with no ledger stays a first-run state.
+#[test]
+fn i_audit_verify_explicit_missing_store_fails_closed() {
+    let sandbox = Sandbox::new("missing-verify");
+    let missing = sandbox.root.join("data").join("typo.sqlite");
+    let missing_arg = missing.to_str().unwrap();
+
+    let verify = sandbox.run(&["audit", "verify", "--store", missing_arg]);
+    assert_eq!(
+        verify.status.code(),
+        Some(1),
+        "a missing explicit --store must fail closed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&verify.stderr);
+    assert!(stderr.contains("no ledger at"), "{stderr}");
+    assert!(stderr.contains("typo.sqlite"), "{stderr}");
+
+    let (verify_json, value) = sandbox.json(&["audit", "verify", "--store", missing_arg]);
+    assert_eq!(verify_json.status.code(), Some(1), "{value}");
+    assert_eq!(value["status"], "error", "{value}");
+    assert_eq!(value["ok"], false, "{value}");
+    assert_eq!(value["error"]["kind"], "config", "{value}");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no ledger at"),
+        "{value}"
+    );
+
+    // Without --store the default path is still a normal first-run state.
+    let default_run = sandbox.run(&["audit", "verify"]);
+    assert!(
+        default_run.status.success(),
+        "the default ledger stays optional: {:?}",
+        String::from_utf8_lossy(&default_run.stderr)
+    );
+}

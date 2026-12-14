@@ -2,8 +2,11 @@
 //!
 //! The commands run in-process against the same SQLite file the engine writes
 //! (`<data dir>/ledger.sqlite` by default). They never create the store: a
-//! missing file means there is nothing to verify or tail yet, which is a normal
-//! first-run state, so both commands say `no ledger at <path>` and exit zero.
+//! missing default file means there is nothing to verify or tail yet, which is
+//! a normal first-run state, so both commands say `no ledger at <path>` and
+//! exit zero. An explicit `--store <path>` that does not exist is different:
+//! the caller named a ledger to verify and it is absent, so `verify` fails
+//! closed with a `config` error (AP-027) instead of reporting a pass.
 //!
 //! `verify` recomputes the BLAKE3 chain row by row and stops at the first break
 //! (D-032). A broken chain is **not** a transport failure: the report is the
@@ -19,7 +22,7 @@ use ap_store::{ChainHead, EventStore, StoredEvent};
 use serde_json::{Value, json};
 
 use crate::cli::{AuditArgs, AuditCommand, AuditTailArgs};
-use crate::error::CliError;
+use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
 use super::Dispatched;
@@ -51,6 +54,15 @@ pub fn run(args: &AuditArgs, out: &mut Output) -> Result<Dispatched, CliError> {
 fn verify(store: Option<&Path>, out: &mut Output) -> Result<Dispatched, CliError> {
     let path = resolve_store_path(store)?;
     if !path.exists() {
+        if store.is_some() {
+            return Err(CliError::new(
+                ErrorKind::Config,
+                format!(
+                    "no ledger at {}; `--store` must name an existing ledger file",
+                    path.display()
+                ),
+            ));
+        }
         out.text(&format!("no ledger at {}", path.display()))?;
         return Ok(Dispatched::done(absent_verify_payload(&path)));
     }
