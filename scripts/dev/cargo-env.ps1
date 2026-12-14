@@ -30,27 +30,32 @@
 
 $ErrorActionPreference = 'Stop'
 
-$msvc = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231'
-$sdk = 'C:\Program Files (x86)\Windows Kits\10'
+# Paths use forward slashes on purpose: cargo-env.sh (git-bash/plan-gate.sh)
+# exports the same strings, and the libduckdb-sys build script fingerprints
+# INCLUDE. Mixed slash styles made PowerShell runs invalidate the warm DuckDB
+# build (a 25-30 min C++ recompile). Keep this block byte-identical to
+# cargo-env.sh.
+$msvc = 'C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231'
+$sdk = 'C:/Program Files (x86)/Windows Kits/10'
 $sdkVersion = '10.0.26100.0'
 
 foreach ($libPath in @(
-        (Join-Path $msvc 'lib\x64'),
-        (Join-Path $sdk "Lib\$sdkVersion\ucrt\x64"),
-        (Join-Path $sdk "Lib\$sdkVersion\um\x64"))) {
+        "$msvc/lib/x64",
+        "$sdk/Lib/$sdkVersion/ucrt/x64",
+        "$sdk/Lib/$sdkVersion/um/x64")) {
     if (-not (Test-Path -LiteralPath $libPath)) { throw "Missing MSVC/SDK library path: $libPath" }
 }
 
 $env:LIB = (@(
-        (Join-Path $msvc 'lib\x64'),
-        (Join-Path $sdk "Lib\$sdkVersion\ucrt\x64"),
-        (Join-Path $sdk "Lib\$sdkVersion\um\x64")) -join ';')
+        "$msvc/lib/x64",
+        "$sdk/Lib/$sdkVersion/ucrt/x64",
+        "$sdk/Lib/$sdkVersion/um/x64") -join ';')
 $env:INCLUDE = (@(
-        (Join-Path $msvc 'include'),
-        (Join-Path $sdk "Include\$sdkVersion\ucrt"),
-        (Join-Path $sdk "Include\$sdkVersion\shared"),
-        (Join-Path $sdk "Include\$sdkVersion\um"),
-        (Join-Path $sdk "Include\$sdkVersion\winrt")) -join ';')
+        "$msvc/include",
+        "$sdk/Include/$sdkVersion/ucrt",
+        "$sdk/Include/$sdkVersion/shared",
+        "$sdk/Include/$sdkVersion/um",
+        "$sdk/Include/$sdkVersion/winrt") -join ';')
 $env:PATH = (@((Join-Path $msvc 'bin\Hostx64\x64'), 'C:\Program Files\Git\cmd') + ($env:PATH -split ';')) -join ';'
 
 # Outside OneDrive, and shared by every branch/worktree.
