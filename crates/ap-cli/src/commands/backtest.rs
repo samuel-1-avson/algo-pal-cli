@@ -365,7 +365,7 @@ fn select_venue(root: PathBuf, bars: Vec<Bar>, now: Timestamp) -> HistorySlice {
 }
 
 /// Projects one exact venue bar onto the research candle type.
-fn candle_from_bar(bar: &Bar) -> Candle {
+pub(super) fn candle_from_bar(bar: &Bar) -> Candle {
     Candle {
         time: bar.open_time,
         open: bar.open,

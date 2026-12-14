@@ -28,6 +28,11 @@
 //! was on its way is submitted at the time of the start, and one that cannot come
 //! back, or had a cancel pending, is recorded as canceled with the reason.
 //!
+//! A bot's window is in memory too. With `--live`, a running bot gets the closed
+//! bars from before the daemon (or the bot) started, from the history store and
+//! the feed's venue, see `super::windows`. It does not trade on them: a signal
+//! from a bar that closed while the daemon was off is not acted on (B-66).
+//!
 //! # Log
 //!
 //! A running daemon writes a daily log under the configured log directory
@@ -91,9 +96,17 @@ use super::mark::mark_set_in;
 use super::order::{
     PreviewInput, cancel_in, confirm_in, parse_intent_id, parse_order_id, parse_price, preview_in,
 };
+use super::windows::Windows;
+use super::{BACKFILL_PAGE_SPACING, timeframe_name};
 
 /// How often the venue advances when no request is in flight.
 const PUMP_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How often the daemon looks for a bot that has not got its past yet.
+const WINDOW_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Wait after a past could not be loaded.
+const WINDOW_RETRY: Duration = Duration::from_secs(30);
 
 /// How many daily log files a daemon keeps.
 const LOG_FILES: usize = 14;
@@ -229,6 +242,10 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
             spec.venue.label()
         )
     });
+    let windows_task = match &feed_spec {
+        Some(spec) => start_windows(&core, spec.venue, out)?,
+        None => None,
+    };
     let (feed_tx, feed_rx) = watch::channel(false);
     let feed_task = feed_spec.map(|spec| {
         let ingest: Arc<dyn feed::Ingest> = core.clone();
@@ -253,6 +270,9 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
             tracing::info!("daemon stopped");
             out.text("daemon stopped")?;
         }
+    }
+    if let Some(task) = windows_task {
+        task.abort();
     }
     // The feed thread holds no ledger state, but it does hold a socket: give it
     // a moment to close, then stop waiting.
@@ -353,6 +373,36 @@ async fn pump(core: Arc<Core>) {
     }
 }
 
+/// Starts [`fill_windows`], or says why the bots on this feed go without.
+fn start_windows(
+    core: &Arc<Core>,
+    venue: feed::FeedVenue,
+    out: &mut Output,
+) -> Result<Option<tokio::task::JoinHandle<()>>, CliError> {
+    match Windows::for_feed(venue) {
+        Ok(windows) => Ok(Some(tokio::spawn(fill_windows(Arc::clone(core), windows)))),
+        Err(error) => {
+            tracing::warn!(%error, "bots start without the bars from before");
+            out.text(&format!("bots start without the bars from before: {error}"))?;
+            Ok(None)
+        }
+    }
+}
+
+/// Gives every bot that starts its past, for as long as the daemon runs.
+///
+/// After a failure the bots go on, on the bars they have seen.
+async fn fill_windows(core: Arc<Core>, windows: Windows) {
+    loop {
+        let wait = if core.fill_windows(&windows).await {
+            WINDOW_INTERVAL
+        } else {
+            WINDOW_RETRY
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// The state a running daemon shares between the pump and the connections.
 #[derive(Debug)]
 pub struct Core {
@@ -449,6 +499,58 @@ impl Core {
             }
         }
         fault.map_or(Ok(()), Err)
+    }
+
+    /// Loads the closed bars that running bots have not seen, one series at a
+    /// time, and puts them in the bots' windows (B-66).
+    ///
+    /// The engine is not locked while bars are loaded. One series that fails does
+    /// not keep the others waiting. Its reason stays in the health reply until the
+    /// bots have their bars or no longer run, and the answer is `false`.
+    async fn fill_windows(&self, windows: &Windows) -> bool {
+        // A poisoned lock is the pump's to report.
+        let Ok(unfilled) = self.lock_engine().map(|engine| engine.unfilled()) else {
+            return false;
+        };
+        let mut failed = None;
+        for (index, series) in unfilled.iter().enumerate() {
+            if index > 0 {
+                // Kraken's public limit is one call a second.
+                tokio::time::sleep(BACKFILL_PAGE_SPACING).await;
+            }
+            let loaded = windows
+                .closed_before(series)
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|history| {
+                    let mut engine = self.lock_engine().map_err(|error| error.message)?;
+                    engine
+                        .fill(series, &history)
+                        .map_err(|error| error.to_string())
+                });
+            let timeframe = timeframe_name(series.timeframe);
+            match loaded {
+                Ok(filled) => {
+                    for (bot, bars) in filled {
+                        tracing::info!(%bot, symbol = %series.symbol, timeframe, bars, "window filled");
+                    }
+                }
+                Err(reason) => {
+                    failed.get_or_insert(format!(
+                        "bots on {} {timeframe} run without the bars from before they started: {reason}",
+                        series.symbol
+                    ));
+                }
+            }
+        }
+        let failing = failed.is_some();
+        let waiting = self
+            .lock_engine()
+            .is_ok_and(|engine| engine.needs_history());
+        if failing || !waiting {
+            lock_health(&self.health).history(failed);
+        }
+        !failing
     }
 
     /// The engine, or a refusal when its lock was poisoned.
@@ -600,6 +702,7 @@ impl Core {
             "pumpErrors": health.faults,
             "pumpFailing": health.failing,
             "feed": health.feed,
+            "history": health.history,
         })
     }
 
@@ -1211,6 +1314,9 @@ fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
     ))?;
     if let Some(feed) = health["feed"].as_str() {
         out.text(&format!("feed {feed}"))?;
+    }
+    if let Some(problem) = health["history"].as_str() {
+        out.text(&format!("history {problem}"))?;
     }
     if let Some(error) = health["lastPumpError"].as_str() {
         let at = health["lastPumpErrorAt"]

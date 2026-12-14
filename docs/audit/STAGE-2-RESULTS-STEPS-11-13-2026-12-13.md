@@ -68,7 +68,7 @@ The replay also found a mistake in my first version: a bot sized by risk never t
 - **Existing bots change (AP-014).** A bot in an old `bots.json` keeps its size, gains a stop at 2 ATR and no longer adds to its position.
 - **Size and limits (AP-014).** One order may be worth $5,000 by default. A bot with more than about $5,250 of capital can ask for more and is then refused, with the reason.
 - **Moment without a stop (AP-014).** A new position waits up to 0.3 s for its stop. A stop that was canceled by hand comes back when the next bar closes.
-- **A restarted bot starts blind (AP-014, B-66).** It needs up to 50 new bars before it can decide, so a restart during the 7-day run will show up as a difference from the backtest.
+- **A restarted bot starts blind (AP-014, B-66).** Fixed on 2026-12-14, see section 7.
 - **Live bars are not the venue's candles (AP-014, B-65).** Hyperliquid's mid prices also move them. The replay does not cover this.
 - **Large orders (AP-016).** An order larger than the published levels (20 on Hyperliquid, 10 on Kraken) fills in part and the rest expires. For a bot's exit, the stop still covers what is left.
 - **Refilled depth (AP-016).** Each new book counts as full again, which flatters an account that trades much of the visible depth many times a second.
@@ -107,4 +107,18 @@ I wrote these fixes, so treat the new scores as provisional until somebody else 
 | Advanced research | Partially ready | Partially ready | Applied parameters, CPCV, PSR and DSR |
 | Testnet venues | Not ready | Not ready, closer | Comparing the ledger with the venue, and an asynchronous venue |
 
-Worth doing before the 7-day run, though not required by the plan: fill a bot's window from stored history at start (B-66), because a single restart otherwise costs each bot up to 50 bars.
+## 7. Follow-up on 2026-12-14: a restarted bot gets its past (B-66)
+
+| | |
+| --- | --- |
+| Problem | A bot's window lives in memory. After a restart it needed up to 50 new bars before it could decide, while its backtest would have traded |
+| Correction | With a live feed, a bot that starts, resumes or comes back with the daemon gets the closed bars it missed, from the history store and, where that is behind, from the feed's venue. It never trades on them (D-104) |
+| Files | `ap-engine`: `runner.rs`, `engine.rs`, `bars.rs`. `ap-cli`: `windows.rs` (new), `daemon.rs`, `daemon_health.rs` |
+| Failed first | The replay with a restart every 24 hours made 0 of the crossover's 6 trades. A restarted daemon's bot did not enter in 40 bars of a rising market. A third test failed on my first version: it dropped a live bar that the venue was late with |
+| After | `cargo nextest run --workspace`: 2,210 passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0 |
+| Replay | With a restart every 24 hours all three strategies still make the 52 trades of their backtests, within the same tolerances |
+| Real program | Hyperliquid: after 70 s off, both bots had 2,000 bars again within seconds, and the store had no gap. Kraken: 720 bars, all it serves. With the history endpoint cut off, the bot ran on and `daemon status` named the problem |
+
+What still differs from a bot that never stopped: a signal from a bar that closed while the daemon was off is not acted on, and the bar in which the daemon starts is built from the rest of its interval (B-65). The replay restarts exactly between two bars, so it does not cover either.
+
+New behaviour: a daemon with `--live` now reads the venue's public history and writes it to the history store.

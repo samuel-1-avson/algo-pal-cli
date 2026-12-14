@@ -493,6 +493,84 @@ fn a_bots_position_has_a_stop_until_the_bot_exits() {
     assert_eq!(rig.core.health_json()["pumpErrors"], 0);
 }
 
+/// Creates a crossover bot on BTC minutes and starts it.
+fn running_bot(core: &Core) -> BotId {
+    let created = core.bots_create(&json!({
+        "name": "trend", "symbol": "BTC/USD", "timeframe": "1m",
+        "strategy": "ema_crossover", "qty": "0.01",
+    }));
+    let id = created["data"]["bot"]["id"].as_str().unwrap().to_owned();
+    let started = core.bots_control(&json!({ "id": id, "control": "start" }));
+    assert_eq!(started["outcome"], "done", "{started}");
+    id.parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_restarted_bot_trades_before_fifty_new_bars_have_closed() {
+    let first = Rig::with_feed("bot-restart", true);
+    let bot = running_bot(&first.core);
+
+    // The market fell for hours, and it turns as the daemon comes back.
+    let venue = super::super::windows::tests::falling_market().await;
+    let windows = super::super::windows::tests::windows(&venue, &first.root);
+    let core = open_core(&first.root, true);
+    let start = now_ms();
+    let mut entered = None;
+    for minute in 0..40 {
+        let at = later(start, minute * 60_000);
+        let price = (53_000 + 100 * minute).to_string().parse().unwrap();
+        core.ingest_trade("BTC/USD", price, "1".parse().unwrap(), at);
+        if minute == 0 {
+            assert!(core.fill_windows(&windows).await);
+            assert!(!core.lock_engine().unwrap().needs_history());
+        }
+        for millis in [250, 500] {
+            core.tick_once(later(at, millis));
+        }
+        if bot_book(&core, bot).held != "0" {
+            entered = Some(minute);
+            break;
+        }
+    }
+    let entered = entered.expect("forty bars of a rising market, no entry");
+    assert!(entered > 1, "the past itself must not cause an order");
+    assert_eq!(core.health_json()["pumpErrors"], 0);
+}
+
+#[tokio::test]
+async fn a_past_that_cannot_be_loaded_is_reported_and_asked_for_again() {
+    let rig = Rig::with_feed("bot-no-past", true);
+    running_bot(&rig.core);
+    let down = wiremock::MockServer::start().await;
+    let windows = super::super::windows::tests::windows(&down, &rig.root);
+    let problem = || rig.core.health_json()["history"].clone();
+    assert!(rig.core.fill_windows(&windows).await, "no price yet");
+    assert!(problem().is_null());
+
+    let start = now_ms();
+    let price: Price = "53000".parse().unwrap();
+    rig.core.ingest_mark("BTC/USD", price, start);
+    assert!(!rig.core.fill_windows(&windows).await);
+    // It stays until the bot has its bars: a good tick does not settle it, and
+    // neither does a pass between two bars, when there is nothing to ask for.
+    rig.core.tick_once(later(start, 60_000));
+    assert!(rig.core.fill_windows(&windows).await);
+    assert!(
+        problem()
+            .as_str()
+            .is_some_and(|text| text.contains("BTC/USD 1m")),
+        "{}",
+        problem()
+    );
+
+    let venue = super::super::windows::tests::falling_market().await;
+    let windows = super::super::windows::tests::windows(&venue, &rig.root);
+    rig.core.ingest_mark("BTC/USD", price, later(start, 60_000));
+    assert!(rig.core.fill_windows(&windows).await);
+    assert!(!rig.core.lock_engine().unwrap().needs_history());
+    assert!(problem().is_null(), "{}", problem());
+}
+
 #[test]
 fn a_bot_is_sized_by_quantity_or_by_risk() {
     let rig = Rig::new("bot-size");

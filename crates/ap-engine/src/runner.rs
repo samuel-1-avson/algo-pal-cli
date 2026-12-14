@@ -39,8 +39,10 @@ pub struct BotRunner {
     record: BotRecord,
     window: Vec<Candle>,
     last_closed: Option<Timestamp>,
+    /// Whether the window may lack bars from before the bot started or resumed.
+    unfilled: bool,
     dropped: u64,
-    /// ATR of the newest evaluated bar.
+    /// ATR of the newest bar in the window.
     atr: Option<Decimal>,
     /// ATR of the bar whose signal opened the position, for its stop. A restart
     /// forgets it, and the newest one takes its place.
@@ -58,6 +60,7 @@ impl BotRunner {
             record,
             window: Vec::with_capacity(capacity),
             last_closed: None,
+            unfilled: true,
             dropped: 0,
             atr: None,
             entry_atr: None,
@@ -127,8 +130,8 @@ impl BotRunner {
     /// Applies a lifecycle control.
     ///
     /// Stopping a bot drops its window: it is terminal and its bars are dead
-    /// weight (D-026). Pausing and halting keep the window so a resumed bot
-    /// does not need a new backfill.
+    /// weight (D-026). Pausing and halting keep the window, but a bot sees no
+    /// bars meanwhile, so one that runs again asks for what it missed.
     ///
     /// # Errors
     ///
@@ -136,6 +139,7 @@ impl BotRunner {
     /// control; see [`BotRecord::apply`].
     pub fn apply(&mut self, control: &BotControl) -> Result<BotState, BotTransitionError> {
         let state = self.record.apply(control)?;
+        self.unfilled |= state.can_evaluate();
         if state.is_terminal() {
             self.window.clear();
             self.window.shrink_to_fit();
@@ -173,6 +177,49 @@ impl BotRunner {
             accepted += 1;
         }
         Ok(accepted)
+    }
+
+    /// Whether this bot runs on a window that may lack the bars from before it
+    /// started or resumed.
+    pub(crate) const fn needs_history(&self) -> bool {
+        self.unfilled && self.record.state().can_evaluate()
+    }
+
+    /// Replaces this bot's bars with the closed ones of `history` from before
+    /// `until`, and keeps its own only where they are newer. None is evaluated.
+    ///
+    /// `forming` is the open of the bar being built. The bot's first bar from
+    /// `until` on has to be the one at `until`: if another closed while `history`
+    /// was loaded and the bot did not see it, the window would have a hole. Then
+    /// nothing changes, the answer is `false`, and the bot still needs history.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WarmUpError::NotAscending`], and changes nothing, when `history`
+    /// is not in order.
+    pub(crate) fn fill(
+        &mut self,
+        history: &[Candle],
+        until: Timestamp,
+        forming: Option<Timestamp>,
+    ) -> Result<bool, WarmUpError> {
+        let mut seen = self.window.iter().map(|bar| bar.time);
+        if seen.find(|time| *time >= until).or(forming) != Some(until) {
+            return Ok(false);
+        }
+        let mut filled = self.clone();
+        filled.window.clear();
+        filled.last_closed = None;
+        if filled.warm_up(history.iter().take_while(|bar| bar.time < until).copied())? > 0 {
+            let newest = filled.last_closed;
+            let since = self.window.iter().filter(|bar| Some(bar.time) > newest);
+            filled.warm_up(since.copied())?;
+            let snapshot = IndicatorSnapshot::from_candles(&filled.window);
+            filled.atr = decimal_atr(snapshot.atr14.last().copied().flatten());
+            *self = filled;
+        }
+        self.unfilled = false;
+        Ok(true)
     }
 
     /// Evaluates one bar, if this bot should see it.
@@ -410,6 +457,99 @@ mod tests {
             Err(WarmUpError::NotAscending { .. })
         ));
         assert_eq!(runner.window().len(), 2, "bars before the offender stay");
+        Ok(())
+    }
+
+    #[test]
+    fn the_past_goes_in_front_of_the_live_bars() -> Result<(), Box<dyn std::error::Error>> {
+        let mut runner = runner(20)?;
+        let series = (0..30).map(candle).collect::<Result<Vec<_>, _>>()?;
+        let forming = Some(series[23].time);
+        assert!(!runner.needs_history(), "created");
+        runner.apply(&BotControl::Start)?;
+        assert!(runner.needs_history());
+        for index in 20..23 {
+            assert!(runner.on_bar(&bar(index)?).is_some());
+        }
+        let seen = runner.record().bars_seen();
+
+        // The past ends where the live bars begin, even when it holds more.
+        assert!(runner.fill(&series, series[20].time, forming)?);
+        assert_eq!(runner.window(), &series[3..23]);
+        assert_eq!(runner.record().bars_seen(), seen, "none was evaluated");
+        assert!(!runner.needs_history());
+        let atr = |bars: &[Candle]| {
+            decimal_atr(
+                IndicatorSnapshot::from_candles(bars)
+                    .atr14
+                    .last()
+                    .copied()
+                    .flatten(),
+            )
+        };
+        assert!(runner.stop_atr().is_some(), "a missing stop can be placed");
+        assert_eq!(runner.stop_atr(), atr(&series[3..23]));
+        let decision = runner.on_bar(&bar(23)?).ok_or("decision")?;
+        assert_eq!(decision.bar_time, series[23].time);
+        assert_eq!(decision.atr, atr(&series[4..24]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_bar_that_the_venue_does_not_have_yet_is_kept()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let series = (0..30).map(candle).collect::<Result<Vec<_>, _>>()?;
+        let mut runner = runner(64)?;
+        runner.apply(&BotControl::Start)?;
+        for index in 20..23 {
+            assert!(runner.on_bar(&bar(index)?).is_some());
+        }
+        // The venue stops at bar 21. The bot itself saw bar 22 close.
+        let forming = series[23].time;
+        assert!(runner.fill(&series[..22], forming, Some(forming))?);
+        assert_eq!(runner.window(), &series[..23]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_past_that_does_not_reach_the_live_bars_is_refused()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let series = (0..30).map(candle).collect::<Result<Vec<_>, _>>()?;
+        let mut runner = runner(64)?;
+        runner.apply(&BotControl::Start)?;
+        assert!(runner.on_bar(&bar(22)?).is_some());
+        // Bar 21 closed while the past was loaded, before this bot ran.
+        assert!(!runner.fill(&series[..21], series[21].time, Some(series[23].time))?);
+        assert_eq!(runner.window().len(), 1, "nothing changed");
+        assert!(runner.needs_history(), "it is asked for again");
+
+        let backwards = [series[3], series[2]];
+        assert!(runner.fill(&backwards, series[22].time, None).is_err());
+        assert_eq!(runner.window().len(), 1);
+        assert!(runner.needs_history());
+
+        // A market without a past is not asked about for ever.
+        assert!(runner.fill(&[], series[22].time, None)?);
+        assert_eq!(runner.window().len(), 1);
+        assert!(!runner.needs_history());
+        Ok(())
+    }
+
+    #[test]
+    fn a_resumed_bot_gets_the_bars_that_closed_during_the_pause()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let series = (0..30).map(candle).collect::<Result<Vec<_>, _>>()?;
+        let mut runner = runner(64)?;
+        runner.apply(&BotControl::Start)?;
+        assert!(runner.fill(&series[..10], series[10].time, Some(series[10].time))?);
+        assert!(runner.on_bar(&bar(10)?).is_some());
+        runner.apply(&BotControl::Pause)?;
+        assert!(runner.on_bar(&bar(11)?).is_none());
+        assert!(!runner.needs_history(), "a paused bot decides nothing");
+        runner.apply(&BotControl::Resume)?;
+        assert!(runner.needs_history());
+        assert!(runner.fill(&series[..20], series[20].time, Some(series[20].time))?);
+        assert_eq!(runner.window(), &series[..20], "no hole where it paused");
         Ok(())
     }
 

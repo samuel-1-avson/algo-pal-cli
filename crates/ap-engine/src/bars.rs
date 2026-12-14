@@ -158,6 +158,16 @@ impl MarkBarBuilder {
             .collect()
     }
 
+    /// Open time of the bar a series is building, if a price has started one.
+    #[must_use]
+    pub fn forming_open(&self, symbol: &str, timeframe: Timeframe) -> Option<Timestamp> {
+        let key = SeriesKey {
+            symbol: symbol.to_owned(),
+            timeframe,
+        };
+        self.forming.get(&key)?.as_ref().map(|forming| forming.open)
+    }
+
     /// Bars closed per watched series since it started being watched.
     #[must_use]
     pub fn closed_counts(&self) -> Vec<(String, Timeframe, u64)> {

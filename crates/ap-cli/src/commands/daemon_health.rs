@@ -35,6 +35,9 @@ pub(super) struct Health {
     pub(super) failing: bool,
     /// Last thing the market feed said about itself, for `daemon status`.
     pub(super) feed: Option<String>,
+    /// Which running bots lack the bars from before they started, and why, for
+    /// as long as they do.
+    pub(super) history: Option<String>,
 }
 
 impl Health {
@@ -80,6 +83,21 @@ impl Health {
             }
         }
         self.feed = Some(text);
+    }
+
+    /// Records whether the bots' past could be loaded, and logs a change.
+    ///
+    /// This is not a fault of a tick: the next good tick would call it recovered
+    /// while the bots still go without.
+    pub(super) fn history(&mut self, problem: Option<String>) {
+        if self.history != problem {
+            if let Some(reason) = &problem {
+                tracing::error!(%reason, "bot history");
+            } else {
+                tracing::info!("bot history recovered");
+            }
+        }
+        self.history = problem;
     }
 }
 

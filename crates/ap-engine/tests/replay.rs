@@ -173,7 +173,14 @@ fn prints(candle: &Candle) -> Vec<(i64, Price)> {
     prints
 }
 
-fn replay(candles: &[Candle], strategy: StrategyId, tag: &str) -> Vec<Trade> {
+/// Replays `candles` through one bot. With `restart_every`, the engine is saved
+/// and started again after that many hours, each time, as a daemon would.
+fn replay(
+    candles: &[Candle],
+    strategy: StrategyId,
+    tag: &str,
+    restart_every: Option<usize>,
+) -> Vec<Trade> {
     let registry = InstrumentRegistry::load().unwrap();
     let instrument = registry.get(SYMBOL).unwrap().clone();
     let start = candles[0].time;
@@ -220,7 +227,12 @@ fn replay(candles: &[Candle], strategy: StrategyId, tag: &str) -> Vec<Trade> {
     engine.create(spec).unwrap();
     engine.control(bot, &BotControl::Start).unwrap();
 
-    for candle in candles {
+    for (hour, candle) in candles.iter().enumerate() {
+        if restart_every.is_some_and(|every| hour > 0 && hour % every == 0) {
+            let saved = engine.snapshot();
+            engine = Engine::new();
+            engine.restore(saved).unwrap();
+        }
         let opened = candle.time.as_millisecond();
         let at = |offset: i64| Timestamp::from_millisecond(opened + offset).unwrap();
         let prints = prints(candle);
@@ -234,6 +246,12 @@ fn replay(candles: &[Candle], strategy: StrategyId, tag: &str) -> Vec<Trade> {
             let now = at(offset);
             *tape.last.lock().unwrap() = (price, now);
             assert!(engine.observe_trade(SYMBOL, price, share, now).is_empty());
+            // A bot that just started gets the hours it missed; see the daemon's
+            // `windows` module.
+            for series in engine.unfilled() {
+                let filled = engine.fill(&series, &candles[..hour]).unwrap();
+                assert_eq!(filled, [(bot, hour)], "every hour before this one");
+            }
             oms.on_trade(&TradePrint {
                 symbol: SYMBOL.to_owned(),
                 price,
@@ -314,7 +332,7 @@ fn apart(live: f64, expected: f64, unit: f64) -> f64 {
     ((live - expected) / expected).abs() * unit
 }
 
-fn compare(strategy: StrategyId, tag: &str) {
+fn compare(strategy: StrategyId, tag: &str, restart_every: Option<usize>) {
     let dataset = DatasetFixtures::new().load("btc_1h").unwrap();
     let candles = &dataset.candles[..BARS];
     let request = BacktestRequest {
@@ -342,7 +360,7 @@ fn compare(strategy: StrategyId, tag: &str) {
         .filter(|trade| trade.exit_reason != ExitReason::EndOfData)
         .map(Trade::from)
         .collect();
-    let live = replay(candles, strategy, tag);
+    let live = replay(candles, strategy, tag, restart_every);
 
     let bars = |trades: &[Trade]| -> Vec<(i64, i64, bool)> {
         trades
@@ -389,15 +407,28 @@ fn compare(strategy: StrategyId, tag: &str) {
 
 #[test]
 fn a_crossover_bot_makes_the_trades_of_its_backtest() {
-    compare(StrategyId::EmaCrossover, "ema-crossover");
+    compare(StrategyId::EmaCrossover, "ema-crossover", None);
 }
 
 #[test]
 fn a_momentum_bot_makes_the_trades_of_its_backtest() {
-    compare(StrategyId::MacdMomentum, "macd-momentum");
+    compare(StrategyId::MacdMomentum, "macd-momentum", None);
 }
 
 #[test]
 fn a_breakout_bot_makes_the_trades_of_its_backtest() {
-    compare(StrategyId::DonchianBreakout, "donchian-breakout");
+    compare(StrategyId::DonchianBreakout, "donchian-breakout", None);
+}
+
+#[test]
+fn a_bot_that_is_restarted_every_day_still_makes_the_trades_of_its_backtest() {
+    // A day is 24 bars and the crossover needs 50, so a bot that forgot its bars
+    // would never trade (B-66).
+    for (strategy, tag) in [
+        (StrategyId::EmaCrossover, "ema-crossover-restarted"),
+        (StrategyId::MacdMomentum, "macd-momentum-restarted"),
+        (StrategyId::DonchianBreakout, "donchian-breakout-restarted"),
+    ] {
+        compare(strategy, tag, Some(24));
+    }
 }

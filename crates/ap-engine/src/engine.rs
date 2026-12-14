@@ -26,9 +26,11 @@
 //!
 //! The registry is engine state, not trading state, so it is persisted beside
 //! the ledger as a JSON document by the caller that owns the daemon (D-080) and
-//! rehydrated with [`Engine::restore`]. Windows are not persisted: a resumed
-//! bot warms up again from the bars that arrive after the restart, which is the
-//! same window rule D-076 defines for a fresh bot.
+//! rehydrated with [`Engine::restore`]. Windows are not persisted.
+//! [`Engine::unfilled`] names the series whose running bots have not seen the
+//! bars from before they started, and [`Engine::fill`] takes those bars from
+//! whoever can look them up (B-66). Until then, and without such a source, a bot
+//! warms up from the bars that close while it runs.
 //!
 //! # Failures
 //!
@@ -41,6 +43,7 @@ use std::collections::BTreeMap;
 
 use ap_core::enums::{Actor, Timeframe};
 use ap_core::money::{Price, Qty};
+use ap_core::types::Candle;
 use ap_core::{BotId, OrderId};
 use ap_oms::{OmsError, OmsService};
 use ap_strategy::StrategySignal;
@@ -52,7 +55,7 @@ use crate::bars::MarkBarBuilder;
 use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
 use crate::event::{BarClose, BotDecision};
 use crate::execution::{Executed, execute, protect};
-use crate::runner::BotRunner;
+use crate::runner::{BotRunner, WarmUpError};
 
 /// Records a closed bar's close as its symbol's mark.
 ///
@@ -164,6 +167,21 @@ pub struct SeriesStatus {
     pub timeframe: Timeframe,
     /// Bars closed since the series started being watched.
     pub bars: u64,
+}
+
+/// The past that running bots on one series have not seen; see
+/// [`Engine::unfilled`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnfilledSeries {
+    /// Instrument.
+    pub symbol: String,
+    /// Bar size.
+    pub timeframe: Timeframe,
+    /// How many bars the largest window on the series holds.
+    pub bars: usize,
+    /// Open time of the bar being built: the bars wanted are the closed ones
+    /// before it.
+    pub until: Timestamp,
 }
 
 /// The bot registry and the bar-to-order path.
@@ -357,6 +375,69 @@ impl Engine {
                 placed.transpose().map(|placed| (*id, placed))
             })
             .collect()
+    }
+
+    /// Whether any running bot still lacks the bars from before it started or
+    /// resumed, on whatever series.
+    #[must_use]
+    pub fn needs_history(&self) -> bool {
+        self.bots.values().any(BotRunner::needs_history)
+    }
+
+    /// The series whose running bots started or resumed without the bars from
+    /// before that, once a price has started a bar there.
+    ///
+    /// Waiting for that bar is what makes the past and the live bars meet: the
+    /// past ends exactly where it opens.
+    #[must_use]
+    pub fn unfilled(&self) -> Vec<UnfilledSeries> {
+        let mut wanted: BTreeMap<(&str, Timeframe), usize> = BTreeMap::new();
+        for runner in self.bots.values().filter(|runner| runner.needs_history()) {
+            let spec = runner.spec();
+            let bars = wanted.entry((&spec.symbol, spec.timeframe)).or_default();
+            *bars = spec.window_bars.max(*bars);
+        }
+        wanted
+            .into_iter()
+            .filter_map(|((symbol, timeframe), bars)| {
+                Some(UnfilledSeries {
+                    symbol: symbol.to_owned(),
+                    timeframe,
+                    bars,
+                    until: self.bars.forming_open(symbol, timeframe)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Gives the bots that `series` was asked for the closed bars before it, and
+    /// returns how many bars each of them now holds.
+    ///
+    /// No bar of `history` is evaluated, and one that opens at or after
+    /// [`UnfilledSeries::until`] is left out. A bot that meanwhile missed a live
+    /// bar is not in the answer; [`unfilled`](Self::unfilled) names its series
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WarmUpError`] when `history` is not oldest first.
+    pub fn fill(
+        &mut self,
+        series: &UnfilledSeries,
+        history: &[Candle],
+    ) -> Result<Vec<(BotId, usize)>, WarmUpError> {
+        let forming = self.bars.forming_open(&series.symbol, series.timeframe);
+        let mut filled = Vec::new();
+        for (id, runner) in &mut self.bots {
+            if runner.needs_history()
+                && runner.spec().symbol == series.symbol
+                && runner.spec().timeframe == series.timeframe
+                && runner.fill(history, series.until, forming)?
+            {
+                filled.push((*id, runner.window().len()));
+            }
+        }
+        Ok(filled)
     }
 
     /// Closes every bar whose bucket ended, with no new mark; see

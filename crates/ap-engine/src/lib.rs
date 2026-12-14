@@ -45,7 +45,8 @@ pub use bot::{
 };
 pub use bus::EventBus;
 pub use engine::{
-    BotOutcome, Engine, EngineError, EngineStatus, PersistedBot, SeriesStatus, record_bar_mark,
+    BotOutcome, Engine, EngineError, EngineStatus, PersistedBot, SeriesStatus, UnfilledSeries,
+    record_bar_mark,
 };
 pub use event::{BarClose, BotDecision, EngineEvent};
 pub use execution::{Executed, ExecutionError, execute, protect};
