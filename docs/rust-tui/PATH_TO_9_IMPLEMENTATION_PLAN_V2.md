@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Proposed v2 — supersedes `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN.md` (v1) |
 | Date | 2026-12-14 |
-| Baseline commit | `6c5ab04` on `phase-5/engine-oms-risk` (`T-00a` slices 0–8 + `O-01` docs committed `55137b5`, `6c5ab04` and pushed; 2,346 tests passed, 10 skipped; owner decisions `D-119`–`D-121` recorded) |
+| Baseline commit | `6cf1ed7` on `phase-5/engine-oms-risk` (`V-01`, `V-02a`, `O-01a` done `8bd5f45`/`633fc95`/`1120d1b`; `V-02` pinned workflows `6cf1ed7` awaiting owner billing unlock; 5/45 core packages complete; full preflight PASS 2,346 passed, 10 skipped, parity 6/6, 88.66% line coverage; owner decisions `D-122`–`D-125` recorded) |
 | Current verified score | **6.2 / 10** overall (**6.9 / 10** core engine excluding unstarted Phase 6–8 crates; replaces v1's stale 7.6/10 — see §3) |
 | Target score | **9.0+ / 10** (earned by code + 3-OS CI + 8 weeks external field evidence) |
 | Execution model | 1 solo lead engineer + up to 2 concurrent AI coding agent sessions (3 tracks: A, B, C) |

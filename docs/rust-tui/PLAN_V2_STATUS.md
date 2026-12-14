@@ -7,13 +7,13 @@
 
 | Field | Value |
 | --- | --- |
-| **Active branch** | `phase-5/engine-oms-risk` (tracked by `origin/phase-5/engine-oms-risk`, pushed through `6c5ab04`) |
-| **Baseline commit** | `6c5ab04` (`O-01` docs on `55137b5` `T-00a` slices 2–8 + gate env fix on `03815e2` `AP-027` + `D-113` on `257ce17` execution board on `cef9f65` `D-112`) |
-| **Active package / slice** | `T-00a` Slices 0–8 + `O-01` docs **DONE + COMMITTED + PUSHED** (`55137b5`, `6c5ab04`); next: `V-01`, then parallel wave `V-02a`, `V-02`, `V-03`, `O-01a`, `O-04`, `P-00a` (all safe during Run 4) |
+| **Active branch** | `phase-5/engine-oms-risk` (tracked by `origin/phase-5/engine-oms-risk`, pushed through `6cf1ed7`; docs commit follows) |
+| **Baseline commit** | `6cf1ed7` (`V-02` pinned workflows on `8bd5f45` `V-01` preflight on `1120d1b` `O-01a` installer/packaging on `633fc95` `V-02a` licenses/metadata on `6c5ab04` `O-01` docs on `55137b5` `T-00a` slices 2–8) |
+| **Active package / slice** | `V-01`, `V-02a`, `O-01a` **DONE + COMMITTED** (`8bd5f45`, `633fc95`, `1120d1b`); `V-02` workflows pinned and committed (`6cf1ed7`) but hosted 3-OS run **BLOCKED** on owner clearing GitHub Actions billing (DEC-01); next safe wave: `V-03` cargo-fuzz, `V-04` IPC v1 contract freeze, `O-04` TUI snapshots (all allowed during Run 4) |
 | **Active Run 4 Guardrail** | **DO NOT TOUCH** `C:\Users\samue\.algopal\soak-e07c` (pid 19480, scheduled task `Algo Pal daemon check (7-day run)`, `bin\algopal-20261214.exe`). Ends **`2026-12-21T03:30Z`**. Read-only inspection only. |
-| **Next doc IDs** | Decision: **`D-122`** · Backlog: **`B-75`** (B-73 reserved for O-04 News/Calendar empty state) |
-| **Last known full gate** | `2026-12-14 18:52Z` (`T-00a` slices 2–8 + `plan-gate.sh` env fix): 2,346 passed, 10 skipped; parity 6/6; fmt/clippy/doctests/deny/audit exit 0 |
-| **Build target & cleanup** | `CARGO_TARGET_DIR` = `C:/Users/samue/.algopal-audit-20261213/target` (~12 GB, C: 41 GB free after full gate) · Cleanup: `bash scripts/dev/plan-gate.sh cleanup --dry-run` |
+| **Next doc IDs** | Decision: **`D-126`** · Backlog: **`B-76`** (B-73 reserved for O-04 News/Calendar empty state) |
+| **Last known full gate** | `2026-12-14 22:22Z` PowerShell `preflight.ps1 --stamp` (dirty tree at `0f7442b`, before V-01/V-02a/O-01a commits): **overall PASS** in 27m59s — fmt/clippy 3s, nextest 94s (2,346 passed, 10 skipped), parity 8s (6/6), doctests 53s, deny 23s, audit 10s, coverage 1,481s (**88.66% line**); stamp at `target/preflight-stamp.json` |
+| **Build target & cleanup** | `CARGO_TARGET_DIR` = `C:/Users/samue/.algopal-audit-20261213/target` plus `llvm-cov-target` coverage build; `C:` free ~26 GB after coverage gate (above 15 GB floor) · Cleanup: `bash scripts/dev/plan-gate.sh cleanup --dry-run` |
 | **Owner-approved operating protocol (2026-12-14, `D-120`)** | Lead commits each finished gated slice locally without a per-commit ask; approved commits are pushed to `origin/phase-5/engine-oms-risk` as we go; merge, tags/releases, branch ops, deletes, history rewrites and stopping live services still need a fresh yes (one action each). Cleanup `--apply` freely; `--prune-pdbs` only when C: free < 15 GB. Up to 5 parallel subagents on disjoint crates; one full gate per integrated wave; branch stays `phase-5/engine-oms-risk`; `T-01` closeout pre-approved at `2026-12-21T03:30Z` (never before). |
 
 ### Gate Progress Summary (45 Core + 2 Optional = 47 Packages)
@@ -21,9 +21,9 @@
 | Gate | Scope | Done | In Progress | Remaining | Status |
 | --- | --- | ---: | ---: | ---: | --- |
 | **G1 — Trust Loop** | `T-00a..T-07a` (10 pkgs) | 1 (`T-00a`, `55137b5`) | 0 | 9 | `T-00a` done; `T-01` waits for Run 4 end (`2026-12-21T03:30Z`) |
-| **G2 — Prove & Ship** | `V-01..V-06` (7 pkgs) | 0 | 0 | 7 | Starting with `V-01`; `V-02a`/`V-02`/`V-03` safe during Run 4 (hosted runners blocked by owner's GitHub billing lock until fixed, `DEC-01`) |
+| **G2 — Prove & Ship** | `V-01..V-06` (7 pkgs) | 2 (`V-01` `8bd5f45`, `V-02a` `633fc95`) | 1 (`V-02` `6cf1ed7`, hosted run blocked by GitHub billing lock `DEC-01`) | 4 | `V-03` fuzz + `V-04` IPC contract freeze safe during Run 4; `V-05` needs signed release/v2 CI; `V-06` needs `T-03a` |
 | **G3 — Research Depth** | `R-01a..R-04` (+ opt `R-05`) | 0 | 0 | 5 (+1 opt) | Queued after `T-01` |
-| **G4 — Onboarding & Ops** | `O-01..O-05` (6 pkgs) | 1 (`O-01`, `6c5ab04`) | 0 | 5 | `O-01a`, `O-04` safe during Run 4 |
+| **G4 — Onboarding & Ops** | `O-01..O-05` (6 pkgs) | 2 (`O-01` `6c5ab04`, `O-01a` `1120d1b`) | 1 (`O-04` next safe wave) | 4 | `O-04` safe during Run 4; `O-02` needs `T-01`; `O-05` needs `O-02`+`V-05` |
 | **G5 — Audited MCP** | `M-01..M-07` (+ opt `M-08`) | 0 | 0 | 7 (+1 opt) | Queued after `V-04` + `T-04` |
 | **G6 — Plugins & Hosts** | `P-00a..P-05` (6 pkgs) | 0 | 0 | 6 | Queued after `V-01` / `M-05` |
 | **G7 — Venue Realism** | `N-01..N-04` (4 pkgs) | 0 | 0 | 4 | Queued after `T-03`, `T-07a`, `P-00a` |
@@ -68,9 +68,9 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 ### WS2 — Verification, CI & Release Engineering (Gate G2)
 | Status | ID | Package | Deps | Run 4 Constraint | Commit(s) | Notes |
 | :---: | --- | --- | --- | --- | --- | --- |
-| `[ ]` | `V-01` | Hash-stamped preflight gate | — | **SAFE NOW** | — | — |
-| `[ ]` | `V-02a` | Licenses (`LICENSE-MIT`/`APACHE`), `THIRD_PARTY_NOTICES.md`, `AP-025` hygiene | `V-01` | **SAFE NOW** | — | — |
-| `[ ]` | `V-02` | Real 3-OS GitHub Actions CI (Linux/macOS/Windows, pinned SHAs) | `V-01` | **SAFE NOW** | — | — |
+| `[x]` | `V-01` | Hash-stamped preflight gate | — | **SAFE NOW** | `8bd5f45` | `preflight.ps1`/`preflight.sh` with fmt, clippy -D warnings, nextest, parity, doctests, deny, audit, `cargo llvm-cov` JSON; full PS stamp PASS 2,346/10 skipped, parity 6/6, 88.66% line; `--quick` verified both shells; bash full coverage not run yet |
+| `[x]` | `V-02a` | Licenses (`LICENSE-MIT`/`APACHE`), `THIRD_PARTY_NOTICES.md`, `AP-025` hygiene | `V-01` | **SAFE NOW** | `633fc95` | Dual MIT/Apache + LICENSE pointer, SECURITY.md, CONTRIBUTING.md, docs/DATA_LICENSING.md, generated THIRD_PARTY_NOTICES.md (42 direct crates from 561 locked packages), repository + cargo-binstall metadata; AP-025 policy D-119 |
+| `[~]` | `V-02` | Real 3-OS GitHub Actions CI (Linux/macOS/Windows, pinned SHAs) | `V-01` | **SAFE NOW** | `6cf1ed7` | Workflows pinned by 40-char SHA + least privilege; 3-OS matrix runs `preflight.sh --stamp` / `preflight.ps1 -Stamp` with cargo-llvm-cov and llvm-tools-preview, 90-min timeout; YAML validated. Hosted `gh run` still blocked by GitHub billing lock (DEC-01) — needs owner |
 | `[ ]` | `V-03` | 7 `cargo-fuzz` parser targets | `V-01` | **SAFE NOW** | — | — |
 | `[ ]` | `V-04` | Freeze IPC v1 contract (`1 MiB` line cap, golden fixtures, deprecate pre-D-111 fallback) | `V-01`, `T-00a` | Deprecate fallback after Run 4 | — | — |
 | `[ ]` | `V-05` | 3-OS signed release pipeline + SBOM + checksums | `V-02`, `V-02a`, `O-01a` | — | — | — |
@@ -90,7 +90,7 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 | Status | ID | Package | Deps | Run 4 Constraint | Commit(s) | Notes |
 | :---: | --- | --- | --- | --- | --- | --- |
 | `[x]` | `O-01` | Rewrite `README.md`, `SECURITY.md`, `PRIVACY.md` | — | **SAFE NOW** | `6c5ab04` | README.md (Rust-first) + `docs/PRIVACY.md` committed 2026-12-14; `SECURITY.md` lands with `V-02a` per its package scope |
-| `[ ]` | `O-01a` | Fix installer (`AP-029`) + Homebrew/Scoop/Winget manifests | `O-01` | **SAFE NOW** | — | — |
+| `[x]` | `O-01a` | Fix installer (`AP-029`) + Homebrew/Scoop/Winget manifests | `O-01` | **SAFE NOW** | `1120d1b` | Installer to `%LOCALAPPDATA%\Programs\AlgoPal` (AP-029), SHA-256 fail-closed, HTTPS guard, downgrade guard, legacy notice; 11/11 lifecycle checks pass; Scoop manifest + Homebrew template + packaging README + RELEASING/README docs. Winget deferred to V-05 (needs signed/public artifact) |
 | `[ ]` | `O-02` | `algopal tour` interactive offline onboarding | `O-01`, `T-01` | — | — | — |
 | `[ ]` | `O-03` | `doctor --json` (incl. stale tokens), `daemon health --json`, price alerts + webhooks, `OPERATIONS.md` + 4 runbooks | `T-03`, `T-07a` | — | — | — |
 | `[ ]` | `O-04` | TUI 80x24 & 200x60 `insta` snapshots, `[KILL]` mouse-click test, News/Calendar empty state (`B-73`), `--plain`/`NO_COLOR` tests | `O-01` | **SAFE NOW** (after `O-01`) | — | — |
@@ -180,6 +180,16 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 - **External finding:** GitHub Actions jobs fail in ~3 s; annotation on run `48828005447`: "The job was not started because your account is locked due to a billing issue." The owner will fix billing; pinned workflows can be prepared but hosted runs cannot execute until then.
 - **Not tested:** nothing new in this entry; push verified (`git status -sb` shows in sync). Run 4 untouched.
 - **Next exact step:** `V-01` (hash-stamped `scripts/dev/preflight.ps1`/`.sh` and stamp verification), then parallel wave `V-02a`, `V-02`, `V-03`, `O-01a`, `O-04`, `P-00a`.
+
+### Entry 004 — 2026-12-14 (`V-01`, `V-02a`, `O-01a` done; `V-02` workflows prepared/blocked)
+- **Status:** `V-01`, `V-02a`, `O-01a` DONE and committed (`8bd5f45`, `633fc95`, `1120d1b`); `V-02` committed (`6cf1ed7`) with hosted runs blocked by GitHub Actions billing (DEC-01). Parallel subagent wave `deleg_aa190516` produced the initial governance docs; V-01, V-02, O-01a, coverage wiring and verification were done by the lead.
+- **RED / failure proof:** no TDD test for these docs/CI packages; installer lifecycle test `scripts/install/test-install-lifecycle.ps1` had one mock regex failure caused by `Out-String` line wrapping (fixed with `-Width 4096`) and now passes **11 checks / 0 failed** (fresh install, same-version no-op, upgrade, downgrade guard, checksum missing/mismatch, non-HTTPS URL, legacy/data-folder refusal, legacy notice, simulated uninstall keeps data). PowerShell stamp first failed because `$Stamp`/`$stamp` collide case-insensitively; fixed with `$stampDoc`. Bash stamp failed `SCAN_STATE: unbound variable`; fixed `SECRET_`→`SCAN_`.
+- **Changes:** `scripts/dev/preflight.sh` (new POSIX gate), `scripts/dev/preflight.ps1` (hash-stamped full gate + coverage by default, `-Quick` skips coverage, `-NoCoverage` opt-out, cargo bin PATH), `scripts/dev/cargo-env.ps1` (forward-slash `LIB`/`INCLUDE` matching `cargo-env.sh` to keep one `libduckdb-sys` fingerprint), `scripts/dev/release.ps1` (bundles `LICENSE-MIT`/`LICENSE-APACHE`), `scripts/install/install.ps1` (`%LOCALAPPDATA%\Programs\AlgoPal`, SHA-256 against `SHA256SUMS.txt`, HTTPS-only, downgrade guard), `scripts/install/test-install-lifecycle.ps1`, `packaging/{scoop,homebrew,README.md}`, `LICENSE*`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/DATA_LICENSING.md`, `THIRD_PARTY_NOTICES.md`, Cargo repository/cargo-binstall metadata, `deny.toml` B-75 pointer, `.github/workflows/{rust-ci,web-ci}.yml` pinned actions, `README.md`/`RELEASING.md` updates.
+- **Verification:** full PowerShell preflight with coverage on dirty tree `0f7442b` **overall PASS** in 27m59s: fmt 3.2s, clippy 2.8s, nextest 93.7s (**2,346 passed, 10 skipped**), parity 7.8s (**6/6**), doctests 52.8s, deny 23.3s, audit 9.5s, coverage 1,481.3s (**88.66% line**); stamp `target/preflight-stamp.json` schema_version 1 with `counts` and `coverage`. Bash `preflight.sh --quick --stamp` PASS; PS `-Quick -Stamp` PASS; both YAML workflows parse and every `uses:` is a 40-char SHA (`checkout 11d5960`, `rust-toolchain e3de266`, `rust-cache d1527c8`, `install-action 062d828`, `upload-artifact ea165f`, `setup-node 49933ea` verified via `gh api`). Installer lifecycle 11/11. `cargo metadata --no-deps` confirmed workspace repository and `ap-cli` binstall metadata.
+- **Cleanup:** `libduckdb-sys` cache preserved; coverage added `target/llvm-cov-target` (~3.5 GB mid-build); C: free ~26 GB (above 15 GB floor). Scratch `cargo-install-target` from installing cargo-llvm-cov is disposable.
+- **Not tested:** hosted GitHub Actions run (billing lock; no `gh run list` log yet); Linux/macOS builds; bash full `preflight.sh --stamp` with coverage (costly, PS full covers same gates; quick verified); winget manifest (deferred to V-05); coverage on CI fresh runners may approach 60 min (timeout set 90).
+- **Commit:** `633fc95` (V-02a), `1120d1b` (O-01a), `8bd5f45` (V-01), `6cf1ed7` (V-02).
+- **Next exact step:** parallel safe wave on disjoint trees — `V-03` (strip-push before share, 100k runs), `V-04` (5 §8 contracts frozen + IPC fixtures; pre-D-111 fallback kept until after Run 4), `O-04` (snapshots at 80x24/200x60, mouse-click kill, News/Calendar empty state, NO_COLOR); then `V-06` after `T-03a` and `T-01` after `2026-12-21T03:30Z`.
 
 <!-- APPEND NEW ENTRIES BELOW USING THIS FORMAT:
 ### Entry NNN — YYYY-MM-DD (<Task ID> / <Slice>)
