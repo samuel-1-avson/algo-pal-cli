@@ -13,6 +13,8 @@
 //!   `Europe/London`, ...); the trading-day roll resolves it at runtime.
 //! - risk percentages are finite and within `0..=100`, leverage within
 //!   `1..=10`, and the order notional is positive.
+//! - the loss that raises the first alert is above 0 and up to 100 percent of
+//!   its limit.
 //! - the AI monthly budget is not negative, and provider keys are references
 //!   (`keyring:<name>` or `env:<VAR>`), never inline values.
 //! - an enabled MCP HTTP transport binds a loopback address; `0.0.0.0` and
@@ -25,7 +27,9 @@ use std::net::SocketAddr;
 
 use ap_core::enums::ProviderId;
 
-use crate::config::{AiConfig, AppConfig, Currency, DataConfig, McpConfig, Mode, RiskConfig};
+use crate::config::{
+    AiConfig, AlertsConfig, AppConfig, Currency, DataConfig, McpConfig, Mode, RiskConfig,
+};
 use crate::policy::to_policy_for;
 use crate::timezone::is_iana_time_zone;
 
@@ -74,6 +78,7 @@ pub fn validate(config: &AppConfig) -> Result<(), ValidationError> {
     check_timezone(&config.timezone)?;
     check_currency(config.reporting_currency)?;
     check_risk(&config.risk)?;
+    check_alerts(&config.alerts)?;
     check_data(&config.data)?;
     check_policy(config)?;
     check_ai(&config.ai)?;
@@ -154,6 +159,18 @@ fn check_risk(risk: &RiskConfig) -> Result<(), ValidationError> {
         ));
     }
 
+    Ok(())
+}
+
+/// Zero would be an alert for every loss, however small.
+fn check_alerts(alerts: &AlertsConfig) -> Result<(), ValidationError> {
+    let warning = alerts.loss_warning_pct;
+    if !warning.is_finite() || warning <= 0.0 || warning > 100.0 {
+        return Err(ValidationError::new(
+            "alerts.loss_warning_pct",
+            "must be a finite percentage above 0 and up to 100",
+        ));
+    }
     Ok(())
 }
 

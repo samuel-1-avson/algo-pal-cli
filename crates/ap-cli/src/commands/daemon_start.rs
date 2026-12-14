@@ -41,6 +41,7 @@ use crate::output::Output;
 
 use super::Dispatched;
 use super::daemon::feed_spec_of;
+use super::daemon_record::Ending;
 use super::ledger::{EXIT_STATE, LedgerContext, ensure_parent, path_text};
 
 /// How long a daemon may take to open its ledger and answer.
@@ -86,6 +87,7 @@ pub async fn start(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatched,
     let printed = printed_path(&store);
     let output = private_file(&printed)
         .map_err(|error| failed(format!("{}: {error}", path_text(&printed))))?;
+    let last = Ending::of(&store);
     let before = output.metadata().map_or(0, |file| file.len());
     let mut command = daemon_command(args, &store, &paths, output)?;
     let (mut child, detached) =
@@ -125,6 +127,9 @@ pub async fn start(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatched,
     ))?;
     out.text(&format!("log     {}", path_text(&paths.log_dir)))?;
     out.text(&format!("stop    algopal daemon stop{option}"))?;
+    if let (Ending::Broke(_), Some(words)) = (last, last.words()) {
+        out.text(&format!("note    {words}"))?;
+    }
     if !detached {
         out.text(
             "note    it may end together with the program this was typed in, which keeps the \

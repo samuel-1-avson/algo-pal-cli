@@ -1551,11 +1551,27 @@ impl AppState {
     pub(crate) fn daemon_heard(&mut self, snapshot: DaemonSnapshot) {
         let back = matches!(self.daemon_link(), DaemonLink::Lost { .. });
         let pid = snapshot.health.pid;
-        self.daemon.heard(snapshot);
+        let alerts = self.daemon.heard(snapshot);
         if back {
             self.notify(
                 ToastSeverity::Success,
                 &format!("Daemon is back (pid {pid})"),
+            );
+        }
+        // Several at once are one message: a toast is short and they come fast.
+        if let [first, others @ ..] = &alerts[..] {
+            let severity = if first.critical {
+                ToastSeverity::Error
+            } else {
+                ToastSeverity::Warning
+            };
+            let more = match others.len() {
+                0 => String::new(),
+                count => format!(" ({count} more in Governance)"),
+            };
+            self.notify(
+                severity,
+                &format!("{}: {}{more}", first.title, first.message),
             );
         }
         self.show_daemon_in_chrome();
@@ -1590,7 +1606,7 @@ impl AppState {
                         .as_ref()
                         .ok()
                         .map(|bots| count(bots.iter().filter(|bot| is_running(bot)).count())),
-                    alerts: None,
+                    alerts: daemon.health.alerts.as_ref().map(|rows| count(rows.len())),
                 };
                 let halted = daemon
                     .kill_switch

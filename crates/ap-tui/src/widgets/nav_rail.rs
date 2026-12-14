@@ -117,11 +117,11 @@ fn counter(workspace: Workspace, counts: RailCounts, halted: bool) -> Option<(St
             (Some(positions), None) => Some((positions.to_string(), ColorRole::Muted)),
             _ => None,
         },
-        Workspace::Intelligence => counts
+        Workspace::Governance if halted => Some(("HALT".to_owned(), ColorRole::Danger)),
+        Workspace::Governance => counts
             .alerts
             .filter(|alerts| *alerts > 0)
             .map(|alerts| (alerts.to_string(), ColorRole::Warn)),
-        Workspace::Governance => halted.then(|| ("HALT".to_owned(), ColorRole::Danger)),
         _ => None,
     }
 }
@@ -364,8 +364,14 @@ mod tests {
             Some(("2/1".to_owned(), ColorRole::Up))
         );
         assert_eq!(
-            counter(Workspace::Intelligence, reported, false),
+            counter(Workspace::Governance, reported, false),
             Some(("3".to_owned(), ColorRole::Warn))
+        );
+        assert_eq!(counter(Workspace::Intelligence, reported, false), None);
+        // A stopped account outranks whatever else is wrong with it.
+        assert_eq!(
+            counter(Workspace::Governance, reported, true),
+            Some(("HALT".to_owned(), ColorRole::Danger))
         );
     }
 }

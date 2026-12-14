@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ap_api::ipc::IpcError;
-use ap_api::{BotView, DaemonSnapshot, Monitor};
+use ap_api::{AlertView, BotView, DaemonSnapshot, Monitor};
 use jiff::Timestamp;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -130,9 +130,21 @@ impl DaemonState {
         };
     }
 
-    pub(crate) fn heard(&mut self, snapshot: DaemonSnapshot) {
+    /// Takes the answer in and returns the alerts that are new in it, or worse.
+    pub(crate) fn heard(&mut self, snapshot: DaemonSnapshot) -> Vec<AlertView> {
+        let known = self.last.as_ref();
+        let known = known.and_then(|last| last.health.alerts.as_deref());
+        let same = |alert: &AlertView| {
+            known
+                .unwrap_or_default()
+                .iter()
+                .any(|it| it.id == alert.id && it.critical >= alert.critical)
+        };
+        let alerts = snapshot.health.alerts.iter().flatten();
+        let news = alerts.filter(|alert| !same(alert)).cloned().collect();
         self.last = Some(snapshot);
         self.problem = None;
+        news
     }
 
     pub(crate) fn missed(&mut self, why: String) {

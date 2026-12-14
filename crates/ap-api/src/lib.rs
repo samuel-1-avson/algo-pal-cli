@@ -36,13 +36,13 @@ pub mod types;
 
 pub use client::ApiClient;
 pub use error::ApiError;
-pub use monitor::{DaemonHealth, DaemonSnapshot, Monitor, Part, risk_status};
+pub use monitor::{DaemonHealth, DaemonSnapshot, Monitor, Part, daemon_health, risk_status};
 pub use types::{
-    API_VERSION, AccountListParams, ApiCapabilities, BacktestRunRequest, BacktestRunResponse,
-    BookResult, BotControlParams, BotCreateParams, BotInfoParams, BotResponse, BotView,
-    BotsListResponse, CandlesQuery, CandlesResponse, DaemonStopResponse, EngineControlParams,
-    EngineControlResponse, EngineStatusResponse, FillView, HealthResponse, HealthStatus,
-    KillSetParams, KillStatusParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS,
+    API_VERSION, AccountListParams, AlertView, ApiCapabilities, BacktestRunRequest,
+    BacktestRunResponse, BookResult, BotControlParams, BotCreateParams, BotInfoParams, BotResponse,
+    BotView, BotsListResponse, CandlesQuery, CandlesResponse, DaemonStopResponse,
+    EngineControlParams, EngineControlResponse, EngineStatusResponse, FillView, HealthResponse,
+    HealthStatus, KillSetParams, KillStatusParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS,
     METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE, METHOD_BOTS_INFO,
     METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS,
     METHOD_KILL_SET, METHOD_KILL_STATUS, METHOD_ORDER_CANCEL, METHOD_RISK_STATUS,

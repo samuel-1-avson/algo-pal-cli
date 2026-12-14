@@ -29,7 +29,7 @@ use serde_json::json;
 
 use crate::ipc::{self, Endpoint, IpcError, METHOD_NOT_FOUND};
 use crate::types::{
-    AccountListParams, BotView, FillView, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS,
+    AccountListParams, AlertView, BotView, FillView, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS,
     METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_LIST, METHOD_KILL_STATUS, METHOD_RISK_STATUS, OrderView,
     PositionView, RiskStatusResponse,
 };
@@ -70,6 +70,10 @@ pub struct DaemonHealth {
     /// Whether the loop is failing right now.
     #[serde(default)]
     pub pump_failing: bool,
+    /// What needs a person now, the most urgent first. `None` from a daemon that
+    /// is too old to look for it: that is not the same as nothing.
+    #[serde(default)]
+    pub alerts: Option<Vec<AlertView>>,
 }
 
 /// One look at a daemon.
@@ -130,10 +134,7 @@ impl Monitor {
     }
 
     async fn look(&mut self, endpoint: &Endpoint) -> Result<DaemonSnapshot, IpcError> {
-        let health = ipc::call(endpoint, "system.health", json!({})).await?;
-        let health = serde_json::from_value(health).map_err(|error| IpcError::Protocol {
-            message: error.to_string(),
-        })?;
+        let health = health(endpoint).await?;
         let list = |all, limit| AccountListParams {
             book: None,
             all,
@@ -179,6 +180,23 @@ impl Monitor {
         self.kill = Some((level.clone(), Instant::now() + rest));
         Ok(level)
     }
+}
+
+/// Asks the daemon that owns `store` how it is.
+///
+/// # Errors
+///
+/// As for [`Monitor::read`].
+pub async fn daemon_health(store: &Path) -> Result<DaemonHealth, IpcError> {
+    let endpoint = Endpoint::for_store(store);
+    in_time(health(&endpoint)).await
+}
+
+async fn health(endpoint: &Endpoint) -> Result<DaemonHealth, IpcError> {
+    let reply = ipc::call(endpoint, "system.health", json!({})).await?;
+    serde_json::from_value(reply).map_err(|error| IpcError::Protocol {
+        message: error.to_string(),
+    })
 }
 
 /// Asks the daemon that owns `store` for the account and the limits it enforces.

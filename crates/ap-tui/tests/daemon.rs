@@ -4,8 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ap_api::{
-    BookResult, BotView, DaemonHealth, DaemonSnapshot, FillView, OrderView, PositionView, RiskDay,
-    RiskStatusResponse,
+    AlertView, BookResult, BotView, DaemonHealth, DaemonSnapshot, FillView, OrderView,
+    PositionView, RiskDay, RiskStatusResponse,
 };
 use ap_core::types::RiskPolicy;
 use ap_tui::{
@@ -82,6 +82,7 @@ fn daemon() -> DaemonSnapshot {
             last_pump_error: None,
             pump_errors: 0,
             pump_failing: false,
+            alerts: Some(Vec::new()),
         },
         bots: Ok(vec![
             bot(TREND, "btc-trend", "ema_crossover", "running"),
@@ -139,12 +140,12 @@ fn daemon() -> DaemonSnapshot {
     }
 }
 
-/// A daemon from before `risk.status`.
+/// A daemon from before `risk.status` and alerts.
 fn older_daemon() -> DaemonSnapshot {
-    DaemonSnapshot {
-        risk: Err("this daemon is from an older version".to_owned()),
-        ..daemon()
-    }
+    let mut older = daemon();
+    older.risk = Err("this daemon is from an older version".to_owned());
+    older.health.alerts = None;
+    older
 }
 
 /// A session at noon that watches a named ledger.
@@ -358,7 +359,8 @@ fn what_an_older_daemon_cannot_say_is_unknown_and_not_a_default() {
         Workspace::Governance,
         &[
             "Kill Switch     OFF",
-            "unknown: this daemon is from an older version",
+            "Alerts          unknown: this daemon is from an older version",
+            "Limits          unknown: this daemon is from an older version",
             &format!("algopal risk show {option}"),
         ],
     );
@@ -476,6 +478,109 @@ fn a_failing_trading_loop_is_not_a_healthy_daemon() {
             "btc-trend starts cold",
         ],
     );
+}
+
+fn alert(id: &str, critical: bool, title: &str, message: &str) -> AlertView {
+    AlertView {
+        id: id.to_owned(),
+        critical,
+        title: title.to_owned(),
+        message: message.to_owned(),
+        since: ago(90),
+    }
+}
+
+#[test]
+fn an_alert_of_the_daemon_is_seen_once_and_listed_until_it_ends() {
+    let mut state = connected();
+    assert_hides(&state, Workspace::Governance, &["ALERT"]);
+
+    let mut close = daemon();
+    let text = "today's loss is 1.65% and the limit 2%; at the limit, orders that add risk are \
+                refused";
+    close.health.alerts = Some(vec![alert(
+        "daily_loss",
+        false,
+        "Daily loss near its limit",
+        text,
+    )]);
+    hears(&mut state, close.clone());
+    let toasts = |state: &AppState| state.toasts().visible().len();
+    assert_eq!(toasts(&state), 1);
+    let last = state
+        .toasts()
+        .visible()
+        .last()
+        .unwrap()
+        .message()
+        .to_owned();
+    assert!(
+        last.contains("Daily loss near its limit: today's"),
+        "{last}"
+    );
+    // The next look, a second later, brings the same alert.
+    hears(&mut state, close.clone());
+    assert_eq!(toasts(&state), 1);
+    for (width, height) in SIZES {
+        let shown = draw(&state, Workspace::Governance, width, height);
+        let shown = shown.backend().to_string();
+        assert!(shown.contains("ALERT"), "{width}x{height}:\n{shown}");
+    }
+    assert_shows(
+        &state,
+        Workspace::Governance,
+        &[
+            "Daily loss near its limit",
+            "1.65% and the limit 2%",
+            "since 11:58 UTC",
+        ],
+    );
+
+    // All of it can be read on the smallest screen.
+    let shown = draw(&state, Workspace::Governance, 80, 24);
+    insta::with_settings!(
+        { snapshot_path => "../snapshots", prepend_module_to_snapshot => false },
+        { insta::assert_snapshot!("daemon_alert_80x24", shown.backend()); }
+    );
+
+    // Worse is news, and so is another one.
+    let mut reached = close;
+    reached.health.alerts = Some(vec![
+        alert("daily_loss", true, "Daily loss limit reached", "2.1%"),
+        alert("feed", true, "Market feed down", "no prices"),
+    ]);
+    hears(&mut state, reached);
+    assert_eq!(toasts(&state), 2, "two at once are one message");
+    let last = state
+        .toasts()
+        .visible()
+        .last()
+        .unwrap()
+        .message()
+        .to_owned();
+    assert!(
+        last.contains("Daily loss limit reached") && last.contains("1 more"),
+        "{last}"
+    );
+
+    hears(&mut state, daemon());
+    assert_hides(&state, Workspace::Governance, &["ALERT"]);
+}
+
+#[test]
+fn alerts_are_counted_where_they_are_listed() {
+    let mut state = connected();
+    let mut two = daemon();
+    two.health.alerts = Some(vec![
+        alert("bot:1", true, "Bot halted", "one"),
+        alert("bot:2", true, "Bot halted", "two"),
+    ]);
+    hears(&mut state, two);
+    assert_eq!(state.chrome().counts.alerts, Some(2));
+    // Nobody knows them any more once the daemon is gone.
+    let _ = reduce(&mut state, Action::DaemonMissed("gone".into()));
+    assert_eq!(state.chrome().counts.alerts, None);
+    assert_shows(&state, Workspace::Governance, &["ALERT", "Bot halted"]);
 }
 
 /// The app only reads. Whoever presses the button must learn that at once, with

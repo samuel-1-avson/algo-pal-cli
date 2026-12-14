@@ -163,3 +163,17 @@ Found on the way and fixed (B-69): `algopal risk show` took its limits from the 
 | Real program | Started on the live Hyperliquid feed from a terminal that was then closed: the daemon streamed on. `daemon logs -f` showed a halt, a stop and a new start |
 
 AP-011 is closed with this. Not tested: Linux and macOS, which have their own way of starting the process. A daemon ends when the user signs out of Windows; only a service would not.
+
+## 11. Follow-up on 2026-12-14: alerts on this computer (optional improvement 6)
+
+| | |
+| --- | --- |
+| Problem | A halted bot, a fault, a dead feed or a loss near its limit was in the log or on a screen, for whoever looked. Run 3 ended after three hours and nobody knew |
+| Correction | The daemon looks at itself once a second and alerts its owner: log, `daemon status`, the app and a desktop notification. `daemon check` notifies when the daemon itself is gone (D-109) |
+| Files | `ap-cli`: `daemon_alerts.rs`, `daemon_check.rs`, `daemon_record.rs` and `desktop.rs` (new), `daemon.rs`, `daemon_health.rs`, `daemon_start.rs`, `cli.rs`. `ap-api`: `monitor.rs`, `types.rs`. `ap-config`: `config.rs`, `validate.rs`. `ap-tui`: `daemon.rs`, `state.rs`, `daemon_panes.rs`, `nav_rail.rs` |
+| New dependency | `notify-rust` 4.19 (MIT or Apache-2.0), the plan's choice |
+| Failed first | 26 tests, all but one with the types in place and nothing behind them. The last one: asked about the 7-day run, whose daemon is older, the check said `no alerts` where it should have said unknown. Two more came with the code: several alerts in one notification, and a daemon that hangs |
+| After | 2,294 tests passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0 |
+| Real program | On a ledger of its own and the live Hyperliquid feed: Windows took a notification for a test, a halted bot, a killed daemon and the halted bot after the restart. After `daemon stop` the check stayed quiet |
+
+What this does not do: nothing is sent to a phone or another computer. Nothing runs `daemon check` until it is put into the system's task scheduler. A daemon from before this change writes no record, so the check reports it as gone once it does not answer, whoever ended it. A feed that fails was tested with a scripted feed, not by cutting the network. Not tested: Linux and macOS.

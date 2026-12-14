@@ -81,6 +81,7 @@ async fn an_older_daemon_is_readable_and_its_slow_answer_is_not_asked_for_every_
     for _ in 0..3 {
         let look = monitor.read().await.unwrap();
         assert_eq!(look.health.pid, 7);
+        assert_eq!(look.health.alerts, None, "unknown, and not none");
         assert_eq!(look.positions, Ok(Vec::new()));
         assert_eq!(look.kill_switch.as_deref(), Ok("halt"));
         let why = look.risk.unwrap_err();
@@ -122,6 +123,23 @@ async fn one_refused_list_does_not_hide_the_others_or_become_empty() {
     let unknown = look.fills.unwrap_err();
     assert!(unknown.contains("unknown form"), "{unknown}");
     assert_eq!(look.working, Ok(Vec::new()));
+}
+
+#[tokio::test]
+async fn the_alerts_of_a_daemon_come_with_its_health() {
+    let (_daemon, mut monitor) = daemon("alerts", |method| match method {
+        "system.health" => Ok(json!({
+            "ok": true, "pid": 7, "alerts": [{
+                "id": "feed", "critical": true, "title": "Market feed down",
+                "message": "no prices", "since": 1_765_700_000_000_i64,
+            }],
+        })),
+        other => older(other),
+    });
+    let alerts = monitor.read().await.unwrap().health.alerts.unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].title, "Market feed down");
+    assert!(alerts[0].critical);
 }
 
 #[tokio::test]

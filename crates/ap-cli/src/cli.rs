@@ -223,6 +223,23 @@ pub enum DaemonCommand {
     Status(DaemonStoreArgs),
     /// Print or follow the daemon log.
     Logs(DaemonLogsArgs),
+    /// Notify when the daemon should be running and is not.
+    ///
+    /// The daemon itself cannot say that it died or that the computer was off, so
+    /// have the system's task scheduler run this, for example every hour. It stays
+    /// quiet while the daemon answers and after `daemon stop`.
+    Check(DaemonCheckArgs),
+}
+
+/// Options of `daemon check`.
+#[derive(Debug, Clone, Args)]
+pub struct DaemonCheckArgs {
+    /// Ledger whose daemon is checked.
+    #[command(flatten)]
+    pub store: DaemonStoreArgs,
+    /// Show a test notification instead, to see that alerts reach you.
+    #[arg(long)]
+    pub test_notification: bool,
 }
 
 /// Options of `daemon run` and `daemon status`.

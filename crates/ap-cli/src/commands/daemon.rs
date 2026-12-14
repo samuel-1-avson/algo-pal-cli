@@ -42,8 +42,16 @@
 //! A running daemon writes a daily log under the configured log directory
 //! (`algopal config path`), through the redacting subscriber of
 //! [`ap_config::logging`]. It records the start, the stop, faults, recoveries,
-//! halted bots, feed changes and kill-switch changes: a paper run that dies
+//! alerts, halted bots, feed changes and kill-switch changes: a paper run that dies
 //! overnight has to leave a reason (AP-011). One-shot commands do not log.
+//!
+//! # Alerts
+//!
+//! Once a second the daemon looks for what needs a person: a halted bot, a loss
+//! near its limit, a trading loop or a feed that does not work. What it finds is
+//! logged, in the health reply and, unless `[alerts] desktop` is off, shown as a
+//! desktop notification; see `super::daemon_alerts`. That the daemon itself is
+//! gone is for `daemon check` to say, from the record in `super::daemon_record`.
 //!
 //! # Wire contract
 //!
@@ -56,14 +64,14 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ap_api::ipc::{self, Endpoint, Handler, IpcError, RpcError};
 use ap_api::{
-    AccountListParams, BotControlParams, BotCreateParams, BotInfoParams, BotResponse, BotView,
-    BotsListResponse, DaemonStopResponse, EngineControlParams, EngineControlResponse,
+    AccountListParams, AlertView, BotControlParams, BotCreateParams, BotInfoParams, BotResponse,
+    BotView, BotsListResponse, DaemonStopResponse, EngineControlParams, EngineControlResponse,
     EngineStatusResponse, KillSetParams, KillStatusParams, METHOD_ACCOUNT_FILLS,
     METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE,
     METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL,
@@ -89,7 +97,10 @@ use crate::output::{Outcome, Output};
 
 use super::Dispatched;
 use super::account::{Filter, Listing, show_in};
+use super::daemon_alerts::{Alerts, Look, News, halted_bots, limits, message, trouble};
 use super::daemon_health::Health;
+use super::daemon_record::{Ending, Record};
+use super::desktop::Messenger;
 use super::feed;
 use super::kill::{parse_level, set_in, status_in};
 use super::ledger::{
@@ -103,13 +114,16 @@ use super::order::{
 use super::risk;
 use super::windows::Windows;
 use super::{BACKFILL_PAGE_SPACING, timeframe_name};
-use super::{daemon_logs, daemon_start};
+use super::{daemon_check, daemon_logs, daemon_start};
 
 /// How often the venue advances when no request is in flight.
 const PUMP_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How often the daemon looks for a bot that lacks bars.
 const WINDOW_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How often the daemon looks for what needs a person.
+const LOOK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Wait after bars could not be loaded.
 const WINDOW_RETRY: Duration = Duration::from_secs(30);
@@ -130,6 +144,7 @@ pub async fn run(args: &DaemonArgs, out: &mut Output) -> Result<Dispatched, CliE
         DaemonCommand::Stop(args) => stop(args, out),
         DaemonCommand::Start(args) => daemon_start::start(args, out).await,
         DaemonCommand::Logs(args) => daemon_logs::logs(args, out),
+        DaemonCommand::Check(args) => daemon_check::check(args, out).await,
     }
 }
 
@@ -211,6 +226,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
         live = args.live,
         "daemon started"
     );
+    let record = begin_record(&context.store_path, out)?;
     // An order the venue cannot take back can neither fill nor be canceled
     // there. This process owns the ledger from here on, so it closes the record.
     match service.settle_skipped_orders(now_ms()) {
@@ -238,6 +254,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
         live: args.live,
     }));
     tokio::spawn(pump(Arc::clone(&core)));
+    tokio::spawn(watch_over(Arc::clone(&core), Arc::clone(&record)));
 
     // A live feed is optional: without it the daemon prices only what an
     // operator tells it (`mark set`), which is what every pre-E07 test expects.
@@ -274,6 +291,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
             })?;
         }
         () = &mut stopped => {
+            record.stopped(now_ms());
             tracing::info!("daemon stopped");
             out.text("daemon stopped")?;
         }
@@ -288,6 +306,17 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
         let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
     }
     Ok(Dispatched::done(json!({ "stopped": true })))
+}
+
+/// Starts the record of this daemon, and says so when the last one just ended.
+fn begin_record(store: &Path, out: &mut Output) -> Result<Arc<Record>, CliError> {
+    let last = Ending::of(store);
+    let record = Arc::new(Record::begin(store, now_ms()));
+    if let (Ending::Broke(_), Some(words)) = (last, last.words()) {
+        tracing::warn!("{words}");
+        out.text(&format!("note: {words}"))?;
+    }
+    Ok(record)
 }
 
 /// Installs the daily log, and says where it is. With `console` it also goes to
@@ -382,6 +411,49 @@ async fn pump(core: Arc<Core>) {
     }
 }
 
+/// Looks once a second for what needs a person and passes on what is news, for as
+/// long as the daemon runs.
+///
+/// It is a task of its own: the pump cannot report that the pump hangs.
+async fn watch_over(core: Arc<Core>, record: Arc<Record>) {
+    let messenger = if core.context.config.alerts.desktop {
+        Messenger::start()
+            .inspect_err(|error| tracing::warn!(%error, "alerts are not shown on the desktop"))
+            .ok()
+    } else {
+        None
+    };
+    let ledger = path_text(&core.context.store_path);
+    loop {
+        // Not an interval: after the computer slept that would make up for every
+        // look it missed, and those count as seconds.
+        tokio::time::sleep(LOOK_INTERVAL).await;
+        let (worker, record) = (Arc::clone(&core), Arc::clone(&record));
+        let looked = tokio::task::spawn_blocking(move || {
+            let now = now_ms();
+            record.alive(now);
+            worker.look(now)
+        });
+        let Ok(news) = looked.await else {
+            continue;
+        };
+        for alert in &news.ended {
+            tracing::info!(alert = %alert.title, "alert is over");
+        }
+        for alert in &news.told {
+            let (title, reason) = (&alert.title, &alert.message);
+            if alert.critical {
+                tracing::error!(alert = %title, %reason, "alert");
+            } else {
+                tracing::warn!(alert = %title, %reason, "alert");
+            }
+        }
+        if let (Some(messenger), Some(message)) = (&messenger, message(&news.told, &ledger)) {
+            messenger.send(message);
+        }
+    }
+}
+
 /// Starts [`fill_windows`], or says why the bots on this feed go without.
 fn start_windows(
     core: &Arc<Core>,
@@ -424,6 +496,9 @@ pub struct Core {
     endpoint: Endpoint,
     started_at: Timestamp,
     health: Mutex<Health>,
+    alerts: Mutex<Alerts>,
+    /// When the feed last brought anything, Unix milliseconds.
+    heard_at: AtomicI64,
     shutdown: Arc<Shutdown>,
     /// Whether a venue feed supplies the trades; see [`Core::mark_set`].
     live: bool,
@@ -444,6 +519,7 @@ struct Parts {
 
 impl Core {
     fn new(parts: Parts) -> Self {
+        let started_at = now_ms();
         Self {
             service: Mutex::new(parts.service),
             engine: Mutex::new(parts.engine),
@@ -452,8 +528,10 @@ impl Core {
             registry: parts.registry,
             context: parts.context,
             endpoint: parts.endpoint,
-            started_at: now_ms(),
+            started_at,
             health: Mutex::new(Health::default()),
+            alerts: Mutex::default(),
+            heard_at: AtomicI64::new(started_at.as_millisecond()),
             shutdown: parts.shutdown,
             live: parts.live,
         }
@@ -486,6 +564,44 @@ impl Core {
         let protected = self.protect_positions(now);
         let fault = result.err().or(routed.err()).or(protected.err());
         lock_health(&self.health).tick(drained, fault, now);
+    }
+
+    /// Looks for what needs a person, and returns what is news.
+    ///
+    /// Nothing here waits for the ledger or the bots: when the trading loop holds
+    /// them, this look goes without, see [`super::daemon_alerts`].
+    fn look(&self, now: Timestamp) -> News {
+        let mut look = Look::default();
+        if let Ok(engine) = self.engine.try_lock() {
+            look.found.extend(halted_bots(&engine));
+            look.bots_seen = true;
+        }
+        let account = self
+            .service
+            .try_lock()
+            .ok()
+            .map(|service| risk::status(&service));
+        if let Some(Ok(account)) = account {
+            let warning = self.context.config.alerts.loss_warning_pct;
+            look.found.extend(limits(&account, warning));
+            look.account_seen = true;
+        }
+        let heard = Timestamp::from_millisecond(self.heard_at.load(Ordering::Relaxed));
+        let mut alerts = lock_alerts(&self.alerts);
+        {
+            let health = lock_health(&self.health);
+            let stands_still = alerts.stands_still(health.pumps);
+            let heard = heard.unwrap_or(self.started_at);
+            look.found
+                .extend(trouble(&health, stands_still, heard, now));
+        }
+        alerts.look(look, now)
+    }
+
+    /// Records that the feed brought something.
+    fn heard(&self) {
+        self.heard_at
+            .store(now_ms().as_millisecond(), Ordering::Relaxed);
     }
 
     /// Places the stop of every bot position that lacks one (AP-014).
@@ -704,6 +820,7 @@ impl Core {
     }
 
     fn health_json(&self) -> Value {
+        let alerts = lock_alerts(&self.alerts).active();
         let health = lock_health(&self.health);
         json!({
             "ok": true,
@@ -720,6 +837,7 @@ impl Core {
             "pumpFailing": health.failing,
             "feed": health.feed,
             "history": health.history,
+            "alerts": alerts,
         })
     }
 
@@ -1268,18 +1386,22 @@ fn engine_status(status: &EngineStatus) -> EngineStatusResponse {
 
 impl feed::Ingest for Core {
     fn trade(&self, symbol: &str, price: Price, qty: Qty, at: Timestamp) {
+        self.heard();
         self.ingest_trade(symbol, price, qty, at);
     }
 
     fn mark(&self, symbol: &str, price: Price, at: Timestamp) {
+        self.heard();
         self.ingest_mark(symbol, price, at);
     }
 
     fn book(&self, image: &BookSnapshot) {
+        self.heard();
         self.quotes.record_depth(image);
     }
 
     fn book_change(&self, change: &BookDelta) {
+        self.heard();
         self.quotes.change_depth(change);
     }
 
@@ -1319,10 +1441,12 @@ fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
     let context = LedgerContext::resolve(args.store.as_deref())?;
     let endpoint = endpoint_for(&context);
     if !ipc::is_live(&endpoint) {
+        let ending = Ending::of(&context.store_path).words();
+        let ending = ending.map_or_else(String::new, |words| format!("; {words}"));
         return Ok(Dispatched::failure(
             CliError::new(
                 ErrorKind::Config,
-                format!("no daemon owns {}", path_text(&context.store_path)),
+                format!("no daemon owns {}{ending}", path_text(&context.store_path)),
             ),
             EXIT_STATE,
         ));
@@ -1337,6 +1461,16 @@ fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         "pumps {}  events {}",
         health["pumps"], health["events"]
     ))?;
+    match serde_json::from_value::<Vec<AlertView>>(health["alerts"].clone()) {
+        Ok(alerts) => {
+            for alert in alerts {
+                let since = Timestamp::from_millisecond(alert.since)
+                    .map_or_else(|_| String::new(), |at| format!("  (since {at})"));
+                out.text(&format!("ALERT {}: {}{since}", alert.title, alert.message))?;
+            }
+        }
+        Err(_) => out.text("alerts unknown: this daemon is from an older version")?,
+    }
     if let Some(feed) = health["feed"].as_str() {
         out.text(&format!("feed {feed}"))?;
     }
@@ -1399,6 +1533,11 @@ fn stop(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliError
 /// Lock the health counters. They are plain numbers, so a poisoned lock is still
 /// readable.
 fn lock_health(lock: &Mutex<Health>) -> MutexGuard<'_, Health> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Lock the alerts. Like the health counters they stay readable after a panic.
+fn lock_alerts(lock: &Mutex<Alerts>) -> MutexGuard<'_, Alerts> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

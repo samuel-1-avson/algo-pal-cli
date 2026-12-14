@@ -55,6 +55,7 @@ impl Sandbox {
             .env("ALGOPAL_DATA_DIR", self.root.join("data"))
             .env("ALGOPAL_CACHE_DIR", self.root.join("cache"))
             .env("ALGOPAL_LOG_DIR", self.root.join("logs"))
+            .env("ALGOPAL_ALERTS__DESKTOP", "false")
             .current_dir(&self.root)
             .args(args);
         command

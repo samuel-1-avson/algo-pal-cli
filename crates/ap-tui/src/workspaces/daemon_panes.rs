@@ -20,7 +20,7 @@ use crate::daemon::{DaemonLink, is_running};
 use crate::state::{AppState, PaneState};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::numfmt::group_thousands;
-use crate::widgets::{elide, sanitize};
+use crate::widgets::{elide, sanitize, text_width};
 
 /// Shown for a value the daemon did not give.
 const UNKNOWN: &str = "--";
@@ -82,6 +82,21 @@ impl<'a> Pane<'a> {
 
     fn say(&mut self, text: &str, role: ColorRole) {
         self.push(text, self.theme.style(role));
+    }
+
+    /// `text` on as many lines as it needs, for what must not be cut off.
+    fn paragraph(&mut self, text: &str, role: ColorRole) {
+        let mut line = String::new();
+        for word in sanitize(text).split_whitespace() {
+            if !line.is_empty() && text_width(&line) + 1 + text_width(word) > self.width {
+                self.say(&std::mem::take(&mut line), role);
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        self.say(&line, role);
     }
 
     /// `label` in a fixed column, then `value`.
@@ -397,7 +412,7 @@ fn net_pnl(bot: &BotView, risk: &Part<RiskStatusResponse>) -> Option<Decimal> {
     Some(book.map_or(Decimal::ZERO, |result| result.net_pnl))
 }
 
-/// The kill switch, the day so far and the limits in force.
+/// What needs a person, the kill switch, the day so far and the limits in force.
 pub(super) fn limits(
     state: &AppState,
     width: usize,
@@ -407,6 +422,25 @@ pub(super) fn limits(
     let daemon = shown.daemon;
     let option = state.daemon().store_option();
     let mut view = Pane::new("RISK · IN FORCE IN THE DAEMON", &shown, width, theme);
+    if daemon.health.alerts.is_none() {
+        view.pair(
+            "Alerts",
+            "unknown: this daemon is from an older version",
+            ColorRole::Warn,
+        );
+    }
+    for alert in daemon.health.alerts.iter().flatten() {
+        let since = millis(alert.since, "%H:%M UTC");
+        let role = if alert.critical {
+            ColorRole::Danger
+        } else {
+            ColorRole::Warn
+        };
+        view.paragraph(
+            &format!("ALERT since {since} · {}: {}", alert.title, alert.message),
+            role,
+        );
+    }
     match &daemon.kill_switch {
         Ok(level) if level == "off" => view.pair("Kill Switch", "OFF", ColorRole::Up),
         Ok(level) => view.pair("Kill Switch", &level.to_uppercase(), ColorRole::Danger),

@@ -400,7 +400,7 @@ pub struct RailCounts {
     pub positions: Option<u32>,
     /// Running bots (engine).
     pub bots: Option<u32>,
-    /// Active alerts (alert engine).
+    /// Active alerts of the daemon, counted on Governance, which lists them.
     pub alerts: Option<u32>,
 }
 

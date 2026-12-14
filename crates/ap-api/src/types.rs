@@ -523,6 +523,24 @@ pub struct FillView {
     pub realized_pnl: Decimal,
 }
 
+/// One thing about a daemon that needs a person, in the `alerts` of
+/// `system.health`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertView {
+    /// What it is about, for example `feed` or `bot:<ulid>`. It stays the same for
+    /// as long as the alert is active.
+    pub id: String,
+    /// Whether trading is affected now, and not only about to be.
+    pub critical: bool,
+    /// A few words, for example `Bot halted`.
+    pub title: String,
+    /// What happened and what follows from it.
+    pub message: String,
+    /// When it began, Unix milliseconds.
+    pub since: i64,
+}
+
 /// Result document of [`METHOD_RISK_STATUS`].
 ///
 /// The daemon answers from the ledger it holds and the policy its order service

@@ -35,6 +35,8 @@ pub(super) struct Health {
     pub(super) failing: bool,
     /// Last thing the market feed said about itself, for `daemon status`.
     pub(super) feed: Option<String>,
+    /// Why the feed was last down, until it is live again.
+    pub(super) feed_problem: Option<String>,
     /// Which running bots lack bars from before they started or from a gap since,
     /// and why, for as long as they do.
     pub(super) history: Option<String>,
@@ -75,6 +77,11 @@ impl Health {
 
     /// Records what the market feed said about itself.
     pub(super) fn feed(&mut self, text: String) {
+        if text.starts_with("live") {
+            self.feed_problem = None;
+        } else if text.starts_with("down") {
+            self.feed_problem = Some(text.clone());
+        }
         if self.feed.as_ref() != Some(&text) {
             if text.starts_with("down") {
                 tracing::warn!(feed = %text, "market feed");

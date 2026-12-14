@@ -881,3 +881,139 @@ fn a_bot_is_sized_by_quantity_or_by_risk() {
         assert!(reply.to_string().contains(why), "{why}: {reply}");
     }
 }
+
+/// Looks `times` times, one second apart, and returns the titles of what was told.
+fn titles_after(core: &Core, times: i64) -> Vec<String> {
+    let start = now_ms();
+    (0..times)
+        .flat_map(|second| core.look(later(start, second * 1_000)).told)
+        .map(|alert| alert.title)
+        .collect()
+}
+
+/// The titles of the alerts in the health reply.
+fn listed(core: &Core) -> Vec<String> {
+    let health = core.health_json();
+    let alerts = health["alerts"].as_array().unwrap().iter();
+    alerts
+        .map(|alert| alert["title"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_bot_that_halts_is_an_alert_until_somebody_clears_it() {
+    let rig = Rig::new("alert-bot");
+    let bot = running_bot(&rig.core).to_string();
+    assert!(titles_after(&rig.core, 3).is_empty());
+
+    let control = |control: &str| {
+        let reply = rig.core.bots_control(&json!({
+            "id": bot, "control": control, "reason": "risk gate refused the order",
+        }));
+        assert_eq!(reply["outcome"], "done", "{reply}");
+    };
+    control("halt");
+    let news = rig.core.look(now_ms());
+    let [alert] = &news.told[..] else {
+        panic!("{news:?}");
+    };
+    assert!(alert.critical);
+    for part in ["trend", "BTC/USD", "1m", "risk gate refused the order"] {
+        assert!(alert.message.contains(part), "{part}: {alert:?}");
+    }
+    assert!(titles_after(&rig.core, 3).is_empty(), "once is enough");
+    assert_eq!(listed(&rig.core), ["Bot halted"]);
+
+    // The bot remembers why it halted after the halt is cleared.
+    control("clear_halt");
+    assert_eq!(rig.core.look(now_ms()).ended.len(), 1);
+    assert!(listed(&rig.core).is_empty());
+
+    // A daemon that starts with a halted bot says so too.
+    control("halt");
+    let next = open_core(&rig.root, false);
+    assert_eq!(titles_after(&next, 2), ["Bot halted"]);
+}
+
+#[test]
+fn a_loss_near_its_limit_is_an_alert_while_orders_are_still_taken() {
+    let rig = Rig::new("alert-loss");
+    rig.mark("60000");
+    rig.trade("buy", "market", "0.05", None);
+    rig.core.tick_once(later(now_ms(), 1_000));
+    assert_eq!(btc(&rig.core), "0.05");
+    assert!(titles_after(&rig.core, 2).is_empty());
+
+    // Of $100,000, 1.6% is 80% of what one day may lose.
+    let preview = || {
+        rig.core
+            .order_preview(&json!({
+                "book": "MANUAL", "symbol": "BTC/USD", "side": "buy",
+                "orderType": "market", "qty": "0.01", "reduceOnly": false,
+            }))
+            .unwrap()
+    };
+    rig.mark("27900");
+    assert_eq!(titles_after(&rig.core, 2), ["Daily loss near its limit"]);
+    assert_eq!(preview()["outcome"], "done");
+
+    rig.mark("19000");
+    assert_eq!(titles_after(&rig.core, 2), ["Daily loss limit reached"]);
+    assert_eq!(listed(&rig.core), ["Daily loss limit reached"]);
+    // And that is what the alert says: more risk is refused, an exit is not.
+    assert_eq!(preview()["outcome"], "blocked");
+    rig.trade("sell", "market", "0.05", None);
+}
+
+#[test]
+fn a_daemon_that_cannot_use_its_ledger_says_so() {
+    let rig = Rig::new("alert-loop");
+    std::thread::scope(|scope| {
+        let panicked = scope.spawn(|| {
+            let _held = rig.core.service.lock().unwrap();
+            panic!("a test poisons the ledger lock");
+        });
+        assert!(panicked.join().is_err());
+    });
+    let start = now_ms();
+    let mut told = Vec::new();
+    for second in 0..12 {
+        let at = later(start, second * 1_000);
+        rig.core.tick_once(at);
+        told.extend(rig.core.look(at).told);
+    }
+    let [alert] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(alert.title, "Trading loop failing");
+    assert!(alert.message.contains("poisoned"), "{alert:?}");
+}
+
+#[test]
+fn a_trading_loop_that_hangs_with_the_ledger_is_noticed() {
+    let rig = Rig::new("alert-hang");
+    rig.core.tick_once(now_ms());
+    // Whatever holds these never lets go, and a look must not wait for it.
+    let _engine = rig.core.engine.lock().unwrap();
+    let _ledger = rig.core.service.lock().unwrap();
+    assert_eq!(titles_after(&rig.core, 40), ["Trading loop stopped"]);
+}
+
+#[test]
+fn a_live_feed_that_brings_nothing_is_an_alert() {
+    let rig = Rig::with_feed("alert-feed", true);
+    let feed: &dyn feed::Ingest = &rig.core;
+    feed.status("live on Hyperliquid (3 symbols)".to_owned());
+    let start = now_ms();
+    let mut told = Vec::new();
+    for second in 0..130 {
+        let at = later(start, second * 1_000);
+        rig.core.tick_once(at);
+        told.extend(rig.core.look(at).told);
+    }
+    let titles: Vec<&str> = told.iter().map(|alert| alert.title.as_str()).collect();
+    assert_eq!(titles, ["Market feed silent"]);
+
+    feed.mark("BTC/USD", "60000".parse().unwrap(), now_ms());
+    assert_eq!(rig.core.look(now_ms()).ended.len(), 1);
+}

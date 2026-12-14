@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/daemon.rs
+expression: shown.backend()
+---
+" ◈ QUANT//OS   PAPER  │ Governance │ ◌◌◌◌◌ │ api ? offline   --:--:-- UTC [KILL]"
+"╭───╮┏ ◈ Risk Policy ━━━━━━━━━━━━━━ [LIVE LOCKED] ┓╭ Audit ────────────────────╮"
+"│ R │┃RISK · IN FORCE IN THE DAEMON               ┃│APPEND-ONLY HASH-CHAINED A…│"
+"│ M │┃ALERT since 11:58 UTC · Daily loss near its ┃│                           │"
+"│ E•│┃limit: today's loss is 1.65% and the limit  ┃│Chain Hash      BLAKE3(pre…│"
+"│ I │┃2%; at the limit, orders that add risk are  ┃│SQLite Guards   WAL + sync…│"
+"│▌G!│┃refused                                     ┃│Account Resets  PaperAccou…│"
+"│   │┃Kill Switch     OFF                         ┃│Attribution     Every even…│"
+"│   │┃Live Lock       ENFORCED (not in this build)┃│                           │"
+"│   │┃Equity          $99,954.98                  ┃│CLI: algopal audit verify …│"
+"│   │┃Today           -0.04% since $100,000.00 (s…┃│This app does not list the…│"
+"│   │┃Drawdown        0.05% (stops at 12%)        ┃╰───────────────────────────╯"
+"│   │┃                                            ┃╭ Health ───────────────────╮"
+"│   │┃LIMITS · set in the config                  ┃│SYSTEM HEALTH & TERMINAL C…│"
+"│   │┃One order       at most $5,000.00           ┃│                           │"
+"│   │┃One position    at most 35% of equity       ┃│API Endpoint    offline    │"
+"│   │┃Open positions  at most 6                   ┃│API Schema      unknown    │"
+"│   │┃Leverage        at most 1x gross, 1x net    ┃│Mode            PAPER      │"
+"│   │┃Spread          at most 120 bps             ┃│Theme           Obsidian   │"
+"│^K │┃Quote age       at most 180 s               ┃│Colour Depth    truecolor  │"
+"│^J │┃Short sales     not allowed                 ┃│Image Proto     none       │"
+"│ » │┃                                            ┃│Render Cap      30 fps (di…│"
+"╰───╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━▌ ⚠ WARN Daily loss near its limit: today's l…─╯"
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (1) "

@@ -92,6 +92,29 @@ impl Default for RiskConfig {
     }
 }
 
+/// What the daemon tells the owner of this computer without being asked.
+///
+/// An alert is always logged and always listed by `daemon status`. Nothing here
+/// sends anything to another computer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AlertsConfig {
+    /// Whether an alert is also shown as a desktop notification.
+    pub desktop: bool,
+    /// How much of a loss limit may be used up before the first alert, in percent
+    /// of that limit. At 100 the first alert says that the limit is reached.
+    pub loss_warning_pct: f64,
+}
+
+impl Default for AlertsConfig {
+    fn default() -> Self {
+        Self {
+            desktop: true,
+            loss_warning_pct: 80.0,
+        }
+    }
+}
+
 /// Configuration of a single AI provider.
 ///
 /// Secrets are never stored here: `key` is a reference of the form
@@ -275,6 +298,8 @@ pub struct AppConfig {
     pub reporting_currency: Currency,
     /// Risk limits.
     pub risk: RiskConfig,
+    /// Alerts of the daemon.
+    pub alerts: AlertsConfig,
     /// Market-data provider policy.
     pub data: DataConfig,
     /// AI agent settings.
@@ -290,6 +315,7 @@ impl Default for AppConfig {
             timezone: "UTC".to_owned(),
             reporting_currency: Currency::Usd,
             risk: RiskConfig::default(),
+            alerts: AlertsConfig::default(),
             data: DataConfig::default(),
             ai: AiConfig::default(),
             mcp: McpConfig::default(),
@@ -580,6 +606,8 @@ mod tests {
         assert_eq!(config.risk.max_daily_loss_pct, 2.0);
         assert_eq!(config.risk.max_drawdown_pct, 10.0);
         assert_eq!(config.risk.max_gross_leverage, 1.0);
+        assert!(config.alerts.desktop);
+        assert_eq!(config.alerts.loss_warning_pct, 80.0);
         assert_eq!(config.ai.default_provider, "anthropic");
         assert_eq!(config.ai.monthly_budget_usd, 25);
         assert_eq!(
@@ -665,6 +693,36 @@ max_daily_loss_pct = 3.5
 
         assert_eq!(config.mode, Mode::Paper);
         assert_eq!(config.risk.max_daily_loss_pct, 1.5);
+    }
+
+    #[test]
+    fn alerts_are_set_in_the_file_and_the_environment() {
+        let paths = temp_paths("alerts");
+        let file = "[alerts]\nloss_warning_pct = 60\n";
+        let env = env(&[("ALGOPAL_ALERTS__DESKTOP", "false")]);
+
+        let config = load_from(&paths, Some(file), &env).unwrap();
+
+        assert!(!config.alerts.desktop);
+        assert_eq!(config.alerts.loss_warning_pct, 60.0);
+    }
+
+    #[test]
+    fn a_loss_warning_outside_its_limit_is_refused() {
+        for value in ["0", "-5", "100.1", "nan"] {
+            let paths = temp_paths("alerts-bad");
+            let file = format!("[alerts]\nloss_warning_pct = {value}\n");
+
+            let error = load_from(&paths, Some(&file), &empty_env()).unwrap_err();
+
+            assert!(
+                matches!(
+                    error,
+                    ConfigError::Validation(ref issue) if issue.field() == "alerts.loss_warning_pct"
+                ),
+                "{value}: {error}"
+            );
+        }
     }
 
     #[test]

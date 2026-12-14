@@ -103,6 +103,7 @@ flowchart LR
 | `algopal` | Launches the TUI. Auto-starts a daemon if none is running (optional; configurable) |
 | `algopal daemon run` | Foreground daemon (for services and containers) |
 | `algopal daemon start\|stop\|status\|logs` | Manage the background daemon (D-108) |
+| `algopal daemon check` | For a scheduler: notify when the daemon is gone and nobody stopped it (D-109) |
 | `algopal [tui] --store <ledger>` | Show the daemon of that ledger in the TUI, read only (D-107) |
 | `algopal tui --attach <endpoint>` | Attach the TUI to an SSH-forwarded daemon (not built) |
 | `algopal mcp serve --stdio` | MCP server over stdio. Proxies to the daemon (spawned by agent hosts) |
@@ -752,6 +753,10 @@ max_order_notional_usd = 5000
 max_daily_loss_pct = 2.0
 max_drawdown_pct = 10.0
 max_gross_leverage = 2.0
+
+[alerts]                        # what the daemon tells its owner (D-109)
+desktop = true                  # also as a desktop notification
+loss_warning_pct = 80           # percent of a loss limit
 
 [ai]
 default_provider = "anthropic"
