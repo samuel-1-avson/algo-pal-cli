@@ -102,7 +102,7 @@ flowchart LR
 | --- | --- |
 | `algopal` | Launches the TUI. Auto-starts a daemon if none is running (optional; configurable) |
 | `algopal daemon run` | Foreground daemon (for services and containers) |
-| `algopal daemon start\|stop\|status\|logs` | Manage the background daemon |
+| `algopal daemon start\|stop\|status\|logs` | Manage the background daemon (D-108) |
 | `algopal [tui] --store <ledger>` | Show the daemon of that ledger in the TUI, read only (D-107) |
 | `algopal tui --attach <endpoint>` | Attach the TUI to an SSH-forwarded daemon (not built) |
 | `algopal mcp serve --stdio` | MCP server over stdio. Proxies to the daemon (spawned by agent hosts) |

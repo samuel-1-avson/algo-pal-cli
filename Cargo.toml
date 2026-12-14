@@ -21,6 +21,7 @@ crossterm = "0.29"
 directories = "6"
 criterion = "0.5"
 duckdb = { version = "1.20001", features = ["bundled"] }
+filedescriptor = "0.8"
 figment = { version = "0.10", features = ["toml", "env"] }
 flate2 = "1"
 futures = "0.3"

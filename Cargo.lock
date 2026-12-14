@@ -177,6 +177,7 @@ dependencies = [
  "ap-tui",
  "clap",
  "clap_complete",
+ "filedescriptor",
  "jiff",
  "rusqlite",
  "rust_decimal",

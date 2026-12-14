@@ -8,7 +8,7 @@ Continues [the results of steps 1 to 10](STAGE-2-RESULTS-2026-12-13.md). Scope: 
 | --- | --- |
 | Fully fixed | AP-010, AP-014, AP-016, AP-020 |
 | Partly fixed, as planned | AP-019: reading positions, orders and fills, and canceling an order. Budgets, policy changes, deposits, reset, scheduler and snapshots stay open |
-| Still open from the audit | AP-022 to AP-025, AP-027 to AP-031, the rest of AP-011, and a working `[KILL]` in the app (AP-012, section 9) |
+| Still open from the audit | AP-022 to AP-025, AP-027 to AP-031, and a working `[KILL]` in the app (AP-012, section 9) |
 | Could not be fixed | None |
 
 Everything the plan puts before the 7-day run (steps 1 to 13) is done. Design choices are D-099 to D-103 in [PROGRESS.md](../rust-tui/PROGRESS.md).
@@ -150,3 +150,16 @@ Not tested: a real sleep of the computer. A bar that closes in the few seconds i
 Still open: `[KILL]` and the order ticket do nothing in the app. They change the account, and the daemon cannot yet tell who is asking (AP-023). The audit's proof of fix also asks for a working kill, so AP-012 stays partly open.
 
 Found on the way and fixed (B-69): `algopal risk show` took its limits from the configuration file. A running daemon keeps the limits it started with, so after an edit the command showed limits that were not enforced. It now asks the daemon.
+
+## 10. Follow-up on 2026-12-14: `daemon start` and `daemon logs` (AP-011, last part)
+
+| | |
+| --- | --- |
+| Problem | Both were stubs. A background run needed a script of its own, and its log had to be found by hand |
+| Correction | `daemon start` runs the daemon on its own and reports whether it answers; `daemon logs` shows the newest lines and follows them (D-108) |
+| Files | `ap-cli`: `daemon_start.rs` and `daemon_logs.rs` (new), `daemon.rs`, `cli.rs`, `output.rs`. `ap-config`: `logging.rs` |
+| Failed first | The tests of `crates/ap-cli/tests/daemon_start.rs`. Without the protection of the output handles the start test hangs. My first version wiped the message of a crash at the next start |
+| After | 2,264 tests passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0 |
+| Real program | Started on the live Hyperliquid feed from a terminal that was then closed: the daemon streamed on. `daemon logs -f` showed a halt, a stop and a new start |
+
+AP-011 is closed with this. Not tested: Linux and macOS, which have their own way of starting the process. A daemon ends when the user signs out of Windows; only a service would not.

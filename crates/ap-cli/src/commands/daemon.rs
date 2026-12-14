@@ -1,4 +1,6 @@
 //! `algopal daemon run|status|stop`: the process that owns the ledger (P5b).
+//! `daemon start` runs the same process in the background and `daemon logs` reads
+//! what it wrote; see [`super::daemon_start`] and [`super::daemon_logs`].
 //!
 //! `daemon run` binds the store's endpoint, opens the one [`OmsService`] for the
 //! store with its paper venue, and advances the venue on a fixed cadence. While
@@ -101,6 +103,7 @@ use super::order::{
 use super::risk;
 use super::windows::Windows;
 use super::{BACKFILL_PAGE_SPACING, timeframe_name};
+use super::{daemon_logs, daemon_start};
 
 /// How often the venue advances when no request is in flight.
 const PUMP_INTERVAL: Duration = Duration::from_millis(250);
@@ -125,7 +128,8 @@ pub async fn run(args: &DaemonArgs, out: &mut Output) -> Result<Dispatched, CliE
         DaemonCommand::Run(args) => serve_store(args, out).await,
         DaemonCommand::Status(args) => status(args, out),
         DaemonCommand::Stop(args) => stop(args, out),
-        DaemonCommand::Start | DaemonCommand::Logs(_) => Ok(Dispatched::stub(super::phase::ENGINE)),
+        DaemonCommand::Start(args) => daemon_start::start(args, out).await,
+        DaemonCommand::Logs(args) => daemon_logs::logs(args, out),
     }
 }
 
@@ -178,7 +182,7 @@ fn endpoint_for(context: &LedgerContext) -> Endpoint {
 async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.store.as_deref())?;
     ensure_parent(&context.store_path)?;
-    let _logging = start_logging(out)?;
+    let _logging = start_logging(out, !args.background)?;
     let endpoint = endpoint_for(&context);
 
     // Claim the endpoint before the ledger is opened. Once it is ours, a CLI that
@@ -286,13 +290,15 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
     Ok(Dispatched::done(json!({ "stopped": true })))
 }
 
-/// Installs the daily log, and says where it is.
+/// Installs the daily log, and says where it is. With `console` it also goes to
+/// stderr, for the person who runs the daemon in a terminal.
 ///
 /// A log that cannot be opened is reported and the daemon runs without it: the
 /// ledger, the exits and the kill switch matter more than the trace.
-fn start_logging(out: &mut Output) -> Result<Option<LoggingGuard>, CliError> {
+fn start_logging(out: &mut Output, console: bool) -> Result<Option<LoggingGuard>, CliError> {
     let directory = AppPaths::discover()?.log_dir;
     let config = LoggingConfig {
+        console,
         log_dir: Some(directory.clone()),
         max_files: Some(LOG_FILES),
         ..LoggingConfig::default()
@@ -313,7 +319,7 @@ fn start_logging(out: &mut Output) -> Result<Option<LoggingGuard>, CliError> {
 ///
 /// The query is only for the log line; an unknown venue is refused before the
 /// daemon binds anything, so a typo cannot leave a half-open endpoint.
-fn feed_spec_of(args: &DaemonRunArgs) -> Result<Option<feed::FeedSpec>, CliError> {
+pub(super) fn feed_spec_of(args: &DaemonRunArgs) -> Result<Option<feed::FeedSpec>, CliError> {
     if !args.live {
         return Ok(None);
     }

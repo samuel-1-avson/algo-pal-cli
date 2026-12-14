@@ -111,7 +111,7 @@ fn routed(
             CliError::new(
                 ErrorKind::Config,
                 format!(
-                    "no daemon owns {}; start it with `algopal daemon run`",
+                    "no daemon owns {}; start it with `algopal daemon start`",
                     path_text(&context.store_path)
                 ),
             ),

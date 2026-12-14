@@ -211,8 +211,12 @@ pub struct DaemonArgs {
 pub enum DaemonCommand {
     /// Run the daemon in the foreground.
     Run(DaemonRunArgs),
-    /// Start the daemon in the background.
-    Start,
+    /// Start the daemon in the background and return once it answers.
+    ///
+    /// It runs on when the terminal is closed, until `daemon stop`, until you sign
+    /// out or until the computer shuts down. Start it again after that: the ledger,
+    /// the bots and the open orders are picked up where they were.
+    Start(DaemonRunArgs),
     /// Stop a running daemon.
     Stop(DaemonStoreArgs),
     /// Report daemon health.
@@ -229,7 +233,8 @@ pub struct DaemonStoreArgs {
     pub store: Option<PathBuf>,
 }
 
-/// Options of `daemon run`: where the ledger is, and what it streams.
+/// Options of `daemon run` and `daemon start`: where the ledger is, and what it
+/// streams.
 #[derive(Debug, Clone, Args)]
 pub struct DaemonRunArgs {
     /// Ledger file and data directory.
@@ -249,13 +254,19 @@ pub struct DaemonRunArgs {
         requires = "live"
     )]
     pub symbols: Vec<String>,
+    /// Set by `daemon start`: nobody reads the output, so log to the file only.
+    #[arg(long, hide = true)]
+    pub background: bool,
 }
 
 /// Options of `daemon logs`.
 #[derive(Debug, Clone, Args)]
 pub struct DaemonLogsArgs {
-    /// Keep streaming new lines instead of printing the current tail.
-    #[arg(long)]
+    /// Newest lines to print.
+    #[arg(short = 'n', long, value_name = "N", default_value_t = 50)]
+    pub lines: usize,
+    /// Go on printing new lines until Ctrl-C.
+    #[arg(short = 'f', long)]
     pub follow: bool,
 }
 

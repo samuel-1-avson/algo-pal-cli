@@ -3,7 +3,8 @@
 //! [`init_logging`] installs one process-wide subscriber built from three
 //! pieces:
 //!
-//! - a human-readable `fmt` layer on stderr,
+//! - a human-readable `fmt` layer on stderr, unless [`LoggingConfig::console`] is
+//!   off,
 //! - optional daily rolling file logs under [`LoggingConfig::log_dir`],
 //! - an [`EnvFilter`] built from [`LoggingConfig::level`].
 //!
@@ -108,6 +109,9 @@ pub struct LoggingConfig {
     pub level: String,
     /// Emit one JSON object per line in file logs instead of human-readable text.
     pub json: bool,
+    /// Write to stderr beside the file (default). Without a file the log always
+    /// goes to stderr.
+    pub console: bool,
     /// Write logs to [`Self::log_dir`] when it is set.
     pub file_enabled: bool,
     /// Directory for daily rolling log files.
@@ -129,6 +133,7 @@ impl Default for LoggingConfig {
         Self {
             level: "info".to_owned(),
             json: false,
+            console: true,
             file_enabled: true,
             log_dir: None,
             max_files: None,
@@ -288,7 +293,7 @@ fn build_subscriber(
         Box::new(
             tracing_subscriber::registry()
                 .with(filter)
-                .with(console_layer())
+                .with(config.console.then(console_layer))
                 .with(
                     subscriber_fmt::layer()
                         .with_writer(writer)
@@ -300,7 +305,7 @@ fn build_subscriber(
         Box::new(
             tracing_subscriber::registry()
                 .with(filter)
-                .with(console_layer())
+                .with(config.console.then(console_layer))
                 .with(
                     subscriber_fmt::layer()
                         .with_writer(writer)
@@ -424,6 +429,47 @@ fn utc_day_number(now: SystemTime) -> i64 {
 fn log_file_name(day: i64) -> String {
     let (year, month, day_of_month) = civil_date(day);
     format!("{LOG_FILE_PREFIX}.{year:04}-{month:02}-{day_of_month:02}.{LOG_FILE_SUFFIX}")
+}
+
+/// The daily log files in `directory`, oldest first. A directory that does not
+/// exist has none.
+///
+/// # Errors
+///
+/// Returns the I/O error when the directory exists and cannot be read.
+pub fn log_files(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_log_file_name)
+        {
+            files.push(path);
+        }
+    }
+    // The date is in the name, so the order of names is the order of days.
+    files.sort();
+    Ok(files)
+}
+
+/// Whether `name` is one that [`log_file_name`] gives.
+fn is_log_file_name(name: &str) -> bool {
+    name.strip_prefix(LOG_FILE_PREFIX)
+        .and_then(|rest| rest.strip_suffix(LOG_FILE_SUFFIX))
+        .and_then(|rest| rest.strip_prefix('.')?.strip_suffix('.'))
+        .is_some_and(|day| {
+            day.len() == 10
+                && day.bytes().enumerate().all(|(index, byte)| match index {
+                    4 | 7 => byte == b'-',
+                    _ => byte.is_ascii_digit(),
+                })
+        })
 }
 
 /// Civil UTC date for a count of days since 1970-01-01.
@@ -1189,6 +1235,7 @@ mod tests {
         let config = LoggingConfig {
             level: "info".to_owned(),
             json: false,
+            console: true,
             file_enabled: true,
             log_dir: Some(dir.clone()),
             max_files: Some(3),
@@ -1230,6 +1277,7 @@ mod tests {
         let config = LoggingConfig {
             level: "info".to_owned(),
             json: false,
+            console: true,
             file_enabled: false,
             log_dir: Some(dir.clone()),
             max_files: None,
@@ -1253,6 +1301,7 @@ mod tests {
         let config = LoggingConfig {
             level: "info".to_owned(),
             json: true,
+            console: false,
             file_enabled: true,
             log_dir: Some(dir.clone()),
             max_files: None,
@@ -1414,6 +1463,29 @@ mod tests {
         assert_eq!(log_file_name(20_796), "algopal.2026-12-09.log");
     }
 
+    #[test]
+    fn the_log_files_are_found_again_in_the_order_of_their_days() {
+        let dir = unique_temp_dir("files");
+        assert_eq!(log_files(&dir).unwrap(), Vec::<PathBuf>::new());
+        std::fs::create_dir_all(&dir).unwrap();
+        let days = [20_796, 0, 19_782].map(|day| dir.join(log_file_name(day)));
+        let others = [
+            "algopal.log",
+            "algopal.2026-12-9.log",
+            "algopal.2026-12-09.txt",
+        ];
+        for path in days
+            .iter()
+            .cloned()
+            .chain(others.map(|name| dir.join(name)))
+        {
+            std::fs::write(path, "").unwrap();
+        }
+        let [newest, oldest, middle] = days;
+        assert_eq!(log_files(&dir).unwrap(), [oldest, middle, newest]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn log_files_are_owner_only_on_unix() {
@@ -1423,6 +1495,7 @@ mod tests {
         let config = LoggingConfig {
             level: "info".to_owned(),
             json: false,
+            console: true,
             file_enabled: true,
             log_dir: Some(dir.clone()),
             max_files: None,

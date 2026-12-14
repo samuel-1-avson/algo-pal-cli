@@ -42,6 +42,8 @@ mod completions;
 mod config;
 mod daemon;
 mod daemon_health;
+mod daemon_logs;
+mod daemon_start;
 mod data;
 mod depth;
 mod doctor;

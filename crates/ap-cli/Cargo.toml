@@ -33,6 +33,9 @@ tokio.workspace = true
 tracing.workspace = true
 ulid.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+filedescriptor.workspace = true
+
 [dev-dependencies]
 rusqlite.workspace = true
 wiremock.workspace = true

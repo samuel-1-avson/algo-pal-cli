@@ -59,6 +59,7 @@ pub enum Outcome {
 pub struct Output {
     json: bool,
     writer: Box<dyn Write>,
+    closed: bool,
 }
 
 impl std::fmt::Debug for Output {
@@ -67,6 +68,7 @@ impl std::fmt::Debug for Output {
             .debug_struct("Output")
             .field("json", &self.json)
             .field("writer", &"<writer>")
+            .field("closed", &self.closed)
             .finish()
     }
 }
@@ -75,7 +77,18 @@ impl Output {
     /// Create a sink; `json` selects the machine envelope.
     #[must_use]
     pub fn new(json: bool, writer: Box<dyn Write>) -> Self {
-        Self { json, writer }
+        Self {
+            json,
+            writer,
+            closed: false,
+        }
+    }
+
+    /// Whether the reader of the human output is gone, as after `| head`. A
+    /// command that prints for as long as somebody reads ends then.
+    #[must_use]
+    pub const fn is_closed(&self) -> bool {
+        self.closed
     }
 
     /// Returns `true` when machine-readable JSON output is enabled.
@@ -93,7 +106,10 @@ impl Output {
         if self.json {
             Ok(())
         } else {
-            closed_pipe_is_ok(writeln!(self.writer, "{line}"))
+            let written = writeln!(self.writer, "{line}");
+            self.closed |=
+                matches!(&written, Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe);
+            closed_pipe_is_ok(written)
         }
     }
 

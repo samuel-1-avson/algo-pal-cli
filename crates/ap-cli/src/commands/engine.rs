@@ -35,6 +35,7 @@ pub async fn run(args: &EngineArgs, out: &mut Output) -> Result<Dispatched, CliE
                     live: false,
                     venue: "hyperliquid".to_owned(),
                     symbols: Vec::new(),
+                    background: false,
                 }),
             };
             daemon::run(&daemon, out).await
@@ -54,7 +55,7 @@ pub async fn run(args: &EngineArgs, out: &mut Output) -> Result<Dispatched, CliE
                     CliError::new(
                         ErrorKind::Config,
                         format!(
-                            "no daemon owns {}; start it with `algopal engine run`",
+                            "no daemon owns {}; start it with `algopal daemon start`",
                             path_text(&context.store_path)
                         ),
                     ),
