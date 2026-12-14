@@ -82,6 +82,7 @@ ignore = [
     # arrow-array) and duckdb. Nothing in this repository can remove it; jiff is
     # the workspace's own time library. Remove this entry the moment arrow or
     # duckdb drop chrono -- `cargo tree -i chrono` is the check.
+    # Tracked as B-75 in docs/rust-tui/PROGRESS.md.
     { id = "RUSTSEC-2026-0543", reason = "transitive through arrow and duckdb; no upstream fix; review 2027-03-31" },
     #"RUSTSEC-0000-0000",
     #{ id = "RUSTSEC-0000-0000", reason = "you can specify a reason the advisory is ignored" },

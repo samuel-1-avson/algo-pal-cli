@@ -158,7 +158,7 @@ try {
     New-Item -ItemType Directory -Path $stage | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'algopal.exe')
     $files = @(Join-Path $stage 'algopal.exe')
-    foreach ($extra in @('README.md', 'LICENSE', 'LICENSE.md')) {
+    foreach ($extra in @('README.md', 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE')) {
         $p = Join-Path $root $extra
         if (Test-Path -LiteralPath $p) {
             Copy-Item -LiteralPath $p -Destination $stage

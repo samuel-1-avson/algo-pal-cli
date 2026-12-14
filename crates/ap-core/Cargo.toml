@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Domain types, money and quantity newtypes, ids, clock, and errors."
 
 [dependencies]

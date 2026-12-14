@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Order state machine, venue trait, paper matcher, and testnet adapters."
 
 [dependencies]
