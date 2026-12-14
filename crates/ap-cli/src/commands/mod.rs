@@ -235,7 +235,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Positions(args)) => account::positions(args, out),
         Some(Command::Orders(args)) => account::orders(args, out),
         Some(Command::Fills(args)) => account::fills(args, out),
-        Some(Command::Risk(args)) => risk::run(args, out),
+        Some(Command::Risk(args)) => risk::run(args, out).await,
         Some(Command::Kill(args)) => kill::run(args, out),
         Some(Command::Mark(args)) => mark::run(args, out),
         Some(Command::Audit(args)) => audit::run(args, out),

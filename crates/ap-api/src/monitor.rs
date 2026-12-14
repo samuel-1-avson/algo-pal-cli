@@ -19,7 +19,7 @@
 //! waits [`KILL_REST`] times as long as that read took before it asks again, so
 //! watching a daemon never takes more than one percent of its time.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -121,13 +121,7 @@ impl Monitor {
         // The name is derived again for every look: a ledger whose folder did not
         // exist yet resolves differently once a daemon has created it.
         let endpoint = Endpoint::for_store(&self.store);
-        let look = tokio::time::timeout(READ_LIMIT, self.look(&endpoint))
-            .await
-            .unwrap_or_else(|_| {
-                Err(IpcError::Io {
-                    message: format!("no answer within {} s", READ_LIMIT.as_secs()),
-                })
-            });
+        let look = in_time(self.look(&endpoint)).await;
         if look.is_err() {
             // Whoever answers next may be another process.
             self.kill = None;
@@ -187,12 +181,34 @@ impl Monitor {
     }
 }
 
+/// Asks the daemon that owns `store` for the account and the limits it enforces.
+///
+/// # Errors
+///
+/// As for [`Monitor::read`].
+pub async fn risk_status(store: &Path) -> Result<Part<RiskStatusResponse>, IpcError> {
+    let endpoint = Endpoint::for_store(store);
+    in_time(risk(&endpoint)).await
+}
+
+/// `ask`, or an error once [`READ_LIMIT`] has passed: a frozen daemon accepts a
+/// connection and never answers.
+async fn in_time<T>(ask: impl Future<Output = Result<T, IpcError>>) -> Result<T, IpcError> {
+    tokio::time::timeout(READ_LIMIT, ask)
+        .await
+        .unwrap_or_else(|_| {
+            Err(IpcError::Io {
+                message: format!("no answer within {} s", READ_LIMIT.as_secs()),
+            })
+        })
+}
+
 /// The account and its limits, or why this daemon does not give them.
 async fn risk(endpoint: &Endpoint) -> Result<Part<RiskStatusResponse>, IpcError> {
     match ipc::call(endpoint, METHOD_RISK_STATUS, json!({})).await {
         Ok(reply) => Ok(serde_json::from_value(reply).map_err(|error| error.to_string())),
         Err(IpcError::Rpc(error)) if error.code == METHOD_NOT_FOUND => {
-            Ok(Err("this daemon is older than the app".to_owned()))
+            Ok(Err("this daemon is from an older version".to_owned()))
         }
         Err(IpcError::Rpc(error)) => Ok(Err(error.message)),
         Err(error) => Err(error),

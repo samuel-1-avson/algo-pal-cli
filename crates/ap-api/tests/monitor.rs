@@ -84,7 +84,7 @@ async fn an_older_daemon_is_readable_and_its_slow_answer_is_not_asked_for_every_
         assert_eq!(look.positions, Ok(Vec::new()));
         assert_eq!(look.kill_switch.as_deref(), Ok("halt"));
         let why = look.risk.unwrap_err();
-        assert!(why.contains("older than the app"), "{why}");
+        assert!(why.contains("older version"), "{why}");
     }
     // The switch took 50 ms to read, with the ledger locked, so the next read of
     // it is seconds away. Everything else is read every time.

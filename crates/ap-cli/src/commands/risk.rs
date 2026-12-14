@@ -10,6 +10,11 @@
 //! policy's static level (D-049 (5)). Both sources are reported so an operator
 //! can tell which one is in force.
 //!
+//! A daemon keeps the limits it started with, so while one owns the store the
+//! limits come from it and not from the file, which may have been edited since
+//! (B-69). When it does not name them the file's are shown, with a note that the
+//! daemon may enforce others.
+//!
 //! # A never-rolled account
 //!
 //! A fresh store (for example right after the first `mark set`) has an
@@ -24,7 +29,8 @@
 
 use std::path::Path;
 
-use ap_api::{BookResult, RiskDay, RiskStatusResponse};
+use ap_api::ipc::IpcError;
+use ap_api::{BookResult, RiskDay, RiskStatusResponse, risk_status};
 use ap_core::KillSwitchLevel;
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::types::{PortfolioState, RiskPolicy};
@@ -49,9 +55,9 @@ use super::ledger::{
 ///
 /// Returns a [`CliError`] when the store cannot be read, the account or its
 /// trading day is missing, or the projection rejects the log.
-pub fn run(args: &RiskArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+pub async fn run(args: &RiskArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     match &args.command {
-        RiskCommand::Show(args) => show(args, out),
+        RiskCommand::Show(args) => show(args, out).await,
         // Changing limits writes `RISK_POLICY_SET`; not part of P5-T15.
         RiskCommand::Set(_) => Ok(Dispatched::stub(super::phase::ENGINE)),
     }
@@ -144,12 +150,52 @@ struct View<'a> {
     restore: &'a RestorePath,
     policy: RiskPolicy,
     policy_source: &'static str,
+    /// What to know about the limits besides their values.
+    policy_note: Option<String>,
     kill_switch: Option<KillSwitchLevel>,
     kill_source: &'static str,
 }
 
+/// The limits in force for `account`, and what to know about them.
+///
+/// A policy recorded in the ledger is the same for everybody. Otherwise a running
+/// daemon enforces the configuration it started with, so it is asked.
+async fn policy_in_force(
+    context: &LedgerContext,
+    account: &AccountState,
+) -> (RiskPolicy, Option<String>) {
+    let file = context.policy_for(account.risk_policy.as_ref());
+    if account.risk_policy.is_some() {
+        return (file, None);
+    }
+    let why = match risk_status(&context.store_path).await {
+        Ok(Ok(status)) => {
+            let mut enforced = status.policy;
+            if account.kill_switch.is_some() {
+                // The daemon reports the account's switch inside its policy. It is
+                // ledger state with a line of its own here, not a limit.
+                enforced.kill_switch_level = file.kill_switch_level;
+            }
+            let note = (enforced != file).then(|| {
+                "the configuration now differs from the one the daemon started with; restart the \
+                 daemon to apply it"
+                    .to_owned()
+            });
+            return (enforced, note);
+        }
+        // Nothing enforces anything: these are the limits of the next daemon.
+        Err(IpcError::NotRunning { .. }) => return (file, None),
+        Ok(Err(why)) => why,
+        Err(error) => error.to_string(),
+    };
+    let note = format!(
+        "these limits are the configuration's; the running daemon may enforce other limits ({why})"
+    );
+    (file, Some(note))
+}
+
 /// Restore the projection and dispatch on whether a day has rolled.
-fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+async fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
     let path = &context.store_path;
     if !path.exists() {
@@ -184,7 +230,7 @@ fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let valuation = projection
         .valuation(&context.account)
         .map_err(projection_error)?;
-    let policy = context.policy_for(account.risk_policy.as_ref());
+    let (policy, policy_note) = policy_in_force(&context, account).await;
     let policy_source = if account.risk_policy.is_some() {
         "ledger"
     } else {
@@ -197,6 +243,7 @@ fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
         restore: &restored.path,
         policy,
         policy_source,
+        policy_note,
         kill_switch,
         kill_source,
     };
@@ -256,6 +303,7 @@ fn show_rolled(
         portfolio: &portfolio,
         policy: &view.policy,
         policy_source: view.policy_source,
+        policy_note: view.policy_note.as_deref(),
         kill_switch: view.kill_switch,
         kill_source: view.kill_source,
         day,
@@ -356,6 +404,7 @@ fn show_baseline(
         },
         "policy": serde_json::to_value(&view.policy).unwrap_or(serde_json::Value::Null),
         "policySource": view.policy_source,
+        "policyNote": view.policy_note,
         "killSwitch": {
             "level": level_name(view.kill_switch),
             "source": view.kill_source,
@@ -440,6 +489,14 @@ fn print_human(
         view.policy.max_gross_leverage,
         view.policy.max_net_leverage
     ))?;
+    print_note(out, view)
+}
+
+/// Print what to know about the limits, under the line that holds them.
+fn print_note(out: &mut Output, view: &View<'_>) -> Result<(), CliError> {
+    if let Some(note) = &view.policy_note {
+        out.text(&format!("note         {note}"))?;
+    }
     Ok(())
 }
 
@@ -482,7 +539,7 @@ fn print_baseline_human(
         view.policy.max_gross_leverage,
         view.policy.max_net_leverage
     ))?;
-    Ok(())
+    print_note(out, view)
 }
 
 /// Borrowed inputs of the JSON payload, so the shape is written in one place.
@@ -493,6 +550,7 @@ struct JsonView<'a> {
     portfolio: &'a PortfolioState,
     policy: &'a RiskPolicy,
     policy_source: &'a str,
+    policy_note: Option<&'a str>,
     kill_switch: Option<KillSwitchLevel>,
     kill_source: &'a str,
     day: &'a DayState,
@@ -525,6 +583,7 @@ fn json_view(view: &JsonView<'_>) -> serde_json::Value {
         },
         "policy": serde_json::to_value(view.policy).unwrap_or(serde_json::Value::Null),
         "policySource": view.policy_source,
+        "policyNote": view.policy_note,
         "killSwitch": {
             "level": level_name(view.kill_switch),
             "source": view.kill_source,

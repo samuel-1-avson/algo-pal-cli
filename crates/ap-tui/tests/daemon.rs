@@ -142,7 +142,7 @@ fn daemon() -> DaemonSnapshot {
 /// A daemon from before `risk.status`.
 fn older_daemon() -> DaemonSnapshot {
     DaemonSnapshot {
-        risk: Err("this daemon is older than the app".to_owned()),
+        risk: Err("this daemon is from an older version".to_owned()),
         ..daemon()
     }
 }
@@ -358,7 +358,7 @@ fn what_an_older_daemon_cannot_say_is_unknown_and_not_a_default() {
         Workspace::Governance,
         &[
             "Kill Switch     OFF",
-            "unknown: this daemon is older than the app",
+            "unknown: this daemon is from an older version",
             &format!("algopal risk show {option}"),
         ],
     );

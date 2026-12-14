@@ -36,7 +36,7 @@ pub mod types;
 
 pub use client::ApiClient;
 pub use error::ApiError;
-pub use monitor::{DaemonHealth, DaemonSnapshot, Monitor, Part};
+pub use monitor::{DaemonHealth, DaemonSnapshot, Monitor, Part, risk_status};
 pub use types::{
     API_VERSION, AccountListParams, ApiCapabilities, BacktestRunRequest, BacktestRunResponse,
     BookResult, BotControlParams, BotCreateParams, BotInfoParams, BotResponse, BotView,

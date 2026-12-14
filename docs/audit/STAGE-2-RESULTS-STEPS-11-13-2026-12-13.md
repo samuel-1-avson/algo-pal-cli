@@ -148,3 +148,5 @@ Not tested: a real sleep of the computer. A bar that closes in the few seconds i
 | Real program | On run 4: five bots, their orders and results, no open position, switch off. 60 looks took 3.7 ms each at the median and 24 ms at most. Equity and limits read as unknown, because that daemon is older than `risk.status` |
 
 Still open: `[KILL]` and the order ticket do nothing in the app. They change the account, and the daemon cannot yet tell who is asking (AP-023). The audit's proof of fix also asks for a working kill, so AP-012 stays partly open.
+
+Found on the way and fixed (B-69): `algopal risk show` took its limits from the configuration file. A running daemon keeps the limits it started with, so after an edit the command showed limits that were not enforced. It now asks the daemon.

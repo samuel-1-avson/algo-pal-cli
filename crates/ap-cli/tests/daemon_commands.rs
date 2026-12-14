@@ -16,9 +16,11 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use ap_api::ipc::{self, Endpoint, Handler, RpcError};
 use serde_json::Value;
 
 /// Path of the binary under test, provided by Cargo for integration tests.
@@ -114,6 +116,28 @@ impl Sandbox {
             self.daemon_log()
         );
         daemon
+    }
+
+    /// Write a configuration whose largest order is `usd`.
+    fn limit_orders_to(&self, usd: u32) {
+        let config = self.root.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("config.toml"),
+            format!("[risk]\nmax_order_notional_usd = {usd}\n"),
+        )
+        .unwrap();
+    }
+
+    /// The largest order `risk show` reports, and its note about the limits.
+    fn shown_limit(&self) -> (String, Value) {
+        let (output, risk) = self.json(&["risk", "show", "--store", self.store_arg()]);
+        assert!(output.status.success(), "{}", text(&output));
+        let limit = risk["data"]["policy"]["maxOrderNotionalUsd"].as_str();
+        (
+            limit.unwrap().to_owned(),
+            risk["data"]["policyNote"].clone(),
+        )
     }
 
     fn daemon_log(&self) -> String {
@@ -230,6 +254,79 @@ fn a_kill_halt_is_routed_to_the_owning_daemon() {
     let (output, status) = sandbox.json(&["kill", "status", "--store", store]);
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(status["data"]["level"], "halt", "{status}");
+}
+
+/// A daemon applies the limits it started with. Editing the file does not change
+/// them, so showing the file's would be wrong exactly when somebody looks (B-69).
+#[test]
+fn risk_show_reports_the_limits_the_daemon_enforces() {
+    let sandbox = Sandbox::new("limits");
+    sandbox.limit_orders_to(4_000);
+    let mut daemon = sandbox.start_daemon();
+    assert_eq!(sandbox.shown_limit(), ("4000".to_owned(), Value::Null));
+
+    sandbox.limit_orders_to(9_000);
+    let store = sandbox.store_arg();
+    sandbox.run(&["mark", "set", "BTC", "60000", "--store", store]);
+    let order = sandbox.run(&["order", "preview", "BTC", "buy", "0.1", "--store", store]);
+    assert_eq!(order.status.code(), Some(2), "$6,000: {}", text(&order));
+    let (limit, note) = sandbox.shown_limit();
+    assert_eq!(limit, "4000", "the daemon just refused more than this");
+    assert!(note.to_string().contains("restart"), "{note}");
+    let human = sandbox.run(&["risk", "show", "--store", sandbox.store_arg()]);
+    for part in ["max order $4000", "restart"] {
+        assert!(text(&human).contains(part), "{part}: {}", text(&human));
+    }
+    // The switch is ledger state and does not make the limits look edited.
+    sandbox.limit_orders_to(4_000);
+    sandbox.run(&["kill", "halt", "--store", sandbox.store_arg()]);
+    assert_eq!(sandbox.shown_limit(), ("4000".to_owned(), Value::Null));
+
+    // Without a daemon the file is what the next one will apply.
+    sandbox.limit_orders_to(9_000);
+    daemon.kill();
+    assert_eq!(sandbox.shown_limit(), ("9000".to_owned(), Value::Null));
+}
+
+/// A daemon that cannot name its limits: one from before `risk.status`, and one
+/// that hangs.
+#[test]
+fn risk_show_says_when_the_daemon_does_not_name_its_limits() {
+    struct Mute {
+        hangs: bool,
+    }
+    impl Handler for Mute {
+        fn handle(&self, method: &str, _: Value) -> Result<Value, RpcError> {
+            if self.hangs {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            Err(RpcError::method_not_found(method))
+        }
+    }
+
+    for (hangs, why) in [(false, "older version"), (true, "no answer")] {
+        let sandbox = Sandbox::new("mute");
+        sandbox.limit_orders_to(4_000);
+        let store = sandbox.store_arg();
+        sandbox.run(&["mark", "set", "BTC", "60000", "--store", store]);
+
+        let endpoint = Endpoint::for_store(&sandbox.store);
+        let served = endpoint.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(ipc::serve(&served, Arc::new(Mute { hangs })))
+        });
+        assert!(wait_until(READY_TIMEOUT, || ipc::is_live(&endpoint)));
+
+        let (limit, note) = sandbox.shown_limit();
+        assert_eq!(limit, "4000", "the file is all there is to show");
+        let note = note.to_string();
+        assert!(note.contains(why), "{note}");
+        assert!(note.contains("may enforce other limits"), "{note}");
+    }
 }
 
 #[test]
