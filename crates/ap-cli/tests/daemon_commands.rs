@@ -257,10 +257,11 @@ fn a_kill_halt_is_routed_to_the_owning_daemon() {
     assert_eq!(status["data"]["level"], "halt", "{status}");
 }
 
-/// The daemon knows the app by its own key, and lets it read but not change
-/// anything until the app has a confirmed way to (AP-023, D-111).
+/// The daemon knows the app by its own key. The app may read and stop trading,
+/// and nothing else: clearing the switch stays with the command line
+/// (AP-023, D-111, D-112).
 #[test]
-fn the_app_may_read_the_daemon_but_not_change_it() {
+fn the_app_may_halt_trading_but_not_resume_it_or_change_anything_else() {
     let sandbox = Sandbox::new("app-key");
     let store = sandbox.store_arg();
     let _daemon = sandbox.start_daemon();
@@ -272,24 +273,35 @@ fn the_app_may_read_the_daemon_but_not_change_it() {
     let as_app = |method: &str, params: Value| {
         runtime.block_on(ipc::call_as(&endpoint, ipc::Client::App, method, params))
     };
+    let forbidden = |answer: Result<Value, ipc::IpcError>, what: &str| match answer {
+        Err(ipc::IpcError::Rpc(error)) => {
+            assert_eq!(error.code, ipc::FORBIDDEN, "{what}: {error:?}");
+            assert!(error.message.contains("terminal app"), "{error:?}");
+        }
+        other => panic!("the app may not {what}, got {other:?}"),
+    };
 
     let health = as_app("system.health", serde_json::json!({}));
     assert!(health.is_ok(), "the app may read: {health:?}");
     let halt = as_app(
         ap_api::METHOD_KILL_SET,
-        serde_json::json!({ "level": "halt", "reason": "test" }),
-    );
-    match halt {
-        Err(ipc::IpcError::Rpc(error)) => {
-            assert_eq!(error.code, ipc::FORBIDDEN, "{error:?}");
-            assert!(error.message.contains("terminal app"), "{error:?}");
-        }
-        other => panic!("the app may not set the kill switch, got {other:?}"),
-    }
+        serde_json::json!({ "level": "halt", "reason": "app" }),
+    )
+    .unwrap_or_else(|error| panic!("the app may halt trading: {error:?}"));
+    assert_eq!(halt["data"]["level"], "halt", "{halt}");
+
+    let off = serde_json::json!({ "level": "off", "reason": "app" });
+    forbidden(as_app(ap_api::METHOD_KILL_SET, off), "clear the switch");
+    let mark = serde_json::json!({ "symbol": "BTC", "price": "60000" });
+    forbidden(as_app(ap_api::METHOD_MARK_SET, mark), "set a mark");
 
     let (output, status) = sandbox.json(&["kill", "status", "--store", store]);
     assert!(output.status.success(), "{}", text(&output));
-    assert_ne!(status["data"]["level"], "halt", "{status}");
+    assert_eq!(status["data"]["level"], "halt", "{status}");
+    assert_eq!(
+        status["data"]["reason"], "app",
+        "the ledger says who: {status}"
+    );
 }
 
 /// A daemon applies the limits it started with. Editing the file does not change

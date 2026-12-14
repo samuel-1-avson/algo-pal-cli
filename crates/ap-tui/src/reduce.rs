@@ -78,6 +78,9 @@ pub enum Effect {
     /// the maths touches every bar, so it must never sit between a keystroke
     /// and the next frame — and answers with [`Action::IndicatorsReady`].
     Indicators(Box<IndicatorsJob>),
+    /// Ask the daemon of this ledger to halt trading, as the app, and answer
+    /// with [`Action::KillSwitchAnswered`] (D-112).
+    HaltTrading(std::path::PathBuf),
 }
 
 /// One off-thread indicator computation.
@@ -850,19 +853,51 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::KillSwitchRequested => {
-            // This app only reads the daemon, so the answer is that nothing
-            // stopped, and first of all what does stop it: a toast is cut at the
-            // width of its box.
-            let why = if state.daemon_link().live().is_some() {
-                "this app only reads the daemon"
+            if state.kill().sending() {
+                state.notify(
+                    ToastSeverity::Info,
+                    "A HALT is already on its way to the daemon",
+                );
+            } else if state.daemon().ledger().is_some()
+                && !matches!(state.daemon_link(), crate::daemon::DaemonLink::Absent)
+            {
+                // A daemon that stopped answering may only be slow: the halt is
+                // still worth sending, and its answer will say what happened.
+                state.open_kill_confirm();
             } else {
-                "not connected to the daemon"
-            };
-            let option = state.daemon().store_option();
-            state.notify(
-                ToastSeverity::Warning,
-                &format!("STOPPED NOTHING: algopal kill halt{option} stops trading; {why}"),
-            );
+                // Nothing to send it to. First of all what does stop trading: a
+                // toast is cut at the width of its box.
+                let option = state.daemon().store_option();
+                state.notify(
+                    ToastSeverity::Warning,
+                    &format!(
+                        "STOPPED NOTHING: algopal kill halt{option} stops trading; \
+                         not connected to the daemon"
+                    ),
+                );
+            }
+            Vec::new()
+        }
+        Action::KillConfirmInput(letter) => {
+            state.kill_mut().type_letter(letter);
+            Vec::new()
+        }
+        Action::KillConfirmBackspace => {
+            state.kill_mut().backspace();
+            Vec::new()
+        }
+        Action::KillConfirmCancel => {
+            if state.kill_mut().close() {
+                state.notify(
+                    ToastSeverity::Info,
+                    "NOTHING STOPPED: the halt was cancelled",
+                );
+            }
+            Vec::new()
+        }
+        Action::KillConfirmSubmit => submit_kill(state),
+        Action::KillSwitchAnswered(answer) => {
+            kill_answered(state, answer);
             Vec::new()
         }
         Action::AiTerminalRequested => {
@@ -918,6 +953,58 @@ const fn chrome_action(hit: ChromeHit) -> Action {
 ///
 /// The open exec log wins. Otherwise the Markets matrix chart and the Research
 /// report are copyable. Anything else warns in a toast and emits no effect.
+/// Sends the halt once `HALT` has been typed; any other text keeps the box open.
+fn submit_kill(state: &mut AppState) -> Vec<Effect> {
+    if !state.kill().confirmed() {
+        return Vec::new();
+    }
+    let Some(ledger) = state.daemon().ledger().map(|ledger| ledger.path.clone()) else {
+        state.kill_mut().close();
+        return Vec::new();
+    };
+    state.kill_mut().sent();
+    state.notify(
+        ToastSeverity::Warning,
+        "HALT SENT: waiting for the daemon to answer",
+    );
+    vec![Effect::HaltTrading(ledger)]
+}
+
+/// Says what became of a stop, in the daemon's words. The halt itself shows
+/// in the status bar once the daemon's next look reports it.
+fn kill_answered(state: &mut AppState, answer: ap_api::KillAnswer) {
+    use ap_api::KillAnswer;
+
+    state.kill_mut().answered();
+    let option = state.daemon().store_option();
+    let (severity, message) = match answer {
+        KillAnswer::Set { level, seq } => {
+            let at = seq.map_or_else(String::new, |seq| format!(", seq {seq}"));
+            (
+                ToastSeverity::Warning,
+                format!(
+                    "KILL SWITCH {}: set by the daemon{at}; clear it with algopal kill off{option}",
+                    level.to_ascii_uppercase()
+                ),
+            )
+        }
+        // A toast is cut at the width of its box, so what to do comes first.
+        KillAnswer::Refused(why) => (
+            ToastSeverity::Error,
+            format!("NOT STOPPED: run algopal kill halt{option}; the daemon refused: {why}"),
+        ),
+        KillAnswer::Unreachable(why) => (
+            ToastSeverity::Error,
+            format!("NOT STOPPED: run algopal kill halt{option}; {why}"),
+        ),
+        KillAnswer::Unknown(why) => (
+            ToastSeverity::Error,
+            format!("UNKNOWN if stopped: check algopal kill status{option}; {why}"),
+        ),
+    };
+    state.notify(severity, &message);
+}
+
 fn copy_focused(state: &mut AppState) -> Vec<Effect> {
     let focused = state
         .pane(state.focus())

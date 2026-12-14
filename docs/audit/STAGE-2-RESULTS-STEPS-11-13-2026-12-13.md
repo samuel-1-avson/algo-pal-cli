@@ -204,3 +204,15 @@ No strategy looks ahead: on real candles of three symbols and four timeframes, e
 Eight of ten new tests failed first: the matrix of both clients against all 18 methods, the keys, the three limits, the app's monitor, and a real daemon that let the app's key halt trading. The other two keep what must not change: the app reads a daemon that has only the shared key. After: 2,311 tests passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0. Tried on two practice ledgers, with a daemon of this build and one of the build before, which writes only the shared key as run 4's does.
 
 Still open: the ledger records the app and the command line both as `USER` (B-72); agents and MCP clients need their own keys and tiers (Phases 6 and 7); every key can be read by the account that runs the daemon.
+
+## 14. Follow-up on 2026-12-14: the app's stop button (D-112)
+
+| Before | After |
+| --- | --- |
+| `[KILL]` said that it stopped nothing | It opens a confirmation; `HALT` and Enter halt trading through the daemon |
+| — | A stray key, a key held down or Enter alone does not pass; Esc says nothing stopped |
+| — | The answer is the daemon's: set, refused, not reached, or unknown when nobody answered; each failure names the shell command first |
+| The app's key could only read | It may read and stop trading (`halt`, `flatten`); clearing the switch and every other change stay with the command line |
+| A halt from the app could not be told from the command line's | The ledger records the reason `app`, and the daemon's log the caller |
+
+Nine of eleven new or rewritten tests failed first; the other two keep a session without a daemon as it was and place the box on screen. After: 2,320 tests passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0. Tried in the real app on a practice ledger, with a daemon that answered, one that stopped during the session, and none.

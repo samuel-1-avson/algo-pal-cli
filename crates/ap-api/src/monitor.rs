@@ -2,8 +2,9 @@
 //!
 //! [`Monitor::read`] asks the daemon that owns a ledger for its health, bots,
 //! positions, orders, fills and limits and returns them as one
-//! [`DaemonSnapshot`]. It calls reading methods only, with the app's key, and
-//! the daemon refuses the app anything else (AP-023, D-111).
+//! [`DaemonSnapshot`]. It calls reading methods only, with the app's key. The
+//! daemon allows that key to read and to stop trading, nothing else (AP-023,
+//! D-111, D-112).
 //!
 //! # A part that could not be read is not an empty part
 //!

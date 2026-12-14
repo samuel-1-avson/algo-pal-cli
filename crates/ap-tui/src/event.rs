@@ -280,7 +280,7 @@ pub fn clock_actions(last_second: &mut Option<i64>, now: Timestamp) -> Vec<Actio
 pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action> {
     match effect {
         // Clipboard writes go straight to the terminal in `dispatch_effect`.
-        Effect::Quit | Effect::Clipboard(_) => None,
+        Effect::Quit | Effect::Clipboard(_) | Effect::HaltTrading(_) => None,
         Effect::Health => Some(match client.health() {
             Ok(health) => Action::HealthLoaded(Box::new(health)),
             Err(error) => request_failed(RequestKind::Health, &error),
@@ -617,6 +617,13 @@ async fn run_async(
             () = &mut terminate => Some(Action::Quit),
             event = events.next() => match event {
                 Some(Ok(event)) => match &event {
+                    // The kill confirmation takes every key and every click,
+                    // so nothing acts behind it; a resize still lays it out.
+                    Event::Key(key) if state.kill_confirm_visible() => {
+                        crate::kill::kill_confirm_action(*key)
+                    }
+                    Event::Resize(..) => normal_mode_action(&event, &keymap, Timestamp::now()),
+                    _ if state.kill_confirm_visible() => None,
                     Event::Key(key) if state.theme_modal_visible() => {
                         theme_modal_action(&state, *key)
                     }
@@ -774,6 +781,15 @@ fn dispatch_effect(client: &SharedClient, effect: Effect, results: &mpsc::Sender
     }
     if let Effect::Indicators(job) = effect {
         dispatch_indicators(*job, results);
+        return;
+    }
+    if let Effect::HaltTrading(ledger) = effect {
+        // A network wait, not work: it runs on the runtime and answers once.
+        let results = results.clone();
+        drop(tokio::spawn(async move {
+            let answer = ap_api::halt_trading(&ledger, crate::kill::ANSWER_WITHIN).await;
+            let _ = results.send(Action::KillSwitchAnswered(answer)).await;
+        }));
         return;
     }
     let client = Arc::clone(client);

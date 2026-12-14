@@ -16,6 +16,7 @@ pub mod display_modal;
 pub mod gauge;
 pub mod hd_chart;
 pub mod help;
+pub mod kill_confirm;
 pub mod nav_rail;
 pub(crate) mod numfmt;
 pub mod orderbook;

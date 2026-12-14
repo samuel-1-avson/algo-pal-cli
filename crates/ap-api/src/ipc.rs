@@ -173,8 +173,9 @@ impl RpcError {
         Self::new(
             FORBIDDEN,
             format!(
-                "the {} may not call {method}: its key allows reading only",
-                caller_words(caller)
+                "this {method} request is beyond the key of the {}, which allows {}",
+                caller_words(caller),
+                caller.tier().scope()
             ),
         )
     }

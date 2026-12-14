@@ -1420,14 +1420,15 @@ impl feed::Ingest for Core {
 impl Handler for Core {
     fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError> {
         // Who may call what is decided here, before any method runs (AP-023).
-        let Some(access) = method_access(method) else {
+        let Some(access) = method_access(method, &params) else {
             return Err(RpcError::method_not_found(method));
         };
         if !caller.tier().permits(access) {
-            tracing::warn!(client = %caller, method, "refused: the caller's key reads only");
+            let scope = caller.tier().scope();
+            tracing::warn!(client = %caller, method, scope, "refused: beyond the caller's key");
             return Err(RpcError::forbidden(caller, method));
         }
-        if access == Access::Change {
+        if access != Access::Read {
             tracing::info!(client = %caller, actor = %caller.actor(), method, "change requested");
         }
         match method {

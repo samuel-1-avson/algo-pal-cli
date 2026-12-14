@@ -1075,6 +1075,7 @@ pub struct AppState {
     drag: Option<SplitDrag>,
     theme_override: Option<ThemeName>,
     theme_modal: Option<ThemeModalState>,
+    kill: crate::kill::KillControl,
     chart_style: ChartStyle,
     matrix_window: crate::widgets::price_matrix::MatrixWindow,
     matrix_volume: bool,
@@ -1129,6 +1130,7 @@ impl AppState {
             drag: None,
             theme_override: None,
             theme_modal: None,
+            kill: crate::kill::KillControl::default(),
             chart_style: ChartStyle::default(),
             matrix_window: crate::widgets::price_matrix::MatrixWindow::default(),
             matrix_volume: true,
@@ -1801,6 +1803,34 @@ impl AppState {
     #[must_use]
     pub const fn theme_modal_visible(&self) -> bool {
         self.theme_modal.is_some()
+    }
+
+    /// The `[KILL]` control (D-112).
+    #[must_use]
+    pub const fn kill(&self) -> &crate::kill::KillControl {
+        &self.kill
+    }
+
+    /// Whether the kill confirmation is on screen.
+    #[must_use]
+    pub fn kill_confirm_visible(&self) -> bool {
+        self.kill.typed().is_some()
+    }
+
+    /// Opens the kill confirmation above everything else.
+    pub(crate) fn open_kill_confirm(&mut self) {
+        self.help_visible = false;
+        self.palette.close();
+        self.command_line.close();
+        self.cancel_theme_modal();
+        self.kill.open();
+        self.dirty = true;
+    }
+
+    /// The kill control, to change it; every change is redrawn.
+    pub(crate) fn kill_mut(&mut self) -> &mut crate::kill::KillControl {
+        self.dirty = true;
+        &mut self.kill
     }
 
     /// Opens the display modal, closing the other overlays.

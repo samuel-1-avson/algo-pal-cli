@@ -104,6 +104,7 @@ pub fn render_with_theme(frame: &mut Frame<'_>, state: &AppState, theme: &Resolv
     palette::render_with_theme(frame, state, theme);
     // The display modal is topmost, so it is painted after everything else.
     display_modal::render_with_theme(frame, state, theme);
+    crate::widgets::kill_confirm::render(frame, state, theme);
 
     if !theme.colors_enabled() {
         strip_colors(frame);
@@ -413,6 +414,11 @@ pub fn render_plain(state: &AppState) -> String {
         lines.push(format!(
             "Display modal: open, previewing {} (Enter keeps, Esc reverts)",
             modal.cursor.label()
+        ));
+    }
+    if let Some(typed) = state.kill().typed() {
+        lines.push(format!(
+            "Kill switch: type HALT and press Enter to stop trading (typed: {typed:?}; Esc cancels)"
         ));
     }
     if state.command_line_visible() {

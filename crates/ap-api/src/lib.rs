@@ -23,6 +23,8 @@
 //! - No credentials and no secret material.
 //! - [`ApiClient`] reads market history and runs a research backtest, nothing
 //!   else. [`Monitor`] reads a running daemon and has no method that changes one.
+//!   [`halt_trading`] is the app's one request that changes a daemon, and it
+//!   can only stop trading.
 //! - The trait is synchronous on purpose; [`ApiClient`] documents the async
 //!   seam.
 
@@ -30,6 +32,7 @@
 
 pub mod access;
 pub mod client;
+pub mod control;
 pub mod error;
 pub mod ipc;
 pub mod monitor;
@@ -37,6 +40,7 @@ pub mod types;
 
 pub use access::{Access, Client, DAEMON_METHODS, Tier, method_access};
 pub use client::ApiClient;
+pub use control::{KillAnswer, halt_trading};
 pub use error::ApiError;
 pub use monitor::{DaemonHealth, DaemonSnapshot, Monitor, Part, daemon_health, risk_status};
 pub use types::{

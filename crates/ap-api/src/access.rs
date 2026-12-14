@@ -10,6 +10,7 @@
 //! as the same user and reads another client's key.
 
 use ap_core::enums::Actor;
+use serde_json::Value;
 
 use crate::types::{
     METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL,
@@ -52,13 +53,13 @@ impl Client {
 
     /// What this client may do.
     ///
-    /// The app reads only until it has a confirmed way to change something
-    /// (D-107, D-111).
+    /// The app reads, and stops trading from its confirmed `[KILL]` control;
+    /// it never resumes trading or changes anything else (D-111, D-112).
     #[must_use]
     pub const fn tier(self) -> Tier {
         match self {
             Self::CommandLine => Tier::Operator,
-            Self::App => Tier::Observe,
+            Self::App => Tier::Guard,
         }
     }
 }
@@ -74,27 +75,44 @@ impl std::fmt::Display for Client {
 pub enum Tier {
     /// Read only (T0).
     Observe,
+    /// Read, and stop trading; never resume it or change anything else.
+    Guard,
     /// Everything the daemon offers: the person at this computer.
     Operator,
 }
 
 impl Tier {
-    /// Whether a caller of this tier may call a method of `access`.
+    /// Whether a caller of this tier may make a request of `access`.
     #[must_use]
     pub const fn permits(self, access: Access) -> bool {
         match (self, access) {
-            (Self::Observe, Access::Read) | (Self::Operator, _) => true,
-            (Self::Observe, Access::Change) => false,
+            (Self::Observe, Access::Read)
+            | (Self::Guard, Access::Read | Access::Stop)
+            | (Self::Operator, _) => true,
+            (Self::Observe, Access::Stop | Access::Change) | (Self::Guard, Access::Change) => false,
+        }
+    }
+
+    /// What this tier allows, for a refusal.
+    #[must_use]
+    pub const fn scope(self) -> &'static str {
+        match self {
+            Self::Observe => "reading only",
+            Self::Guard => "reading and stopping trading only",
+            Self::Operator => "everything",
         }
     }
 }
 
-/// Whether a method only reads, or changes the account, the bots or the daemon.
+/// Whether a request only reads, only stops trading, or changes something else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Access {
     /// Reads and changes nothing.
     Read,
-    /// Writes to the ledger or the registry, or stops the daemon.
+    /// Sets the kill switch to `halt` or `flatten`: trading can only get safer.
+    Stop,
+    /// Writes to the ledger or the registry, clears the kill switch, or stops
+    /// the daemon.
     Change,
 }
 
@@ -120,9 +138,22 @@ pub const DAEMON_METHODS: [&str; 18] = [
     METHOD_DAEMON_STOP,
 ];
 
-/// Whether `method` reads or changes, or `None` when the daemon has no such method.
+/// Whether a request of `method` with `params` reads, stops or changes, or
+/// `None` when the daemon has no such method.
+///
+/// Only `kill.set` depends on its parameters: `halt` and `flatten` stop, and
+/// anything else, `off` included, changes. A level in any other spelling
+/// counts as a change, so a doubtful request needs the higher tier.
 #[must_use]
-pub fn method_access(method: &str) -> Option<Access> {
+pub fn method_access(method: &str, params: &Value) -> Option<Access> {
+    if method == METHOD_KILL_SET {
+        let level = params.get("level").and_then(Value::as_str);
+        return Some(if matches!(level, Some("halt" | "flatten")) {
+            Access::Stop
+        } else {
+            Access::Change
+        });
+    }
     match method {
         METHOD_SYSTEM_HEALTH
         | METHOD_ACCOUNT_POSITIONS
@@ -138,7 +169,6 @@ pub fn method_access(method: &str) -> Option<Access> {
         | METHOD_ORDER_PREVIEW
         | METHOD_ORDER_CONFIRM
         | METHOD_ORDER_CANCEL
-        | METHOD_KILL_SET
         | METHOD_BOTS_CREATE
         | METHOD_BOTS_CONTROL
         | METHOD_ENGINE_CONTROL
@@ -151,12 +181,35 @@ pub fn method_access(method: &str) -> Option<Access> {
 mod tests {
     #![allow(clippy::panic)]
 
+    use serde_json::{Value, json};
+
     use super::{Access, Client, DAEMON_METHODS, method_access};
     use crate::types::{
         METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_INFO,
-        METHOD_BOTS_LIST, METHOD_ENGINE_STATUS, METHOD_KILL_STATUS, METHOD_RISK_STATUS,
-        METHOD_SYSTEM_HEALTH,
+        METHOD_BOTS_LIST, METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS,
+        METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH,
     };
+
+    /// The app may stop trading from its `[KILL]` control, and nothing more:
+    /// clearing the switch, and any other change, stay with the command line.
+    #[test]
+    fn the_app_may_stop_trading_but_never_resume_it() {
+        for (level, stops) in [
+            (json!("halt"), true),
+            (json!("flatten"), true),
+            (json!("off"), false),
+            (json!("HALT"), false),
+            (Value::Null, false),
+        ] {
+            let params = json!({ "level": level, "reason": "app" });
+            let Some(access) = method_access(METHOD_KILL_SET, &params) else {
+                panic!("kill.set has an access");
+            };
+            assert_eq!(access == Access::Stop, stops, "{level}");
+            assert!(Client::CommandLine.tier().permits(access));
+            assert_eq!(Client::App.tier().permits(access), stops, "{level}");
+        }
+    }
 
     /// The audit's proof of AP-023: every kind of client against every method.
     #[test]
@@ -172,8 +225,10 @@ mod tests {
             METHOD_BOTS_INFO,
             METHOD_ENGINE_STATUS,
         ];
+        // Without parameters, `kill.set` would clear nothing and set nothing,
+        // so it counts as a change; its levels are checked above.
         for method in DAEMON_METHODS {
-            let Some(access) = method_access(method) else {
+            let Some(access) = method_access(method, &Value::Null) else {
                 panic!("{method} has no access");
             };
             let reads_only = reads.contains(&method);
@@ -185,9 +240,9 @@ mod tests {
             assert_eq!(
                 Client::App.tier().permits(access),
                 reads_only,
-                "the app may call {method} only if it reads"
+                "the app may call {method} without a stopping level only if it reads"
             );
         }
-        assert_eq!(method_access("no.such"), None);
+        assert_eq!(method_access("no.such", &Value::Null), None);
     }
 }

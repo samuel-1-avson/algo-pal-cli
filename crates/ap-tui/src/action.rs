@@ -459,8 +459,18 @@ pub enum Action {
     SetAscii(bool),
     /// Toggle the exec-log drawer (`Ctrl+O`).
     ToggleExecLog,
-    /// The `[KILL]` control was activated.
+    /// The `[KILL]` control was activated: open its confirmation.
     KillSwitchRequested,
+    /// A key typed into the kill confirmation. Routed only while it is open.
+    KillConfirmInput(char),
+    /// Backspace in the kill confirmation.
+    KillConfirmBackspace,
+    /// Enter in the kill confirmation: stop trading if `HALT` was typed.
+    KillConfirmSubmit,
+    /// Esc in the kill confirmation: nothing is sent.
+    KillConfirmCancel,
+    /// What became of a stop the app sent. Never bound to a key.
+    KillSwitchAnswered(ap_api::KillAnswer),
     /// The AI terminal was requested (`Ctrl+J`).
     AiTerminalRequested,
     /// The engine reported its kill-switch state. Never bound to a key.

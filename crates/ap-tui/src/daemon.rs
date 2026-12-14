@@ -3,7 +3,9 @@
 //! It only reads. A background task asks the daemon for a
 //! [`DaemonSnapshot`] once a second and sends each answer, or the reason there is
 //! none, into the reducer as an [`Action`]. Nothing here can place an order,
-//! change a bot or set the kill switch.
+//! change a bot or set the kill switch; the `[KILL]` control
+//! ([`crate::kill`]) is the app's one way to change anything, and it can only
+//! halt trading.
 //!
 //! [`DaemonState::link`] decides what a pane may claim:
 //!

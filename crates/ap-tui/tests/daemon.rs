@@ -4,14 +4,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ap_api::{
-    AlertView, BookResult, BotView, DaemonHealth, DaemonSnapshot, FillView, OrderView,
+    AlertView, BookResult, BotView, DaemonHealth, DaemonSnapshot, FillView, KillAnswer, OrderView,
     PositionView, RiskDay, RiskStatusResponse,
 };
 use ap_core::types::RiskPolicy;
 use ap_tui::{
-    Action, AppState, ColorCapability, ResolveOptions, Theme, ThemeName, Viewport, WatchedLedger,
-    Workspace, reduce, render_plain, render_with_theme, resolve as resolve_theme,
+    Action, AppState, ColorCapability, Effect, ResolveOptions, Theme, ThemeName, Viewport,
+    WatchedLedger, Workspace, kill_confirm_action, reduce, render_plain, render_with_theme,
+    resolve as resolve_theme,
 };
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -611,21 +613,145 @@ fn alerts_are_counted_where_they_are_listed() {
     assert_shows(&state, Workspace::Governance, &["ALERT", "Bot halted"]);
 }
 
-/// The app only reads. Whoever presses the button must learn that at once, with
-/// a command that stops this account and not another one.
+/// Without a daemon there is nothing to stop. Whoever presses the button must
+/// learn that at once, with a command that stops this account and not another.
 #[test]
-fn the_kill_control_of_a_connected_session_names_the_command_for_its_ledger() {
-    let mut state = connected();
-    let _ = reduce(&mut state, Action::KillSwitchRequested);
+fn the_kill_control_without_a_daemon_names_the_command_for_its_ledger() {
+    let mut state = watching();
+    assert!(reduce(&mut state, Action::KillSwitchRequested).is_empty());
+    assert!(!state.kill_confirm_visible());
     let last = state.toasts().visible().last().unwrap();
     for part in [
         "STOPPED NOTHING",
         "algopal kill halt --store \"C:/runs/ledger.sqlite\"",
-        "only reads",
+        "not connected",
     ] {
         assert!(last.message().contains(part), "{last:?}");
     }
-    assert_hides(&state, Workspace::Governance, &["Kill Switch     HALT"]);
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// Presses `code` with the kill confirmation open, as the shell routes it.
+fn press(state: &mut AppState, code: KeyCode) -> Vec<Effect> {
+    kill_confirm_action(key(code)).map_or_else(Vec::new, |action| reduce(state, action))
+}
+
+fn type_word(state: &mut AppState, word: &str) -> Vec<Effect> {
+    word.chars()
+        .flat_map(|letter| press(state, KeyCode::Char(letter)))
+        .collect()
+}
+
+/// D-112: the control stops trading only once HALT is typed and Enter pressed.
+/// No stray key, no key held down, and no key meant for the screen behind the
+/// box gets there.
+#[test]
+fn the_kill_control_stops_trading_only_once_halt_is_typed() {
+    let mut state = connected();
+    assert!(reduce(&mut state, Action::KillSwitchRequested).is_empty());
+    assert!(state.kill_confirm_visible(), "a confirmation opens");
+    assert_shows(
+        &state,
+        Workspace::Governance,
+        &[
+            "STOP TRADING",
+            "Type HALT and press Enter",
+            "C:/runs/ledger.sqlite",
+        ],
+    );
+
+    // Enter alone, a quit key, workspace keys and a held-down H send nothing.
+    assert!(press(&mut state, KeyCode::Enter).is_empty());
+    assert_eq!(
+        kill_confirm_action(key(KeyCode::Char('q'))),
+        Some(Action::KillConfirmInput('q')),
+        "q types into the box and does not quit"
+    );
+    assert!(type_word(&mut state, "qe").is_empty());
+    assert!(state.is_running());
+    assert!(press(&mut state, KeyCode::Backspace).is_empty());
+    assert!(press(&mut state, KeyCode::Backspace).is_empty());
+    assert!(type_word(&mut state, "hhhhhhhhhhhh").is_empty());
+    assert!(press(&mut state, KeyCode::Enter).is_empty());
+    assert!(
+        state.kill_confirm_visible(),
+        "a wrong word keeps the box open"
+    );
+    for _ in 0..12 {
+        let _ = press(&mut state, KeyCode::Backspace);
+    }
+
+    assert!(type_word(&mut state, "halt").is_empty());
+    let effects = press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        effects,
+        vec![Effect::HaltTrading("C:/runs/ledger.sqlite".into())]
+    );
+    assert!(!state.kill_confirm_visible());
+    assert!(state.kill().sending());
+    assert!(
+        !state.chrome().halted,
+        "the app shows a halt only when the daemon reports one"
+    );
+
+    // While the stop is on its way, another press sends nothing more.
+    assert!(reduce(&mut state, Action::KillSwitchRequested).is_empty());
+    assert!(!state.kill_confirm_visible());
+}
+
+#[test]
+fn escape_cancels_the_kill_control_and_says_nothing_stopped() {
+    let mut state = connected();
+    let _ = reduce(&mut state, Action::KillSwitchRequested);
+    assert!(type_word(&mut state, "hal").is_empty());
+    assert!(press(&mut state, KeyCode::Esc).is_empty());
+    assert!(!state.kill_confirm_visible());
+    assert!(!state.kill().sending());
+    let last = state.toasts().visible().last().unwrap();
+    assert!(last.message().contains("NOTHING STOPPED"), "{last:?}");
+}
+
+/// D-112: what became of a stop is said in the daemon's words, never assumed:
+/// set, refused, not reached, or unknown because nobody answered.
+#[test]
+fn the_answer_to_a_stop_is_what_the_daemon_said() {
+    let cases = [
+        (
+            KillAnswer::Set {
+                level: "halt".into(),
+                seq: Some(7),
+            },
+            ["KILL SWITCH HALT", "set by the daemon", "kill off --store"],
+        ),
+        (
+            KillAnswer::Refused("the ledger is locked".into()),
+            ["NOT STOPPED", "the ledger is locked", "kill halt --store"],
+        ),
+        (
+            KillAnswer::Unreachable("no daemon runs on this ledger".into()),
+            ["NOT STOPPED", "no daemon runs", "kill halt --store"],
+        ),
+        (
+            KillAnswer::Unknown("no answer within 5 s".into()),
+            ["UNKNOWN", "no answer within 5 s", "kill status --store"],
+        ),
+    ];
+    for (answer, words) in cases {
+        let mut state = connected();
+        let _ = reduce(&mut state, Action::KillSwitchRequested);
+        let _ = type_word(&mut state, "HALT");
+        assert_eq!(press(&mut state, KeyCode::Enter).len(), 1);
+        let _ = reduce(&mut state, Action::KillSwitchAnswered(answer));
+        assert!(!state.kill().sending());
+        assert!(!state.chrome().halted, "only the daemon's looks set it");
+        let last = state.toasts().visible().last().unwrap();
+        for word in words {
+            assert!(last.message().contains(word), "{word}: {last:?}");
+        }
+    }
 }
 
 #[test]

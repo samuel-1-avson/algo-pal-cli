@@ -33,6 +33,7 @@ pub mod cmdline;
 pub mod daemon;
 pub mod event;
 pub mod keymap;
+pub mod kill;
 pub mod layout;
 pub mod live;
 pub mod live_s1;
@@ -62,6 +63,7 @@ pub use event::{
     theme_modal_action,
 };
 pub use keymap::{Keymap, KeymapError};
+pub use kill::{KillControl, kill_confirm_action};
 pub use layout::{
     Axis, Direction, Divider, FrameOptions, FrameRegions, Geometry, Hit, LayoutNode, LayoutTree,
     PaneRect, Split, SplitBounds, SplitId, Viewport, frame_regions, frame_regions_with,
