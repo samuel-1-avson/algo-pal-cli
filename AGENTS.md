@@ -15,14 +15,21 @@ Algo Pal is a terminal-first quantitative research and paper-trading platform wi
 
 ## 2. Source of truth (read in this order)
 
-1. `docs/rust-tui/PROGRESS.md`: **current phase, task board, decisions, blockers. Always read first and keep it updated.**
-2. `docs/rust-tui/ROADMAP_AND_IMPLEMENTATION_PLAN.md`: phases, deliverables, exit criteria, port map, parity contract, Definition of Done.
-3. `docs/rust-tui/TARGET_ARCHITECTURE.md`: the design to implement.
-4. `docs/rust-tui/FEATURES_AND_TECH_STACK.md`: features by priority, chosen crates.
-5. `docs/audit/AUDIT_REPORT.md` and `docs/audit/ARCHITECTURE_CURRENT.md`: what the web reference does, including its known bugs (do not port the bugs).
-6. `agent-kit/skills/*/SKILL.md`: working procedures. These are also installed into `~/.hermes/skills/algopal/`.
+1. `docs/rust-tui/PLAN_V2_STATUS.md`: **live Path to 9 v2 execution board, active micro-slice, Run 4 guardrails, and step-by-step build memory log. Read FIRST on every builder turn and update after every slice.**
+2. `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md`: **active v2 implementation plan (45 core + 2 optional packages, Gates G1–G7, Appendix H working rules). Load the `algopal-path-to-9-builder` Hermes skill before editing code.**
+3. `docs/rust-tui/PROGRESS.md`: current phase, historical task board, decisions (next: `D-113`), backlog (next: `B-73`), blockers. Keep updated alongside `PLAN_V2_STATUS.md`.
+4. `docs/rust-tui/ROADMAP_AND_IMPLEMENTATION_PLAN.md`: phases, deliverables, exit criteria, port map, parity contract, Definition of Done.
+5. `docs/rust-tui/TARGET_ARCHITECTURE.md`: the design to implement.
+6. `docs/rust-tui/FEATURES_AND_TECH_STACK.md`: features by priority, chosen crates.
+7. `docs/audit/AUDIT_REPORT.md` and `docs/audit/ARCHITECTURE_CURRENT.md`: what the web reference does, including its known bugs (do not port the bugs).
+8. `agent-kit/skills/*/SKILL.md`: working procedures. These are also installed into `~/.hermes/skills/algopal/`.
 
-If documents disagree: PROGRESS.md decisions > ROADMAP > TARGET_ARCHITECTURE > FEATURES. Record any deviation from the plan as a decision in PROGRESS.md (`D-NNN`) with a reason.
+If documents disagree: `PLAN_V2_STATUS.md` / `PROGRESS.md` decisions > `PATH_TO_9_IMPLEMENTATION_PLAN_V2.md` > `ROADMAP` > `TARGET_ARCHITECTURE` > `FEATURES`. Record any deviation from the plan as a decision in `PROGRESS.md` (`D-NNN`) with a reason.
+
+**Active Owner Guardrails (always in force):**
+- Never stop, restart, or write to 7-day Run 4 (`C:\Users\samue\.algopal\soak-e07c`, pid 19480, ends `2026-12-21T03:30Z`). Test on isolated practice ledgers only (`scripts/dev/plan-gate.sh` isolates `ALGOPAL_*` automatically).
+- One small change at a time: failing test first (seen failing for the right reason) -> smallest fix -> targeted tests -> full gate once (`bash scripts/dev/plan-gate.sh full`) -> try real `algopal.exe` -> update `PLAN_V2_STATUS.md` + `PATH_TO_9_IMPLEMENTATION_PLAN_V2.md` §0 + `PROGRESS.md` -> review diff -> **ask owner before every commit, push, merge, or delete**.
+- Use `bash scripts/dev/plan-gate.sh cleanup --auto` (or `--dry-run`) to keep Rust build caches clean without deleting warm `libduckdb-sys` artifacts.
 
 ## 3. Golden rules (never break these)
 
