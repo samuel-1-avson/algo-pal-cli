@@ -391,7 +391,8 @@ pub(super) fn bots(
         })
         .collect();
     view.table(&COLUMNS, rows, pane.scroll);
-    for bot in bots {
+    // A bot keeps its reason after the halt is cleared.
+    for bot in bots.iter().filter(|bot| bot.state == "halted") {
         if let Some(reason) = &bot.halt_reason {
             view.say(&format!("{} halted: {reason}", bot.name), ColorRole::Danger);
         }

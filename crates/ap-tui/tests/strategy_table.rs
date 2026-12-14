@@ -10,7 +10,7 @@ use ap_core::money::{Price, Qty};
 use ap_core::types::Candle;
 use ap_strategy::StrategyRegistry;
 use ap_tui::keymap::Keymap;
-use ap_tui::widgets::strategy_table::{StrategyFilter, StrategySort};
+use ap_tui::widgets::strategy_table::{MIN_ACCURACY_SIGNALS, StrategyFilter, StrategySort};
 use ap_tui::{Action, AppState, ToastSeverity, Viewport, Workspace, draw_frame, reduce};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use jiff::Timestamp;
@@ -219,15 +219,15 @@ fn accuracy_is_computed_from_loaded_candles_and_bounded() {
     let accuracy = &state.data().strategy_accuracy;
     assert_eq!(accuracy.len(), StrategyRegistry::definitions().len());
     assert!(
-        accuracy.iter().flatten().any(|value| *value >= 0.0),
+        accuracy.iter().flatten().any(|found| found.signals > 0),
         "a 150-bar wave gives at least one strategy scorable signals: {accuracy:?}"
     );
     assert!(
         accuracy
             .iter()
             .flatten()
-            .all(|value| (0.0..=100.0).contains(value)),
-        "every accuracy is a percentage: {accuracy:?}"
+            .all(|found| found.hits <= found.signals),
+        "every accuracy is a share: {accuracy:?}"
     );
 
     common::load_candles(&mut state, candles(&wave(20)));
@@ -235,6 +235,47 @@ fn accuracy_is_computed_from_loaded_candles_and_bounded() {
         state.data().strategy_accuracy.iter().all(Option::is_none),
         "under 36 bars nothing is scored"
     );
+}
+
+/// A strategy that gave nine signals and was right nine times is not a strategy
+/// that is right all the time.
+#[test]
+fn a_strategy_with_few_signals_shows_how_many_and_no_percentage() {
+    let mut state = strategies_focused();
+    common::load_candles(&mut state, candles(&wave(240)));
+    let accuracy = state.data().strategy_accuracy.clone();
+    let names = StrategyRegistry::definitions().iter().map(|it| it.name);
+    for bars in [true, false] {
+        if state.strategy_view().bars != bars {
+            let _ = reduce(&mut state, Action::ToggleStrategyBars);
+        }
+        let text = render(&state, 200, 60);
+        let (mut few, mut enough) = (0, 0);
+        for (name, found) in names.clone().zip(&accuracy) {
+            let found = found.expect("240 bars are enough to check");
+            let start: String = name.chars().take(12).collect();
+            let row = text.lines().find(|line| line.contains(&start));
+            let row = row.unwrap_or_else(|| panic!("{name} missing:\n{text}"));
+            if found.signals < MIN_ACCURACY_SIGNALS {
+                few += 1;
+                let said = match (found.signals, bars) {
+                    (1, true) => "1 signal ".to_owned(),
+                    (count, true) => format!("{count} signals"),
+                    (count, false) => format!("{count} sig"),
+                };
+                assert!(row.contains(&said), "{said:?}: {row}");
+                assert!(!row.contains('%'), "{row}");
+            } else {
+                enough += 1;
+                let rate = f64::from(found.hits) * 100.0 / f64::from(found.signals);
+                assert!(row.contains(&format!("{rate:.1}%")), "{found:?}: {row}");
+            }
+        }
+        assert!(
+            few > 0 && enough > 0,
+            "{few} with few, {enough} with enough"
+        );
+    }
 }
 
 #[test]

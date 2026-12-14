@@ -10,7 +10,7 @@ use ap_api::CandlesResponse;
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::money::{Price, Qty};
 use ap_core::types::Candle;
-use ap_data::{MarketEvent, Tick};
+use ap_data::{BookLevel, BookSnapshot, MarketEvent, Tick};
 use ap_tui::widgets::chart::ChartScale;
 use ap_tui::workspaces::markets::render_pane_content;
 use ap_tui::{
@@ -486,6 +486,70 @@ fn order_book_placeholder_has_sides_depth_bars_and_explicit_empties() {
             "unknown price and size must render as `--`:\n{text}"
         );
         assert_eq!(text, render_content(&state, &book, width, height));
+    }
+}
+
+/// A Markets workspace with a live BTC/USD book of eight levels a side.
+fn with_live_book(width: u16, height: u16) -> AppState {
+    let mut state = markets_state(width, height);
+    load_candles(&mut state, "BTC/USD", &[46_800.0, 46_810.0]);
+    let side = |best: u32, away: i64| -> Vec<BookLevel> {
+        (0..8)
+            .map(|step| {
+                let price = i64::from(best) + away * step;
+                BookLevel::new(
+                    Price::try_from(format!("{price}.5").as_str()).expect("test price"),
+                    Qty::try_from(format!("{}.25", step + 1).as_str()).expect("test quantity"),
+                )
+            })
+            .collect()
+    };
+    let at = Timestamp::from_millisecond(1_767_225_660_000).expect("test timestamp");
+    let book = BookSnapshot::new(
+        "BTC/USD",
+        ProviderId::Hyperliquid,
+        side(46_827, -1),
+        side(46_828, 1),
+        Some(at),
+        at,
+        Some(1),
+    );
+    let _ = reduce(&mut state, Action::EnableLiveFeed(ProviderId::Hyperliquid));
+    let event = Box::new(MarketEvent::BookSnapshot(book));
+    let _ = reduce(&mut state, Action::LiveMarketEvent(event));
+    state
+}
+
+#[test]
+fn the_order_book_shows_its_prices_at_every_pane_width() {
+    let state = with_live_book(200, 60);
+    let book = state.panes()[2];
+    // 18 and 26 columns are what an 80- and a 120-column terminal leave it.
+    for width in [18_u16, 26, 28, 34, 40, 72] {
+        let text = render_content(&state, &book, width, 22);
+        for price in ["46827.5", "46828.5", "46835.5", "46820.5"] {
+            assert!(text.contains(price), "{price} missing at {width}:\n{text}");
+        }
+        assert!(has_depth_glyph(&text), "depth missing at {width}:\n{text}");
+        // The size comes second, once there is room for it.
+        assert_eq!(text.contains("8.25"), width >= 28, "{width}:\n{text}");
+    }
+    // Too narrow for anything else, a price is still a price.
+    let text = render_content(&state, &book, 14, 22);
+    assert!(text.contains("46828.5"), "{text}");
+}
+
+#[test]
+fn the_order_book_shows_its_prices_in_every_common_terminal() {
+    for (width, height) in [(80_u16, 24_u16), (120, 36), (170, 48), (200, 60)] {
+        let state = with_live_book(width, height);
+        let text = render_layout(&state, width, height);
+        for price in ["46827.5", "46828.5"] {
+            assert!(
+                text.contains(price),
+                "{price} missing at {width}x{height}:\n{text}"
+            );
+        }
     }
 }
 

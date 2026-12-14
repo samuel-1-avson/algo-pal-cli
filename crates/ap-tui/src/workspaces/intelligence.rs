@@ -18,7 +18,7 @@ use ratatui::widgets::Paragraph;
 use super::daemon_panes;
 use crate::state::{AppState, PaneState};
 use crate::theme::{ColorRole, ResolvedTheme};
-use crate::widgets::strategy_table::{self, StrategyFilter, StrategyRow};
+use crate::widgets::strategy_table::{self, Accuracy, StrategyFilter, StrategyRow};
 use crate::widgets::{elide, text_width};
 
 /// Draws one Intelligence pane body inside `area`.
@@ -334,12 +334,24 @@ fn cell(row: &StrategyRow, column: Column, bars: bool) -> String {
         Column::Name => row.name.to_owned(),
         Column::Category => row.category.as_str().to_owned(),
         Column::Status => row.status.label().to_owned(),
-        Column::Accuracy => metric_cell(row.accuracy_pct, bars),
+        Column::Accuracy => accuracy_cell(row.accuracy, bars),
         Column::WinRate => metric_cell(row.win_rate_pct, bars),
         Column::Trades => row
             .trades
             .map_or_else(|| "--".to_owned(), |count| count.to_string()),
         Column::Pnl => strategy_table::format_pnl(row.net_pnl),
+    }
+}
+
+/// The rate, or how many signals there were when they are too few for one.
+fn accuracy_cell(accuracy: Option<Accuracy>, bars: bool) -> String {
+    match accuracy {
+        Some(few) if few.pct().is_none() => match (few.signals, bars) {
+            (1, true) => "1 signal".to_owned(),
+            (count, true) => format!("{count} signals"),
+            (count, false) => format!("{count} sig"),
+        },
+        known => metric_cell(known.and_then(Accuracy::pct), bars),
     }
 }
 
@@ -411,6 +423,9 @@ fn fill_style(selected: bool, selection: Style) -> Style {
 
 fn cell_style(row: &StrategyRow, column: Column, theme: &ResolvedTheme) -> Style {
     match column {
+        Column::Accuracy if row.accuracy.and_then(Accuracy::pct).is_none() => {
+            theme.style(ColorRole::Muted)
+        }
         Column::Name | Column::Accuracy | Column::WinRate => theme.style(ColorRole::Fg),
         Column::Category => category_style(row.category, theme),
         Column::Status | Column::Trades => theme.style(ColorRole::Muted),

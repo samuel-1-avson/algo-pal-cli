@@ -936,6 +936,24 @@ fn a_bot_that_halts_is_an_alert_until_somebody_clears_it() {
 }
 
 #[test]
+fn bots_info_tells_a_halt_from_one_that_was_cleared() {
+    let rig = Rig::new("info-halt");
+    let bot = running_bot(&rig.core).to_string();
+    let said = |control: &str| {
+        let params = json!({ "id": bot, "control": control, "reason": "a drill" });
+        assert_eq!(rig.core.bots_control(&params)["outcome"], "done");
+        rig.core.bots_info(&json!({ "id": bot }))["text"].to_string()
+    };
+    assert!(said("halt").contains("halted: a drill"));
+    let cleared = said("clear_halt");
+    assert!(!cleared.contains("halted: "), "{cleared}");
+    // What stopped it once is still worth knowing.
+    assert!(cleared.contains("last halt: a drill"), "{cleared}");
+    let running = said("resume");
+    assert!(!running.contains("halted: "), "{running}");
+}
+
+#[test]
 fn a_loss_near_its_limit_is_an_alert_while_orders_are_still_taken() {
     let rig = Rig::new("alert-loss");
     rig.mark("60000");

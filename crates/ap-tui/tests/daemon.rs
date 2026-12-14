@@ -302,6 +302,34 @@ fn bots_show_their_state_and_reach_the_strategy_filters() {
     assert_eq!(rows.len(), 2, "PAUSED holds the paused and the halted bot");
 }
 
+/// A bot keeps the reason of its last halt for good, also after somebody cleared it.
+#[test]
+fn a_bot_whose_halt_was_cleared_is_not_called_halted() {
+    let mut state = watching();
+    let mut cleared = daemon();
+    for (bot, now) in cleared
+        .bots
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(["running", "paused", "halted"])
+    {
+        bot.state = now.to_owned();
+        bot.halt_reason = Some("daily loss".to_owned());
+    }
+    hears(&mut state, cleared);
+    assert_shows(
+        &state,
+        Workspace::Intelligence,
+        &["btc-hurt halted: daily loss"],
+    );
+    assert_hides(
+        &state,
+        Workspace::Intelligence,
+        &["btc-trend halted", "btc-calm halted"],
+    );
+}
+
 /// The same account, after the daemon stopped, hung, or went quiet.
 #[test]
 fn a_lost_daemon_never_passes_for_an_account_that_is_flat_or_current() {

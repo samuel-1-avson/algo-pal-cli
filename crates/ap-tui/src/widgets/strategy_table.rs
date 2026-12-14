@@ -5,8 +5,10 @@
 //! while one of its bots runs a strategy and `PAUSED` when its bots are all held
 //! back. Without a daemon every row is `IDLE`. The metrics are real and are never
 //! invented. Directional accuracy is computed causally from the loaded
-//! candles. Win rate, trades and net `PnL` come from the last backtest, and only
-//! when that backtest ran this strategy. An unknown metric is `None`, shown as `--`.
+//! candles, and is a percentage only with [`MIN_ACCURACY_SIGNALS`] signals or more;
+//! with fewer the table says how many there were. Win rate, trades and net `PnL`
+//! come from the last backtest, and only when that backtest ran this strategy. An
+//! unknown metric is `None`, shown as `--`.
 
 use std::cmp::Ordering;
 
@@ -27,6 +29,29 @@ pub const ACCURACY_WINDOW: usize = 240;
 pub const ACCURACY_HORIZON: usize = 3;
 /// Fewest bars the accuracy check needs (the reference's warm-up floor).
 pub const MIN_ACCURACY_BARS: usize = 36;
+
+/// Fewest signals that make a rate. With fewer, one lucky signal moves it by more
+/// than five points, and a handful of them reads as a perfect strategy.
+pub const MIN_ACCURACY_SIGNALS: u32 = 20;
+
+/// How many of a strategy's directional signals came true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accuracy {
+    /// Signals after which the close moved the way they said.
+    pub hits: u32,
+    /// Signals that could be scored.
+    pub signals: u32,
+}
+
+impl Accuracy {
+    /// The hit rate in percent, or `None` when there are fewer than
+    /// [`MIN_ACCURACY_SIGNALS`] to take it from.
+    #[must_use]
+    pub fn pct(self) -> Option<f64> {
+        (self.signals >= MIN_ACCURACY_SIGNALS)
+            .then(|| f64::from(self.hits) * 100.0 / f64::from(self.signals))
+    }
+}
 
 /// Whether a bot of the connected daemon trades a strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,8 +204,8 @@ pub struct StrategyRow {
     pub params: usize,
     /// What the connected daemon's bots do with it; `Idle` without a daemon.
     pub status: LiveStatus,
-    /// Directional accuracy over the loaded window, in percent.
-    pub accuracy_pct: Option<f64>,
+    /// Directional accuracy over the loaded window; `None` before one is loaded.
+    pub accuracy: Option<Accuracy>,
     /// Win rate of the last backtest that ran this strategy, in percent.
     pub win_rate_pct: Option<f64>,
     /// Closed trades in that backtest.
@@ -205,7 +230,7 @@ fn close_value(candle: &Candle) -> f64 {
 /// snapshot for them. The result is aligned with [`StrategyRegistry::definitions`].
 /// Fewer than [`MIN_ACCURACY_BARS`] bars gives `None` for every strategy.
 #[must_use]
-pub fn accuracy_table(candles: &[Candle]) -> Vec<Option<f64>> {
+pub fn accuracy_table(candles: &[Candle]) -> Vec<Option<Accuracy>> {
     let definitions = StrategyRegistry::definitions();
     let window = &candles[candles.len().saturating_sub(ACCURACY_WINDOW)..];
     if window.len() < MIN_ACCURACY_BARS {
@@ -223,14 +248,14 @@ pub fn accuracy_table(candles: &[Candle]) -> Vec<Option<f64>> {
 /// A signal at bar `i` only reads candles `0..=i`. It is scored against the
 /// close `ACCURACY_HORIZON` bars later: `BUY` hits when the close rose and
 /// `SELL` hits when it fell. Bars from the warm-up floor (a quarter of the
-/// window, capped at 35) through the last scorable bar are checked. Returns the
-/// hit rate in percent, or `None` when no signal was scorable.
+/// window, capped at 35) through the last scorable bar are checked. Returns
+/// `None` when the window is too short to check anything.
 #[must_use]
 pub fn directional_accuracy(
     id: StrategyId,
     window: &[Candle],
     snapshot: &IndicatorSnapshot,
-) -> Option<f64> {
+) -> Option<Accuracy> {
     let bars = window.len();
     if bars < MIN_ACCURACY_BARS {
         return None;
@@ -238,7 +263,7 @@ pub fn directional_accuracy(
     let first = (bars / 4).min(35);
     let last = bars - 1 - ACCURACY_HORIZON;
     let mut hits = 0_u32;
-    let mut samples = 0_u32;
+    let mut signals = 0_u32;
     for index in first..=last {
         let signal = evaluate_strategy_at_bar(id, window, snapshot, index);
         if signal == StrategySignal::Hold {
@@ -249,7 +274,7 @@ pub fn directional_accuracy(
         if !entry.is_finite() || !future.is_finite() || entry <= 0.0 {
             continue;
         }
-        samples += 1;
+        signals += 1;
         let hit = match signal {
             StrategySignal::Buy => future > entry,
             StrategySignal::Sell => future < entry,
@@ -259,10 +284,7 @@ pub fn directional_accuracy(
             hits += 1;
         }
     }
-    if samples == 0 {
-        return None;
-    }
-    Some(f64::from(hits) * 100.0 / f64::from(samples))
+    Some(Accuracy { hits, signals })
 }
 
 /// One row per built-in strategy, in registry order.
@@ -271,7 +293,10 @@ pub fn directional_accuracy(
 /// entry reads as unknown. The backtest fills win rate, trades and `PnL` only for
 /// the strategy it ran.
 #[must_use]
-pub fn build_rows(accuracy: &[Option<f64>], backtest: Option<&BacktestResult>) -> Vec<StrategyRow> {
+pub fn build_rows(
+    accuracy: &[Option<Accuracy>],
+    backtest: Option<&BacktestResult>,
+) -> Vec<StrategyRow> {
     StrategyRegistry::definitions()
         .iter()
         .enumerate()
@@ -283,7 +308,7 @@ pub fn build_rows(accuracy: &[Option<f64>], backtest: Option<&BacktestResult>) -
                 category: definition.category,
                 params: definition.params.len(),
                 status: LiveStatus::Idle,
-                accuracy_pct: accuracy.get(index).copied().flatten(),
+                accuracy: accuracy.get(index).copied().flatten(),
                 win_rate_pct: ran
                     .filter(|result| result.metrics.total_trades > 0)
                     .map(|result| result.metrics.win_rate_pct),
@@ -307,7 +332,10 @@ fn compare(a: &StrategyRow, b: &StrategyRow, sort: StrategySort) -> Ordering {
             .rank()
             .cmp(&b.status.rank())
             .then_with(|| desc_opt(a.win_rate_pct, b.win_rate_pct)),
-        StrategySort::Accuracy => desc_opt(a.accuracy_pct, b.accuracy_pct),
+        StrategySort::Accuracy => desc_opt(
+            a.accuracy.and_then(Accuracy::pct),
+            b.accuracy.and_then(Accuracy::pct),
+        ),
         StrategySort::WinRate => desc_opt(a.win_rate_pct, b.win_rate_pct),
         StrategySort::Pnl => desc_opt(a.net_pnl, b.net_pnl),
         StrategySort::Name => a.name.cmp(b.name),
@@ -420,7 +448,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::{
-        LiveStatus, StrategyFilter, StrategyRow, StrategySort, StrategyView, build_rows,
+        Accuracy, LiveStatus, StrategyFilter, StrategyRow, StrategySort, StrategyView, build_rows,
         filter_and_sort, format_pct, format_pnl, pct_bar,
     };
     use ap_strategy::{StrategyId, StrategyRegistry};
@@ -432,7 +460,7 @@ mod tests {
             category: StrategyRegistry::definitions()[0].category,
             params: 0,
             status: LiveStatus::Idle,
-            accuracy_pct: None,
+            accuracy: None,
             win_rate_pct: None,
             trades: None,
             net_pnl: None,
@@ -483,13 +511,17 @@ mod tests {
 
     #[test]
     fn build_rows_follows_the_registry_and_fills_metrics_only_from_the_run_strategy() {
-        let accuracy = vec![Some(61.5); StrategyRegistry::definitions().len()];
+        let measured = Accuracy {
+            hits: 30,
+            signals: 50,
+        };
+        let accuracy = vec![Some(measured); StrategyRegistry::definitions().len()];
         let rows = build_rows(&accuracy, None);
         assert_eq!(rows.len(), StrategyRegistry::definitions().len());
         assert_eq!(rows[0].id, StrategyRegistry::definitions()[0].id);
         assert!(rows.iter().all(|row| row.status == LiveStatus::Idle));
         assert!(rows.iter().all(|row| row.win_rate_pct.is_none()));
-        assert!(rows.iter().all(|row| row.accuracy_pct == Some(61.5)));
+        assert!(rows.iter().all(|row| row.accuracy == Some(measured)));
     }
 
     #[test]
@@ -510,6 +542,28 @@ mod tests {
             );
             assert!(shown.is_empty(), "{filter:?} has no bots in this build");
         }
+    }
+
+    #[test]
+    fn a_handful_of_lucky_signals_is_not_a_rate_and_does_not_lead_the_table() {
+        let of = |hits, signals| Accuracy { hits, signals };
+        assert_eq!(of(0, 0).pct(), None);
+        assert_eq!(of(9, 9).pct(), None);
+        assert_eq!(of(19, 19).pct(), None);
+        assert_eq!(of(11, 20).pct(), Some(55.0));
+
+        let mut lucky = row(StrategyId::MacdMomentum, "lucky");
+        lucky.accuracy = Some(of(9, 9));
+        let mut steady = row(StrategyId::EmaCrossover, "steady");
+        steady.accuracy = Some(of(52, 100));
+        let shown = filter_and_sort(
+            &[lucky, steady],
+            StrategyView {
+                sort: StrategySort::Accuracy,
+                ..StrategyView::default()
+            },
+        );
+        assert_eq!(shown[0].name, "steady");
     }
 
     #[test]

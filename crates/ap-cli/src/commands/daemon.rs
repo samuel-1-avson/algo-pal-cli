@@ -84,7 +84,9 @@ use ap_core::BotId;
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::money::{Price, Qty};
 use ap_data::{BookDelta, BookSnapshot};
-use ap_engine::{BotControl, BotRecord, BotSize, BotSpec, Engine, EngineStatus, RegistryFile};
+use ap_engine::{
+    BotControl, BotRecord, BotSize, BotSpec, BotState, Engine, EngineStatus, RegistryFile,
+};
 use ap_oms::{OmsService, TradePrint};
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
@@ -1147,8 +1149,11 @@ impl Core {
             view.bars_seen,
             view.last_bar_at.as_deref().unwrap_or("never")
         ))?;
+        // A bot keeps its reason after the halt is cleared.
         if let Some(reason) = &view.halt_reason {
-            out.text(&format!("halted: {reason}"))?;
+            let halted = record.state() == BotState::Halted;
+            let when = if halted { "halted" } else { "last halt" };
+            out.text(&format!("{when}: {reason}"))?;
         }
         data(&BotResponse { bot: view })
     }

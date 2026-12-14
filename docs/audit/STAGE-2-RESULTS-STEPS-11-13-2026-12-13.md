@@ -177,3 +177,16 @@ AP-011 is closed with this. Not tested: Linux and macOS, which have their own wa
 | Real program | On a ledger of its own and the live Hyperliquid feed: Windows took a notification for a test, a halted bot, a killed daemon and the halted bot after the restart. After `daemon stop` the check stayed quiet |
 
 What this does not do: nothing is sent to a phone or another computer. Nothing runs `daemon check` until it is put into the system's task scheduler. A daemon from before this change writes no record, so the check reports it as gone once it does not answer, whoever ended it. A feed that fails was tested with a scripted feed, not by cutting the network. Not tested: Linux and macOS.
+
+## 12. Follow-up on 2026-12-14: four display faults (D-110)
+
+| Fault | Cause | Correction |
+| --- | --- | --- |
+| The order book showed no prices | They needed a pane of 40 columns; 80- and 120-column terminals give it 18 and 26 | The price is the last thing to go, then the size, then the bar |
+| On Kraken the best bid could be above the best ask | Kraken maintains ten levels a side and does not say when one drops out; the app kept twenty | The app keeps as many as the venue maintains. The daemon did already, so no fill was affected |
+| A strategy read 90 to 100% accurate | Seven to fifteen signals in the window | No percentage below 20 signals; the table says how many there were |
+| A bot whose halt was cleared read as halted (B-71) | A bot keeps its reason, and two places looked only at that | They look at the state |
+
+Seven tests failed first. After: 2,301 tests passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0. Seven stored screens changed, in the order book only. Seen in the real app on both venues at three sizes.
+
+No strategy looks ahead: on real candles of three symbols and four timeframes, each of the 14 gave the same signal with and without the bars after it, 2,424 times. Their accuracy over all of them was between 44 and 60%.

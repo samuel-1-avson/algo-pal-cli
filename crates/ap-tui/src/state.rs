@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::widgets::strategy_table::StrategyView;
+use crate::widgets::strategy_table::{Accuracy, StrategyView};
 use ap_api::{
     CandlesResponse, DaemonSnapshot, HealthResponse, HealthStatus, SqlQueryResponse,
     StrategyDetail, StrategySummary,
@@ -812,6 +812,10 @@ pub struct LiveOrderBook {
     pub asks: Vec<BookLevel>,
     /// Latest venue book sequence number, when provided.
     pub sequence: Option<u64>,
+    /// Levels a side to keep: as many as the venue maintains, up to
+    /// [`MAX_LIVE_BOOK_LEVELS`]. One that a change pushes further out is dropped,
+    /// because the venue does not say what becomes of it.
+    levels: usize,
 }
 
 impl LiveOrderBook {
@@ -824,6 +828,7 @@ impl LiveOrderBook {
             bids: Vec::new(),
             asks: Vec::new(),
             sequence: None,
+            levels: MAX_LIVE_BOOK_LEVELS,
         }
     }
 
@@ -837,13 +842,19 @@ impl LiveOrderBook {
     pub fn apply_snapshot(&mut self, snapshot: &BookSnapshot) {
         self.venue = snapshot.venue;
         self.bids.clone_from(&snapshot.bids);
+        self.asks.clone_from(&snapshot.asks);
+        self.levels = MAX_LIVE_BOOK_LEVELS.min(snapshot.bids.len().max(snapshot.asks.len()));
+        self.sequence = snapshot.sequence;
+        self.arrange();
+    }
+
+    /// Sorts both sides best first and drops what is out of [`Self::levels`].
+    fn arrange(&mut self) {
         self.bids
             .sort_by_key(|level| std::cmp::Reverse(level.price));
-        self.bids.truncate(MAX_LIVE_BOOK_LEVELS);
-        self.asks.clone_from(&snapshot.asks);
+        self.bids.truncate(self.levels);
         self.asks.sort_by_key(|level| level.price);
-        self.asks.truncate(MAX_LIVE_BOOK_LEVELS);
-        self.sequence = snapshot.sequence;
+        self.asks.truncate(self.levels);
     }
 
     /// Applies an incremental [`BookDelta`] (`qty == 0` removes a level).
@@ -851,12 +862,8 @@ impl LiveOrderBook {
         self.venue = delta.venue;
         self.sequence = delta.sequence;
         apply_side_deltas(&mut self.bids, &delta.bids);
-        self.bids
-            .sort_by_key(|level| std::cmp::Reverse(level.price));
-        self.bids.truncate(MAX_LIVE_BOOK_LEVELS);
         apply_side_deltas(&mut self.asks, &delta.asks);
-        self.asks.sort_by_key(|level| level.price);
-        self.asks.truncate(MAX_LIVE_BOOK_LEVELS);
+        self.arrange();
     }
 
     /// Returns `(spread_abs, spread_bps)` when both top bid and top ask exist.
@@ -996,7 +1003,7 @@ pub struct DataState {
     /// Directional accuracy of each built-in strategy over the loaded candles,
     /// in registry order. Filled by the same off-thread job as the snapshot
     /// (see `strategy_table`), never on the reducer thread.
-    pub strategy_accuracy: Vec<Option<f64>>,
+    pub strategy_accuracy: Vec<Option<Accuracy>>,
     /// The Strategies table's filter, sort and bar settings.
     pub strategy_view: StrategyView,
     /// Most recently completed backtest report.
@@ -3173,6 +3180,60 @@ mod tests {
             book.bids.is_empty() && book.asks.is_empty(),
             "the outgoing venue's levels must not survive a promotion"
         );
+    }
+
+    /// Kraken maintains a fixed number of levels a side and does not say when one
+    /// drops out of them. What has dropped out may be canceled without a word.
+    #[test]
+    fn a_level_the_venue_no_longer_maintains_leaves_the_ladder() {
+        let at = Timestamp::from_millisecond(1_800_000_000_000).expect("timestamp");
+        let levels = |prices: &[(&str, &str)]| -> Vec<BookLevel> {
+            prices
+                .iter()
+                .map(|(price, qty)| {
+                    BookLevel::new(
+                        price.parse::<Price>().expect("price"),
+                        qty.parse::<ap_core::Qty>().expect("qty"),
+                    )
+                })
+                .collect()
+        };
+        let delta = |bids: &[(&str, &str)], asks: &[(&str, &str)]| {
+            MarketEvent::BookDelta(BookDelta {
+                symbol: "BTC/USD".to_owned(),
+                venue: ProviderId::Kraken,
+                bids: levels(bids),
+                asks: levels(asks),
+                venue_time: Some(at),
+                received_at: at,
+                sequence: None,
+            })
+        };
+        let mut state = AppState::new();
+        state.apply_live_event(&MarketEvent::BookSnapshot(BookSnapshot::new(
+            "BTC/USD",
+            ProviderId::Kraken,
+            levels(&[("99", "1"), ("98", "1")]),
+            levels(&[("101", "1"), ("102", "1")]),
+            Some(at),
+            at,
+            None,
+        )));
+        // A closer ask pushes 102 out of the two levels.
+        state.apply_live_event(&delta(&[], &[("100", "1")]));
+        // The price rises past it. Kraken removes what it still maintains.
+        state.apply_live_event(&delta(
+            &[("103", "1"), ("102.5", "1")],
+            &[("100", "0"), ("101", "0"), ("104", "1"), ("105", "1")],
+        ));
+
+        let book = &state.data.live.books["BTC/USD"];
+        let prices = |side: &[BookLevel]| -> Vec<String> {
+            side.iter().map(|level| level.price.to_string()).collect()
+        };
+        assert_eq!(prices(&book.asks), ["104", "105"]);
+        assert_eq!(prices(&book.bids), ["103", "102.5"]);
+        assert!(book.spread().is_some(), "a book is never crossed");
     }
 
     #[test]

@@ -1604,6 +1604,79 @@ fn tone_style(theme: &ResolvedTheme, tone: Tone) -> Style {
 // Order book
 // ---------------------------------------------------------------------------
 
+/// What one row of the ladder holds at a given pane width.
+///
+/// The price is the last thing to go: a level without its price says nothing. The
+/// size comes second, and the depth bar takes the room that is left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LadderRow {
+    price: bool,
+    size: bool,
+    /// Blank cells before the bar.
+    gap: usize,
+    /// Cells of the depth bar; none when there is no room for a readable one.
+    bar: usize,
+}
+
+impl LadderRow {
+    const TAG: usize = 4;
+    const PRICE: usize = 10;
+    const SIZE: usize = 9;
+    const BARS: std::ops::RangeInclusive<usize> = 3..=20;
+
+    fn for_width(width: usize) -> Self {
+        let with_price = Self::TAG + Self::PRICE;
+        let with_size = with_price + Self::SIZE;
+        let price = width >= with_price;
+        let size = width >= with_size + 2 + Self::BARS.start();
+        let (text, gap) = match (price, size) {
+            (_, true) => (with_size, 2),
+            (true, false) => (with_price, 1),
+            (false, false) => (Self::TAG, 0),
+        };
+        let room = width.saturating_sub(text + gap);
+        let bar = if room < *Self::BARS.start() {
+            0
+        } else {
+            room.min(*Self::BARS.end())
+        };
+        Self {
+            price,
+            size,
+            gap,
+            bar,
+        }
+    }
+
+    /// The row of level `tag`, with `bar` drawn at [`Self::bar`] cells.
+    fn line(
+        self,
+        ask: bool,
+        tag: &str,
+        (price, price_style): (&str, Style),
+        size: &str,
+        bar: String,
+        theme: &ResolvedTheme,
+    ) -> Line<'static> {
+        let colour = theme.style(if ask { ColorRole::Down } else { ColorRole::Up });
+        let mut spans = vec![Span::styled(format!("{tag:<4}"), colour)];
+        if self.price {
+            let price = elide(price, Self::PRICE);
+            spans.push(Span::styled(format!("{price:>10}"), price_style));
+        }
+        if self.size {
+            let size = elide(size, Self::SIZE);
+            spans.push(Span::styled(
+                format!("{size:>9}"),
+                theme.style(ColorRole::Muted),
+            ));
+        }
+        spans.push(Span::raw(" ".repeat(self.gap)));
+        spans.push(Span::styled(bar, colour));
+        Line::from(spans)
+    }
+}
+
 /// Renders the labelled L2 ladder placeholder.
 #[allow(clippy::too_many_lines)] // header, columns, two sides, spread, footer
 fn order_book_lines(
@@ -1645,7 +1718,7 @@ fn order_book_lines(
     let mut lines = vec![header_line(&heading, width, theme)];
 
     let footer_rows = 1;
-    let show_columns = height >= 12 && width >= 40;
+    let show_columns = height >= 12 && LadderRow::for_width(width).size;
     if show_columns && height > lines.len() + footer_rows {
         lines.push(muted_line(
             &format!("{:<4}{:>10}{:>9}  DEPTH", "SIDE", "PRICE", "SIZE"),
@@ -1733,7 +1806,7 @@ fn live_order_book_lines(
     let mut lines = vec![header_line(&heading, width, theme)];
 
     let footer_rows = 1;
-    let show_columns = height >= 12 && width >= 40;
+    let show_columns = height >= 12 && LadderRow::for_width(width).size;
     if show_columns && height > lines.len() + footer_rows {
         lines.push(muted_line(
             &format!("{:<4}{:>10}{:>9}  DEPTH", "SIDE", "PRICE", "SIZE"),
@@ -1837,38 +1910,16 @@ fn live_book_level_line(
     width: usize,
     theme: &ResolvedTheme,
 ) -> Line<'static> {
-    let tag = if ask {
-        format!("a{}", rank + offset)
-    } else {
-        format!("b{}", rank + offset)
-    };
-    let role = if ask { ColorRole::Down } else { ColorRole::Up };
-    let gauge_width = if width >= 40 {
-        width.saturating_sub(25).clamp(4, 20)
-    } else {
-        width.saturating_sub(6).clamp(4, 20)
-    };
-    let bar = cumulative_bar(fill, gauge_width);
-
-    if width >= 40 {
-        Line::from(vec![
-            Span::styled(format!("{tag:<4}"), theme.style(role)),
-            Span::styled(
-                format!("{:>10}", elide(&level.price.to_string(), 10)),
-                theme.bright_style(),
-            ),
-            Span::styled(
-                format!("{:>9}  ", elide(&level.qty.to_string(), 9)),
-                theme.style(ColorRole::Muted),
-            ),
-            Span::styled(bar, theme.style(role)),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled(format!("{tag:<4}"), theme.style(role)),
-            Span::styled(bar, theme.style(role)),
-        ])
-    }
+    let row = LadderRow::for_width(width);
+    let side = if ask { 'a' } else { 'b' };
+    row.line(
+        ask,
+        &format!("{side}{}", rank + offset),
+        (&level.price.to_string(), theme.bright_style()),
+        &level.qty.to_string(),
+        cumulative_bar(fill, row.bar),
+        theme,
+    )
 }
 
 /// One ladder row with a side tag and a graded depth bar.
@@ -1881,34 +1932,18 @@ fn book_level_line(
     width: usize,
     theme: &ResolvedTheme,
 ) -> Line<'static> {
-    let tag = if ask {
-        format!("a{}", level + offset)
-    } else {
-        format!("b{}", level + offset)
-    };
-    let role = if ask { ColorRole::Down } else { ColorRole::Up };
-    let gauge_width = if width >= 40 {
-        width.saturating_sub(25).clamp(4, 20)
-    } else {
-        width.saturating_sub(6).clamp(4, 20)
-    };
-    let value_f = f64::from(u16::try_from(value).unwrap_or(u16::MAX));
-    let max_f = f64::from(u16::try_from(max).unwrap_or(u16::MAX));
-    let bar = render_density_gauge(value_f, max_f, gauge_width, false);
-
-    if width >= 40 {
-        Line::from(vec![
-            Span::styled(format!("{tag:<4}"), theme.style(role)),
-            Span::styled(format!("{:>10}", "--"), theme.style(ColorRole::Muted)),
-            Span::styled(format!("{:>9}  ", "--"), theme.style(ColorRole::Muted)),
-            Span::styled(bar, theme.style(role)),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled(format!("{tag:<4}"), theme.style(role)),
-            Span::styled(bar, theme.style(role)),
-        ])
-    }
+    let row = LadderRow::for_width(width);
+    let side = if ask { 'a' } else { 'b' };
+    let value = f64::from(u16::try_from(value).unwrap_or(u16::MAX));
+    let max = f64::from(u16::try_from(max).unwrap_or(u16::MAX));
+    row.line(
+        ask,
+        &format!("{side}{}", level + offset),
+        ("--", theme.style(ColorRole::Muted)),
+        "--",
+        render_density_gauge(value, max, row.bar, false),
+        theme,
+    )
 }
 
 /// A bold side label such as `ASKS` or `BIDS`.

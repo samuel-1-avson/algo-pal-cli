@@ -34,6 +34,7 @@ use crate::theme::ThemeName;
 use crate::widgets::chart::ChartScale;
 use crate::widgets::clock::MarketVenue;
 use crate::widgets::status::{FeedHealth, FeedProvider, UtcClock};
+use crate::widgets::strategy_table::Accuracy;
 use crate::widgets::toast::ToastSeverity;
 
 /// The data request a [`Action::RequestFailed`] belongs to.
@@ -90,7 +91,7 @@ pub struct IndicatorOutput {
     /// Directional accuracy of each built-in strategy over the same window, in
     /// registry order. Filled by the same worker, so the table never re-runs
     /// the maths on the reducer thread.
-    pub accuracy: Vec<Option<f64>>,
+    pub accuracy: Vec<Option<Accuracy>>,
 }
 
 /// One state transition request.
