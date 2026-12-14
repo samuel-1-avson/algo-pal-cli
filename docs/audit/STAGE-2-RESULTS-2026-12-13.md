@@ -1,6 +1,6 @@
 # Algo Pal: Stage 2 results
 
-Follow-up to [the independent audit](INDEPENDENT_AUDIT_2026-12-13.md). Scope: steps 1 to 10 of its plan (section 11), one fix at a time. Base commit `14fe34b`, branch `phase-5/engine-oms-risk`. Live trading stayed disabled, no credentials were used, and every order was a local paper order.
+Follow-up to [the independent audit](INDEPENDENT_AUDIT_2026-12-13.md). Scope: steps 1 to 10 of its plan (section 11), one fix at a time. [Steps 11 to 13](STAGE-2-RESULTS-STEPS-11-13-2026-12-13.md) have their own report; this one describes the state before them. Base commit `14fe34b`, branch `phase-5/engine-oms-risk`. Live trading stayed disabled, no credentials were used, and every order was a local paper order.
 
 ## 1. Result
 

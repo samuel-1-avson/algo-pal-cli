@@ -83,13 +83,7 @@ pub async fn run(args: &ScanArgs, out: &mut Output) -> Result<Outcome, CliError>
 
     let history = load_history(&symbol, timeframe, start, end).await?;
     let Some(venue) = history.venue else {
-        return Err(missing_history(
-            &symbol,
-            timeframe,
-            start,
-            end,
-            &history.root,
-        ));
+        return Err(missing_history(&symbol, timeframe, start, end, &history));
     };
     require_minimum(&symbol, history.candles.len())?;
 

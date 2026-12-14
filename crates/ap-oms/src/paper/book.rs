@@ -6,6 +6,15 @@
 //! how much quantity sits at a given price level. It never consumes trades
 //! itself; [`PaperVenue`](super::PaperVenue) hands each
 //! [`TradePrint`](crate::venue::TradePrint) to the matcher.
+//!
+//! # Depth is consumed
+//!
+//! What one paper order takes from a level is gone for the next one, until the
+//! market publishes a later snapshot (AP-016). A paper order leaves no trace in
+//! the real market, so a later snapshot shows everything that is there again. The
+//! assumption is that the liquidity an order takes is replaced by the time the
+//! next snapshot arrives, which flatters an account that trades a large part of
+//! the visible depth many times a second.
 
 use std::collections::BTreeMap;
 
@@ -15,10 +24,15 @@ use jiff::Timestamp;
 
 use crate::venue::{L2Book, Level, VenueError};
 
+use super::matcher::qty_sub;
+
 /// One stored snapshot and when the venue received it.
 #[derive(Debug, Clone)]
 struct StoredBook {
-    book: L2Book,
+    /// The snapshot as the market published it.
+    shown: L2Book,
+    /// What the venue's own orders left of it.
+    left: L2Book,
     received_at: Timestamp,
 }
 
@@ -46,9 +60,9 @@ impl BookStore {
     /// matching; the staleness rule compares the books' own [`L2Book::at`]
     /// stamps.
     ///
-    /// A book stamped exactly like the stored one replaces it: re-delivering
-    /// the same snapshot is idempotent, and a later snapshot of the same
-    /// millisecond wins.
+    /// Delivering the stored snapshot again changes nothing: the depth that
+    /// orders already took from it stays taken. A different snapshot with the
+    /// same stamp replaces it.
     ///
     /// # Errors
     ///
@@ -58,24 +72,61 @@ impl BookStore {
     /// when the incoming book is older than the stored one.
     pub fn apply_book(&mut self, book: L2Book, received_at: Timestamp) -> Result<(), VenueError> {
         validate(&book)?;
-        if let Some(stored) = self.books.get(&book.symbol)
-            && book.at < stored.book.at
-        {
-            return Err(VenueError::StaleBook {
-                symbol: book.symbol,
-                incoming_at: book.at,
-                latest_at: stored.book.at,
-            });
+        if let Some(stored) = self.books.get_mut(&book.symbol) {
+            if book.at < stored.shown.at {
+                return Err(VenueError::StaleBook {
+                    symbol: book.symbol,
+                    incoming_at: book.at,
+                    latest_at: stored.shown.at,
+                });
+            }
+            if book == stored.shown {
+                stored.received_at = received_at;
+                return Ok(());
+            }
         }
-        self.books
-            .insert(book.symbol.clone(), StoredBook { book, received_at });
+        self.books.insert(
+            book.symbol.clone(),
+            StoredBook {
+                left: book.clone(),
+                shown: book,
+                received_at,
+            },
+        );
         Ok(())
     }
 
-    /// The stored book for `symbol`, if any.
+    /// Removes what a `side` order took at `price` from the side it traded
+    /// against. A price that is not on the book leaves it unchanged.
+    ///
+    /// # Errors
+    ///
+    /// [`VenueError::Overflow`] when the arithmetic leaves the exact range.
+    pub(super) fn take(
+        &mut self,
+        symbol: &str,
+        side: OrderSide,
+        price: Price,
+        qty: Qty,
+    ) -> Result<(), VenueError> {
+        let Some(stored) = self.books.get_mut(symbol) else {
+            return Ok(());
+        };
+        let levels = match side {
+            OrderSide::Buy => &mut stored.left.asks,
+            _ => &mut stored.left.bids,
+        };
+        if let Some(level) = levels.iter_mut().find(|level| level.price == price) {
+            level.qty = qty_sub(level.qty, qty, "book depth")?;
+        }
+        levels.retain(|level| level.qty.is_positive());
+        Ok(())
+    }
+
+    /// The stored book for `symbol`, less what orders have taken from it.
     #[must_use]
     pub fn latest(&self, symbol: &str) -> Option<&L2Book> {
-        self.books.get(symbol).map(|stored| &stored.book)
+        self.books.get(symbol).map(|stored| &stored.left)
     }
 
     /// When the store last accepted a book for `symbol`.

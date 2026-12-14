@@ -97,7 +97,10 @@ pub use intent::{
     ClientOrderIds, IntentFingerprint, IntentInput, IntentInputKind, IntentLifecycle,
     IntentOutcome, Registration, intent_transition,
 };
-pub use paper::{BookStore, FEE_SCALE, FeeSchedule, LatencyModel, PaperVenue, SETTLEMENT_CURRENCY};
+pub use paper::{
+    ASSUMED_DEPTH, ASSUMED_SLIPPAGE_BPS, BookStore, FEE_SCALE, FeeSchedule, LatencyModel,
+    PaperVenue, SETTLEMENT_CURRENCY, assumed_book,
+};
 pub use service::{
     ConfirmOutcome, DEFAULT_STARTING_CASH_USD, OmsConfig, OmsService, PreviewRequest, Rehydrated,
     SkippedOrder,

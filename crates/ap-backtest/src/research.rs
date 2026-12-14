@@ -42,8 +42,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::error::{BacktestError, MINIMUM_CANDLES};
+use crate::metrics::Annualization;
 use crate::model::{BacktestMetrics, BacktestRequest, BacktestResult};
-use crate::sim::run_historical_backtest;
+use crate::sim::{run_historical_backtest, run_historical_backtest_with};
 
 /// Risk-per-trade grid of the optimizer, in percent of cash.
 pub const GRID_RISK_PER_TRADE_PCT: [f64; 4] = [0.5, 1.0, 1.5, 2.0];
@@ -472,6 +473,27 @@ pub fn run_walk_forward_validation(
     provider: ProviderId,
     generated_at: Timestamp,
 ) -> Result<WalkForwardResult, AnalysisError> {
+    let annualization = Annualization::reference(request.timeframe);
+    run_walk_forward_validation_with(request, candles, provider, generated_at, &annualization)
+}
+
+/// [`run_walk_forward_validation`] with the market's own number of bars in a year
+/// (AP-020).
+///
+/// The parameters of each window are chosen by [`robust_score`], which weighs the
+/// Sharpe ratio against the drawdown, so a market that closes may select other
+/// parameters than under the reference's rule, and the verdict may differ.
+///
+/// # Errors
+///
+/// The same as [`run_walk_forward_validation`].
+pub fn run_walk_forward_validation_with(
+    request: &StudyRequest,
+    candles: &[Candle],
+    provider: ProviderId,
+    generated_at: Timestamp,
+    annualization: &Annualization,
+) -> Result<WalkForwardResult, AnalysisError> {
     let splits = walk_forward_splits(candles.len())?;
     let mut windows = Vec::with_capacity(splits.len());
     let mut compounded_oos = 1.0_f64;
@@ -480,9 +502,9 @@ pub fn run_walk_forward_validation(
         let train_slice = &candles[split.train_start..split.train_end];
         let test_slice = &candles[split.test_start..split.test_end];
         let (selected_params, best_train) =
-            select_in_sample(request, train_slice, provider, generated_at)?;
+            select_in_sample(request, train_slice, provider, generated_at, annualization)?;
 
-        let out_of_sample = run_historical_backtest(
+        let out_of_sample = run_historical_backtest_with(
             &request.trial(
                 selected_params.risk_per_trade_pct,
                 selected_params.stop_loss_atr_mult,
@@ -490,6 +512,7 @@ pub fn run_walk_forward_validation(
             test_slice,
             provider,
             generated_at,
+            annualization,
         )?;
         compounded_oos *= 1.0 + out_of_sample.metrics.total_return_pct / 100.0;
 
@@ -548,6 +571,7 @@ fn select_in_sample(
     train_slice: &[Candle],
     provider: ProviderId,
     generated_at: Timestamp,
+    annualization: &Annualization,
 ) -> Result<(GridParameters, Option<BacktestResult>), AnalysisError> {
     let mut best_score = f64::NEG_INFINITY;
     let mut best_params = GridParameters::default();
@@ -555,11 +579,12 @@ fn select_in_sample(
 
     for risk_per_trade_pct in WALK_FORWARD_RISK_PER_TRADE_PCT {
         for stop_loss_atr_mult in WALK_FORWARD_STOP_LOSS_ATR_MULT {
-            let result = run_historical_backtest(
+            let result = run_historical_backtest_with(
                 &request.trial(risk_per_trade_pct, stop_loss_atr_mult),
                 train_slice,
                 provider,
                 generated_at,
+                annualization,
             )?;
             let score = robust_score(&result.metrics);
             if score > best_score {

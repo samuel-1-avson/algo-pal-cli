@@ -98,7 +98,7 @@ use rust_decimal::Decimal;
 use rust_decimal::RoundingStrategy;
 
 use crate::error::{BacktestError, MINIMUM_CANDLES};
-use crate::metrics::{self, periods_per_year, timeframe_wire};
+use crate::metrics::{self, Annualization};
 use crate::model::{
     BacktestAssumptions, BacktestRequest, BacktestResult, BacktestTrade, EquityPoint, ExitReason,
     TradeSide,
@@ -923,8 +923,10 @@ impl<'a> MarginSession<'a> {
         }
 
         let final_equity = as_f64(self.collateral);
+        let annualization = Annualization::reference(self.request.timeframe);
         let metrics = metrics::compute(&metrics::MetricsInput {
             request: self.request,
+            annualization: &annualization,
             candle_count: self.candles.len(),
             start_time: self.candles[0].time,
             end_time: self.candles[last_index].time,
@@ -954,11 +956,7 @@ impl<'a> MarginSession<'a> {
                 fee_bps: self.request.fee_bps,
                 slippage_bps: self.request.slippage_bps,
                 execution_model: execution_model(self.terms),
-                annualization_basis: format!(
-                    "{} periods/yr ({})",
-                    periods_per_year(self.request.timeframe),
-                    timeframe_wire(self.request.timeframe)
-                ),
+                annualization_basis: annualization.basis().to_owned(),
                 disclaimer: DISCLAIMER.to_owned(),
             },
             metrics,

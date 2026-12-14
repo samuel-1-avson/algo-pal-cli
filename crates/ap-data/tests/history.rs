@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::{Price, Qty};
 use ap_data::history::{
-    HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, backfill_paged,
+    BarSource, HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, backfill_paged,
 };
 use ap_data::{
     BackfillRequest, Bar, BookSnapshot, Capabilities, Capability, DataError, MarketDataSource,
@@ -916,4 +916,146 @@ fn write_corrupt_part(directory: &Path) {
     let mut writer = ArrowWriter::try_new(file, schema, None).expect("corrupt writer");
     writer.write(&batch).expect("corrupt write");
     writer.close().expect("corrupt close");
+}
+
+// --- AP-010: bars folded from quotes are not venue history ---------------------
+
+const MINUTE_MS: i64 = 60_000;
+
+/// A minute the tape only saw quotes for: sampled prices, no volume, no trades.
+fn quoted_minute(minute: i64) -> Bar {
+    bar(
+        "BTC/USD",
+        ProviderId::Kraken,
+        Timeframe::M1,
+        OPEN_MS + minute * MINUTE_MS,
+        ["60000", "60010", "59990", "60005"],
+        "0",
+        None,
+    )
+}
+
+/// The same minute as the venue reports it.
+fn venue_minute(minute: i64) -> Bar {
+    bar(
+        "BTC/USD",
+        ProviderId::Kraken,
+        Timeframe::M1,
+        OPEN_MS + minute * MINUTE_MS,
+        ["60001", "60020", "59980", "60007"],
+        "12.5",
+        Some(40),
+    )
+}
+
+fn minutes(from: i64, to: i64) -> HistoryQuery {
+    HistoryQuery::new(
+        "BTC/USD",
+        Timeframe::M1,
+        instant(OPEN_MS + from * MINUTE_MS),
+        instant(OPEN_MS + to * MINUTE_MS),
+    )
+}
+
+#[test]
+fn quoted_bars_already_in_a_venue_partition_are_recognised() {
+    let temp = TempDir::new("quoted-legacy");
+    let store = HistoryStore::new(temp.path().join("store"));
+    // This is how the tape stored them before they had a place of their own.
+    let quoted: Vec<Bar> = (3..6).map(quoted_minute).collect();
+    store.append(&quoted).expect("append");
+    store
+        .append(&[venue_minute(0), venue_minute(1)])
+        .expect("append");
+
+    let read = store.query(&minutes(0, 6)).expect("query");
+    assert_eq!(read, [venue_minute(0), venue_minute(1)]);
+    assert_eq!(store.count(&minutes(0, 6)).expect("count"), 2);
+    let newest = store
+        .newest_opens(ProviderId::Kraken, &["BTC/USD".to_owned()])
+        .expect("newest");
+    assert_eq!(
+        newest[0].open_time,
+        instant(OPEN_MS + MINUTE_MS),
+        "a download that resumes after a quoted bar never fetches the real one"
+    );
+}
+
+#[test]
+fn a_quiet_venue_minute_is_still_venue_history() {
+    let temp = TempDir::new("quiet");
+    let store = HistoryStore::new(temp.path().join("store"));
+    // No trades, and the venue says so. Yahoo reports no counts and, for a
+    // currency, no volume either.
+    let mut quiet = venue_minute(0);
+    quiet.volume = qty("0");
+    quiet.trades = Some(0);
+    let mut currency = quoted_minute(1);
+    currency.venue = ProviderId::YahooFinance;
+    store
+        .append(&[quiet.clone(), currency.clone()])
+        .expect("append");
+    assert_eq!(
+        store.query(&minutes(0, 2)).expect("query"),
+        [quiet, currency]
+    );
+}
+
+#[test]
+fn a_quoted_bar_fills_a_hole_until_the_venue_bar_arrives() {
+    let temp = TempDir::new("quoted-replaced");
+    let store = HistoryStore::new(temp.path().join("store"));
+    store.append(&[venue_minute(0)]).expect("append");
+    store
+        .append_from(BarSource::Ticker, &[quoted_minute(1), quoted_minute(2)])
+        .expect("append");
+    assert!(
+        store
+            .root()
+            .join("source=TICKER")
+            .join("venue=KRAKEN")
+            .is_dir(),
+        "a stand-in never lands in the venue's own partition"
+    );
+
+    // Research sees what the venue reported; a chart that asks gets the rest.
+    let chart = minutes(0, 3).with_ticker_built();
+    assert_eq!(
+        store.query(&minutes(0, 3)).expect("query"),
+        [venue_minute(0)]
+    );
+    assert_eq!(
+        store.query(&chart).expect("query"),
+        [venue_minute(0), quoted_minute(1), quoted_minute(2)]
+    );
+
+    // The venue's bar replaces the stand-in, although the stand-in was received
+    // later than the bar claims to have been.
+    store.append(&[venue_minute(1)]).expect("append");
+    let mut late = quoted_minute(1);
+    late.received_at = instant(OPEN_MS + HOUR_MS);
+    store
+        .append_from(BarSource::Ticker, &[late])
+        .expect("append");
+    assert_eq!(
+        store.query(&chart).expect("query"),
+        [venue_minute(0), venue_minute(1), quoted_minute(2)]
+    );
+    assert_eq!(store.count(&chart).expect("count"), 3);
+
+    let table = store
+        .query_sql(
+            "SELECT source, close_exact FROM candles ORDER BY open_time_ms",
+            10,
+        )
+        .expect("sql");
+    let row = |source: &str, close: &str| vec![source.to_owned(), close.to_owned()];
+    assert_eq!(
+        table.rows,
+        [
+            row("VENUE", "60007"),
+            row("VENUE", "60007"),
+            row("TICKER", "60005")
+        ]
+    );
 }

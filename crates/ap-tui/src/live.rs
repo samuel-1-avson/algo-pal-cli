@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ap_core::enums::{ProviderId, Timeframe};
+use ap_data::history::BarSource;
 use ap_data::hyperliquid::{HyperliquidWs, WsChannels as HyperliquidChannels};
 use ap_data::kraken::KrakenWs;
 use ap_data::{
@@ -330,6 +331,7 @@ async fn run_universe_tape(
             Some(actions.clone()),
             "Tape 1 m bars",
             TAPE_STORE_FLUSH,
+            BarSource::Ticker,
         )
     });
     let mut bars = TapeBars::new();

@@ -49,6 +49,9 @@ pub fn run(args: &BotsArgs, out: &mut Output) -> Result<Dispatched, CliError> {
                     .clone()
                     .unwrap_or_else(|| DEFAULT_STRATEGY.to_owned()),
                 qty: args.qty.clone(),
+                capital_usd: args.capital.clone(),
+                risk_pct: args.risk_pct.clone(),
+                stop_atr: args.stop_atr.clone(),
                 window_bars: args.window,
             };
             routed(&context, METHOD_BOTS_CREATE, &json!(params), out)

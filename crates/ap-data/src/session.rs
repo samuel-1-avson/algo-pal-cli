@@ -69,12 +69,12 @@
 
 use std::fmt;
 
-use ap_core::enums::MarketSessionState;
+use ap_core::enums::{MarketSessionState, ProviderId, Timeframe};
 use jiff::civil::{Date, Time, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::DataError;
+use crate::{DataError, timeframe_millis};
 
 /// Number of minutes in one civil day.
 const MINUTES_PER_DAY: i16 = 1_440;
@@ -658,6 +658,12 @@ pub fn is_fed_holiday(date: Date) -> bool {
     FED_HOLIDAYS.contains(&date)
 }
 
+/// A count of bars as a float; a year has far fewer than `2^53` of them.
+#[allow(clippy::cast_precision_loss)]
+fn as_count(bars: i64) -> f64 {
+    bars as f64
+}
+
 /// A venue's trading calendar: zone, weekly windows, holidays, early closes.
 ///
 /// Construct one with [`SessionCalendar::new`]; every other method is infallible
@@ -701,6 +707,66 @@ impl SessionCalendar {
             early_closes: definition.early_closes,
             daily_break: definition.daily_break,
         })
+    }
+
+    /// The calendar that a series of bars from `venue` follows, for an instrument
+    /// whose registry entry names `session_calendar`.
+    ///
+    /// The venue comes first. Hyperliquid, Kraken and Coinbase never close, so
+    /// their EUR/USD trades at the weekend although the currency market does not.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`SessionId::from_registry_label`], and a build without the
+    /// calendar's time zone.
+    pub fn of_series(session_calendar: &str, venue: ProviderId) -> Result<Self, DataError> {
+        let id = match venue {
+            ProviderId::Hyperliquid | ProviderId::Kraken | ProviderId::Coinbase => {
+                SessionId::Crypto24x7
+            }
+            _ => SessionId::from_registry_label(session_calendar)?,
+        };
+        Self::new(id).map_err(|error| DataError::InvalidRequest {
+            field: "session_calendar",
+            reason: error.to_string(),
+        })
+    }
+
+    /// How many bars of `timeframe` the market has in a year, on average over 2026
+    /// and 2027, the years the holiday tables cover.
+    ///
+    /// Bars are counted from each session's open, so a six and a half hour session
+    /// has seven hourly bars, the last of them short. A daily bar is one trade date.
+    /// A market that never closes has 365 days. Holidays a table does not have (see
+    /// the module documentation) are counted as trading days, which overstates those
+    /// calendars by up to 3%.
+    #[must_use]
+    pub fn bars_per_year(&self, timeframe: Timeframe) -> f64 {
+        const FIRST: Date = Date::constant(2026, 1, 1);
+        const DAYS: i32 = 730;
+        let width = timeframe_millis(timeframe);
+        if self.continuous {
+            return as_count(365 * 86_400_000 / width);
+        }
+        let mut bars = 0_i64;
+        for day in 0..DAYS {
+            let Ok(date) = FIRST.checked_add(jiff::Span::new().days(day)) else {
+                break;
+            };
+            let windows = self.windows_for(date);
+            if timeframe == Timeframe::D1 {
+                bars += i64::from(!windows.is_empty());
+                continue;
+            }
+            for window in windows {
+                let length = window
+                    .close()
+                    .as_millisecond()
+                    .saturating_sub(window.open().as_millisecond());
+                bars += length.div_euclid(width) + i64::from(length.rem_euclid(width) > 0);
+            }
+        }
+        as_count(bars) / 2.0
     }
 
     /// The calendar's canonical id.

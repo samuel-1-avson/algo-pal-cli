@@ -13,6 +13,9 @@
 //! - A [`Tick`](ap_data::Tick) marks only when the venue reports `last`; a
 //!   bare bid/ask is a quote, not a print, and the strategy layer already
 //!   prices its own book from the quote source.
+//! - An order book, whole or as a change to the last one, becomes the depth the
+//!   paper venue trades against and the bid and ask the risk checks read
+//!   (AP-016).
 //! - Closed venue bars are ignored: the engine's own builder is the single
 //!   owner of bar boundaries (D-080), and accepting venue bars as well would
 //!   let two clocks disagree about the same minute.
@@ -30,8 +33,8 @@ use std::time::Duration;
 
 use ap_core::money::{Price, Qty};
 use ap_data::hyperliquid::{HyperliquidWs, WsChannels as HyperliquidChannels};
-use ap_data::kraken::KrakenWs;
-use ap_data::{MarketDataSource, MarketEvent};
+use ap_data::kraken::{KrakenWs, WsChannels as KrakenChannels};
+use ap_data::{BookDelta, BookSnapshot, MarketDataSource, MarketEvent};
 use jiff::Timestamp;
 use tokio::sync::{mpsc, watch};
 
@@ -85,21 +88,16 @@ impl FeedVenue {
     /// Builds a fresh adapter; each reconnect starts from a clean socket.
     fn source(self) -> Arc<dyn MarketDataSource> {
         match self {
-            // Trades and top-of-book only: the daemon has no chart and no
-            // order-book pane, so `l2Book` would only add parse work.
+            // Prices, trades and the book, which is each adapter's default set.
+            // Naming it keeps a change of default from silently taking the
+            // depth away from the paper venue.
             Self::Hyperliquid => {
-                let channels = HyperliquidChannels::empty()
-                    .with(ap_data::hyperliquid::WsChannel::Trades)
-                    .with(ap_data::hyperliquid::WsChannel::AllMids);
-                Arc::new(HyperliquidWs::new().with_channels(channels))
+                Arc::new(HyperliquidWs::new().with_channels(HyperliquidChannels::defaults()))
             }
             Self::HyperliquidTestnet => {
-                let channels = HyperliquidChannels::empty()
-                    .with(ap_data::hyperliquid::WsChannel::Trades)
-                    .with(ap_data::hyperliquid::WsChannel::AllMids);
-                Arc::new(HyperliquidWs::testnet().with_channels(channels))
+                Arc::new(HyperliquidWs::testnet().with_channels(HyperliquidChannels::defaults()))
             }
-            Self::Kraken => Arc::new(KrakenWs::new()),
+            Self::Kraken => Arc::new(KrakenWs::new().with_channels(KrakenChannels::defaults())),
         }
     }
 }
@@ -125,6 +123,8 @@ pub(crate) fn deliver(ingest: &dyn Ingest, event: &MarketEvent) {
                 ingest.mark(&tick.symbol, last, tick.received_at);
             }
         }
+        MarketEvent::BookSnapshot(image) => ingest.book(image),
+        MarketEvent::BookDelta(change) => ingest.book_change(change),
         _ => {}
     }
 }
@@ -148,6 +148,12 @@ pub(crate) trait Ingest: Send + Sync + 'static {
     /// Prices `symbol` like [`mark`](Self::mark), and lets `qty` trade at that
     /// price against the orders resting at the paper venue.
     fn trade(&self, symbol: &str, price: Price, qty: Qty, at: Timestamp);
+
+    /// Replaces the depth of one instrument.
+    fn book(&self, image: &BookSnapshot);
+
+    /// Changes the depth of one instrument.
+    fn book_change(&self, change: &BookDelta);
 
     /// Reports feed state (`starting`, `live on Kraken`, `down: …`).
     fn status(&self, text: String);
@@ -268,6 +274,10 @@ mod tests {
             let entry = (symbol.to_owned(), price.to_string(), qty, at);
             self.0.lock().unwrap().push(entry);
         }
+
+        fn book(&self, _: &BookSnapshot) {}
+
+        fn book_change(&self, _: &BookDelta) {}
 
         fn status(&self, _: String) {}
     }

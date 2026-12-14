@@ -11,14 +11,16 @@ ap-core = { path = "../ap-core" }
 ap-oms = { path = "../ap-oms" }
 ap-strategy = { path = "../ap-strategy" }
 jiff.workspace = true
+rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+ap-backtest = { path = "../ap-backtest" }
 ap-store = { path = "../ap-store" }
-rust_decimal.workspace = true
+ap-testkit = { path = "../ap-testkit" }
 
 [lints]
 workspace = true

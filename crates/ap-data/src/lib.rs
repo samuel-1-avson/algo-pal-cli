@@ -42,7 +42,7 @@ pub use failover::{ChainMember, FailoverPolicy, FailoverSource, FailoverState, S
 pub use families::{FamilyError, InstrumentFamily, family_for, resolve_chain_family};
 pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, convert};
 pub use history::{
-    DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES,
+    BarSource, DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES,
     MAX_SQL_ROWS, SqlTable, StoredOpen, backfill_paged, validate_read_only_sql,
 };
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};

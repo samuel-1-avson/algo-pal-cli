@@ -86,9 +86,14 @@ fn error_value(output: &Output, command: &str) -> Value {
 
 /// Loads the frozen BTC/USD hourly candles.
 fn btc_1h() -> Vec<Candle> {
+    dataset(DATASET)
+}
+
+/// Loads one frozen dataset.
+fn dataset(id: &str) -> Vec<Candle> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/datasets")
-        .join(format!("{DATASET}.json"));
+        .join(format!("{id}.json"));
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
     let value: Value = serde_json::from_str(&text).unwrap();
@@ -217,6 +222,49 @@ fn backtest_prefers_coinbase_when_the_store_holds_several_venues() {
     assert_eq!(data["venue"], "COINBASE");
     assert_eq!(data["result"]["provider"], "COINBASE");
     assert_eq!(data["result"]["candleCount"], 200);
+}
+
+#[test]
+fn backtest_refuses_bars_that_were_built_from_quotes() {
+    // The prices look like candles, but they are samples of a ticker and have
+    // no volume. A result on them would look like any other result (AP-010).
+    let root = temp_root("backtest-quoted");
+    let store = HistoryStore::new(root.join("data").join("history"));
+    let quoted: Vec<Bar> = bars(&btc_1h()[..200], ProviderId::Kraken)
+        .into_iter()
+        .zip(0..)
+        .map(|(bar, minute)| Bar {
+            timeframe: Timeframe::M1,
+            open_time: jiff::Timestamp::from_second(1_767_225_600 + minute * 60).unwrap(),
+            volume: "0".parse().unwrap(),
+            trades: None,
+            ..bar
+        })
+        .collect();
+    store.append(&quoted).unwrap();
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            "1m",
+            "--from",
+            "2026-01-01",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("200 bars built from live quotes"),
+        "the reader has to learn why the stored bars are not used: {message}"
+    );
 }
 
 #[test]
@@ -840,4 +888,100 @@ fn backtest_json_envelope_keeps_the_quant_schema() {
     assert_eq!(value["command"], "backtest");
     assert_eq!(value["status"], "ok");
     assert!(value["data"].get("result").is_some());
+}
+
+/// Backtests a frozen hourly dataset stored as the bars of `symbol` at `venue`.
+/// Returns the Sharpe ratio, the bars it counts to a year and how it says so.
+fn annualized(
+    name: &str,
+    id: &str,
+    symbol: &str,
+    venue: ProviderId,
+    extra: &[&str],
+) -> (f64, f64, String) {
+    let root = temp_root(name);
+    let store = HistoryStore::new(root.join("data").join("history"));
+    let stored: Vec<Bar> = bars(&dataset(id), venue)
+        .into_iter()
+        .map(|bar| Bar {
+            symbol: symbol.to_owned(),
+            ..bar
+        })
+        .collect();
+    store.append(&stored).unwrap();
+
+    let mut args = vec![
+        "--json",
+        "backtest",
+        "--strategy",
+        "donchian_breakout",
+        "--symbol",
+        symbol,
+        "--tf",
+        TIMEFRAME,
+        "--from",
+        "2025-01-01",
+    ];
+    args.extend_from_slice(extra);
+    let data = ok_data(&run(&root, &[], &args), "backtest");
+    let result = &data["result"];
+    let basis = result["assumptions"]["annualizationBasis"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let periods = basis.split(' ').next().unwrap().parse().unwrap();
+    let sharpe = result["metrics"]["sharpeRatio"].as_f64().unwrap();
+    (sharpe, periods, basis)
+}
+
+/// Bars a year in a dataset, counted.
+fn bars_a_year(id: &str) -> f64 {
+    let candles = dataset(id);
+    let (first, last) = (candles.first().unwrap(), candles.last().unwrap());
+    let days = last.time.duration_since(first.time).as_secs_f64() / 86_400.0;
+    let count: f64 = candles.iter().map(|_| 1.0).sum();
+    count / days * 365.25
+}
+
+#[test]
+fn a_market_that_closes_is_annualized_by_its_own_calendar() {
+    // Every hourly series used to count 8,760 bars to a year. SPY has about 1,750,
+    // so its Sharpe ratio came out more than twice too high (AP-020).
+    for (name, id, symbol, calendar) in [
+        ("annual-spy", "spy_1h", "SPY", "US_EQUITIES"),
+        ("annual-eur", "eurusd_1h", "EUR/USD", "FX_24_5"),
+    ] {
+        let yahoo = ProviderId::YahooFinance;
+        let (sharpe, periods, basis) = annualized(name, id, symbol, yahoo, &[]);
+        assert!(basis.contains(calendar), "{symbol}: {basis}");
+        let counted = bars_a_year(id);
+        assert!(
+            (periods / counted - 1.0).abs() < 0.02,
+            "{symbol}: the calendar gives {periods} bars a year, the recording {counted}"
+        );
+
+        let (reference, always_open, basis) = annualized(name, id, symbol, yahoo, &["--compat"]);
+        assert_eq!(basis, "8760 periods/yr (1h)", "--compat is the reference");
+        assert!(
+            (reference / sharpe - (always_open / periods).sqrt()).abs() < 1e-9,
+            "{symbol}: {reference} against {sharpe}"
+        );
+    }
+}
+
+#[test]
+fn a_venue_that_never_closes_is_annualized_around_the_clock() {
+    // What counts is when the venue trades: Kraken quotes EUR/USD at weekends.
+    for (name, id, symbol, venue) in [
+        ("annual-btc", "btc_1h", SYMBOL, ProviderId::Hyperliquid),
+        ("annual-krk", "eurusd_1h", "EUR/USD", ProviderId::Kraken),
+    ] {
+        let corrected = annualized(name, id, symbol, venue, &[]);
+        assert_eq!(corrected.2, "8760 periods/yr (1h)", "{symbol}");
+        assert_eq!(
+            corrected,
+            annualized(name, id, symbol, venue, &["--compat"]),
+            "{symbol}"
+        );
+    }
 }

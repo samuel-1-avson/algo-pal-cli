@@ -30,6 +30,7 @@
 //! Yahoo request therefore fails closed with a typed error instead of silently
 //! falling back to another venue.
 
+mod account;
 mod audit;
 mod backtest;
 mod book;
@@ -41,6 +42,7 @@ mod config;
 mod daemon;
 mod daemon_health;
 mod data;
+mod depth;
 mod doctor;
 mod engine;
 mod feed;
@@ -227,6 +229,9 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Engine(args)) => engine::run(args, out).await,
         Some(Command::Bots(args)) => bots::run(args, out),
         Some(Command::Order(args)) => order::run(args, out),
+        Some(Command::Positions(args)) => account::positions(args, out),
+        Some(Command::Orders(args)) => account::orders(args, out),
+        Some(Command::Fills(args)) => account::fills(args, out),
         Some(Command::Risk(args)) => risk::run(args, out),
         Some(Command::Kill(args)) => kill::run(args, out),
         Some(Command::Mark(args)) => mark::run(args, out),
@@ -278,6 +283,9 @@ const fn phase_of(command: &Command) -> u8 {
         Command::Daemon(_)
         | Command::Engine(_)
         | Command::Order(_)
+        | Command::Positions(_)
+        | Command::Orders(_)
+        | Command::Fills(_)
         | Command::Bots(_)
         | Command::Risk(_)
         | Command::Kill(_)

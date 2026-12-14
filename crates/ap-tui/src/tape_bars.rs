@@ -3,9 +3,11 @@
 //! The public tape ([`ap_data::tape`]) streams one quote per symbol across the
 //! compiled universe. A quote is enough to draw a live chart: every venue's
 //! tape carries a last price, and [`BarBuilder`] folds ticks into OHLC buckets
-//! with `volume = 0` and `trades = None` because a quote is not a print. That is
-//! the price the chart shows, labelled as tick-built, rather than a chart that
-//! stays empty because no candle channel was subscribed for the symbol.
+//! with `volume = 0` and `trades = None` because a quote is not a print. The
+//! chart shows that price rather than staying empty because no candle channel was
+//! subscribed for the symbol. The store keeps these bars apart from venue history
+//! ([`ap_data::history::BarSource::Ticker`]), so no backtest reads them and the
+//! venue's own bar replaces them when it is downloaded (AP-010).
 //!
 //! # Why fold ticks instead of subscribing candles
 //!

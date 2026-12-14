@@ -16,10 +16,11 @@ use ap_api::{
     ParameterKind, SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategyParameter,
     StrategySummary,
 };
-use ap_backtest::{BacktestResult, run_historical_backtest};
-use ap_core::enums::{OperationalMode, ProviderId};
+use ap_backtest::{Annualization, BacktestResult, run_historical_backtest_with};
+use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
+use ap_core::instruments::InstrumentRegistry;
 use ap_core::types::Candle;
-use ap_data::{Bar, DEFAULT_SQL_MAX_ROWS, HistoryQuery, HistoryStore};
+use ap_data::{Bar, DEFAULT_SQL_MAX_ROWS, HistoryQuery, HistoryStore, SessionCalendar};
 use ap_strategy::{ParamSpec, StrategyDefinition, StrategyId, StrategyRegistry};
 
 /// Maximum number of candles one backtest may load.
@@ -72,7 +73,10 @@ impl ApiClient for InProcessClient {
             request.timeframe,
             request.start,
             request.end,
-        );
+        )
+        // A chart would rather show a sampled minute than a hole. A backtest
+        // would not, and `run_backtest` does not ask for them (AP-010).
+        .with_ticker_built();
         if let Some(venue) = request.venue {
             query = query.with_venue(venue);
         }
@@ -129,8 +133,15 @@ impl ApiClient for InProcessClient {
         };
         let candles: Vec<Candle> = bars.iter().map(bar_to_candle).collect();
 
-        run_historical_backtest(spec, &candles, provider, request.generated_at)
-            .map_err(|error| ApiError::backtest(error.to_string()))
+        let annualization = annualization_of(&spec.symbol, spec.timeframe, provider);
+        run_historical_backtest_with(
+            spec,
+            &candles,
+            provider,
+            request.generated_at,
+            &annualization,
+        )
+        .map_err(|error| ApiError::backtest(error.to_string()))
     }
 
     fn sql_query(&self, request: &SqlQueryRequest) -> Result<SqlQueryResponse, ApiError> {
@@ -151,6 +162,32 @@ impl ApiClient for InProcessClient {
             elapsed_ms: table.elapsed_ms,
         })
     }
+}
+
+/// How many bars of `timeframe` a year of `symbol` has at `venue`, from the
+/// session calendars (AP-020).
+///
+/// A symbol without a calendar falls back to the reference's rule that every
+/// market is always open, which holds for the crypto venues all of them come from.
+/// The report names the basis either way.
+#[must_use]
+pub fn annualization_of(symbol: &str, timeframe: Timeframe, venue: ProviderId) -> Annualization {
+    let label = InstrumentRegistry::load().ok().and_then(|registry| {
+        registry
+            .get(symbol)
+            .and_then(|instrument| instrument.session_calendar.clone())
+    });
+    let calendar = SessionCalendar::of_series(label.as_deref().unwrap_or_default(), venue);
+    calendar.map_or_else(
+        |_| Annualization::reference(timeframe),
+        |calendar| {
+            Annualization::bars_per_year(
+                calendar.bars_per_year(timeframe),
+                timeframe,
+                (!calendar.is_continuous()).then(|| calendar.id().as_str()),
+            )
+        },
+    )
 }
 
 /// Rejects a request the history store cannot answer.

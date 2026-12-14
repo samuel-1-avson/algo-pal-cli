@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_data::bar_builder::{BarBuilder, BarBuilderConfig};
+use ap_data::history::BarSource;
 use ap_data::session::SessionId;
 use ap_data::{Bar, DataError, HistoryStore, Trade};
 use tokio::sync::mpsc as tokio_mpsc;
@@ -126,7 +127,7 @@ impl S1Writer {
         notices: Option<tokio_mpsc::Sender<Action>>,
         label: &'static str,
     ) -> Self {
-        Self::spawn_for_with_flush(root, notices, label, FLUSH_INTERVAL)
+        Self::spawn_for_with_flush(root, notices, label, FLUSH_INTERVAL, BarSource::Venue)
     }
 
     /// Spawns the writer, buffering for at most `flush_interval` per append.
@@ -135,18 +136,30 @@ impl S1Writer {
     /// month)` partition, so a writer that carries a whole universe must flush
     /// on a much longer interval than a single series: an hourly flush writes
     /// one small part per symbol per hour instead of one per second.
+    ///
+    /// `source` says what the bars are: the tape's are folded from quotes and
+    /// must not be stored as venue history (AP-010).
     #[must_use]
     pub fn spawn_for_with_flush(
         root: PathBuf,
         notices: Option<tokio_mpsc::Sender<Action>>,
         label: &'static str,
         flush_interval: Duration,
+        source: BarSource,
     ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let announce = notices.clone();
         let handle = thread::Builder::new()
             .name("ap-bar-writer".to_owned())
-            .spawn(move || run_writer(&root, &receiver, notices.as_ref(), label, flush_interval));
+            .spawn(move || {
+                let sink = Sink {
+                    store: HistoryStore::new(root),
+                    source,
+                    notices,
+                    label,
+                };
+                run_writer(&sink, &receiver, flush_interval);
+            });
         match handle {
             Ok(handle) => Self {
                 sender,
@@ -184,16 +197,17 @@ impl S1Writer {
     }
 }
 
+/// Where a writer's bars go, and who hears about it when they cannot.
+struct Sink {
+    store: HistoryStore,
+    source: BarSource,
+    notices: Option<tokio_mpsc::Sender<Action>>,
+    label: &'static str,
+}
+
 /// The writer thread body: buffer, flush on the interval or the batch size,
 /// and drain once the sender is dropped.
-fn run_writer(
-    root: &PathBuf,
-    receiver: &Receiver<Bar>,
-    notices: Option<&tokio_mpsc::Sender<Action>>,
-    label: &'static str,
-    flush_interval: Duration,
-) {
-    let store = HistoryStore::new(root);
+fn run_writer(sink: &Sink, receiver: &Receiver<Bar>, flush_interval: Duration) {
     let mut pending: Vec<Bar> = Vec::new();
     let mut reported = false;
     // The deadline is wall time since the last append, not time since the last
@@ -206,43 +220,37 @@ fn run_writer(
             Ok(bar) => {
                 pending.push(bar);
                 if pending.len() >= FLUSH_BATCH {
-                    flush(&store, &mut pending, notices, &mut reported, label);
+                    flush(sink, &mut pending, &mut reported);
                     deadline = Instant::now() + flush_interval;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                flush(&store, &mut pending, notices, &mut reported, label);
+                flush(sink, &mut pending, &mut reported);
                 deadline = Instant::now() + flush_interval;
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    flush(&store, &mut pending, notices, &mut reported, label);
+    flush(sink, &mut pending, &mut reported);
 }
 
 /// Appends the buffer, reporting the first failure and dropping the rows.
-fn flush(
-    store: &HistoryStore,
-    pending: &mut Vec<Bar>,
-    notices: Option<&tokio_mpsc::Sender<Action>>,
-    reported: &mut bool,
-    label: &'static str,
-) {
+fn flush(sink: &Sink, pending: &mut Vec<Bar>, reported: &mut bool) {
     if pending.is_empty() {
         return;
     }
     let batch = std::mem::take(pending);
-    let Err(error) = store.append(&batch) else {
+    let Err(error) = sink.store.append_from(sink.source, &batch) else {
         return;
     };
     if *reported {
         return;
     }
     *reported = true;
-    if let Some(actions) = notices {
+    if let Some(actions) = &sink.notices {
         let _ = actions.try_send(Action::Notify {
             severity: ToastSeverity::Error,
-            message: format!("{label} are not being saved: {error}"),
+            message: format!("{} are not being saved: {error}", sink.label),
         });
     }
 }
@@ -275,6 +283,37 @@ mod tests {
             venue_time: Some(instant(at_ms)),
             received_at: instant(at_ms),
             sequence: None,
+        }
+    }
+
+    #[test]
+    fn a_tape_writer_never_stores_a_quoted_bar_as_venue_history() {
+        let mut series = LocalS1::new();
+        series.on_trade(&trade("BTC/USD", 10_000, "100")).unwrap();
+        let bar = series
+            .on_trade(&trade("BTC/USD", 11_000, "101"))
+            .unwrap()
+            .expect("the bar closes");
+
+        for (source, apart) in [(BarSource::Ticker, true), (BarSource::Venue, false)] {
+            let root = std::env::temp_dir()
+                .join(format!("ap-tui-writer-{source:?}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let writer = S1Writer::spawn_for_with_flush(
+                root.clone(),
+                None,
+                "Tape bars",
+                Duration::from_secs(60),
+                source,
+            );
+            writer.enqueue(bar.clone());
+            writer.finish();
+
+            let under_ticker = root.join("source=TICKER").is_dir();
+            let under_venue = root.join("venue=HYPERLIQUID").is_dir();
+            let _ = std::fs::remove_dir_all(&root);
+            assert_eq!(under_ticker, apart, "{source:?} under source=TICKER");
+            assert_eq!(under_venue, !apart, "{source:?} under venue=HYPERLIQUID");
         }
     }
 

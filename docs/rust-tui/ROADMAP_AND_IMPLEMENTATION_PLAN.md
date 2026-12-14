@@ -371,6 +371,8 @@ Run with `npx tsx scripts/export-golden-fixtures.ts`. Writes `fixtures/golden/<a
 
 Run these in `compat` mode for parity; the default mode asserts the corrected behavior.
 
+**Status 2026-12-13 (AP-020).** Annualization is corrected by default since D-103, with `backtest --compat` for the reference's rule. Strategy parameters are validated but still not applied in either mode (D-019). The other rows describe the target; check the code before relying on one.
+
 | Behavior | Reference | Corrected |
 | --- | --- | --- |
 | Annualization | 24/7 periods for all assets | Session-calendar periods |

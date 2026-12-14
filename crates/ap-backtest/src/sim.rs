@@ -8,7 +8,7 @@ use ap_strategy::{IndicatorSnapshot, StrategyRegistry, StrategySignal, evaluate_
 use jiff::Timestamp;
 
 use crate::error::{BacktestError, MINIMUM_CANDLES};
-use crate::metrics::{self, periods_per_year, timeframe_wire};
+use crate::metrics::{self, Annualization};
 use crate::model::{
     BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade,
     EquityPoint, ExitReason, TradeSide,
@@ -63,6 +63,26 @@ pub fn run_historical_backtest(
     provider: ProviderId,
     generated_at: Timestamp,
 ) -> Result<BacktestResult, BacktestError> {
+    let annualization = Annualization::reference(request.timeframe);
+    run_historical_backtest_with(request, candles, provider, generated_at, &annualization)
+}
+
+/// [`run_historical_backtest`] with the market's own number of bars in a year.
+///
+/// The trades, the equity curve and every other metric are the same; only the
+/// Sharpe and Sortino ratios and the sentence that says how they were scaled
+/// depend on `annualization` (AP-020).
+///
+/// # Errors
+///
+/// The same as [`run_historical_backtest`].
+pub fn run_historical_backtest_with(
+    request: &BacktestRequest,
+    candles: &[Candle],
+    provider: ProviderId,
+    generated_at: Timestamp,
+    annualization: &Annualization,
+) -> Result<BacktestResult, BacktestError> {
     if candles.len() < MINIMUM_CANDLES {
         return Err(BacktestError::InsufficientCandles {
             symbol: request.symbol.clone(),
@@ -70,7 +90,7 @@ pub fn run_historical_backtest(
             minimum: MINIMUM_CANDLES,
         });
     }
-    Ok(Session::new(request, candles, provider, generated_at).run())
+    Ok(Session::new(request, candles, provider, generated_at, annualization).run())
 }
 
 /// A queued signal: the reference's `'BUY' | 'SELL' | null`.
@@ -117,6 +137,8 @@ struct Session<'a> {
     provider: ProviderId,
     /// Generation instant recorded on the result.
     generated_at: Timestamp,
+    /// How many bars make a year.
+    annualization: &'a Annualization,
     /// `max(0, feeBps) / 10_000`.
     fee_rate: f64,
     /// `max(0, slippageBps) / 10_000`.
@@ -154,6 +176,7 @@ impl<'a> Session<'a> {
         candles: &'a [Candle],
         provider: ProviderId,
         generated_at: Timestamp,
+        annualization: &'a Annualization,
     ) -> Self {
         let views = CandleView::series(candles);
         let first_close = views[0].close;
@@ -164,6 +187,7 @@ impl<'a> Session<'a> {
             views,
             provider,
             generated_at,
+            annualization,
             fee_rate: request.fee_bps.max(0.0) / 10_000.0,
             slip_rate: request.slippage_bps.max(0.0) / 10_000.0,
             risk_pct: request.risk_per_trade_pct.clamp(0.1, 5.0) / 100.0,
@@ -376,11 +400,7 @@ impl<'a> Session<'a> {
                 fee_bps: self.request.fee_bps,
                 slippage_bps: self.request.slippage_bps,
                 execution_model: EXECUTION_MODEL.to_owned(),
-                annualization_basis: format!(
-                    "{} periods/yr ({})",
-                    periods_per_year(self.request.timeframe),
-                    timeframe_wire(self.request.timeframe)
-                ),
+                annualization_basis: self.annualization.basis().to_owned(),
                 disclaimer: DISCLAIMER.to_owned(),
             },
             metrics,
@@ -399,6 +419,7 @@ impl<'a> Session<'a> {
         let last_index = self.candles.len() - 1;
         metrics::compute(&metrics::MetricsInput {
             request: self.request,
+            annualization: self.annualization,
             candle_count: self.candles.len(),
             start_time: self.candles[0].time,
             end_time: self.candles[last_index].time,

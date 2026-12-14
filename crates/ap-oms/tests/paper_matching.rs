@@ -19,7 +19,8 @@
 //! - L: a replacement amends a resting order in place after the accept latency;
 //! - M: one print is allocated across resting orders in price priority;
 //! - N: an order the venue cannot execute is reported as rejected, never lost;
-//! - O: a reduce-only order stops at flat.
+//! - O: a reduce-only order stops at flat;
+//! - P: the depth one order takes is gone for the next one.
 //!
 //! Every number is an exact decimal string. There is no floating point in this
 //! file and no comparison against a computed value: expected events are written
@@ -472,6 +473,15 @@ fn d_marketable_limit_buy_fills_at_ask_prices_never_at_the_limit() {
 
     // A marketable limit larger than the book rests only its remainder, at its
     // own limit and at the front of that level (the walk consumed the levels).
+    // The first order took both levels, so the market has to publish them again
+    // (AP-016).
+    venue
+        .on_book(book(
+            vec![level("99", "5")],
+            vec![level("100", "1"), level("101", "1")],
+            ts(55),
+        ))
+        .expect("a later book");
     venue
         .submit(
             limit("c-d2", OrderSide::Buy, "3", "102"),
@@ -1323,4 +1333,64 @@ fn o_positions_are_not_replaced_while_fills_are_undelivered() {
         outcome(&venue.drain(), order_id(136)),
         (Qty::ZERO, Some(ExpiryReason::NothingToReduce))
     );
+}
+
+// --- P: depth is consumed (AP-016) -------------------------------------------
+
+/// Submits a market buy of 0.6 and returns the quantity and price of its fills.
+fn buy_at(venue: &mut PaperVenue, number: u128, at: i64) -> Vec<(String, String)> {
+    venue
+        .submit(
+            market(&format!("c-p{number}"), OrderSide::Buy, "0.6"),
+            order_id(number),
+            ts(at),
+        )
+        .expect("submitted");
+    venue.advance(ts(at + 100)).expect("advanced");
+    venue
+        .drain()
+        .into_iter()
+        .filter_map(|event| match event {
+            VenueEvent::Fill(draft) => Some((draft.qty.to_string(), draft.price.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fills(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(qty, price)| ((*qty).to_owned(), (*price).to_owned()))
+        .collect()
+}
+
+#[test]
+fn p_the_depth_one_order_takes_is_gone_for_the_next() {
+    let mut venue = venue();
+    let shown = book(
+        vec![level("99", "1")],
+        vec![level("100", "1"), level("101", "1")],
+        ts(0),
+    );
+    for (number, expected) in [
+        (1, fills(&[("0.6", "100")])),
+        (2, fills(&[("0.4", "100"), ("0.2", "101")])),
+        (3, fills(&[("0.6", "101")])),
+        (4, fills(&[("0.2", "101")])),
+        (5, fills(&[])),
+    ] {
+        // The same image again is the same liquidity, not new liquidity.
+        venue.on_book(shown.clone()).expect("delivered again");
+        let at = i64::try_from(number).expect("small") * 200;
+        assert_eq!(buy_at(&mut venue, number, at), expected, "order {number}");
+    }
+
+    // A later image is what the market offers now.
+    venue
+        .on_book(L2Book {
+            at: ts(2_000),
+            ..shown
+        })
+        .expect("a later image");
+    assert_eq!(buy_at(&mut venue, 6, 2_100), fills(&[("0.6", "100")]));
 }

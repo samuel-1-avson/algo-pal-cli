@@ -5,7 +5,8 @@
 //! with a flat four-basis-point fee (D-041):
 //!
 //! - a marketable order walks the opposite side of the book, one fill per level,
-//!   at that level's price (the `matcher::walk` rule);
+//!   at that level's price (the `matcher::walk` rule), and what it takes is gone
+//!   for the next order until a later book arrives (AP-016);
 //! - a resting limit order joins its price level with a `queue_ahead` estimate
 //!   and fills **only from trades**: a print through the limit fills it, a print
 //!   at the limit first consumes the queue ahead of it (D-041 (3));
@@ -59,6 +60,7 @@
 //! vectors. There is no wall clock, no `HashMap` iteration and no saturating
 //! arithmetic.
 
+mod assumed;
 mod book;
 mod fees;
 mod latency;
@@ -66,6 +68,7 @@ mod matcher;
 mod stops;
 mod tif;
 
+pub use assumed::{ASSUMED_DEPTH, ASSUMED_SLIPPAGE_BPS, assumed_book};
 pub use book::BookStore;
 pub use fees::{FEE_SCALE, FeeSchedule, SETTLEMENT_CURRENCY};
 pub use latency::LatencyModel;
@@ -811,7 +814,8 @@ impl PaperVenue {
         self.rest(order, &symbol, side)
     }
 
-    /// Applies the taker fills of one book walk to `order`.
+    /// Applies the taker fills of one book walk to `order`, and takes them out of
+    /// the book.
     fn apply_walk(
         &mut self,
         order: &mut RestingOrder,
@@ -821,6 +825,9 @@ impl PaperVenue {
         for fill in fills {
             order.remaining = matcher::qty_sub(order.remaining, fill.qty, "order remaining")?;
             order.filled_qty = matcher::qty_add(order.filled_qty, fill.qty, "order filled")?;
+            let request = &order.request;
+            self.book
+                .take(&request.symbol, request.side, fill.price, fill.qty)?;
             self.push_fill(
                 &order.request,
                 order.order_id,

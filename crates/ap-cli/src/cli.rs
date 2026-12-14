@@ -126,8 +126,14 @@ pub enum Command {
     /// Rank every built-in strategy at the latest closed bar.
     #[command(visible_alias = "sc")]
     Scan(ScanArgs),
-    /// Preview and confirm order intents (paper only).
+    /// Preview, confirm and cancel orders (paper only).
     Order(OrderArgs),
+    /// Show every open position at its latest mark.
+    Positions(PositionsArgs),
+    /// List the orders that are still working.
+    Orders(OrdersArgs),
+    /// List executed trades.
+    Fills(FillsArgs),
     /// Create and control trading bots.
     Bots(BotsArgs),
     /// Show and change risk limits.
@@ -441,6 +447,11 @@ pub struct BacktestArgs {
     /// Add walk-forward windows.
     #[arg(long)]
     pub wf: bool,
+    /// Annualize as the reference web app does: as if every market were open 24
+    /// hours a day, all year. The default counts the bars of the market's own
+    /// session calendar.
+    #[arg(long)]
+    pub compat: bool,
     /// Request combinatorial purged cross-validation (rejected until it lands).
     #[arg(long)]
     pub cpcv: bool,
@@ -548,8 +559,10 @@ pub struct OrderArgs {
 pub enum OrderCommand {
     /// Build an order intent and print its id.
     Preview(OrderPreviewArgs),
-    /// Confirm a previewed intent (paper only; stub in Phase 1).
+    /// Confirm a previewed intent (paper only).
     Confirm(OrderConfirmArgs),
+    /// Cancel one working order. `algopal orders` lists them.
+    Cancel(OrderCancelArgs),
 }
 
 /// Arguments of `order preview`.
@@ -591,6 +604,59 @@ pub struct OrderConfirmArgs {
     #[arg(value_name = "INTENT-ID")]
     pub intent_id: String,
     /// Event store holding the intent; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
+/// Arguments of `order cancel`.
+#[derive(Debug, Args)]
+pub struct OrderCancelArgs {
+    /// Order id printed by `order confirm` and `orders`.
+    #[arg(value_name = "ORDER-ID")]
+    pub order_id: String,
+    /// Event store holding the order; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
+/// Options of `positions`.
+#[derive(Debug, Args)]
+pub struct PositionsArgs {
+    /// Only this book: `manual` or `bot:<ulid>`.
+    #[arg(long, value_name = "BOOK")]
+    pub book: Option<String>,
+    /// Event store to read; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
+/// Options of `orders`.
+#[derive(Debug, Args)]
+pub struct OrdersArgs {
+    /// Include filled, canceled, rejected and expired orders.
+    #[arg(long)]
+    pub all: bool,
+    /// Only this book: `manual` or `bot:<ulid>`.
+    #[arg(long, value_name = "BOOK")]
+    pub book: Option<String>,
+    /// How many of the newest orders to show.
+    #[arg(long, value_name = "N", default_value_t = 100)]
+    pub limit: usize,
+    /// Event store to read; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
+/// Options of `fills`.
+#[derive(Debug, Args)]
+pub struct FillsArgs {
+    /// Only this book: `manual` or `bot:<ulid>`.
+    #[arg(long, value_name = "BOOK")]
+    pub book: Option<String>,
+    /// How many of the newest fills to show.
+    #[arg(long, value_name = "N", default_value_t = 50)]
+    pub limit: usize,
+    /// Event store to read; defaults to `<data dir>/ledger.sqlite`.
     #[arg(long, value_name = "PATH")]
     pub store: Option<PathBuf>,
 }
@@ -667,9 +733,22 @@ pub struct BotCreateArgs {
     /// Bar size the bot evaluates (`1m`, `15m`, `1h`, ...).
     #[arg(long, default_value = "1m")]
     pub timeframe: String,
-    /// Fixed order quantity, exact decimal.
-    #[arg(long, default_value = "0.01")]
-    pub qty: String,
+    /// Buy this fixed quantity at every entry (exact decimal; 0.01 unless
+    /// `--capital` is given).
+    #[arg(long, conflicts_with = "capital")]
+    pub qty: Option<String>,
+    /// Size every entry by risk instead, from this much capital in USD: reaching
+    /// the stop loses `--risk-pct` percent of it. Use the same figures as the
+    /// backtest to compare the two.
+    #[arg(long, value_name = "USD")]
+    pub capital: Option<String>,
+    /// Percent of the capital one trade may lose (0.1 to 5; default 1).
+    #[arg(long, value_name = "PCT", requires = "capital")]
+    pub risk_pct: Option<String>,
+    /// How far the protective stop sits from the entry, in ATRs (0.5 to 20;
+    /// default 2).
+    #[arg(long, value_name = "ATRS")]
+    pub stop_atr: Option<String>,
     /// Closed bars kept in the bot's window.
     #[arg(long)]
     pub window: Option<usize>,
@@ -1134,7 +1213,7 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 28] = [
+    const NOUNS: [&str; 31] = [
         "tui",
         "live",
         "sql",
@@ -1150,6 +1229,9 @@ mod tests {
         "strategy",
         "scan",
         "order",
+        "positions",
+        "orders",
+        "fills",
         "bots",
         "risk",
         "kill",
@@ -1333,8 +1415,24 @@ mod tests {
             ],
             &["order", "preview", "BTC", "sell", "1"],
             &["order", "confirm", "01J0INTENTID"],
+            &["order", "cancel", "01J0ORDERID", "--store", "ledger.sqlite"],
+            &["positions", "--book", "manual"],
+            &["orders", "--all", "--limit", "5"],
+            &["fills", "--limit", "5", "--store", "ledger.sqlite"],
             &["bots", "list"],
             &["bots", "create", "momentum"],
+            &["bots", "create", "momentum", "--qty", "0.02"],
+            &[
+                "bots",
+                "create",
+                "momentum",
+                "--capital",
+                "5000",
+                "--risk-pct",
+                "0.5",
+                "--stop-atr",
+                "1.8",
+            ],
             &["bots", "start", "01J0BOT"],
             &["bots", "pause", "01J0BOT"],
             &["bots", "stop", "01J0BOT"],
@@ -1446,7 +1544,7 @@ mod tests {
                     assert_eq!(preview.price.as_deref(), Some("60000"));
                     assert_eq!(preview.order_type, super::OrderKind::Limit);
                 }
-                super::OrderCommand::Confirm(_) => panic!("expected preview"),
+                other => panic!("expected preview, got {other:?}"),
             },
             _ => panic!("expected order preview"),
         }

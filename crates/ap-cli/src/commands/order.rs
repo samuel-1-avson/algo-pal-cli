@@ -1,11 +1,20 @@
-//! `algopal order preview|confirm` over the local event store (P5-T15).
+//! `algopal order preview|confirm|cancel` over the local event store (P5-T15).
 //!
-//! Both commands drive the one [`OmsService`](ap_oms::OmsService) writer from
+//! The commands drive the one [`OmsService`](ap_oms::OmsService) writer from
 //! D-049: `preview` builds an intent, runs the corrected pre-trade evaluator
 //! and appends `INTENT_CREATED` (plus `INTENT_REJECTED` when the verdict is
 //! blocked); `confirm` re-reads the intent from the projection, checks the TTL,
 //! re-fetches the mark, re-runs risk and appends `INTENT_CONFIRMED` /
-//! `ORDER_SUBMITTED` or rejects.
+//! `ORDER_SUBMITTED` or rejects; `cancel` appends `ORDER_CANCEL_REQUESTED` for
+//! one working order.
+//!
+//! # When a cancel takes effect
+//!
+//! A cancel reaches the venue after the venue's latency, so the order can still
+//! trade in between, as on a real venue. `algopal orders` lists the order until
+//! the venue confirms. Without a daemon there is no venue to confirm: the request
+//! is recorded, and the next daemon closes the order before it can trade
+//! (AP-001). Canceling is never refused by the kill switch.
 //!
 //! # Where the price comes from
 //!
@@ -17,27 +26,30 @@
 //!
 //! # Routing
 //!
-//! When a daemon owns the store, both commands are sent to it. The daemon runs
-//! [`preview_in`] and [`confirm_in`], the same bodies the direct path runs, so
-//! the printed lines and the JSON payload are the same either way.
+//! When a daemon owns the store, the commands are sent to it. The daemon runs
+//! [`preview_in`], [`confirm_in`] and [`cancel_in`], the same bodies the direct
+//! path runs, so the printed lines and the JSON payload are the same either way.
 //!
 //! # Exit status
 //!
 //! A blocked preview or confirm exits [`EXIT_BLOCKED`] (`2`) and prints every
-//! failed check. An expired, unknown or illegal intent exits
-//! [`super::ledger::EXIT_STATE`] (`3`). Neither writes an order.
+//! failed check. An expired, unknown or illegal intent, and an order that is
+//! unknown or already finished, exit [`super::ledger::EXIT_STATE`] (`3`). None of
+//! them writes an order.
 
+use ap_api::{METHOD_ORDER_CANCEL, OrderCancelParams};
 use ap_core::enums::{OrderSide, OrderType, TimeInForce};
 use ap_core::money::{Price, Qty};
 use ap_core::{BookId, IntentId, OrderId};
 use ap_oms::{ConfirmOutcome, OmsError, OmsService, PreviewRequest};
 use serde_json::{Value, json};
 
-use crate::cli::{OrderArgs, OrderCommand, OrderKind, OrderPreviewArgs, Side};
+use crate::cli::{OrderArgs, OrderCancelArgs, OrderCommand, OrderKind, OrderPreviewArgs, Side};
 use crate::error::CliError;
 use crate::output::Output;
 
 use super::Dispatched;
+use super::account::{require_ledger, wire};
 use super::daemon;
 use super::ledger::LedgerContext;
 use super::ledger::{
@@ -54,6 +66,7 @@ pub fn run(args: &OrderArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     match &args.command {
         OrderCommand::Preview(args) => preview(args, out),
         OrderCommand::Confirm(args) => confirm(args, out),
+        OrderCommand::Cancel(args) => cancel(args, out),
     }
 }
 
@@ -379,6 +392,69 @@ pub fn confirm_in(
     }
 }
 
+/// Cancel one working order, through the daemon when it owns the store.
+fn cancel(args: &OrderCancelArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let context = LedgerContext::resolve(args.store.as_deref())?;
+    let order_id = parse_order_id(&args.order_id)?;
+    if daemon::is_running(&context) {
+        let params = OrderCancelParams {
+            order_id: order_id.to_string(),
+        };
+        return daemon::route(&context, METHOD_ORDER_CANCEL, &json!(params), out);
+    }
+    require_ledger(&context)?;
+    let mut service = open_service(&context, None)?;
+    let dispatched = cancel_in(&mut service, &context, order_id, out)?;
+    if order_state(&service, &context, order_id).is_some_and(|order| order.phase.is_open()) {
+        out.text("no daemon is running: the next one closes the order before it can trade")?;
+    }
+    Ok(dispatched)
+}
+
+/// Cancel `order_id` through `service` and print the order as it stands.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when a line cannot be printed. OMS refusals are
+/// returned as a [`Dispatched`] with their own exit status.
+pub fn cancel_in(
+    service: &mut OmsService,
+    context: &LedgerContext,
+    order_id: OrderId,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    if let Err(error) = service.cancel(cli_actor(), order_id, now_ms()) {
+        return Ok(failure_from_oms(error));
+    }
+    let Some(order) = order_state(service, context, order_id) else {
+        return Ok(failure_from_oms(OmsError::UnknownOrder { order: order_id }));
+    };
+    let outcome = if order.phase.is_open() {
+        "cancel requested"
+    } else {
+        "canceled"
+    };
+    out.text(&format!(
+        "order {order_id} {outcome}: {} {} {}  filled {}",
+        side_name(order.side),
+        order.qty,
+        order.symbol,
+        order.filled_qty
+    ))?;
+    Ok(Dispatched::done(json!({
+        "store": path_text(&context.store_path),
+        "account": context.account.to_string(),
+        "orderId": order_id.to_string(),
+        "book": order.book.to_string(),
+        "symbol": order.symbol,
+        "side": side_name(order.side),
+        "qty": order.qty.to_string(),
+        "filledQty": order.filled_qty.to_string(),
+        "status": wire(&order.phase),
+        "cancelRequested": order.cancel_requested,
+    })))
+}
+
 /// The latest mark of `symbol` in `context`'s account, from the service's own
 /// projection, so a limit order can default to it without a second store read.
 fn mark_of(service: &OmsService, context: &LedgerContext, symbol: &str) -> Option<Price> {
@@ -463,6 +539,17 @@ pub fn parse_intent_id(text: &str) -> Result<IntentId, CliError> {
     text.trim()
         .parse::<IntentId>()
         .map_err(|error| CliError::validation("intent-id", format!("{text:?}: {error}")))
+}
+
+/// Parse the order id printed by `order confirm` and `orders`.
+///
+/// # Errors
+///
+/// Returns a validation error when the text is not an order id.
+pub fn parse_order_id(text: &str) -> Result<OrderId, CliError> {
+    text.trim()
+        .parse::<OrderId>()
+        .map_err(|error| CliError::validation("order-id", format!("{text:?}: {error}")))
 }
 
 /// Parse `--qty` and require a strictly positive quantity.

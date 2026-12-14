@@ -95,6 +95,8 @@ mod tests {
             timeframe: Timeframe::M5,
             bar_time: Timestamp::from_millisecond(1_767_225_600_000 + index)?,
             signal: StrategySignal::Hold,
+            close: "50000".parse()?,
+            atr: None,
         }))
     }
 

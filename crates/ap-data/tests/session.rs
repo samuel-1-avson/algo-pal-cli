@@ -11,7 +11,7 @@
     clippy::indexing_slicing
 )]
 
-use ap_core::enums::MarketSessionState;
+use ap_core::enums::{MarketSessionState, ProviderId, Timeframe};
 use ap_data::session::{
     ClosureKind, DataExpectation, FED_HOLIDAYS, ICE_SUNDAY_OPEN, ICE_SUNDAY_PRE_OPEN,
     LSE_AUCTION_CALL, NYSE_EARLY_CLOSES, NYSE_HOLIDAYS, XETRA_HOLIDAYS, is_fed_holiday,
@@ -1198,4 +1198,59 @@ fn cal_for_inside(cal: &SessionCalendar, day: Date, hour: i8) -> Timestamp {
         .to_zoned(zone.clone())
         .expect("test instant is valid")
         .timestamp()
+}
+
+#[test]
+fn a_year_has_the_bars_its_sessions_have() {
+    let bars = |id: SessionId, timeframe: Timeframe| {
+        SessionCalendar::new(id)
+            .expect("compiled-in calendar")
+            .bars_per_year(timeframe)
+    };
+    // 251 NYSE trade dates in each of 2026 and 2027, seven hourly bars in each,
+    // and four on the three half days.
+    for (timeframe, expected) in [
+        (Timeframe::D1, 251.0),
+        (Timeframe::H1, 251.0 * 7.0 - 3.0 * 3.0 / 2.0),
+        (Timeframe::M1, 251.0 * 390.0 - 3.0 * 180.0 / 2.0),
+    ] {
+        let counted = bars(SessionId::UsEquities, timeframe);
+        assert!(
+            (counted - expected).abs() < 1e-9,
+            "{timeframe:?}: {counted}"
+        );
+    }
+    // Five currency sessions a week, each of 24 hourly bars.
+    let fx = bars(SessionId::Fx24x5, Timeframe::H1);
+    assert!((fx - 261.0 * 24.0).abs() < 1e-9, "{fx}");
+    // A market that never closes has what the reference assumes for all of them.
+    for (timeframe, expected) in [
+        (Timeframe::D1, 365.0),
+        (Timeframe::H4, 2_190.0),
+        (Timeframe::H1, 8_760.0),
+        (Timeframe::M15, 35_040.0),
+        (Timeframe::M1, 525_600.0),
+    ] {
+        let counted = bars(SessionId::Crypto24x7, timeframe);
+        assert!(
+            (counted - expected).abs() < 1e-9,
+            "{timeframe:?}: {counted}"
+        );
+    }
+}
+
+#[test]
+fn a_series_follows_the_calendar_of_the_venue_it_came_from() {
+    let of = |label: &str, venue: ProviderId| {
+        SessionCalendar::of_series(label, venue)
+            .expect("a known calendar")
+            .id()
+    };
+    assert_eq!(
+        of("US_EQUITIES", ProviderId::YahooFinance),
+        SessionId::UsEquities
+    );
+    assert_eq!(of("FX_24_5", ProviderId::YahooFinance), SessionId::Fx24x5);
+    assert_eq!(of("FX_24_5", ProviderId::Kraken), SessionId::Crypto24x7);
+    assert!(SessionCalendar::of_series("MOON", ProviderId::YahooFinance).is_err());
 }

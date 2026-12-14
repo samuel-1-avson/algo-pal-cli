@@ -24,8 +24,8 @@ use parquet::file::properties::WriterProperties;
 
 use crate::types::Bar;
 
-use super::schema::{history_schema, sanitize_symbol, timeframe_wire, venue_wire};
-use super::{HistoryError, HistoryStore, io_error};
+use super::schema::{TICKER_SEGMENT, history_schema, sanitize_symbol, timeframe_wire, venue_wire};
+use super::{BarSource, HistoryError, HistoryStore, io_error};
 
 /// How many part names [`reserve_part_path`] tries before giving up.
 const PART_NAME_ATTEMPTS: u64 = 64;
@@ -55,6 +55,15 @@ impl HistoryStore {
     /// [`HistoryError::Io`] / [`HistoryError::Parquet`] when a directory, part,
     /// or batch cannot be written.
     pub fn append(&self, bars: &[Bar]) -> Result<usize, HistoryError> {
+        self.append_from(BarSource::Venue, bars)
+    }
+
+    /// [`append`](Self::append) for bars that came from `source`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`append`](Self::append).
+    pub fn append_from(&self, source: BarSource, bars: &[Bar]) -> Result<usize, HistoryError> {
         if bars.is_empty() {
             return Ok(0);
         }
@@ -76,7 +85,7 @@ impl HistoryStore {
                     bar.received_at.as_millisecond(),
                 )
             });
-            let directory = self.partition_dir(&key);
+            let directory = self.partition_dir(source, &key);
             fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
             written += write_partition(&directory, &rows)?;
         }
@@ -84,9 +93,12 @@ impl HistoryStore {
     }
 
     /// The hive directory for one partition.
-    fn partition_dir(&self, key: &PartitionKey) -> PathBuf {
-        self.root
-            .join(format!("venue={}", key.venue))
+    fn partition_dir(&self, source: BarSource, key: &PartitionKey) -> PathBuf {
+        let root = match source {
+            BarSource::Venue => self.root.clone(),
+            BarSource::Ticker => self.root.join(TICKER_SEGMENT),
+        };
+        root.join(format!("venue={}", key.venue))
             .join(format!("symbol={}", key.symbol))
             .join(format!("timeframe={}", key.timeframe))
             .join(format!("year={:04}", key.year))

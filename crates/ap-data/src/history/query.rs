@@ -17,7 +17,7 @@ use jiff::Timestamp;
 use crate::types::Bar;
 
 use super::schema::{
-    SELECT_COLUMNS, format_value_ref, history_setup_sql, row_to_bar, timeframe_from_wire,
+    SELECT_COLUMNS, format_value_ref, history_setup_sql, row_to_bar, rows_sql, timeframe_from_wire,
     timeframe_wire, validate_read_only_sql, venue_wire,
 };
 use super::{
@@ -41,6 +41,8 @@ struct QueryPlan {
     venue: Option<String>,
     /// Optional row limit, already range-checked.
     limit: Option<i64>,
+    /// Whether bars folded from quotes may fill in for missing venue bars.
+    ticker_built: bool,
 }
 
 impl QueryPlan {
@@ -66,7 +68,24 @@ impl QueryPlan {
             } else {
                 None
             },
+            ticker_built: query.ticker_built,
         }))
+    }
+
+    /// The distinct rows this plan selects, as a relation.
+    fn rows(&self) -> String {
+        let stored = format!("({}) WHERE {}", rows_sql("?"), self.where_clause());
+        if self.ticker_built {
+            format!(
+                "SELECT DISTINCT {SELECT_COLUMNS} FROM ( \
+                     SELECT *, bool_or(source = 'VENUE') OVER ( \
+                         PARTITION BY symbol, venue, timeframe, open_time_ms \
+                     ) AS reported FROM {stored} \
+                 ) WHERE source = 'VENUE' OR NOT reported"
+            )
+        } else {
+            format!("SELECT DISTINCT {SELECT_COLUMNS} FROM {stored} AND source = 'VENUE'")
+        }
     }
 
     /// The `WHERE` clause; `?` order matches [`QueryPlan::params`].
@@ -110,10 +129,7 @@ impl HistoryStore {
         let Some(plan) = QueryPlan::for_query(self, query, true)? else {
             return Ok(Vec::new());
         };
-        let mut sql = format!(
-            "SELECT DISTINCT {SELECT_COLUMNS} FROM read_parquet(?, hive_partitioning = false) WHERE {} ORDER BY open_time_ms ASC",
-            plan.where_clause()
-        );
+        let mut sql = format!("{} ORDER BY open_time_ms ASC", plan.rows());
         if plan.limit.is_some() {
             sql.push_str(" LIMIT ?");
         }
@@ -138,10 +154,7 @@ impl HistoryStore {
         let Some(plan) = QueryPlan::for_query(self, query, false)? else {
             return Ok(0);
         };
-        let sql = format!(
-            "SELECT COUNT(*) FROM (SELECT DISTINCT {SELECT_COLUMNS} FROM read_parquet(?, hive_partitioning = false) WHERE {}) AS history_rows",
-            plan.where_clause()
-        );
+        let sql = format!("SELECT COUNT(*) FROM ({}) AS history_rows", plan.rows());
 
         let connection = Connection::open_in_memory()?;
         let mut statement = connection.prepare(&sql)?;
@@ -161,6 +174,10 @@ impl HistoryStore {
     /// series costs a full `DuckDB` bootstrap each, which dominates a cold
     /// start, so this reads them all at once. Pairs with nothing stored are
     /// absent from the result.
+    ///
+    /// Only bars the venue reported count. A bar folded from quotes is a stand-in
+    /// for one that was never fetched, and resuming after it would leave the
+    /// minute, and any gap before it, unfetched for good (AP-010).
     ///
     /// # Errors
     ///
@@ -186,9 +203,10 @@ impl HistoryStore {
         let venue_text = venue_wire(venue)?;
         let sql = format!(
             "SELECT symbol, timeframe, MAX(open_time_ms) AS newest \
-             FROM read_parquet(?, hive_partitioning = false) \
-             WHERE symbol IN ({list}) AND venue = ? \
-             GROUP BY 1, 2"
+             FROM ({rows}) \
+             WHERE symbol IN ({list}) AND venue = ? AND source = 'VENUE' \
+             GROUP BY 1, 2",
+            rows = rows_sql("?")
         );
         let params: Vec<&dyn ToSql> = vec![&pattern, &venue_text];
 
@@ -229,7 +247,9 @@ impl HistoryStore {
     /// Both tables are deduplicated by `(symbol, venue, timeframe, open_time_ms)`
     /// keeping the row with the greatest `received_at_ms`, so a bar re-ingested
     /// by a retry or a backfill appears once and the newest row wins. `bars` is
-    /// derived from `candles`, so the two agree.
+    /// derived from `candles`, so the two agree. The `source` column is `TICKER`
+    /// for a bar folded from quotes and `VENUE` for every other; a venue bar
+    /// always wins over the stand-in for its minute.
     ///
     /// The connection is sandboxed before `sql` runs: the history parts are
     /// materialized first (binding them needs local file access), then external

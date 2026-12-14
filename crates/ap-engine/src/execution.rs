@@ -14,21 +14,28 @@
 //! the side and the bar: replaying the same bar produces the same intent
 //! instead of a second order, which makes a restarted runner safe.
 //!
-//! # What is not here yet
+//! # A bot trades on what it holds
 //!
-//! Bots trade a fixed quantity (D-078). Stop-loss and take-profit legs, and
-//! sizing by equity fraction, are backlog; when they land they change the
-//! request this bridge builds, not the path.
+//! A buy signal opens a position only when the bot has none, and a sell signal
+//! closes the whole position; either signal is ignored when there is nothing for
+//! it to do, and leaves no trace in the ledger. An exit is reduce-only, so it can
+//! never open a short. Every open position has a stop resting at the venue, which
+//! [`protect`] places after the entry fills and replaces if it goes missing
+//! (AP-014). The size and the stop follow the backtester's rules, in
+//! `crate::position`.
 
 use ap_core::enums::{Actor, OrderSide, OrderType};
-use ap_core::ledger::BookId;
+use ap_core::ledger::{BookId, KillSwitchLevel};
+use ap_core::money::Qty;
 use ap_oms::{ConfirmOutcome, OmsError, OmsService, PreviewRequest};
 use ap_strategy::StrategySignal;
 use jiff::Timestamp;
+use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::bot::BotSpec;
 use crate::event::BotDecision;
+use crate::position;
 use crate::runner::BotRunner;
 
 /// What the bridge did with a decision.
@@ -39,6 +46,11 @@ pub enum Executed {
     Hold,
     /// The bot is not running, so its decision is stale and was not traded.
     NotRunning,
+    /// The signal asks for nothing in the bot's present position.
+    NoAction {
+        /// Why not.
+        why: &'static str,
+    },
     /// The kill switch refused the order before an intent existed.
     Blocked {
         /// The switch level and its detail.
@@ -92,9 +104,18 @@ pub enum ExecutionError {
     /// A signal this bridge does not know how to trade.
     #[error("the decision carries a signal this bridge cannot trade")]
     UnsupportedSignal,
+    /// Risk or the kill switch refused the stop of an open position.
+    #[error("the stop of the open position was refused: {reason}")]
+    StopRefused {
+        /// The failed rules.
+        reason: String,
+    },
     /// The OMS answered with an outcome this bridge does not understand.
     #[error("the confirmation returned an unknown outcome")]
     UnexpectedOutcome,
+    /// The position is too large to be named as an order quantity.
+    #[error("the position cannot be expressed as an order quantity")]
+    UnsupportedQuantity,
 }
 
 /// Turns one bot decision into an OMS preview and confirm.
@@ -138,21 +159,159 @@ pub fn execute(
         StrategySignal::Sell => OrderSide::Sell,
         _ => return Err(ExecutionError::UnsupportedSignal),
     };
-    let request = PreviewRequest {
+    let client_order_id = client_order_id(spec, side, decision);
+    let (qty, reduce_only) = match position::held(oms, spec) {
+        Some(held) if held.exit_side() == side => (held.qty.abs(), true),
+        Some(_) => {
+            return Ok(Executed::NoAction {
+                why: "the bot already holds its position",
+            });
+        }
+        None if side == OrderSide::Sell => {
+            return Ok(Executed::NoAction {
+                why: "there is no position to sell",
+            });
+        }
+        None if position::is_entering(oms, spec, &client_order_id) => {
+            return Ok(Executed::NoAction {
+                why: "an earlier entry is still working",
+            });
+        }
+        None => match sized(oms, spec, decision) {
+            Some(qty) => (qty.amount(), false),
+            None => {
+                return Ok(Executed::NoAction {
+                    why: "the size the bot's capital allows is below one lot",
+                });
+            }
+        },
+    };
+    let request = request(
+        spec,
+        side,
+        OrderType::Market,
+        qty,
+        reduce_only,
+        client_order_id,
+    )?;
+    submit(oms, Actor::Bot(spec.id), request, now)
+}
+
+/// The quantity of a new position, or `None` when there is none to buy.
+fn sized(oms: &OmsService, spec: &BotSpec, decision: &BotDecision) -> Option<Qty> {
+    position::entry_qty(
+        oms.instrument(&spec.symbol)?,
+        spec,
+        position::earned(oms, spec),
+        decision.close,
+        decision.atr,
+    )
+}
+
+/// Gives the bot's open position the stop it lacks, and returns the order.
+///
+/// What is missing is read from the ledger every time, so this also restores a
+/// stop that a restart, a partial fill or an operator's cancel took away. It does
+/// nothing for a bot that holds nothing or whose working stops already cover the
+/// position, and nothing while the kill switch is closing every position: that
+/// cancels stops on purpose. It acts whatever the state of the bot, because a
+/// paused or halted bot still has its position at risk.
+///
+/// # Errors
+///
+/// [`ExecutionError::StopRefused`] when risk refuses the stop, and
+/// [`ExecutionError::Oms`] when the service fails. Either is tried again when the
+/// next bar closes, not on the next call.
+pub fn protect(
+    oms: &mut OmsService,
+    runner: &mut BotRunner,
+    now: Timestamp,
+) -> Result<Option<ap_core::OrderId>, ExecutionError> {
+    let Some(held) = position::held(oms, runner.spec()) else {
+        return Ok(None);
+    };
+    let side = held.exit_side();
+    let missing = held
+        .qty
+        .abs()
+        .checked_sub(position::stopped(oms, runner.spec(), side))
+        .unwrap_or(Decimal::ZERO);
+    let closing_everything = oms
+        .projection()
+        .account(oms.account())
+        .and_then(|account| account.kill_switch)
+        .is_some_and(|level| {
+            matches!(
+                level,
+                KillSwitchLevel::Flatten | KillSwitchLevel::Disconnect
+            )
+        });
+    if missing <= Decimal::ZERO || closing_everything || !runner.attempt_stop(held.changed_at) {
+        return Ok(None);
+    }
+    let spec = runner.spec();
+    let trigger = oms
+        .instrument(&spec.symbol)
+        .and_then(|instrument| {
+            position::stop_trigger(instrument, &held, runner.stop_atr(), spec.stop_atr_mult)
+        })
+        .ok_or_else(|| ExecutionError::StopRefused {
+            reason: "its distance leaves no valid price".to_owned(),
+        })?;
+    let client_order_id = format!("bot-{}-STOP-{}", spec.id, now.as_millisecond());
+    let mut request = request(
+        spec,
+        side,
+        OrderType::StopLoss,
+        missing,
+        true,
+        client_order_id,
+    )?;
+    request.stop_price = Some(trigger);
+    match submit(oms, Actor::Bot(spec.id), request, now)? {
+        Executed::Submitted { order, .. } | Executed::AlreadySubmitted { order, .. } => {
+            Ok(Some(order))
+        }
+        Executed::RiskRejected { reasons, .. } => Err(ExecutionError::StopRefused {
+            reason: reasons.join("; "),
+        }),
+        Executed::Blocked { reason } => Err(ExecutionError::StopRefused { reason }),
+        _ => Err(ExecutionError::UnexpectedOutcome),
+    }
+}
+
+/// An order of `spec`'s bot for its own book.
+fn request(
+    spec: &BotSpec,
+    side: OrderSide,
+    order_type: OrderType,
+    qty: Decimal,
+    reduce_only: bool,
+    client_order_id: String,
+) -> Result<PreviewRequest, ExecutionError> {
+    Ok(PreviewRequest {
         book: BookId::Bot(spec.id),
         symbol: spec.symbol.clone(),
         side,
-        order_type: OrderType::Market,
-        qty: spec.qty,
+        order_type,
+        qty: Qty::new(qty).map_err(|_| ExecutionError::UnsupportedQuantity)?,
         limit_price: None,
         stop_price: None,
         trailing: None,
         time_force: None,
         expires_at: None,
-        reduce_only: false,
-        client_order_id: client_order_id(spec, side, decision),
-    };
-    let actor = Actor::Bot(spec.id);
+        reduce_only,
+        client_order_id,
+    })
+}
+
+/// Walks one request through preview and confirm.
+fn submit(
+    oms: &mut OmsService,
+    actor: Actor,
+    request: PreviewRequest,
+    now: Timestamp,
+) -> Result<Executed, ExecutionError> {
     let intent = match oms.preview(actor, request, now) {
         Ok(intent) => intent,
         Err(OmsError::KillSwitch { level, detail }) => {

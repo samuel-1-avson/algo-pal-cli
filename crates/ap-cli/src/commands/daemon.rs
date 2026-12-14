@@ -3,14 +3,15 @@
 //! `daemon run` binds the store's endpoint, opens the one [`OmsService`] for the
 //! store with its paper venue, and advances the venue on a fixed cadence. While
 //! it runs it owns the ledger **and the kill switch**: `mark set`,
-//! `order preview`, `order confirm`, `kill halt|flatten|off|status` and
-//! `daemon stop` are routed to it over IPC and run the same bodies the direct
-//! commands run, so both paths write the same events. A direct writer that was
-//! not routed refuses rather than writing beside it (see `super::ledger`).
+//! `order preview|confirm|cancel`, `positions`, `orders`, `fills`,
+//! `kill halt|flatten|off|status` and `daemon stop` are routed to it over IPC
+//! and run the same bodies the direct commands run, so both paths write the same
+//! events. A direct writer that was not routed refuses rather than writing beside
+//! it (see `super::ledger`).
 //!
 //! The kill switch stays account-wide while the daemon owns it (D-REM-2):
 //! `--book` labels the report and never narrows what the level does. The reason
-//! a caller passes is echoed back but is not persisted yet (finding REM-B1).
+//! a caller passes is recorded with the level (AP-021).
 //!
 //! # Shutdown
 //!
@@ -52,18 +53,21 @@ use std::time::Duration;
 
 use ap_api::ipc::{self, Endpoint, Handler, IpcError, RpcError};
 use ap_api::{
-    BotControlParams, BotCreateParams, BotInfoParams, BotResponse, BotView, BotsListResponse,
-    DaemonStopResponse, EngineControlParams, EngineControlResponse, EngineStatusResponse,
-    KillSetParams, KillStatusParams, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE, METHOD_BOTS_INFO,
-    METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS,
-    METHOD_KILL_SET, METHOD_KILL_STATUS, SeriesView,
+    AccountListParams, BotControlParams, BotCreateParams, BotInfoParams, BotResponse, BotView,
+    BotsListResponse, DaemonStopResponse, EngineControlParams, EngineControlResponse,
+    EngineStatusResponse, KillSetParams, KillStatusParams, METHOD_ACCOUNT_FILLS,
+    METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE,
+    METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL,
+    METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS, METHOD_ORDER_CANCEL,
+    OrderCancelParams, SeriesView,
 };
 use ap_config::AppPaths;
 use ap_config::logging::{LoggingConfig, LoggingGuard, init_logging};
 use ap_core::BotId;
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::money::{Price, Qty};
-use ap_engine::{BotControl, BotRecord, BotSpec, Engine, EngineStatus, RegistryFile};
+use ap_data::{BookDelta, BookSnapshot};
+use ap_engine::{BotControl, BotRecord, BotSize, BotSpec, Engine, EngineStatus, RegistryFile};
 use ap_oms::{OmsService, TradePrint};
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
@@ -75,6 +79,7 @@ use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
 
 use super::Dispatched;
+use super::account::{Filter, Listing, show_in};
 use super::daemon_health::Health;
 use super::feed;
 use super::kill::{parse_level, set_in, status_in};
@@ -83,7 +88,9 @@ use super::ledger::{
     open_service_with_quotes, parse_book, path_text,
 };
 use super::mark::mark_set_in;
-use super::order::{PreviewInput, confirm_in, parse_intent_id, parse_price, preview_in};
+use super::order::{
+    PreviewInput, cancel_in, confirm_in, parse_intent_id, parse_order_id, parse_price, preview_in,
+};
 
 /// How often the venue advances when no request is in flight.
 const PUMP_INTERVAL: Duration = Duration::from_millis(250);
@@ -417,7 +424,31 @@ impl Core {
         };
         let bars = self.close_bars(now);
         let routed = self.route_bars(&bars, now).map_err(|error| error.message);
-        lock_health(&self.health).tick(drained, result.err().or(routed.err()), now);
+        let protected = self.protect_positions(now);
+        let fault = result.err().or(routed.err()).or(protected.err());
+        lock_health(&self.health).tick(drained, fault, now);
+    }
+
+    /// Places the stop of every bot position that lacks one (AP-014).
+    ///
+    /// It runs on every tick, right after the tick recorded the venue's fills, so
+    /// a new position waits for its stop for one tick and the venue's latency.
+    fn protect_positions(&self, now: Timestamp) -> Result<(), String> {
+        let mut engine = self.lock_engine().map_err(|error| error.message)?;
+        let mut service = self.lock_service().map_err(|error| error.message)?;
+        let mut fault = None;
+        for (bot, placed) in engine.protect(&mut service, now) {
+            match placed {
+                Ok(order) => tracing::info!(%bot, %order, "stop placed"),
+                Err(reason) => {
+                    tracing::error!(%bot, %reason, "a bot's position has no stop");
+                    fault.get_or_insert(format!(
+                        "bot {bot} has an open position without a stop: {reason}"
+                    ));
+                }
+            }
+        }
+        fault.map_or(Ok(()), Err)
     }
 
     /// The engine, or a refusal when its lock was poisoned.
@@ -455,7 +486,10 @@ impl Core {
     /// first, so a stop that this trade triggers executes against the market
     /// that triggered it.
     fn ingest_trade(&self, symbol: &str, price: Price, qty: Qty, at: Timestamp) {
-        self.ingest_mark(symbol, price, at);
+        if let Some(instrument) = self.registry.get(symbol) {
+            self.quotes.record_mark(instrument, price, at);
+        }
+        self.observe(symbol, price, Some(qty), at);
         let offered = self.lock_service().and_then(|mut service| {
             service
                 .on_trade(&TradePrint {
@@ -476,9 +510,18 @@ impl Core {
     /// A failure here is engine trouble, not a trade refusal: the mark itself
     /// was written, so it is reported through the health counters instead of
     /// changing the reply the caller gets for the write.
-    fn observe_mark(&self, symbol: &str, price: ap_core::money::Price, now: Timestamp) {
-        let bars = match self.lock_engine() {
-            Ok(mut engine) => engine.observe_mark(symbol, price, now),
+    fn observe_mark(&self, symbol: &str, price: Price, now: Timestamp) {
+        self.observe(symbol, price, None, now);
+    }
+
+    /// Folds a mark, or a trade of `traded`, like [`observe_mark`](Self::observe_mark).
+    fn observe(&self, symbol: &str, price: Price, traded: Option<Qty>, now: Timestamp) {
+        let folded = self.lock_engine().map(|mut engine| match traded {
+            Some(qty) => engine.observe_trade(symbol, price, qty, now),
+            None => engine.observe_mark(symbol, price, now),
+        });
+        let bars = match folded {
+            Ok(bars) => bars,
             Err(error) => {
                 lock_health(&self.health).fault(error.message, now);
                 return;
@@ -648,6 +691,32 @@ impl Core {
         Ok(envelope(&capture, result))
     }
 
+    /// Cancel one working order.
+    fn order_cancel(&self, params: &Value) -> Result<Value, RpcError> {
+        let request: OrderCancelParams = serde_json::from_value(params.clone())
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let order_id = parse_order_id(&request.order_id)
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let mut service = self.lock_service()?;
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = cancel_in(&mut service, &self.context, order_id, &mut out);
+        Ok(envelope(&capture, result))
+    }
+
+    /// List positions, orders or fills from the projection this daemon holds.
+    fn account_list(&self, listing: Listing, params: &Value) -> Result<Value, RpcError> {
+        let request: AccountListParams = serde_json::from_value(params.clone())
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let filter =
+            Filter::parse(&request).map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let service = self.lock_service()?;
+        let capture = Capture::default();
+        let mut out = capture.output();
+        let result = show_in(&service, &self.context, listing, &filter, &mut out);
+        Ok(envelope(&capture, result))
+    }
+
     /// Change the kill switch through the same body `kill halt` runs.
     ///
     /// The level is account-wide (D-REM-2): `book` only labels the report, and
@@ -709,13 +778,11 @@ impl Core {
         let strategy: StrategyId = request.strategy.parse().map_err(|error| {
             CliError::validation("strategy", format!("{:?}: {error}", request.strategy))
         })?;
-        let qty: Qty = request
-            .qty
-            .parse()
-            .map_err(|error| CliError::validation("qty", format!("{:?}: {error}", request.qty)))?;
+        let qty: Qty = wire_number("qty", request.qty.as_deref().unwrap_or(DEFAULT_BOT_QTY))?;
         // A bot that could never trade its size would be halted by its first
         // signal; say so now instead.
-        if let Some(instrument) = self.registry.get(&super::canonical_symbol(&request.symbol))
+        if request.capital_usd.is_none()
+            && let Some(instrument) = self.registry.get(&super::canonical_symbol(&request.symbol))
             && !instrument.is_whole_lots(qty)
         {
             return Err(CliError::validation(
@@ -736,6 +803,18 @@ impl Core {
             strategy,
             qty,
         );
+        if let Some(capital) = &request.capital_usd {
+            spec.size = BotSize::Risk {
+                capital_usd: wire_number("capital", capital)?,
+                risk_pct: wire_number(
+                    "risk-pct",
+                    request.risk_pct.as_deref().unwrap_or(DEFAULT_BOT_RISK_PCT),
+                )?,
+            };
+        }
+        if let Some(stop) = &request.stop_atr {
+            spec.stop_atr_mult = wire_number("stop-atr", stop)?;
+        }
         if let Some(window) = request.window_bars {
             spec.window_bars = window;
         }
@@ -746,8 +825,14 @@ impl Core {
         self.save_engine(&engine).map_err(rpc_cli_error)?;
         let view = bot_view(&record);
         out.text(&format!(
-            "bot {} created  {}  {} {}  {}  qty {}",
-            view.id, view.name, view.symbol, view.timeframe, view.strategy, view.qty
+            "bot {} created  {}  {} {}  {}  {}  stop {} ATR",
+            view.id,
+            view.name,
+            view.symbol,
+            view.timeframe,
+            view.strategy,
+            record.spec().size,
+            view.stop_atr
         ))?;
         data(&BotResponse { bot: view })
     }
@@ -770,14 +855,14 @@ impl Core {
         for record in records {
             let view = bot_view(record);
             out.text(&format!(
-                "{}  {}  {} {}  {}  {}  qty {}",
+                "{}  {}  {} {}  {}  {}  {}",
                 view.id,
                 view.name,
                 view.symbol,
                 view.timeframe,
                 view.strategy,
                 view.state,
-                view.qty
+                record.spec().size
             ))?;
             bots.push(view);
         }
@@ -803,8 +888,14 @@ impl Core {
         let view = bot_view(record);
         out.text(&format!("bot {}  {}", view.id, view.state))?;
         out.text(&format!(
-            "{}  {} {}  {}  qty {}  window {}",
-            view.name, view.symbol, view.timeframe, view.strategy, view.qty, view.window_bars
+            "{}  {} {}  {}  {}  stop {} ATR  window {}",
+            view.name,
+            view.symbol,
+            view.timeframe,
+            view.strategy,
+            record.spec().size,
+            view.stop_atr,
+            view.window_bars
         ))?;
         out.text(&format!(
             "bars {} evaluated  last bar {}",
@@ -977,16 +1068,48 @@ fn data<T: serde::Serialize>(value: &T) -> Result<Dispatched, CliError> {
         .map_err(|error| CliError::new(ErrorKind::Config, format!("cannot encode reply: {error}")))
 }
 
+/// The quantity of a bot created without a size.
+const DEFAULT_BOT_QTY: &str = "0.01";
+
+/// What a bot sized by risk may lose in one trade unless told otherwise, the
+/// backtester's default.
+const DEFAULT_BOT_RISK_PCT: &str = "1";
+
+/// Parses one exact number of a bot's definition, naming the field it came from.
+fn wire_number<T>(field: &'static str, text: &str) -> Result<T, CliError>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    text.trim()
+        .parse()
+        .map_err(|error| CliError::validation(field, format!("{text:?}: {error}")))
+}
+
 /// The wire view of one bot.
 fn bot_view(record: &BotRecord) -> BotView {
     let spec = record.spec();
+    let (qty, capital_usd, risk_pct) = match spec.size {
+        BotSize::Fixed { qty } => (Some(qty.to_string()), None, None),
+        BotSize::Risk {
+            capital_usd,
+            risk_pct,
+        } => (
+            None,
+            Some(capital_usd.to_string()),
+            Some(risk_pct.to_string()),
+        ),
+    };
     BotView {
         id: spec.id.to_string(),
         name: spec.name.clone(),
         symbol: spec.symbol.clone(),
         timeframe: super::timeframe_name(spec.timeframe).to_owned(),
         strategy: spec.strategy.to_string(),
-        qty: spec.qty.to_string(),
+        qty,
+        capital_usd,
+        risk_pct,
+        stop_atr: spec.stop_atr_mult.to_string(),
         window_bars: spec.window_bars,
         state: record.state().as_str().to_ascii_lowercase(),
         bars_seen: record.bars_seen(),
@@ -1025,6 +1148,14 @@ impl feed::Ingest for Core {
         self.ingest_mark(symbol, price, at);
     }
 
+    fn book(&self, image: &BookSnapshot) {
+        self.quotes.record_depth(image);
+    }
+
+    fn book_change(&self, change: &BookDelta) {
+        self.quotes.change_depth(change);
+    }
+
     fn status(&self, text: String) {
         lock_health(&self.health).feed(text);
     }
@@ -1037,6 +1168,10 @@ impl Handler for Core {
             "mark.set" => self.mark_set(&params),
             "order.preview" => self.order_preview(&params),
             "order.confirm" => self.order_confirm(&params),
+            METHOD_ORDER_CANCEL => self.order_cancel(&params),
+            METHOD_ACCOUNT_POSITIONS => self.account_list(Listing::Positions, &params),
+            METHOD_ACCOUNT_ORDERS => self.account_list(Listing::Orders, &params),
+            METHOD_ACCOUNT_FILLS => self.account_list(Listing::Fills, &params),
             METHOD_KILL_SET => self.kill_set(&params),
             METHOD_KILL_STATUS => self.kill_status(&params),
             METHOD_BOTS_CREATE => Ok(self.bots_create(&params)),

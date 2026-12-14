@@ -10,11 +10,13 @@
 //!
 //! The daemon's pump calls, in order:
 //!
-//! 1. [`Engine::observe_mark`] for each mark it accepted this tick,
+//! 1. [`Engine::observe_mark`] for each mark it accepted this tick, or
+//!    [`Engine::observe_trade`] for a trade, which also carries volume,
 //! 2. [`Engine::close_due`] so a bar closes on the boundary even with no new
 //!    mark,
 //! 3. [`Engine::on_bar`] for each closed bar, which evaluates every running bot
-//!    on that series and routes its decision.
+//!    on that series and routes its decision,
+//! 4. [`Engine::protect`], which gives every open position the stop it lacks.
 //!
 //! Bars are evaluated in the order they closed, and a bot sees each one once
 //! (the runner's window is the dedupe: a bar older than the window's tail is
@@ -37,10 +39,11 @@
 
 use std::collections::BTreeMap;
 
-use ap_core::BotId;
 use ap_core::enums::{Actor, Timeframe};
-use ap_core::money::Price;
+use ap_core::money::{Price, Qty};
+use ap_core::{BotId, OrderId};
 use ap_oms::{OmsError, OmsService};
+use ap_strategy::StrategySignal;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -48,7 +51,7 @@ use thiserror::Error;
 use crate::bars::MarkBarBuilder;
 use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, SpecError};
 use crate::event::{BarClose, BotDecision};
-use crate::execution::{Executed, execute};
+use crate::execution::{Executed, execute, protect};
 use crate::runner::BotRunner;
 
 /// Records a closed bar's close as its symbol's mark.
@@ -328,6 +331,34 @@ impl Engine {
         self.bars.observe(symbol, price, now)
     }
 
+    /// Folds a trade into every series on `symbol`, with its volume; see
+    /// [`MarkBarBuilder`].
+    pub fn observe_trade(
+        &mut self,
+        symbol: &str,
+        price: Price,
+        qty: Qty,
+        now: Timestamp,
+    ) -> Vec<BarClose> {
+        self.bars.observe_trade(symbol, price, qty, now)
+    }
+
+    /// Places the stop of every bot position that lacks one, and returns what it
+    /// did for each; see [`protect`](crate::execution::protect).
+    pub fn protect(
+        &mut self,
+        oms: &mut OmsService,
+        now: Timestamp,
+    ) -> Vec<(BotId, Result<OrderId, String>)> {
+        self.bots
+            .iter_mut()
+            .filter_map(|(id, runner)| {
+                let placed = protect(oms, runner, now).map_err(|error| error.to_string());
+                placed.transpose().map(|placed| (*id, placed))
+            })
+            .collect()
+    }
+
     /// Closes every bar whose bucket ended, with no new mark; see
     /// [`MarkBarBuilder`].
     pub fn close_due(&mut self, now: Timestamp) -> Vec<BarClose> {
@@ -364,9 +395,15 @@ impl Engine {
                 continue;
             };
             let executed = execute(oms, runner, &decision, now).map_err(|error| error.to_string());
-            if let Err(error) = &executed {
-                let reason = format!("execution failed: {error}");
-                let _ = runner.apply(&BotControl::Halt { reason });
+            match &executed {
+                Ok(Executed::Submitted { .. }) if decision.signal == StrategySignal::Buy => {
+                    runner.entered(decision.atr);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let reason = format!("execution failed: {error}");
+                    let _ = runner.apply(&BotControl::Halt { reason });
+                }
             }
             outcomes.push(BotOutcome {
                 bot: id,

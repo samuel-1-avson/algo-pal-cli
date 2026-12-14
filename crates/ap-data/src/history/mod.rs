@@ -8,6 +8,12 @@
 //! <root>/venue=HYPERLIQUID/symbol=BTC-USD/timeframe=1h/year=2026/month=01/part-<id>.parquet
 //! ```
 //!
+//! A bar that this machine folded from ticker quotes is stored apart from what
+//! the venue reported, under `source=TICKER/` in front of the same path (see
+//! [`BarSource`]). It is a sample of prices with no volume, so reads leave it out
+//! unless they ask for it, a venue bar for the same minute always replaces it,
+//! and a download resumes as if it were not there (AP-010).
+//!
 //! [`HistoryStore::new`] touches no filesystem entries. Directories appear only
 //! when [`HistoryStore::append`] writes its first part. Each part is compressed
 //! with ZSTD (the `parquet` crate's `zstd` feature is on in this workspace),
@@ -131,6 +137,17 @@ pub struct StoredOpen {
     pub open_time: Timestamp,
 }
 
+/// Where a stored bar came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BarSource {
+    /// The venue reported the bar, or it was folded from the venue's trades.
+    #[default]
+    Venue,
+    /// Folded on this machine from ticker quotes. The open, high, low and close
+    /// are samples, and there is no volume and no trade count.
+    Ticker,
+}
+
 /// Errors the history store returns.
 ///
 /// Messages are safe to log: they carry a local path, a column name, or the
@@ -232,6 +249,12 @@ pub struct HistoryQuery {
     ///
     /// `Some(0)` is valid and returns no bars.
     pub limit: Option<usize>,
+    /// Whether a minute the venue never reported may be answered with a bar
+    /// folded from ticker quotes ([`BarSource::Ticker`]).
+    ///
+    /// Right for a chart, which would otherwise show a hole. Wrong for research:
+    /// the prices are samples and the volume is missing.
+    pub ticker_built: bool,
 }
 
 impl HistoryQuery {
@@ -250,7 +273,15 @@ impl HistoryQuery {
             start,
             end,
             limit: None,
+            ticker_built: false,
         }
+    }
+
+    /// Also returns bars folded from ticker quotes where there is no venue bar.
+    #[must_use]
+    pub fn with_ticker_built(mut self) -> Self {
+        self.ticker_built = true;
+        self
     }
 
     /// Restricts the query to one venue.

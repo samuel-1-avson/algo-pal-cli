@@ -19,14 +19,16 @@
 //!
 //! # Quotes
 //!
-//! There is no market feed in these commands. [`StoreQuotes`] answers from the
-//! account's latest `MARK_UPDATED` entries: the mark becomes the quote's last,
-//! bid and ask price, and a one-level book at the same price lets the paper
-//! venue execute a confirmed market order. A symbol without a mark has no
-//! quote, and the service fails closed with `NoQuote` instead of inventing a
-//! price. The mark's `observed_at` is the quote's timestamp, so the
-//! data-freshness rule measures the age of the ledger's data, not the age of
-//! the process.
+//! The one-shot commands have no market feed. [`StoreQuotes`] answers from the
+//! account's latest `MARK_UPDATED` entries. A symbol without a mark has no quote,
+//! and the service fails closed with `NoQuote` instead of inventing a price. The
+//! mark's `observed_at` is the quote's timestamp, so the data-freshness rule
+//! measures the age of the ledger's data, not the age of the process.
+//!
+//! A daemon with a live feed also has the venue's order book. While that is
+//! recent the quote's bid and ask and the paper venue's depth come from it. When
+//! only a price is known they come from [`ap_oms::assumed_book`]: a stated 3 basis
+//! points worse than the mark on each side (AP-016).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,12 +42,18 @@ use ap_core::instruments::InstrumentRegistry;
 use ap_core::money::Price;
 use ap_core::types::{Instrument, MarketQuote, RiskPolicy};
 use ap_core::{AccountId, BookId};
-use ap_oms::{L2Book, Level, OmsConfig, OmsError, OmsService, PaperVenue, QuoteError, QuoteSource};
+use ap_data::{BookDelta, BookSnapshot};
+use ap_oms::{
+    ASSUMED_DEPTH, L2Book, OmsConfig, OmsError, OmsService, PaperVenue, QuoteError, QuoteSource,
+    assumed_book,
+};
 use ap_store::projection::{InstrumentSpec, ProjectionError};
 use ap_store::{EventStore, Projection};
 use jiff::Timestamp;
 
 use crate::error::{CliError, ErrorKind};
+
+use super::depth::Depth;
 
 /// Exit status of a risk refusal: the command ran, and the answer is no.
 pub const EXIT_BLOCKED: u8 = 2;
@@ -221,6 +229,7 @@ pub fn oms_failure(error: OmsError) -> (CliError, u8) {
         | OmsError::Incomplete { .. } => EXIT_BLOCKED,
         OmsError::Expired { .. }
         | OmsError::UnknownIntent { .. }
+        | OmsError::UnknownOrder { .. }
         | OmsError::Transition { .. }
         | OmsError::OrderNotOpen { .. } => EXIT_STATE,
         _ => 1,
@@ -360,8 +369,41 @@ pub struct StoreQuotes {
 #[derive(Debug, Default)]
 struct QuoteTable {
     quotes: BTreeMap<String, MarketQuote>,
+    /// What an order trades against: published depth, or an assumed book.
     books: BTreeMap<String, L2Book>,
+    /// The books a live feed publishes, as they stand.
+    depths: BTreeMap<String, Depth>,
     overrides: BTreeMap<String, (MarketQuote, L2Book)>,
+}
+
+impl QuoteTable {
+    /// Sets the quote and the book of `instrument` for a mark of `price`.
+    fn mark(&mut self, instrument: &Instrument, price: Price, at: Timestamp) {
+        let book = self
+            .depths
+            .get(&instrument.symbol)
+            .and_then(|depth| depth.tradable(at))
+            .cloned()
+            .unwrap_or_else(|| assumed_book(instrument, price, at));
+        self.quotes.insert(
+            instrument.symbol.clone(),
+            market_quote(instrument, price, at, &book),
+        );
+        self.books.insert(instrument.symbol.clone(), book);
+    }
+
+    /// Trades `symbol` against the depth just published, if it has a price. One
+    /// that is crossed halfway through an update changes nothing.
+    fn depth_changed(&mut self, symbol: &str, at: Timestamp) {
+        let Some(book) = self.depths.get(symbol).and_then(|depth| depth.tradable(at)) else {
+            return;
+        };
+        if let Some(quote) = self.quotes.get_mut(symbol) {
+            quote.bid = book.bids.first().map(|level| level.price);
+            quote.ask = book.asks.first().map(|level| level.price);
+            self.books.insert(symbol.to_owned(), book.clone());
+        }
+    }
 }
 
 impl StoreQuotes {
@@ -382,26 +424,15 @@ impl StoreQuotes {
                 let Some(instrument) = registry.get(symbol) else {
                     continue;
                 };
-                table.quotes.insert(
-                    symbol.clone(),
-                    market_quote(instrument, mark.price, mark.observed_at),
-                );
-                table.books.insert(
-                    symbol.clone(),
-                    synthetic_book(instrument, mark.price, mark.observed_at),
-                );
+                table.mark(instrument, mark.price, mark.observed_at);
             }
         }
         if let Some((symbol, price)) = override_quote
             && let Some(instrument) = registry.get(symbol)
         {
-            table.overrides.insert(
-                symbol.to_owned(),
-                (
-                    market_quote(instrument, price, now),
-                    synthetic_book(instrument, price, now),
-                ),
-            );
+            table
+                .overrides
+                .insert(symbol.to_owned(), assumed_market(instrument, price, now));
         }
         Self {
             table: RwLock::new(table),
@@ -410,15 +441,26 @@ impl StoreQuotes {
 
     /// Record `price` as the mark of `instrument`, observed at `at`.
     pub fn record_mark(&self, instrument: &Instrument, price: Price, at: Timestamp) {
+        write_table(&self.table).mark(instrument, price, at);
+    }
+
+    /// Take a full image of a venue's order book.
+    pub fn record_depth(&self, image: &BookSnapshot) {
         let mut table = write_table(&self.table);
-        table.quotes.insert(
-            instrument.symbol.clone(),
-            market_quote(instrument, price, at),
-        );
-        table.books.insert(
-            instrument.symbol.clone(),
-            synthetic_book(instrument, price, at),
-        );
+        table
+            .depths
+            .insert(image.symbol.clone(), Depth::from_image(image));
+        table.depth_changed(&image.symbol, image.received_at);
+    }
+
+    /// Apply a change to a venue's order book. A change without an image to apply
+    /// it to says nothing and is ignored.
+    pub fn change_depth(&self, change: &BookDelta) {
+        let mut table = write_table(&self.table);
+        if let Some(depth) = table.depths.get_mut(&change.symbol) {
+            depth.apply(change);
+            table.depth_changed(&change.symbol, change.received_at);
+        }
     }
 
     /// Replace the quote of `instrument` with `price`, stamped at `at`, until
@@ -426,10 +468,7 @@ impl StoreQuotes {
     pub fn set_override(&self, instrument: &Instrument, price: Price, at: Timestamp) {
         write_table(&self.table).overrides.insert(
             instrument.symbol.clone(),
-            (
-                market_quote(instrument, price, at),
-                synthetic_book(instrument, price, at),
-            ),
+            assumed_market(instrument, price, at),
         );
     }
 
@@ -472,12 +511,20 @@ fn write_table(lock: &RwLock<QuoteTable>) -> RwLockWriteGuard<'_, QuoteTable> {
     lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The quote the risk checks see for one mark.
-///
-/// Bid and ask straddle the mark by one tick, so the quote carries a real
-/// (small) spread instead of a crossed zero-spread book.
-fn market_quote(instrument: &Instrument, price: Price, at: Timestamp) -> MarketQuote {
-    let (bid, ask) = touch(instrument, price);
+/// The quote and the book for a price that comes without depth.
+fn assumed_market(instrument: &Instrument, price: Price, at: Timestamp) -> (MarketQuote, L2Book) {
+    let book = assumed_book(instrument, price, at);
+    (market_quote(instrument, price, at, &book), book)
+}
+
+/// The quote the risk checks see for one mark, with the bid and ask an order
+/// would trade at.
+fn market_quote(
+    instrument: &Instrument,
+    price: Price,
+    at: Timestamp,
+    book: &L2Book,
+) -> MarketQuote {
     MarketQuote {
         symbol: instrument.symbol.clone(),
         name: instrument.name.clone(),
@@ -486,8 +533,8 @@ fn market_quote(instrument: &Instrument, price: Price, at: Timestamp) -> MarketQ
         exchange: instrument.exchange.clone(),
         provider: instrument.provider,
         price: Some(price),
-        bid: Some(bid),
-        ask: Some(ask),
+        bid: book.bids.first().map(|level| level.price),
+        ask: book.asks.first().map(|level| level.price),
         prev_close: None,
         change_24h: None,
         change_pct_24h: None,
@@ -508,48 +555,14 @@ fn market_quote(instrument: &Instrument, price: Price, at: Timestamp) -> MarketQ
     }
 }
 
-/// A one-level book around the mark, so a confirmed market order has a venue
-/// book. The venue refuses a crossed book, so bid and ask differ by at least
-/// one tick.
-fn synthetic_book(instrument: &Instrument, price: Price, at: Timestamp) -> L2Book {
-    let (bid, ask) = touch(instrument, price);
-    L2Book {
-        symbol: instrument.symbol.clone(),
-        bids: vec![Level {
-            price: bid,
-            qty: big_qty(),
-        }],
-        asks: vec![Level {
-            price: ask,
-            qty: big_qty(),
-        }],
-        at,
-    }
-}
-
-/// A bid/ask pair one tick around `mark`.
-///
-/// The tick comes from the registry, so the synthetic book is valid for every
-/// instrument. If a one-sided adjustment would leave the exact range, the
-/// other side is widened; if both fail the mark is returned unchanged (the
-/// venue then rejects the book rather than inventing a price).
-fn touch(instrument: &Instrument, mark: Price) -> (Price, Price) {
-    match mark.checked_sub(instrument.tick_size) {
-        Ok(bid) if bid.is_positive() => (bid, mark),
-        _ => match mark.checked_add(instrument.tick_size) {
-            Ok(ask) => (mark, ask),
-            Err(_) => (mark, mark),
-        },
-    }
-}
-
-/// Depth the synthetic book advertises, and the size of the trade an operator's
-/// mark stands for; enough for any single paper order the CLI can preview under
-/// the default order-notional limit.
+/// The size of the trade an operator's mark stands for: the same depth an
+/// assumed book has, enough for any order the default limits allow.
 pub fn big_qty() -> ap_core::money::Qty {
-    // A literal decimal string keeps this exact without linking rust_decimal
-    // in the CLI; `Qty`'s parser is the public constructor.
-    "1000000".parse().unwrap_or(ap_core::money::Qty::ZERO)
+    // `Qty`'s parser keeps this exact without linking rust_decimal in the CLI.
+    ASSUMED_DEPTH
+        .to_string()
+        .parse()
+        .unwrap_or(ap_core::money::Qty::ZERO)
 }
 
 /// Parse a `--book` value: `manual` (any case) or a `bot:<ulid>` book (any
@@ -588,10 +601,7 @@ pub const fn cli_actor() -> Actor {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use ap_core::instruments::InstrumentRegistry;
-    use ap_core::money::Price;
-
-    use super::{EXIT_BLOCKED, EXIT_STATE, MANUAL_ACCOUNT, manual_account, touch};
+    use super::{EXIT_BLOCKED, EXIT_STATE, MANUAL_ACCOUNT, big_qty, manual_account};
 
     #[test]
     fn exit_statuses_match_the_cli_contract() {
@@ -606,12 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn the_synthetic_book_is_not_crossed() {
-        let registry = InstrumentRegistry::load().unwrap();
-        let instrument = registry.get("BTC/USD").unwrap();
-        let (bid, ask) = touch(instrument, Price::try_from("60000").unwrap());
-
-        assert!(bid < ask, "a venue book must not be crossed: {bid} / {ask}");
-        assert!(bid.is_positive());
+    fn an_operators_mark_stands_for_a_real_quantity() {
+        assert_eq!(big_qty().to_string(), "1000000");
     }
 }

@@ -144,7 +144,7 @@ fn blotter_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
             theme.style(ColorRole::Warn),
         ),
         Line::styled(
-            elide("CLI: algopal risk show (open orders) | audit tail", width),
+            elide("CLI: algopal orders | fills | order cancel <id>", width),
             theme.style(ColorRole::Muted),
         ),
     ]
@@ -182,7 +182,7 @@ fn positions_lines(width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
             theme.style(ColorRole::Warn),
         ),
         Line::styled(
-            elide("CLI: algopal risk show (exposure and P&L)", width),
+            elide("CLI: algopal positions | risk show", width),
             theme.style(ColorRole::Muted),
         ),
     ]

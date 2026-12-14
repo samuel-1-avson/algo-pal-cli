@@ -26,6 +26,29 @@ use super::HistoryError;
 pub(super) const SELECT_COLUMNS: &str = "symbol, venue, timeframe, open_time_ms, open, high, low, close, \
      volume, trades, received_at_ms";
 
+/// First path segment of the bars that were folded from ticker quotes.
+pub(super) const TICKER_SEGMENT: &str = "source=TICKER";
+
+/// The stored rows of the parts `files` names, with a `source` column that says
+/// `VENUE` or `TICKER`.
+///
+/// `files` is a SQL expression: a placeholder or an escaped literal. Bars folded
+/// from quotes live under [`TICKER_SEGMENT`]. Older builds wrote them into the
+/// venue's own partition, and those are recognised by what only they have: a one
+/// minute bar, from a venue the tape streams, with no trade count and a volume
+/// of exactly `0`. Kraken and Hyperliquid report a count for a quiet minute, and
+/// Coinbase reports no bar for one.
+pub(super) fn rows_sql(files: &str) -> String {
+    format!(
+        "SELECT {SELECT_COLUMNS}, \
+         CASE WHEN contains(replace(filename, '\\', '/'), '/{TICKER_SEGMENT}/') \
+                OR (trades IS NULL AND volume = '0' AND timeframe = '1m' \
+                    AND venue IN ('KRAKEN', 'HYPERLIQUID', 'COINBASE')) \
+              THEN 'TICKER' ELSE 'VENUE' END AS source \
+         FROM read_parquet({files}, hive_partitioning = false, filename = true)"
+    )
+}
+
 /// Characters that stay verbatim in a sanitized symbol.
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -153,8 +176,9 @@ pub(super) fn timeframe_from_wire(raw: &str) -> Result<Timeframe, HistoryError> 
 /// ingest and again when a retry or a backfill re-delivers it with a newer
 /// `received_at_ms`. The rows are therefore deduplicated here, inside the
 /// `CREATE TEMP TABLE candles AS ...` statement, by
-/// `(symbol, venue, timeframe, open_time_ms)` keeping the greatest
-/// `received_at_ms`. A plain `DISTINCT` over the full row cannot do this because
+/// `(symbol, venue, timeframe, open_time_ms)` keeping a venue bar over one
+/// folded from quotes, and then the greatest `received_at_ms`. The `source`
+/// column says which of the two a row is. A plain `DISTINCT` over the full row cannot do this because
 /// the re-ingested row differs in `received_at_ms`. `bars` is derived from
 /// `candles`, so the two tables agree row for row.
 pub(super) fn history_setup_sql(glob: Option<&str>) -> String {
@@ -180,13 +204,15 @@ pub(super) fn history_setup_sql(glob: Option<&str>) -> String {
                      close AS close_exact, \
                      volume AS volume_exact, \
                      trades, \
-                     received_at_ms \
-                 FROM read_parquet('{escaped}', hive_partitioning = false) \
+                     received_at_ms, \
+                     source \
+                 FROM ({rows}) \
                  QUALIFY row_number() OVER ( \
                      PARTITION BY symbol, venue, timeframe, open_time_ms \
-                     ORDER BY received_at_ms DESC \
+                     ORDER BY (source = 'VENUE') DESC, received_at_ms DESC \
                  ) = 1; \
-                 CREATE TEMP TABLE bars AS SELECT * FROM candles;"
+                 CREATE TEMP TABLE bars AS SELECT * FROM candles;",
+                rows = rows_sql(&format!("'{escaped}'"))
             )
         }
         None => "CREATE TEMP TABLE candles AS \
@@ -207,7 +233,8 @@ pub(super) fn history_setup_sql(glob: Option<&str>) -> String {
                      CAST(NULL AS VARCHAR) AS close_exact, \
                      CAST(NULL AS VARCHAR) AS volume_exact, \
                      CAST(NULL AS UINTEGER) AS trades, \
-                     CAST(NULL AS BIGINT) AS received_at_ms \
+                     CAST(NULL AS BIGINT) AS received_at_ms, \
+                     CAST(NULL AS VARCHAR) AS source \
                  WHERE 1 = 0; \
                  CREATE TEMP TABLE bars AS SELECT * FROM candles;"
             .to_owned(),

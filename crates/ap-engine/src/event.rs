@@ -8,9 +8,11 @@
 
 use ap_core::BotId;
 use ap_core::enums::Timeframe;
+use ap_core::money::Price;
 use ap_core::types::Candle;
 use ap_strategy::{StrategyId, StrategySignal};
 use jiff::Timestamp;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 /// A bar that is closed and final.
@@ -48,6 +50,11 @@ pub struct BotDecision {
     pub bar_time: Timestamp,
     /// The signal the strategy reported at the bar's index.
     pub signal: StrategySignal,
+    /// The bar's close, the price an entry is sized at.
+    pub close: Price,
+    /// The 14-bar ATR at the bar, once there are enough bars. The entry is sized
+    /// and its stop is placed with it.
+    pub atr: Option<Decimal>,
 }
 
 /// Everything the engine publishes on its bus.
@@ -65,8 +72,7 @@ pub enum EngineEvent {
 mod tests {
     use std::str::FromStr;
 
-    use ap_core::money::{Price, Qty};
-    use rust_decimal::Decimal;
+    use ap_core::money::Qty;
 
     use super::*;
 
@@ -91,6 +97,8 @@ mod tests {
             timeframe: Timeframe::H1,
             bar_time: Timestamp::from_millisecond(1_767_225_600_000)?,
             signal: StrategySignal::Buy,
+            close: "50000".parse()?,
+            atr: Some("125.5".parse()?),
         }))
     }
 

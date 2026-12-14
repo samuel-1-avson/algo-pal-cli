@@ -21,6 +21,12 @@
 //!   supplies the generation instant, which is also the source of the
 //!   `BT-<base36>` identifier and the `generatedAt` field.
 //!
+//! # Parity and corrected results
+//!
+//! [`run_historical_backtest`] and [`run_walk_forward_validation`] reproduce the
+//! reference, golden fixtures included. Their `_with` forms take the market's own
+//! [`Annualization`], which is what the CLI and the TUI use by default (AP-020).
+//!
 //! # Numeric domain
 //!
 //! This crate is a *research* simulator: it produces a report and has no order,
@@ -43,6 +49,7 @@ pub use margin::{
     AccountMode, BacktestOutput, EntryRejectionReason, FundingCharge, LiquidationEvent,
     LiquidationTrigger, RejectedEntry, run_backtest_with_mode,
 };
+pub use metrics::Annualization;
 pub use model::{
     BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade,
     EquityPoint, ExitReason, TradeSide,
@@ -52,6 +59,6 @@ pub use research::{
     MonteCarloResult, OBJECTIVE_NOTE, OptimizationResult, OptimizationTrial, StudyRequest,
     WalkForwardResult, WalkForwardSplit, WalkForwardVerdict, WalkForwardWindow, robust_score,
     run_block_bootstrap_monte_carlo, run_parameter_grid, run_walk_forward_validation,
-    walk_forward_splits,
+    run_walk_forward_validation_with, walk_forward_splits,
 };
-pub use sim::run_historical_backtest;
+pub use sim::{run_historical_backtest, run_historical_backtest_with};

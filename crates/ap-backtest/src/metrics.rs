@@ -21,6 +21,54 @@ use rust_decimal::prelude::ToPrimitive;
 
 use crate::model::{BacktestMetrics, BacktestRequest, BacktestTrade, EquityPoint};
 
+/// How many bars of a sample make a year, for the Sharpe and Sortino ratios.
+///
+/// A ratio of per-bar returns is scaled by the square root of this number, so it
+/// has to count the bars the market really has. [`Annualization::reference`] is
+/// the reference's rule and the parity contract: every market is open around the
+/// clock. It overstates the Sharpe ratio of a US equity more than twice (AP-020),
+/// so a caller that knows the market's calendar passes
+/// [`Annualization::bars_per_year`] instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Annualization {
+    periods: f64,
+    basis: String,
+}
+
+impl Annualization {
+    /// The reference's rule: every market trades 24 hours a day, 365 days a year.
+    #[must_use]
+    pub fn reference(timeframe: Timeframe) -> Self {
+        Self::bars_per_year(f64::from(periods_per_year(timeframe)), timeframe, None)
+    }
+
+    /// `periods` bars of `timeframe` a year, with the name of the `calendar` they
+    /// were counted from, or `None` for a market that never closes. A number that
+    /// is not positive counts as one bar.
+    #[must_use]
+    pub fn bars_per_year(periods: f64, timeframe: Timeframe, calendar: Option<&str>) -> Self {
+        let periods = if periods.is_finite() && periods > 0.0 {
+            periods
+        } else {
+            1.0
+        };
+        let timeframe = timeframe_wire(timeframe);
+        Self {
+            periods,
+            basis: calendar.map_or_else(
+                || format!("{periods} periods/yr ({timeframe})"),
+                |calendar| format!("{periods} periods/yr ({timeframe}, {calendar})"),
+            ),
+        }
+    }
+
+    /// The sentence a report prints, such as `8760 periods/yr (1h)`.
+    #[must_use]
+    pub fn basis(&self) -> &str {
+        &self.basis
+    }
+}
+
 /// Everything the reference's metric block reads from one run.
 ///
 /// The `f64` fields are supplied by the caller so this module never converts
@@ -29,8 +77,10 @@ use crate::model::{BacktestMetrics, BacktestRequest, BacktestTrade, EquityPoint}
 /// same report boundary.
 #[derive(Debug)]
 pub(crate) struct MetricsInput<'a> {
-    /// Inputs of the run (initial capital and timeframe).
+    /// Inputs of the run (initial capital).
     pub request: &'a BacktestRequest,
+    /// How many bars make a year.
+    pub annualization: &'a Annualization,
     /// Number of bars in the sample.
     pub candle_count: usize,
     /// Open time of the first bar.
@@ -85,7 +135,7 @@ pub(crate) fn compute(input: &MetricsInput<'_>) -> BacktestMetrics {
         .sum();
     let avg_drawdown_pct = drawdown_sum / count(input.equity_curve.len()).max(1.0);
 
-    let (sharpe_ratio, sortino_ratio) = risk_ratios(input.bar_returns, input.request.timeframe);
+    let (sharpe_ratio, sortino_ratio) = risk_ratios(input.bar_returns, input.annualization);
     let calmar_ratio = if max_drawdown_pct > 0.0 {
         cagr_pct / max_drawdown_pct
     } else {
@@ -124,8 +174,8 @@ pub(crate) fn compute(input: &MetricsInput<'_>) -> BacktestMetrics {
 }
 
 /// Annualized Sharpe and Sortino ratios of the per-bar returns.
-fn risk_ratios(bar_returns: &[f64], timeframe: Timeframe) -> (f64, f64) {
-    let ann_factor = f64::from(periods_per_year(timeframe)).sqrt();
+fn risk_ratios(bar_returns: &[f64], annualization: &Annualization) -> (f64, f64) {
+    let ann_factor = annualization.periods.sqrt();
     let sample = bar_returns.len();
     let mean = if sample > 0 {
         bar_returns.iter().sum::<f64>() / count(sample)
@@ -258,7 +308,7 @@ pub(crate) fn decimal_as_f64(value: Decimal) -> f64 {
 }
 
 /// Annualization periods the reference uses for each timeframe.
-pub(crate) const fn periods_per_year(timeframe: Timeframe) -> u32 {
+const fn periods_per_year(timeframe: Timeframe) -> u32 {
     match timeframe {
         Timeframe::M1 => 525_600,
         Timeframe::M5 => 105_120,
@@ -270,7 +320,7 @@ pub(crate) const fn periods_per_year(timeframe: Timeframe) -> u32 {
 }
 
 /// Wire spelling of a timeframe, used in the annualization sentence.
-pub(crate) const fn timeframe_wire(timeframe: Timeframe) -> &'static str {
+const fn timeframe_wire(timeframe: Timeframe) -> &'static str {
     match timeframe {
         Timeframe::S1 => "1s",
         Timeframe::M1 => "1m",
@@ -297,6 +347,29 @@ mod tests {
         assert_eq!(periods_per_year(Timeframe::H1), 8_760);
         assert_eq!(periods_per_year(Timeframe::H4), 2_190);
         assert_eq!(periods_per_year(Timeframe::D1), 365);
+    }
+
+    #[test]
+    fn the_ratios_scale_with_the_square_root_of_the_bars_in_a_year() {
+        let returns = [0.01, -0.005, 0.007, -0.002, 0.004];
+        let reference = Annualization::reference(Timeframe::H1);
+        assert_eq!(reference.basis(), "8760 periods/yr (1h)");
+        let equities = Annualization::bars_per_year(1_752.5, Timeframe::H1, Some("US_EQUITIES"));
+        assert_eq!(equities.basis(), "1752.5 periods/yr (1h, US_EQUITIES)");
+
+        let (sharpe, sortino) = risk_ratios(&returns, &reference);
+        let (fewer_sharpe, fewer_sortino) = risk_ratios(&returns, &equities);
+        let expected = (8_760.0_f64 / 1_752.5).sqrt();
+        assert!((sharpe / fewer_sharpe - expected).abs() < 1e-12);
+        assert!((sortino / fewer_sortino - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_year_without_bars_never_divides_or_goes_negative() {
+        for periods in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            let odd = Annualization::bars_per_year(periods, Timeframe::D1, None);
+            assert_eq!(odd.basis(), "1 periods/yr (1d)");
+        }
     }
 
     #[test]

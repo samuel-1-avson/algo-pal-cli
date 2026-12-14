@@ -25,6 +25,7 @@ use ap_core::enums::Timeframe;
 use ap_core::money::Qty;
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -43,6 +44,59 @@ pub const MAX_WINDOW_BARS: usize = 50_000;
 /// Default closed-bar window for a new bot (D-076).
 pub const DEFAULT_WINDOW_BARS: usize = 2_000;
 
+/// How far a new bot's stop sits from its entry, in ATRs. The reference's and the
+/// backtester's default.
+pub const DEFAULT_STOP_ATR_MULT: Decimal = Decimal::TWO;
+
+/// The stop distances a bot accepts, in ATRs.
+pub const STOP_ATR_RANGE: (Decimal, Decimal) = (
+    Decimal::from_parts(5, 0, 0, false, 1),
+    Decimal::from_parts(20, 0, 0, false, 0),
+);
+
+/// The shares of its capital a bot may risk on one trade, in percent: the range
+/// the backtester accepts.
+pub const RISK_PCT_RANGE: (Decimal, Decimal) = (
+    Decimal::from_parts(1, 0, 0, false, 1),
+    Decimal::from_parts(5, 0, 0, false, 0),
+);
+
+/// How much a bot buys when it enters. An exit always sells all it holds.
+///
+/// The registry stores the fields of the chosen rule next to the spec's own, so
+/// a `bots.json` from before there was a choice still loads: its `qty` is a fixed
+/// size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BotSize {
+    /// By risk: reaching the stop loses `risk_pct` percent of the bot's capital
+    /// (AP-014).
+    Risk {
+        /// What the bot was given to trade with, in USD. Its results since are
+        /// added to it.
+        capital_usd: Decimal,
+        /// Percent of the capital one trade may lose.
+        risk_pct: Decimal,
+    },
+    /// The same quantity every time (D-078).
+    Fixed {
+        /// The quantity.
+        qty: Qty,
+    },
+}
+
+impl std::fmt::Display for BotSize {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fixed { qty } => write!(formatter, "qty {qty}"),
+            Self::Risk {
+                capital_usd,
+                risk_pct,
+            } => write!(formatter, "risk {risk_pct}% of ${capital_usd}"),
+        }
+    }
+}
+
 /// The operator-visible definition of a bot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotSpec {
@@ -56,14 +110,23 @@ pub struct BotSpec {
     pub timeframe: Timeframe,
     /// Strategy the bot runs.
     pub strategy: StrategyId,
-    /// Quantity every `Buy`/`Sell` decision trades (D-078).
-    pub qty: Qty,
+    /// How much the bot buys when it enters.
+    #[serde(flatten)]
+    pub size: BotSize,
+    /// How far the protective stop sits from the entry, in ATRs.
+    #[serde(default = "default_stop_atr_mult")]
+    pub stop_atr_mult: Decimal,
     /// Closed bars kept for evaluation (D-076).
     pub window_bars: usize,
 }
 
+/// The stop of a bot that was defined before bots had one.
+const fn default_stop_atr_mult() -> Decimal {
+    DEFAULT_STOP_ATR_MULT
+}
+
 impl BotSpec {
-    /// Builds a spec with the default window.
+    /// Builds a spec with a fixed size, the default stop and the default window.
     #[must_use]
     pub fn new(
         id: BotId,
@@ -79,7 +142,8 @@ impl BotSpec {
             symbol: symbol.into(),
             timeframe,
             strategy,
-            qty,
+            size: BotSize::Fixed { qty },
+            stop_atr_mult: DEFAULT_STOP_ATR_MULT,
             window_bars: DEFAULT_WINDOW_BARS,
         }
     }
@@ -88,8 +152,9 @@ impl BotSpec {
     ///
     /// # Errors
     ///
-    /// Returns [`SpecError`] when the name or symbol is empty, or when the
-    /// window is outside [`MIN_WINDOW_BARS`]..=[`MAX_WINDOW_BARS`].
+    /// Returns [`SpecError`] when the name or symbol is empty, when the window is
+    /// outside [`MIN_WINDOW_BARS`]..=[`MAX_WINDOW_BARS`], when the size is not
+    /// positive, or when the risk or the stop is out of range.
     pub fn validate(&self) -> Result<(), SpecError> {
         if self.name.trim().is_empty() {
             return Err(SpecError::EmptyLabel { field: "name" });
@@ -109,10 +174,39 @@ impl BotSpec {
                 maximum: MAX_WINDOW_BARS,
             });
         }
-        if !self.qty.is_positive() {
-            return Err(SpecError::NonPositiveQty);
+        match self.size {
+            BotSize::Fixed { qty } if !qty.is_positive() => return Err(SpecError::NonPositiveQty),
+            BotSize::Fixed { .. } => {}
+            BotSize::Risk {
+                capital_usd,
+                risk_pct,
+            } => {
+                if capital_usd <= Decimal::ZERO {
+                    return Err(SpecError::NonPositiveCapital);
+                }
+                in_range("risk per trade (percent)", risk_pct, RISK_PCT_RANGE)?;
+            }
         }
+        in_range("stop distance (ATRs)", self.stop_atr_mult, STOP_ATR_RANGE)
+    }
+}
+
+/// Refuses a `value` outside `range`.
+fn in_range(
+    field: &'static str,
+    value: Decimal,
+    range: (Decimal, Decimal),
+) -> Result<(), SpecError> {
+    let (minimum, maximum) = range;
+    if (minimum..=maximum).contains(&value) {
         Ok(())
+    } else {
+        Err(SpecError::OutOfRange {
+            field,
+            value,
+            minimum,
+            maximum,
+        })
     }
 }
 
@@ -144,6 +238,21 @@ pub enum SpecError {
     /// A bot that trades nothing would decide every bar and act on none.
     #[error("the order quantity must be positive")]
     NonPositiveQty,
+    /// Sizing by risk needs something to risk.
+    #[error("the bot's capital must be positive")]
+    NonPositiveCapital,
+    /// A setting is outside what the engine and the backtester accept.
+    #[error("{field} is {value}; it must be from {minimum} to {maximum}")]
+    OutOfRange {
+        /// The offending setting.
+        field: &'static str,
+        /// What it was set to.
+        value: Decimal,
+        /// The smallest accepted value.
+        minimum: Decimal,
+        /// The largest accepted value.
+        maximum: Decimal,
+    },
 }
 
 /// Where a bot is in its lifecycle.
@@ -385,16 +494,14 @@ mod tests {
     use super::*;
 
     fn record() -> Result<BotRecord, Box<dyn std::error::Error>> {
-        let spec = BotSpec {
-            id: BotId::from_parts(1, 9)?,
-            name: "BTC trend".to_owned(),
-            symbol: "BTC/USD".to_owned(),
-            timeframe: Timeframe::H1,
-            strategy: StrategyId::from_str("ema_crossover")?,
-            qty: "0.01".parse()?,
-            window_bars: DEFAULT_WINDOW_BARS,
-        };
-        Ok(BotRecord::new(spec)?)
+        Ok(BotRecord::new(BotSpec::new(
+            BotId::from_parts(1, 9)?,
+            "BTC trend",
+            "BTC/USD",
+            Timeframe::H1,
+            StrategyId::from_str("ema_crossover")?,
+            "0.01".parse()?,
+        ))?)
     }
 
     fn in_state(state: BotState) -> Result<BotRecord, Box<dyn std::error::Error>> {
@@ -539,11 +646,69 @@ mod tests {
             Err(SpecError::EmptyLabel { field: "name" })
         ));
         spec.name = "BTC trend".to_owned();
-        spec.qty = "0".parse()?;
+        spec.size = BotSize::Fixed { qty: "0".parse()? };
         assert!(matches!(
-            BotRecord::new(spec),
+            BotRecord::new(spec.clone()),
             Err(SpecError::NonPositiveQty)
         ));
+        for (capital, risk, stop, accepted) in [
+            ("5000", "1", "2", true),
+            ("5000", "0.1", "0.5", true),
+            ("5000", "5", "20", true),
+            ("0", "1", "2", false),
+            ("5000", "0.09", "2", false),
+            ("5000", "5.1", "2", false),
+            ("5000", "1", "0.4", false),
+            ("5000", "1", "20.1", false),
+        ] {
+            spec.size = BotSize::Risk {
+                capital_usd: capital.parse()?,
+                risk_pct: risk.parse()?,
+            };
+            spec.stop_atr_mult = stop.parse()?;
+            assert_eq!(
+                spec.validate().is_ok(),
+                accepted,
+                "{capital} at {risk}% with a stop of {stop}: {:?}",
+                spec.validate()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_registry_from_before_sizing_still_loads() -> Result<(), Box<dyn std::error::Error>> {
+        // A spec exactly as the first daemon wrote it into `bots.json`.
+        let old = r#"{"id":"01KC5XKJ0000000000000000G7","name":"BTC trend",
+            "symbol":"BTC/USD","timeframe":"1m","strategy":"ema_crossover",
+            "qty":"0.01","window_bars":2000}"#;
+        let spec: BotSpec = serde_json::from_str(old)?;
+        assert_eq!(
+            spec.size,
+            BotSize::Fixed {
+                qty: "0.01".parse()?
+            }
+        );
+        assert_eq!(spec.stop_atr_mult, DEFAULT_STOP_ATR_MULT, "it gets a stop");
+
+        for size in [
+            spec.size,
+            BotSize::Risk {
+                capital_usd: "5000".parse()?,
+                risk_pct: "0.5".parse()?,
+            },
+        ] {
+            let spec = BotSpec {
+                size,
+                ..spec.clone()
+            };
+            let written = serde_json::to_string(&spec)?;
+            assert_eq!(
+                serde_json::from_str::<BotSpec>(&written)?,
+                spec,
+                "{written}"
+            );
+        }
         Ok(())
     }
 }

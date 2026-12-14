@@ -5,6 +5,7 @@ use std::sync::Arc;
 use ap_core::enums::OrderSide;
 use ap_core::ledger::BookId;
 use ap_core::money::{Price, Qty};
+use ap_core::types::{Instrument, Order};
 use ap_core::{AccountId, IntentId, OrderId};
 use ap_store::projection::{AccountState, IntentState};
 use ap_store::{EventStore, Projection, RestorePath, StoreError};
@@ -37,6 +38,20 @@ impl OmsService {
     #[must_use]
     pub const fn store(&self) -> &EventStore {
         &self.store
+    }
+
+    /// An order of the current epoch as it was submitted, with the terms the
+    /// projection does not keep (its type, its limit price and so on).
+    #[must_use]
+    pub fn order(&self, order: OrderId) -> Option<&Order> {
+        self.orders.get(&order)
+    }
+
+    /// The instrument `symbol` names, with the lot and tick sizes orders are
+    /// held to.
+    #[must_use]
+    pub fn instrument(&self, symbol: &str) -> Option<&Instrument> {
+        self.instruments.get(symbol)
     }
 
     /// How [`open`](Self::open) built the projection.

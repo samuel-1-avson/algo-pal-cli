@@ -650,6 +650,59 @@ mod tests {
         );
     }
 
+    /// One stored BTC/USD minute from Kraken.
+    fn minute(open_ms: i64, volume: &str, trades: Option<u32>) -> Bar {
+        Bar {
+            symbol: "BTC/USD".to_owned(),
+            venue: ProviderId::Kraken,
+            timeframe: Timeframe::M1,
+            open_time: at(open_ms),
+            open: "60000".parse().unwrap(),
+            high: "60000".parse().unwrap(),
+            low: "60000".parse().unwrap(),
+            close: "60000".parse().unwrap(),
+            volume: volume.parse().unwrap(),
+            trades,
+            received_at: at(open_ms + MINUTE),
+        }
+    }
+
+    #[tokio::test]
+    async fn minutes_built_from_quotes_and_the_gap_before_them_are_fetched() {
+        let root = std::env::temp_dir().join(format!(
+            "algopal-resume-after-quotes-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = HistoryStore::new(&root);
+        let now = 1_800_000_000_000;
+        // A download an hour ago, fifty minutes of nothing, then ten minutes
+        // that the tape folded from quotes.
+        store
+            .append(&[minute(now - 60 * MINUTE, "3", Some(9))])
+            .unwrap();
+        let quoted: Vec<Bar> = (1..=10)
+            .map(|back| minute(now - back * MINUTE, "0", None))
+            .collect();
+        store.append(&quoted).unwrap();
+
+        let series = Series {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: Timeframe::M1,
+            bars: 1_440,
+        };
+        let newest = newest_by_series(&store, ProviderId::Kraken, std::slice::from_ref(&series))
+            .await
+            .unwrap();
+        let last = newest.get(&(series.symbol, series.timeframe)).copied();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            resume_from(at(now), Timeframe::M1, 1_440, last),
+            at(now - 59 * MINUTE),
+            "the download resumes after the last bar the venue reported"
+        );
+    }
+
     #[test]
     fn a_store_ahead_of_the_clock_asks_for_nothing() {
         let now = at(1_800_000_000_000);

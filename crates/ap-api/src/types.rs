@@ -40,6 +40,15 @@ pub const METHOD_KILL_STATUS: &str = "kill.status";
 /// The result document is [`DaemonStopResponse`].
 pub const METHOD_DAEMON_STOP: &str = "daemon.stop";
 
+/// Open positions: [`AccountListParams`] → the rows `algopal positions` prints.
+pub const METHOD_ACCOUNT_POSITIONS: &str = "account.positions";
+/// Orders: [`AccountListParams`] → the rows `algopal orders` prints.
+pub const METHOD_ACCOUNT_ORDERS: &str = "account.orders";
+/// Fills: [`AccountListParams`] → the rows `algopal fills` prints.
+pub const METHOD_ACCOUNT_FILLS: &str = "account.fills";
+/// Cancel one working order: [`OrderCancelParams`] → the order as it stands.
+pub const METHOD_ORDER_CANCEL: &str = "order.cancel";
+
 /// Create a bot: [`BotCreateParams`] → [`BotResponse`].
 pub const METHOD_BOTS_CREATE: &str = "bots.create";
 /// List every bot: no parameters → [`BotsListResponse`].
@@ -430,6 +439,29 @@ pub struct KillStatusParams {
     pub book: Option<String>,
 }
 
+/// Parameters of [`METHOD_ACCOUNT_POSITIONS`], [`METHOD_ACCOUNT_ORDERS`] and
+/// [`METHOD_ACCOUNT_FILLS`]. Every field is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AccountListParams {
+    /// Only rows of this book (`manual` or `bot:<ulid>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub book: Option<String>,
+    /// Orders only: finished orders too, not just the working ones.
+    pub all: bool,
+    /// Keep only the newest rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// Parameters of [`METHOD_ORDER_CANCEL`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderCancelParams {
+    /// The order to cancel.
+    pub order_id: String,
+}
+
 /// Result document of [`METHOD_DAEMON_STOP`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -457,8 +489,17 @@ pub struct BotView {
     pub timeframe: String,
     /// Strategy id.
     pub strategy: String,
-    /// Fixed order quantity, exact decimal text.
-    pub qty: String,
+    /// Fixed order quantity, exact decimal text. Absent for a bot sized by risk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qty: Option<String>,
+    /// Capital of a bot sized by risk, in USD, exact decimal text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capital_usd: Option<String>,
+    /// Percent of its capital a bot sized by risk loses at its stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_pct: Option<String>,
+    /// How far the protective stop sits from the entry, in ATRs.
+    pub stop_atr: String,
     /// Bars kept in the bot's window.
     pub window_bars: usize,
     /// Lifecycle state: `created`, `running`, `paused`, `halted`, `stopped`.
@@ -493,8 +534,18 @@ pub struct BotCreateParams {
     pub timeframe: String,
     /// Strategy id.
     pub strategy: String,
-    /// Fixed order quantity, exact decimal text.
-    pub qty: String,
+    /// Fixed order quantity, exact decimal text. Not used with `capitalUsd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qty: Option<String>,
+    /// Size every entry by risk from this much capital, in USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capital_usd: Option<String>,
+    /// Percent of the capital one trade may lose; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_pct: Option<String>,
+    /// How far the protective stop sits from the entry, in ATRs; 2 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_atr: Option<String>,
     /// Bars in the window; the engine default when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bars: Option<usize>,
@@ -606,7 +657,10 @@ mod tests {
             symbol: "BTC/USD".to_owned(),
             timeframe: "1m".to_owned(),
             strategy: "ema_crossover".to_owned(),
-            qty: "0.01".to_owned(),
+            qty: Some("0.01".to_owned()),
+            capital_usd: None,
+            risk_pct: None,
+            stop_atr: "2".to_owned(),
             window_bars: 2_000,
             state: "running".to_owned(),
             bars_seen: 7,
@@ -618,6 +672,8 @@ mod tests {
         assert_eq!(value["bot"]["barsSeen"], json!(7));
         assert_eq!(value["bot"]["lastBarAt"], json!("2026-12-10T12:34:00Z"));
         assert_eq!(value["bot"]["qty"], json!("0.01"));
+        assert_eq!(value["bot"]["stopAtr"], json!("2"));
+        assert!(value["bot"].get("capitalUsd").is_none(), "{value}");
         assert!(
             value["bot"].get("haltReason").is_none(),
             "an absent reason is absent, not null: {value}"
@@ -628,10 +684,10 @@ mod tests {
             "symbol": "BTC/USD",
             "timeframe": "1m",
             "strategy": "ema_crossover",
-            "qty": "0.01",
         }))
         .expect("minimal create params parse");
         assert_eq!(params.window_bars, None, "the engine default applies");
+        assert_eq!((params.qty, params.capital_usd), (None, None));
 
         let status: EngineStatusResponse =
             serde_json::from_value(json!({"total": 1, "running": 1}))
@@ -726,6 +782,26 @@ mod tests {
         assert_eq!(METHOD_KILL_SET, "kill.set");
         assert_eq!(METHOD_KILL_STATUS, "kill.status");
         assert_eq!(METHOD_DAEMON_STOP, "daemon.stop");
+        assert_eq!(METHOD_ACCOUNT_POSITIONS, "account.positions");
+        assert_eq!(METHOD_ACCOUNT_ORDERS, "account.orders");
+        assert_eq!(METHOD_ACCOUNT_FILLS, "account.fills");
+        assert_eq!(METHOD_ORDER_CANCEL, "order.cancel");
+    }
+
+    #[test]
+    fn account_list_params_may_leave_everything_out() {
+        let params: AccountListParams = serde_json::from_value(json!({})).expect("deserializes");
+        assert_eq!(params, AccountListParams::default());
+
+        let params = AccountListParams {
+            book: Some("manual".to_owned()),
+            all: true,
+            limit: Some(5),
+        };
+        let value = serde_json::to_value(&params).expect("serializes");
+        assert_eq!(value, json!({ "book": "manual", "all": true, "limit": 5 }));
+        let decoded: AccountListParams = serde_json::from_value(value).expect("deserializes");
+        assert_eq!(decoded, params);
     }
 
     #[test]

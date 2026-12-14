@@ -214,6 +214,8 @@ fn decision(signal: StrategySignal) -> BotDecision {
         timeframe: Timeframe::M5,
         bar_time: ts(0),
         signal,
+        close: price("60000"),
+        atr: None,
     }
 }
 
@@ -588,4 +590,92 @@ fn a_closed_bar_marks_its_symbol_before_a_position_needs_valued() {
         ),
         "an older bar cannot overwrite a newer mark"
     );
+}
+
+/// Executes `signal` as bar number `index` and lets the venue fill the order.
+fn trade(oms: &mut OmsService, runner: &BotRunner, signal: StrategySignal, index: i64) -> Executed {
+    let mut decision = decision(signal);
+    decision.bar_time = ts(index * 200);
+    let outcome = execute(oms, runner, &decision, ts(index * 200)).expect("execute");
+    oms.pump(ts(index * 200 + 100)).expect("pump");
+    outcome
+}
+
+/// What the bot's book holds.
+fn held(oms: &OmsService) -> String {
+    oms.projection()
+        .account(&account())
+        .expect("account")
+        .ledger
+        .books
+        .get(&BookId::Bot(bot_id()))
+        .and_then(|book| book.positions.get(SYMBOL))
+        .map_or_else(|| "0".to_owned(), |position| position.qty.to_string())
+}
+
+#[test]
+fn a_bot_trades_on_what_it_holds() {
+    // The reference and the backtester both enter only when flat and sell only
+    // what they hold (AP-014). Shorting is allowed here, so nothing but the bot
+    // itself keeps it from opening a short.
+    let harness = Harness::new("position", permissive());
+    let mut oms = harness.open();
+    let mut runner = runner();
+    runner.apply(&BotControl::Start).expect("start");
+
+    let outcome = trade(&mut oms, &runner, StrategySignal::Sell, 0);
+    assert!(
+        !matches!(outcome, Executed::Submitted { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        held(&oms),
+        "0",
+        "a sell with nothing to sell opened a short"
+    );
+
+    let outcome = trade(&mut oms, &runner, StrategySignal::Buy, 1);
+    assert!(matches!(outcome, Executed::Submitted { .. }), "{outcome:?}");
+    assert_eq!(held(&oms), "0.01");
+
+    let before = event_count(&oms);
+    let outcome = trade(&mut oms, &runner, StrategySignal::Buy, 2);
+    assert!(
+        !matches!(outcome, Executed::Submitted { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(held(&oms), "0.01", "a second buy added to the position");
+    assert_eq!(event_count(&oms), before, "nothing to do leaves no trace");
+
+    let outcome = trade(&mut oms, &runner, StrategySignal::Sell, 3);
+    let Executed::Submitted { order, .. } = outcome else {
+        panic!("the exit was not sent: {outcome:?}");
+    };
+    assert_eq!(held(&oms), "0", "the exit sells the whole position");
+    assert!(
+        oms.order(order).expect("order").reduce_only,
+        "an exit must never be able to open a short"
+    );
+}
+
+#[test]
+fn a_second_entry_waits_until_the_first_one_is_done() {
+    let harness = Harness::new("working", permissive());
+    let mut oms = harness.open();
+    let mut runner = runner();
+    runner.apply(&BotControl::Start).expect("start");
+
+    let mut first = decision(StrategySignal::Buy);
+    first.bar_time = ts(0);
+    execute(&mut oms, &runner, &first, ts(0)).expect("execute");
+    // The venue has not filled it yet, so the book is still flat.
+    let mut second = decision(StrategySignal::Buy);
+    second.bar_time = ts(10);
+    let outcome = execute(&mut oms, &runner, &second, ts(10)).expect("execute");
+    assert!(
+        !matches!(outcome, Executed::Submitted { .. }),
+        "{outcome:?}"
+    );
+    oms.pump(ts(1_000)).expect("pump");
+    assert_eq!(held(&oms), "0.01");
 }

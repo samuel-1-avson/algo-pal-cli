@@ -11,6 +11,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use ap_config::AppConfig;
+use ap_core::enums::ProviderId;
+use ap_data::hyperliquid::{WsChannels, WsMessageParser};
+use ap_data::{BookLevel, MarketEvent};
 use jiff::SignedDuration;
 
 use super::super::ledger::manual_account;
@@ -242,4 +245,298 @@ fn a_feed_trade_fills_a_resting_order_and_a_typed_mark_does_not() {
     assert_eq!(print("58900", "0.004"), "0.004");
     assert_eq!(print("58900", "5"), "0.01");
     assert_eq!(rig.core.health_json()["pumpErrors"], 0);
+}
+
+/// Every fill as side, quantity and price, in order.
+fn fills(core: &Core) -> Vec<(String, String, String)> {
+    core.lock_service()
+        .unwrap()
+        .projection()
+        .account(&manual_account().unwrap())
+        .unwrap()
+        .ledger
+        .fills
+        .values()
+        .map(|fill| {
+            (
+                format!("{:?}", fill.side),
+                fill.qty.amount().normalize().to_string(),
+                fill.price.amount().normalize().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn fill(side: &str, qty: &str, price: &str) -> (String, String, String) {
+    (side.to_owned(), qty.to_owned(), price.to_owned())
+}
+
+/// A book image of one level a side, as the Hyperliquid feed delivers it.
+fn image(bid: &str, ask: &str, received_at: Timestamp) -> MarketEvent {
+    let level = |price: &str| BookLevel::new(price.parse().unwrap(), "2".parse().unwrap());
+    MarketEvent::BookSnapshot(BookSnapshot::new(
+        "BTC/USD",
+        ProviderId::Hyperliquid,
+        vec![level(bid)],
+        vec![level(ask)],
+        None,
+        received_at,
+        None,
+    ))
+}
+
+#[test]
+fn the_daemon_trades_against_the_depth_the_venue_published() {
+    // A recorded Hyperliquid book: 28.4 BTC offered at 43200.0, and 0.18335 BTC
+    // bid at 43199.0 with the rest below it (AP-016).
+    let recorded = include_str!("../../../ap-data/tests/fixtures/hyperliquid_ws/l2_book_btc.json");
+    let parser = WsMessageParser::new(
+        &["BTC/USD".to_owned()],
+        &WsChannels::defaults(),
+        Arc::new(ap_core::WallClock),
+    )
+    .unwrap();
+    let event = parser.parse(recorded).unwrap().remove(0);
+    let MarketEvent::BookSnapshot(book) = &event else {
+        panic!("expected a book, got {event:?}");
+    };
+    let below = book.bids[1].price.amount().normalize().to_string();
+
+    let rig = Rig::with_feed("published-depth", true);
+    feed::deliver(&rig.core, &event);
+    rig.core
+        .ingest_mark("BTC/USD", "43199.5".parse().unwrap(), now_ms());
+    for side in ["buy", "buy", "sell", "sell"] {
+        rig.trade(side, "market", "0.1", None);
+        std::thread::sleep(Duration::from_millis(100));
+        rig.core.tick_once(now_ms());
+    }
+    assert_eq!(
+        fills(&rig.core),
+        [
+            fill("Buy", "0.1", "43200"),
+            fill("Buy", "0.1", "43200"),
+            fill("Sell", "0.1", "43199"),
+            fill("Sell", "0.08335", "43199"),
+            fill("Sell", "0.01665", &below),
+        ]
+    );
+}
+
+#[test]
+fn without_depth_a_market_order_pays_the_stated_slippage() {
+    // Only a price is known, so the fill is 3 basis points worse than it, the
+    // reference's rate, and not one tick (AP-016).
+    let rig = Rig::new("assumed-depth");
+    rig.mark("60000");
+    rig.trade("buy", "market", "0.01", None);
+    rig.core.tick_once(later(now_ms(), 300));
+    rig.trade("sell", "market", "0.01", None);
+    rig.core.tick_once(later(now_ms(), 600));
+    assert_eq!(
+        fills(&rig.core),
+        [fill("Buy", "0.01", "60018"), fill("Sell", "0.01", "59982")]
+    );
+}
+
+#[test]
+fn depth_from_before_a_gap_in_the_feed_is_not_traded_against() {
+    let rig = Rig::with_feed("old-depth", true);
+    let now = now_ms();
+    feed::deliver(&rig.core, &image("58999", "59000", later(now, -60_000)));
+    rig.core
+        .ingest_mark("BTC/USD", "60000".parse().unwrap(), now);
+    rig.trade("buy", "market", "0.01", None);
+    rig.core.tick_once(later(now_ms(), 300));
+    assert_eq!(fills(&rig.core), [fill("Buy", "0.01", "60018")]);
+}
+
+#[test]
+fn a_market_that_is_too_wide_is_refused_by_the_spread_check() {
+    let rig = Rig::with_feed("wide", true);
+    feed::deliver(&rig.core, &image("59000", "61000", now_ms()));
+    rig.core
+        .ingest_mark("BTC/USD", "60000".parse().unwrap(), now_ms());
+    let preview = rig
+        .core
+        .order_preview(&json!({
+            "book": "MANUAL", "symbol": "BTC/USD", "side": "buy",
+            "orderType": "market", "qty": "0.01", "price": null, "reduceOnly": false,
+        }))
+        .unwrap();
+    assert_eq!(preview["outcome"], "blocked", "{preview}");
+    let blocked: Vec<&str> = preview["data"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|check| check["passed"] == false)
+        .map(|check| check["rule"].as_str().unwrap())
+        .collect();
+    assert_eq!(blocked, ["SPREAD_THRESHOLD"], "{preview}");
+}
+
+#[test]
+fn a_change_to_the_book_moves_the_price_an_order_pays() {
+    // Kraken sends one image and then only what changed.
+    let rig = Rig::with_feed("book-change", true);
+    feed::deliver(&rig.core, &image("59999", "60001", now_ms()));
+    let level =
+        |price: &str, qty: &str| BookLevel::new(price.parse().unwrap(), qty.parse().unwrap());
+    feed::deliver(
+        &rig.core,
+        &MarketEvent::BookDelta(BookDelta {
+            symbol: "BTC/USD".to_owned(),
+            venue: ProviderId::Kraken,
+            bids: Vec::new(),
+            asks: vec![level("60001", "0"), level("60007", "1")],
+            venue_time: None,
+            received_at: now_ms(),
+            sequence: None,
+        }),
+    );
+    rig.core
+        .ingest_mark("BTC/USD", "60000".parse().unwrap(), now_ms());
+    rig.trade("buy", "market", "0.01", None);
+    rig.core.tick_once(later(now_ms(), 300));
+    assert_eq!(fills(&rig.core), [fill("Buy", "0.01", "60007")]);
+}
+
+/// One bot's position, its working orders and its fills, as text.
+struct BotBook {
+    held: String,
+    entry: Option<Price>,
+    working: Vec<ap_core::types::Order>,
+}
+
+fn bot_book(core: &Core, bot: BotId) -> BotBook {
+    let service = core.lock_service().unwrap();
+    let book = ap_core::BookId::Bot(bot);
+    let ledger = &service
+        .projection()
+        .account(&manual_account().unwrap())
+        .unwrap()
+        .ledger;
+    let position = ledger
+        .books
+        .get(&book)
+        .and_then(|state| state.positions.get("BTC/USD"));
+    BotBook {
+        held: position.map_or_else(
+            || "0".to_owned(),
+            |position| position.qty.amount().normalize().to_string(),
+        ),
+        entry: ledger
+            .fills
+            .values()
+            .rfind(|fill| fill.book == book && fill.side == ap_core::enums::OrderSide::Buy)
+            .map(|fill| fill.price),
+        working: ledger
+            .orders
+            .iter()
+            .filter(|(_, order)| order.book == book && order.phase.is_open())
+            .map(|(id, _)| service.order(*id).unwrap().clone())
+            .collect(),
+    }
+}
+
+#[test]
+fn a_bots_position_has_a_stop_until_the_bot_exits() {
+    let rig = Rig::with_feed("bot-stop", true);
+    let created = rig.core.bots_create(&json!({
+        "name": "trend", "symbol": "BTC/USD", "timeframe": "1m",
+        "strategy": "ema_crossover", "qty": "0.01",
+    }));
+    let id = created["data"]["bot"]["id"].as_str().unwrap().to_owned();
+    let started = rig
+        .core
+        .bots_control(&json!({ "id": id, "control": "start" }));
+    assert_eq!(started["outcome"], "done", "{started}");
+    let bot: BotId = id.parse().unwrap();
+
+    // An hour down, forty minutes up, then down again: the bot enters on the way
+    // up and leaves on the way down, well above its stop.
+    let price_at = |minute: i64| match minute {
+        0..60 => 56_000 - 100 * minute,
+        60..110 => 50_000 + 100 * (minute - 60),
+        _ => 55_000 - 100 * (minute - 110),
+    };
+    let start = now_ms();
+    let (mut protected, mut exited) = (false, false);
+    for minute in 0..160 {
+        let at = later(start, minute * 60_000);
+        let price = price_at(minute).to_string().parse().unwrap();
+        rig.core
+            .ingest_trade("BTC/USD", price, "1".parse().unwrap(), at);
+        // The daemon looks four times a second.
+        for millis in [250, 500, 750] {
+            rig.core.tick_once(later(at, millis));
+        }
+        let book = bot_book(&rig.core, bot);
+        if book.held == "0" {
+            assert!(book.working.is_empty(), "flat with {:?}", book.working);
+            exited |= protected;
+            continue;
+        }
+        assert!(!exited, "the bot entered twice");
+        assert_eq!(book.held, "0.01");
+        let [stop] = &book.working[..] else {
+            panic!("minute {minute}: one stop expected, got {:?}", book.working);
+        };
+        assert_eq!(stop.order_type, ap_core::enums::OrderType::StopLoss);
+        assert!(stop.reduce_only);
+        assert_eq!(stop.qty.to_string(), "0.01");
+        assert!(stop.stop_price.unwrap() < book.entry.unwrap());
+        protected = true;
+    }
+    assert!(protected, "the bot never entered");
+    assert!(exited, "the bot never left");
+    assert_eq!(rig.core.health_json()["pumpErrors"], 0);
+}
+
+#[test]
+fn a_bot_is_sized_by_quantity_or_by_risk() {
+    let rig = Rig::new("bot-size");
+    let create = |extra: Value| {
+        let mut params = json!({
+            "name": "sized", "symbol": "BTC/USD", "timeframe": "1h",
+            "strategy": "ema_crossover",
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        rig.core.bots_create(&params)
+    };
+
+    let fixed = &create(json!({}))["data"]["bot"];
+    assert_eq!(fixed["qty"], "0.01", "the size of a bot that names none");
+    assert_eq!(fixed["stopAtr"], "2", "every bot has a stop");
+    assert!(fixed["capitalUsd"].is_null(), "{fixed}");
+
+    let by_risk = create(json!({ "capitalUsd": "5000", "riskPct": "0.5", "stopAtr": "1.8" }));
+    let bot = &by_risk["data"]["bot"];
+    assert_eq!(
+        (&bot["capitalUsd"], &bot["riskPct"], &bot["stopAtr"]),
+        (&json!("5000"), &json!("0.5"), &json!("1.8"))
+    );
+    assert!(bot["qty"].is_null(), "{bot}");
+    assert!(
+        by_risk["text"].to_string().contains("risk 0.5% of $5000"),
+        "{by_risk}"
+    );
+    let defaults = &create(json!({ "capitalUsd": "5000" }))["data"]["bot"];
+    assert_eq!(defaults["riskPct"], "1", "{defaults}");
+
+    for (bad, why) in [
+        (json!({ "capitalUsd": "0" }), "capital must be positive"),
+        (
+            json!({ "capitalUsd": "5000", "riskPct": "50" }),
+            "risk per trade",
+        ),
+        (json!({ "stopAtr": "0" }), "stop distance"),
+        (json!({ "capitalUsd": "lots" }), "capital"),
+    ] {
+        let reply = create(bad);
+        assert_ne!(reply["outcome"], "done", "{reply}");
+        assert!(reply.to_string().contains(why), "{why}: {reply}");
+    }
 }

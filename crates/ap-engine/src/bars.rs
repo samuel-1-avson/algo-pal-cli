@@ -15,6 +15,13 @@
 //! then every series is 24/7, which is exact for crypto and a documented gap
 //! for the rest.
 //!
+//! # Volume
+//!
+//! A trade ([`MarkBarBuilder::observe_trade`]) adds its quantity to the bar and
+//! is counted. A plain mark moves the price only: nobody said how much traded. A
+//! bar built from marks alone therefore has no volume and no trade count, and a
+//! strategy with a volume filter needs a feed that sends trades (AP-014).
+//!
 //! # Gaps
 //!
 //! No synthetic bars are invented for quiet buckets: if marks stop for an hour,
@@ -47,20 +54,32 @@ struct Forming {
     high: Price,
     low: Price,
     close: Price,
+    volume: Qty,
+    trades: Option<u32>,
 }
 
 impl Forming {
-    fn new(open: Timestamp, price: Price) -> Self {
-        Self {
+    fn new(open: Timestamp, price: Price, traded: Option<Qty>) -> Self {
+        let mut forming = Self {
             open,
             open_px: price,
             high: price,
             low: price,
             close: price,
-        }
+            volume: Qty::ZERO,
+            trades: None,
+        };
+        forming.observe(price, traded);
+        forming
     }
 
-    fn observe(&mut self, price: Price) {
+    fn observe(&mut self, price: Price, traded: Option<Qty>) {
+        if let Some(qty) = traded {
+            // A sum outside the exact range keeps what it had; no market trades
+            // that much in a bar.
+            self.volume = self.volume.checked_add(qty).unwrap_or(self.volume);
+            self.trades = Some(self.trades.unwrap_or(0).saturating_add(1));
+        }
         if price > self.high {
             self.high = price;
         }
@@ -80,8 +99,8 @@ impl Forming {
                 high: self.high,
                 low: self.low,
                 close: self.close,
-                volume: Qty::ZERO,
-                trades: None,
+                volume: self.volume,
+                trades: self.trades,
             },
         }
     }
@@ -157,6 +176,28 @@ impl MarkBarBuilder {
     /// A mark older than the forming bar's bucket is ignored: the bar it
     /// belongs to is already final.
     pub fn observe(&mut self, symbol: &str, price: Price, now: Timestamp) -> Vec<BarClose> {
+        self.fold(symbol, price, None, now)
+    }
+
+    /// Folds one trade like [`observe`](Self::observe), and adds `qty` to the
+    /// volume of the bar it belongs to.
+    pub fn observe_trade(
+        &mut self,
+        symbol: &str,
+        price: Price,
+        qty: Qty,
+        now: Timestamp,
+    ) -> Vec<BarClose> {
+        self.fold(symbol, price, Some(qty), now)
+    }
+
+    fn fold(
+        &mut self,
+        symbol: &str,
+        price: Price,
+        traded: Option<Qty>,
+        now: Timestamp,
+    ) -> Vec<BarClose> {
         let mut closed = Vec::new();
         let keys: Vec<SeriesKey> = self
             .forming
@@ -171,12 +212,12 @@ impl MarkBarBuilder {
             let bucket = bucket_start(now, width);
             match self.forming.entry(key.clone()) {
                 Entry::Vacant(slot) => {
-                    slot.insert(Some(Forming::new(bucket, price)));
+                    slot.insert(Some(Forming::new(bucket, price, traded)));
                 }
                 Entry::Occupied(mut slot) => {
                     let forming = slot.get_mut();
                     match forming {
-                        None => *forming = Some(Forming::new(bucket, price)),
+                        None => *forming = Some(Forming::new(bucket, price, traded)),
                         Some(open) => {
                             if bucket < open.open {
                                 continue;
@@ -184,9 +225,9 @@ impl MarkBarBuilder {
                             if bucket > open.open {
                                 closed.push(open.finish(&key.symbol, key.timeframe));
                                 *self.closed.entry(key.clone()).or_insert(0) += 1;
-                                *open = Forming::new(bucket, price);
+                                *open = Forming::new(bucket, price, traded);
                             } else {
-                                open.observe(price);
+                                open.observe(price, traded);
                             }
                         }
                     }
@@ -288,6 +329,38 @@ mod tests {
         assert_eq!(bar.candle.low, price(100));
         assert_eq!(bar.candle.close, price(105));
         assert_eq!(bar.candle.volume, Qty::ZERO);
+    }
+
+    #[test]
+    fn a_bar_carries_the_volume_that_traded_in_it() {
+        let qty = |text: &str| -> Qty { text.parse().expect("qty") };
+        let mut bars = MarkBarBuilder::new();
+        bars.watch("BTC/USD", Timeframe::M1);
+        bars.observe_trade(
+            "BTC/USD",
+            price(100),
+            qty("0.5"),
+            ts("2026-12-10T12:00:05Z"),
+        );
+        // A mark is a price, not a trade.
+        bars.observe("BTC/USD", price(103), ts("2026-12-10T12:00:20Z"));
+        bars.observe_trade(
+            "BTC/USD",
+            price(101),
+            qty("0.25"),
+            ts("2026-12-10T12:00:40Z"),
+        );
+        // The first trade of the next minute closes the bar and belongs to the new one.
+        let closed =
+            bars.observe_trade("BTC/USD", price(102), qty("2"), ts("2026-12-10T12:01:00Z"));
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].candle.volume, qty("0.75"));
+        assert_eq!(closed[0].candle.trades, Some(2));
+        assert_eq!(closed[0].candle.high, price(103));
+
+        let closed = bars.close_due(ts("2026-12-10T12:02:00Z"));
+        assert_eq!(closed[0].candle.volume, qty("2"));
+        assert_eq!(closed[0].candle.trades, Some(1));
     }
 
     #[test]

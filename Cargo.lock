@@ -245,10 +245,12 @@ dependencies = [
 name = "ap-engine"
 version = "0.1.0"
 dependencies = [
+ "ap-backtest",
  "ap-core",
  "ap-oms",
  "ap-store",
  "ap-strategy",
+ "ap-testkit",
  "jiff",
  "rust_decimal",
  "serde",

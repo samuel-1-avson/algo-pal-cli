@@ -19,7 +19,9 @@
 //!
 //! Unless the roadmap says otherwise, a CLI run uses the reference's default
 //! cost and risk model: 100,000 starting capital, 4 bps taker fee, 3 bps
-//! slippage, 1% risk per trade, and a 2.0 ATR stop. `--wf` adds the
+//! slippage, 1% risk per trade, and a 2.0 ATR stop. The Sharpe and Sortino ratios
+//! are annualized by the market's session calendar (AP-020); `--compat` uses the
+//! reference's rule that every market is always open. `--wf` adds the
 //! chronological walk-forward study over the same bars. `--cpcv` is rejected
 //! with a typed error instead of being silently ignored, because combinatorial
 //! purged cross-validation is not ported yet.
@@ -28,8 +30,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ap_backtest::{
-    AnalysisError, BacktestError, BacktestRequest, BacktestResult, MINIMUM_CANDLES, StudyRequest,
-    WalkForwardResult, WalkForwardVerdict, run_historical_backtest, run_walk_forward_validation,
+    AnalysisError, Annualization, BacktestError, BacktestRequest, BacktestResult, MINIMUM_CANDLES,
+    StudyRequest, WalkForwardResult, WalkForwardVerdict, run_historical_backtest_with,
+    run_walk_forward_validation_with,
 };
 use ap_config::AppPaths;
 use ap_core::enums::{ProviderId, Timeframe};
@@ -37,6 +40,7 @@ use ap_core::types::Candle;
 use ap_core::{Clock, WallClock};
 use ap_data::{Bar, HistoryError, HistoryQuery, HistoryStore};
 use ap_strategy::{StrategyId, StrategyRegistry};
+use ap_tui::client::annualization_of;
 use jiff::Timestamp;
 use serde_json::json;
 use tokio::task::spawn_blocking;
@@ -99,7 +103,7 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
             timeframe,
             start,
             generated_at,
-            &history.root,
+            &history,
         ));
     };
     require_minimum(&symbol, history.candles.len())?;
@@ -115,8 +119,19 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
         risk_per_trade_pct: REFERENCE_RISK_PER_TRADE_PCT,
         stop_loss_atr_mult: REFERENCE_STOP_LOSS_ATR_MULT,
     };
-    let result = run_historical_backtest(&request, &history.candles, venue, generated_at)
-        .map_err(|error| backtest_error(&error))?;
+    let annualization = if args.compat {
+        Annualization::reference(timeframe)
+    } else {
+        annualization_of(&symbol, timeframe, venue)
+    };
+    let result = run_historical_backtest_with(
+        &request,
+        &history.candles,
+        venue,
+        generated_at,
+        &annualization,
+    )
+    .map_err(|error| backtest_error(&error))?;
 
     let walk_forward = if args.wf {
         let study = StudyRequest {
@@ -128,8 +143,14 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
             slippage_bps: REFERENCE_SLIPPAGE_BPS,
         };
         Some(
-            run_walk_forward_validation(&study, &history.candles, venue, generated_at)
-                .map_err(|error| analysis_error(&error))?,
+            run_walk_forward_validation_with(
+                &study,
+                &history.candles,
+                venue,
+                generated_at,
+                &annualization,
+            )
+            .map_err(|error| analysis_error(&error))?,
         )
     } else {
         None
@@ -195,8 +216,11 @@ fn report(
         metrics.total_return_pct, metrics.benchmark_buy_hold_pct, metrics.excess_return_pct
     ))?;
     out.text(&format!(
-        "sharpe: {:.2}  sortino: {:.2}  max drawdown: {:.2}%",
-        metrics.sharpe_ratio, metrics.sortino_ratio, metrics.max_drawdown_pct
+        "sharpe: {:.2}  sortino: {:.2}  max drawdown: {:.2}%  ({})",
+        metrics.sharpe_ratio,
+        metrics.sortino_ratio,
+        metrics.max_drawdown_pct,
+        result.assumptions.annualization_basis
     ))?;
     if let Some(report) = walk_forward {
         out.text(&format!(
@@ -246,12 +270,17 @@ pub(super) struct HistorySlice {
     pub(super) bars: Vec<Bar>,
     /// The same bars as research candles.
     pub(super) candles: Vec<Candle>,
+    /// How many stored bars were built from live quotes, counted only when
+    /// nothing else matched. Research never uses them (AP-010).
+    pub(super) quoted: usize,
 }
 
 /// Loads and selects the bars for `[start, end)`.
 ///
 /// The blocking `DuckDB` read runs on the blocking pool so the async dispatcher
-/// stays responsive; the store itself performs no network I/O.
+/// stays responsive; the store itself performs no network I/O. Bars that this
+/// machine folded from ticker quotes are left out: they have no volume, and
+/// their prices are samples.
 ///
 /// # Errors
 ///
@@ -265,16 +294,27 @@ pub(super) async fn load_history(
     let root = history_root()?;
     let store = HistoryStore::new(root.clone());
     let query = HistoryQuery::new(symbol.to_owned(), timeframe, start, end);
-    let bars = spawn_blocking(move || store.query(&query))
-        .await
-        .map_err(|error| {
-            CliError::new(
-                ErrorKind::Config,
-                format!("history reader task failed: {error}"),
-            )
-        })?
-        .map_err(|error| history_error(&error))?;
-    Ok(select_venue(root, bars, end))
+    let (bars, quoted) = spawn_blocking(move || {
+        let bars = store.query(&query)?;
+        let quoted = if bars.is_empty() {
+            store.count(&query.with_ticker_built())?
+        } else {
+            0
+        };
+        Ok((bars, quoted))
+    })
+    .await
+    .map_err(|error| {
+        CliError::new(
+            ErrorKind::Config,
+            format!("history reader task failed: {error}"),
+        )
+    })?
+    .map_err(|error: HistoryError| history_error(&error))?;
+    Ok(HistorySlice {
+        quoted,
+        ..select_venue(root, bars, end)
+    })
 }
 
 /// Picks one venue, drops forming bars, and deduplicates open times.
@@ -301,6 +341,7 @@ fn select_venue(root: PathBuf, bars: Vec<Bar>, now: Timestamp) -> HistorySlice {
             venue: None,
             bars: Vec::new(),
             candles: Vec::new(),
+            quoted: 0,
         };
     };
 
@@ -319,6 +360,7 @@ fn select_venue(root: PathBuf, bars: Vec<Bar>, now: Timestamp) -> HistorySlice {
         venue: Some(venue),
         bars: venue_bars,
         candles,
+        quoted: 0,
     }
 }
 
@@ -358,14 +400,20 @@ pub(super) fn missing_history(
     timeframe: Timeframe,
     start: Timestamp,
     end: Timestamp,
-    root: &Path,
+    history: &HistorySlice,
 ) -> CliError {
     let tf = timeframe_name(timeframe);
+    let quoted = match history.quoted {
+        0 => String::new(),
+        count => format!(
+            " ({count} bars built from live quotes are stored; research does not use them, because they have no volume)"
+        ),
+    };
     CliError::validation(
         "history",
         format!(
-            "no closed {tf} bars for {symbol} in {} between {start} and {end}; seed them with `algopal data backfill {symbol} --tf {tf} --from <date>`",
-            root.display()
+            "no closed {tf} bars for {symbol} in {} between {start} and {end}{quoted}; seed them with `algopal data backfill {symbol} --tf {tf} --from <date>`",
+            history.root.display()
         ),
     )
 }

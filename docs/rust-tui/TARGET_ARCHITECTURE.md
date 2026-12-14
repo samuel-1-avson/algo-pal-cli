@@ -711,10 +711,11 @@ algopal quote BTC ETH SPY [--json]
 algopal candles BTC --tf 1h --limit 500 [--json|--csv]
 algopal book BTC --depth 20
 algopal data backfill BTC --tf 1m --from 2022-01-01
-algopal backtest --strategy ema_crossover --symbol BTC --tf 1h --from 2023-01-01 [--wf] [--cpcv] [--json]
+algopal backtest --strategy ema_crossover --symbol BTC --tf 1h --from 2023-01-01 [--wf] [--cpcv] [--compat] [--json]
 algopal strategy new|validate|list|show|explain|promote <file|id>
 algopal order preview BTC buy 0.01 --type limit --price 60000      # prints an intent id
-algopal order confirm <intent-id>
+algopal order confirm <intent-id> | order cancel <order-id>
+algopal positions | orders [--all] | fills [--limit 50] [--book manual|bot:<id>]
 algopal bots list|create|start|pause|stop|logs
 algopal risk show | risk set max_daily_loss_pct=2.0
 algopal kill halt|flatten|off

@@ -13,10 +13,12 @@
 use ap_core::types::Candle;
 use ap_strategy::{IndicatorSnapshot, evaluate_strategy_at_bar};
 use jiff::Timestamp;
+use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError};
 use crate::event::{BarClose, BotDecision};
+use crate::position::decimal_atr;
 
 /// A warm-up series that is not strictly older than what the runner holds.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -38,6 +40,13 @@ pub struct BotRunner {
     window: Vec<Candle>,
     last_closed: Option<Timestamp>,
     dropped: u64,
+    /// ATR of the newest evaluated bar.
+    atr: Option<Decimal>,
+    /// ATR of the bar whose signal opened the position, for its stop. A restart
+    /// forgets it, and the newest one takes its place.
+    entry_atr: Option<Decimal>,
+    /// The position and the bar the last stop was attempted for.
+    stop_attempt: Option<(Timestamp, Option<Timestamp>)>,
 }
 
 impl BotRunner {
@@ -50,7 +59,32 @@ impl BotRunner {
             window: Vec::with_capacity(capacity),
             last_closed: None,
             dropped: 0,
+            atr: None,
+            entry_atr: None,
+            stop_attempt: None,
         }
+    }
+
+    /// Remembers the ATR an entry was sized with, so that its stop uses the same.
+    pub(crate) fn entered(&mut self, atr: Option<Decimal>) {
+        self.entry_atr = atr;
+    }
+
+    /// The ATR to place a stop with.
+    pub(crate) fn stop_atr(&self) -> Option<Decimal> {
+        self.entry_atr.or(self.atr)
+    }
+
+    /// Whether a stop may be attempted for a position that last changed at
+    /// `changed_at`: once, and then once for every closed bar. A refused stop is
+    /// recorded in the ledger, and the daemon asks several times a second.
+    pub(crate) fn attempt_stop(&mut self, changed_at: Timestamp) -> bool {
+        let attempt = Some((changed_at, self.last_closed));
+        if self.stop_attempt == attempt {
+            return false;
+        }
+        self.stop_attempt = attempt;
+        true
     }
 
     /// The bot's definition and lifecycle state.
@@ -171,7 +205,9 @@ impl BotRunner {
         let index = self.window.len() - 1;
         let snapshot = IndicatorSnapshot::from_candles(&self.window);
         let signal = evaluate_strategy_at_bar(spec.strategy, &self.window, &snapshot, index);
+        let atr = decimal_atr(snapshot.atr14.get(index).copied().flatten());
         self.last_closed = Some(bar.candle.time);
+        self.atr = atr;
         Some(BotDecision {
             bot: spec.id,
             strategy: spec.strategy,
@@ -179,6 +215,8 @@ impl BotRunner {
             timeframe: spec.timeframe,
             bar_time: bar.candle.time,
             signal,
+            close: bar.candle.close,
+            atr,
         })
     }
 
@@ -202,7 +240,6 @@ mod tests {
     use ap_core::enums::Timeframe;
     use ap_core::money::{Price, Qty};
     use ap_strategy::StrategyId;
-    use rust_decimal::Decimal;
 
     use super::*;
 
@@ -232,15 +269,15 @@ mod tests {
     }
 
     fn runner(window_bars: usize) -> Result<BotRunner, Box<dyn std::error::Error>> {
-        let spec = BotSpec {
-            id: BotId::from_parts(7, 11)?,
-            name: "zig zag".to_owned(),
-            symbol: "BTC/USD".to_owned(),
-            timeframe: Timeframe::M5,
-            strategy: StrategyId::from_str("ema_crossover")?,
-            qty: "0.01".parse()?,
-            window_bars,
-        };
+        let mut spec = BotSpec::new(
+            BotId::from_parts(7, 11)?,
+            "zig zag",
+            "BTC/USD",
+            Timeframe::M5,
+            StrategyId::from_str("ema_crossover")?,
+            "0.01".parse()?,
+        );
+        spec.window_bars = window_bars;
         Ok(BotRunner::new(BotRecord::new(spec)?))
     }
 
