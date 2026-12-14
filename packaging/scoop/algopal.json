@@ -1,0 +1,23 @@
+{
+  "version": "0.1.0",
+  "description": "Terminal-first quantitative research and paper-trading platform (paper and testnet only)",
+  "homepage": "https://github.com/samuel-1-avson/algo-pal-cli",
+  "license": "MIT OR Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/samuel-1-avson/algo-pal-cli/releases/download/v0.1.0/algopal-x86_64-pc-windows-msvc.zip",
+      "hash": "b4bf4c136f512168decc5bd2294f87be632c41736d766086ba9571dfc835e797",
+      "bin": "algopal.exe"
+    }
+  },
+  "checkver": {
+    "github": "https://github.com/samuel-1-avson/algo-pal-cli"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/samuel-1-avson/algo-pal-cli/releases/download/v$version/algopal-x86_64-pc-windows-msvc.zip"
+      }
+    }
+  }
+}

@@ -17,6 +17,24 @@ Status as of 2026-12-14: Phases 0-4 are complete. Phase 5 (daemon, engine, paper
 - **TUI.** Ratatui with an Elm-style update loop. Five workspaces (Research, Markets, Execution, Intelligence, Governance), 8 colour themes, 5 layout presets, split panes with focus, zoom, and swap, fuzzy command palette (`Ctrl-K`), `:` command line, help modal (`F1` or `?`), a clickable `[KILL]` button with a confirmation dialogue, a read-only daemon watcher, a direct public WebSocket preview (`algopal live`), and a DuckDB `:sql` console. `--plain` renders one static screen; `NO_COLOR` is respected.
 - **CLI conventions.** `--json` emits one versioned JSON object; exit codes distinguish success (0), error (1), blocked command or broken audit chain (2), ledger state refusal (3), and unimplemented stub (69). `--store <path>` isolates a ledger; `ALGOPAL_CONFIG_DIR`, `ALGOPAL_DATA_DIR`, `ALGOPAL_CACHE_DIR`, `ALGOPAL_LOG_DIR`, and `ALGOPAL_HISTORY_DIR` override platform paths; `algopal completions <shell>` prints shell completions.
 
+## Install on Windows
+
+From a checkout of this repository (needs PowerShell 5.1 or newer; the release job publishes the same script next to the zip):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install\install.ps1
+```
+
+Once the release carrying the current installer is tagged, the one-liner is:
+
+```powershell
+irm https://github.com/samuel-1-avson/algo-pal-cli/releases/latest/download/install.ps1 | iex
+```
+
+The installer downloads `algopal-x86_64-pc-windows-msvc.zip`, verifies its SHA-256 against `SHA256SUMS.txt` (failing closed when the checksum file, entry or HTTPS URL is missing), and installs to `%LOCALAPPDATA%\Programs\AlgoPal` on your user PATH. Program and data are kept apart: your ledger, Parquet history and config stay in `%LOCALAPPDATA%\algopal` and `%APPDATA%\algopal`, and deleting the program folder (uninstall) never touches them. Installs that still live in the old `%LOCALAPPDATA%\AlgoPal\bin` folder get a notice that the folder overlaps the data directory and must not be deleted. Re-running the same version is a no-op; a newer release upgrades; pass `-Force` to reinstall or downgrade. The installer logs the version, verified SHA-256, program path and data directory separately.
+
+Scoop and `cargo binstall` use the same release zip (see `packaging/README.md`); the Homebrew formula there is a template until macOS and Linux archives exist. `scripts/install/test-install-lifecycle.ps1` exercises install, upgrade, checksum failures and a simulated uninstall offline.
+
 ## Quickstart (5 minutes)
 
 Requirements: Rust stable (the workspace uses edition 2024 and `rust-version = "1.98"`), git, and a terminal of at least 80x24. Node and Python are only needed to regenerate fixtures from the frozen web reference, not to build the Rust binary.
@@ -137,7 +155,7 @@ What leaves your machine is limited to the provider requests you invoke: `quote`
 - **Stubs.** `ask`, `agent`, and `secrets` (Phase 6) and `mcp` and `plugin` (Phase 7) are placeholder crates and typed stubs; `crates/ap-ai`, `crates/ap-mcp`, and `crates/ap-plugin` contain no implementation. `config edit`, `risk set`, `bots logs`, `audit export`, and `strategy promote` also return stubs. `doctor` reports only version and phase; the full diagnostic suite is planned for Phase 9. `backtest --cpcv` always refuses; use `--wf`. `NO_COLOR` and plain rendering exist, but a full accessibility audit is still open.
 - **Data coverage.** The compiled universe is 756 crypto symbols (including tokenized gold XAUT/USD) and 3 FX pairs (EUR/USD, GBP/USD, AUD/USD). Equities, commodities, and indices are not in the free universe, and the Yahoo adapter is off unless you build with `unofficial-sources`. The BLS calendar feed is never fetched; supply a locally downloaded ICS file. Stored L2 depth is whatever the venue streams, not full depth.
 - **Single user, single machine.** The daemon and IPC are local-only; there is no HTTP API, remote access, or multi-user role model. On Windows the named pipe uses the default security descriptor (owner, Administrators, SYSTEM) rather than a current-user-only DACL; the Unix socket path is exercised by CI rather than on Windows. Alerts rely on the OS desktop notification service.
-- **Operational gaps.** No backup, restore, or `VACUUM INTO` command exists yet; copy the data directory only after stopping the daemon. There is no packaged release channel (Homebrew, winget, cargo install) and no signing pipeline; `scripts/dev/release.ps1` and `scripts/install/install.ps1` are Windows-oriented PowerShell scripts.
+- **Operational gaps.** No backup, restore, or `VACUUM INTO` command exists yet; copy the data directory only after stopping the daemon. Release artifacts are Windows x64 only: a PowerShell installer, a Scoop manifest and `cargo-binstall` metadata; the Homebrew formula is a template and no macOS or Linux archives or winget manifest are published yet. There is no signing pipeline; `scripts/dev/release.ps1` and `scripts/install/install.ps1` are Windows-oriented PowerShell scripts.
 - **Naming and model assumptions.** The TUI chrome still displays `QUANT//OS`. The market-data adapters, paper venue, and risk checks are proven against fixture data and paper sessions, not live-money reconciliation. Testnet order execution is not implemented.
 
 ## Documentation
@@ -150,12 +168,13 @@ What leaves your machine is limited to the provider requests you invoke: `quote`
 - `docs/rust-tui/FEATURES_AND_TECH_STACK.md`: feature matrix, indicators, strategies, crates
 - `docs/rust-tui/RELEASING.md`: release and preflight commands
 - `docs/PRIVACY.md`: what Algo Pal stores locally and how to verify zero telemetry
-- `docs/DATA_LICENSING.md`: venue data terms and redistribution limits (added by remediation package V-02a; not present in the tree until that package lands)
+- `docs/DATA_LICENSING.md`: what data is in the tree, where it came from, and what is claimed about venue data
+- `SECURITY.md`: vulnerability reporting, scope, and the retired legacy web passcode
+- `CONTRIBUTING.md`: build/test commands, golden rules, commit and documentation conventions
+- `LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`: dual-license texts (`MIT OR Apache-2.0`)
 - `docs/ARCHITECTURE_AND_SECURITY.md`: provider matrix and security model notes from the frozen web reference (historical)
 - `AGENTS.md`: working rules, golden rules, and repository map
 
 ## License and contributing
 
-`Cargo.toml` declares `license = "MIT OR Apache-2.0"`, but no root `LICENSE`, `LICENSE-MIT`, or `LICENSE-APACHE` file exists yet; adding them is tracked as package V-02a. Until those files land, treat the repository as not yet formally licensed for redistribution.
-
-There is no `CONTRIBUTING.md` yet. The working rules are in `AGENTS.md` and the decision log in `docs/rust-tui/PROGRESS.md`: one small change at a time, a failing test first, targeted tests, then the full gate (`bash scripts/dev/plan-gate.sh full` or `scripts/dev/preflight.ps1`), real-binary verification, and owner approval before commits, pushes, merges, or deletions. Branch names follow `phase-N/<slug>`. Do not commit secrets, real user paths, or live-trading code.
+Algo Pal is dual-licensed under `MIT OR Apache-2.0`: see `LICENSE`, `LICENSE-MIT`, and `LICENSE-APACHE`. Contributions are accepted under the same dual license unless stated otherwise; read `CONTRIBUTING.md` and `SECURITY.md` before sending a pull request. The working rules live in `AGENTS.md` and the decision log in `docs/rust-tui/PROGRESS.md`: one small change at a time, a failing test first, targeted tests, then the full gate (`bash scripts/dev/plan-gate.sh full` or `scripts/dev/preflight.ps1`), real-binary verification, and owner approval before commits, pushes, merges, or deletions. Branch names follow `phase-N/<slug>`. Do not commit secrets, real user paths, or live-trading code.
