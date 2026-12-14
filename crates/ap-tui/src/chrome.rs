@@ -48,6 +48,12 @@ pub const RATE_SAMPLES: usize = 48;
 pub const EXEC_LOG_CAPACITY: usize = 50;
 /// Per-frame budget used to band frame times (60 Hz).
 pub const FRAME_BUDGET_US: u32 = 16_667;
+/// Whether frame draw times measure the release binary the budget describes.
+///
+/// Debug builds draw several times slower than release, so their frame times
+/// are shown for information but never classified as system overload. Release
+/// builds classify every frame against [`FRAME_BUDGET_US`] as before.
+const FRAME_TIMING_IS_REPRESENTATIVE: bool = !cfg!(debug_assertions);
 /// Round trip that counts as fully loaded for the `NET` band.
 pub const NET_BUDGET_US: u32 = 250_000;
 
@@ -201,10 +207,34 @@ pub struct TelemetrySnapshot {
 
 impl TelemetrySnapshot {
     /// Frame-time band against the 60 Hz budget.
+    ///
+    /// `None` in debug builds: their draw times measure debug rendering, not
+    /// the release binary the budget is calibrated for, so they are shown but
+    /// never classified as overload. Use [`Self::frame_band_for`] to classify
+    /// against a named build mode.
     #[must_use]
     pub fn frame_band(&self) -> Option<TelemetryBand> {
+        self.frame_band_for(FRAME_TIMING_IS_REPRESENTATIVE)
+    }
+
+    /// Frame-time band as classified in a release build (`release = true`) or
+    /// a debug build (`release = false`, which never bands frame times).
+    #[must_use]
+    pub fn frame_band_for(&self, release: bool) -> Option<TelemetryBand> {
+        if !release {
+            return None;
+        }
         self.frame_p99_us
             .map(|us| TelemetryBand::classify(f64::from(us) / f64::from(FRAME_BUDGET_US)))
+    }
+
+    /// Whether frame samples exist that this build does not band.
+    ///
+    /// True in a debug build once any frame has been measured; the strip then
+    /// shows its neutral `DEBUG` state instead of a severity word.
+    #[must_use]
+    pub fn frame_timing_unbanded(&self) -> bool {
+        self.frame_p99_us.is_some() && !FRAME_TIMING_IS_REPRESENTATIVE
     }
 
     /// Network band against [`NET_BUDGET_US`].
@@ -217,7 +247,19 @@ impl TelemetrySnapshot {
     /// The worst band of the measured channels, or `None` before any sample.
     #[must_use]
     pub fn system_band(&self) -> Option<TelemetryBand> {
-        self.frame_band().into_iter().chain(self.net_band()).max()
+        self.system_band_for(FRAME_TIMING_IS_REPRESENTATIVE)
+    }
+
+    /// The worst band of the measured channels for a named build mode.
+    ///
+    /// Network round trips are real in every build and stay banded; frame
+    /// times only count when `release` is true (see [`Self::frame_band_for`]).
+    #[must_use]
+    pub fn system_band_for(&self, release: bool) -> Option<TelemetryBand> {
+        self.frame_band_for(release)
+            .into_iter()
+            .chain(self.net_band())
+            .max()
     }
 }
 
@@ -449,7 +491,7 @@ mod tests {
 
     use super::{
         EXEC_LOG_CAPACITY, ExecLog, FRAME_SAMPLES, RailMode, TelemetryBand, TelemetryMode,
-        TelemetrySamples,
+        TelemetrySamples, TelemetrySnapshot,
     };
 
     #[test]
@@ -459,6 +501,60 @@ mod tests {
         assert_eq!(TelemetryBand::classify(0.85), TelemetryBand::Critical);
         assert_eq!(TelemetryBand::classify(f64::NAN), TelemetryBand::Critical);
         assert_eq!(TelemetryBand::classify(-3.0), TelemetryBand::Nominal);
+    }
+
+    #[test]
+    fn a_release_build_still_bands_an_over_budget_frame_as_critical() {
+        let over = TelemetrySnapshot {
+            frame_p99_us: Some(30_000),
+            ..TelemetrySnapshot::default()
+        };
+        assert_eq!(
+            over.frame_band_for(true),
+            Some(TelemetryBand::Critical),
+            "30 ms against a 16.7 ms budget is critical in a release build"
+        );
+        assert_eq!(over.system_band_for(true), Some(TelemetryBand::Critical));
+        assert_eq!(
+            over.frame_band_for(false),
+            None,
+            "the debug path never bands frame times"
+        );
+
+        // A real network overload stays visible in a debug build too.
+        let net_over = TelemetrySnapshot {
+            frame_p99_us: Some(30_000),
+            net_rtt_us: Some(300_000),
+            ..TelemetrySnapshot::default()
+        };
+        assert_eq!(
+            net_over.system_band_for(false),
+            Some(TelemetryBand::Critical),
+            "debug builds do not hide a real network overload"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_does_not_band_frame_times() {
+        let slow = TelemetrySnapshot {
+            frame_p99_us: Some(30_000),
+            ..TelemetrySnapshot::default()
+        };
+        assert_eq!(slow.frame_band(), None);
+        assert_eq!(slow.system_band(), None);
+        assert!(slow.frame_timing_unbanded());
+
+        let quick = TelemetrySnapshot {
+            frame_p99_us: Some(900),
+            ..TelemetrySnapshot::default()
+        };
+        assert_eq!(
+            quick.frame_band(),
+            None,
+            "debug frames are shown but never banded"
+        );
+        assert!(quick.frame_timing_unbanded());
     }
 
     #[test]

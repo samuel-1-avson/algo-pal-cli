@@ -3,8 +3,16 @@
 //! Bot definitions and lifecycle states are not ledger events — the ledger
 //! records what the *account* did, and a bot that has not traded has done
 //! nothing to an account. They still must survive a daemon restart, so the
-//! daemon owns a small JSON document (`<data dir>/bots.json`) written by
-//! [`RegistryFile::save`] and read by [`RegistryFile::load`] (D-080).
+//! daemon owns a small JSON document named after the ledger it belongs to:
+//! `<ledger file name>.bots.json`, for example `ledger.sqlite.bots.json`,
+//! written by [`RegistryFile::save`] and read by [`RegistryFile::load`]
+//! (D-080). Naming the registry after the ledger keeps two ledgers in one
+//! folder from sharing or overwriting each other's bots (AP-028).
+//!
+//! Earlier builds wrote one shared `bots.json` per folder. When a daemon opens
+//! a ledger whose per-ledger registry does not exist yet, it moves that legacy
+//! `bots.json` to the per-ledger name with [`RegistryFile::adopt_legacy`]. Once
+//! the per-ledger file exists, a legacy `bots.json` is left untouched.
 //!
 //! # Durability
 //!
@@ -31,6 +39,12 @@ use crate::engine::PersistedBot;
 
 /// The document version this build writes.
 pub const REGISTRY_VERSION: u32 = 1;
+
+/// The suffix appended to a ledger's file name for its registry.
+const REGISTRY_SUFFIX: &str = ".bots.json";
+
+/// The shared registry name earlier builds wrote beside every ledger in a folder.
+const LEGACY_FILE: &str = "bots.json";
 
 /// The on-disk shape.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,17 +95,71 @@ impl RegistryFile {
         Self { path: path.into() }
     }
 
-    /// The registry beside a ledger file: `ledger.sqlite` → `bots.json`.
+    /// The registry beside a ledger file: `ledger.sqlite` →
+    /// `ledger.sqlite.bots.json`.
+    ///
+    /// The ledger's whole file name, extension included, is kept and
+    /// `.bots.json` is appended. Two ledgers in one folder therefore never
+    /// share a registry: `paper.sqlite` → `paper.sqlite.bots.json` while
+    /// `soak.sqlite` → `soak.sqlite.bots.json`. The rule is collision-free:
+    /// a ledger whose own name ends in `.bots.json` gets another `.bots.json`
+    /// appended, so distinct ledger file names always yield distinct registry
+    /// file names in the folder.
     #[must_use]
     pub fn beside_ledger(ledger: &Path) -> Self {
-        let path = ledger.with_file_name("bots.json");
-        Self::new(path)
+        let mut name = ledger.file_name().map_or_else(
+            || std::ffi::OsString::from("ledger"),
+            std::ffi::OsStr::to_os_string,
+        );
+        name.push(REGISTRY_SUFFIX);
+        Self::new(ledger.with_file_name(name))
     }
 
     /// The document path.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Adopts a legacy shared `bots.json` in this registry's folder, if the
+    /// per-ledger registry does not exist yet.
+    ///
+    /// Returns the legacy path that was moved, or `None` when there is nothing
+    /// to adopt: either the per-ledger registry already exists (the legacy
+    /// file is left alone) or no legacy `bots.json` is present.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::Io`] when a path cannot be inspected or the
+    /// rename fails. Callers must treat this as fatal rather than starting
+    /// empty, because the bots may still be in the legacy file.
+    pub fn adopt_legacy(&self) -> Result<Option<PathBuf>, RegistryError> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(RegistryError::Io {
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        }
+        let legacy = self.path.with_file_name(LEGACY_FILE);
+        match fs::symlink_metadata(&legacy) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(RegistryError::Io {
+                    path: legacy,
+                    source,
+                });
+            }
+        }
+        fs::rename(&legacy, &self.path).map_err(|source| RegistryError::Io {
+            path: self.path.clone(),
+            source,
+        })?;
+        Ok(Some(legacy))
     }
 
     /// Reads the registry; a missing file is an empty one.
@@ -245,6 +313,64 @@ mod tests {
     #[test]
     fn the_registry_sits_beside_the_ledger() {
         let file = RegistryFile::beside_ledger(Path::new("/data/ledger.sqlite"));
-        assert_eq!(file.path(), Path::new("/data/bots.json"));
+        assert_eq!(file.path(), Path::new("/data/ledger.sqlite.bots.json"));
+    }
+
+    #[test]
+    fn two_ledgers_in_one_folder_have_different_registries() {
+        let first = RegistryFile::beside_ledger(Path::new("/data/paper.sqlite"));
+        let second = RegistryFile::beside_ledger(Path::new("/data/soak.sqlite"));
+        assert_ne!(first.path(), second.path());
+        assert_eq!(first.path(), Path::new("/data/paper.sqlite.bots.json"));
+        assert_eq!(second.path(), Path::new("/data/soak.sqlite.bots.json"));
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "ap-engine-registry-{tag}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[test]
+    fn a_legacy_registry_is_adopted_when_the_per_ledger_one_is_missing() {
+        let dir = temp_dir("adopt");
+        let ledger = dir.join("ledger.sqlite");
+        let legacy = dir.join("bots.json");
+        let bots = vec![bot(3)];
+        RegistryFile::new(&legacy).save(&bots).expect("save legacy");
+        let file = RegistryFile::beside_ledger(&ledger);
+        assert_eq!(file.adopt_legacy().expect("adopt"), Some(legacy.clone()));
+        assert!(!legacy.exists(), "the legacy file must be moved");
+        assert!(file.path().exists(), "the per-ledger file must now exist");
+        assert_eq!(file.load().expect("load"), bots);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_legacy_registry_is_left_alone_when_the_per_ledger_one_exists() {
+        let dir = temp_dir("adopt-both");
+        let ledger = dir.join("ledger.sqlite");
+        let legacy = dir.join("bots.json");
+        let legacy_bots = vec![bot(1)];
+        RegistryFile::new(&legacy)
+            .save(&legacy_bots)
+            .expect("save legacy");
+        let file = RegistryFile::beside_ledger(&ledger);
+        let current = vec![bot(2)];
+        file.save(&current).expect("save current");
+        assert_eq!(file.adopt_legacy().expect("adopt"), None);
+        assert!(legacy.exists(), "the legacy file must be left alone");
+        assert_eq!(
+            RegistryFile::new(&legacy).load().expect("load legacy"),
+            legacy_bots
+        );
+        assert_eq!(file.load().expect("load current"), current);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

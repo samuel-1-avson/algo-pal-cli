@@ -109,6 +109,186 @@ fn open_core(root: &Path, live: bool) -> Core {
     })
 }
 
+/// A throw-away folder for tests that call [`open_engine`] without a daemon.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "algopal-daemon-registry-tests/{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, AtomicOrdering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn store(&self) -> PathBuf {
+        self.0.join("ledger.sqlite")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Creates a valid practice ledger at `store`, the way [`open_core`] does.
+fn create_ledger(store: &Path) {
+    let context = LedgerContext {
+        config: AppConfig::default(),
+        store_path: store.to_path_buf(),
+        account: manual_account().unwrap(),
+        timezone: "UTC".to_owned(),
+        snapshot_every: None,
+    };
+    let _ = open_service_with_quotes(&context, None).unwrap();
+}
+
+/// One persisted bot as the registry stores it.
+fn persisted_bot(n: u128) -> ap_engine::PersistedBot {
+    ap_engine::PersistedBot {
+        spec: BotSpec::new(
+            BotId::from_parts(1, n).expect("id"),
+            format!("bot {n}"),
+            "BTC/USD",
+            ap_core::enums::Timeframe::M5,
+            "ema_crossover".parse::<StrategyId>().expect("strategy"),
+            "0.01".parse::<Qty>().expect("qty"),
+        ),
+        state: BotState::Running,
+        halt_reason: None,
+    }
+}
+
+#[test]
+fn open_engine_refuses_to_start_on_a_registry_io_error() {
+    let temp = TempDir::new("registry-io");
+    let store = temp.store();
+    create_ledger(&store);
+    let registry = RegistryFile::beside_ledger(&store);
+    // A directory at the registry path makes reading fail with an I/O error
+    // that is not `NotFound` on both Unix and Windows.
+    std::fs::create_dir_all(registry.path()).unwrap();
+    let mut out = Output::new(false, Box::new(std::io::sink()));
+    let Err(error) = open_engine(&store, &mut out) else {
+        panic!("an unreadable bot registry must keep the daemon from starting");
+    };
+    assert_eq!(error.kind(), ErrorKind::Config, "{error}");
+    assert!(error.to_string().contains("bot registry"), "{error}");
+    assert!(
+        registry.path().is_dir(),
+        "an I/O error must not move the registry aside"
+    );
+    assert!(
+        !registry.path().with_extension("json.bad").exists(),
+        "an I/O error must not move the registry aside"
+    );
+}
+
+#[test]
+fn open_engine_moves_a_corrupt_registry_aside_and_starts_empty() {
+    let temp = TempDir::new("registry-corrupt");
+    let store = temp.store();
+    create_ledger(&store);
+    let registry = RegistryFile::beside_ledger(&store);
+    std::fs::write(registry.path(), "{ not json").unwrap();
+    let capture = Capture::default();
+    let mut out = capture.output();
+    let (engine, file) = open_engine(&store, &mut out).unwrap();
+    assert_eq!(file.path(), registry.path());
+    assert!(engine.list().is_empty(), "a corrupt registry starts empty");
+    assert!(!registry.path().exists(), "the corrupt registry must move");
+    let aside = registry.path().with_extension("json.bad");
+    assert!(
+        aside.exists(),
+        "the corrupt registry must sit at {}",
+        aside.display()
+    );
+    let printed = capture.lines().join("\n");
+    assert!(printed.contains("moved aside"), "{printed}");
+    assert!(printed.contains("is not valid"), "{printed}");
+}
+
+#[test]
+fn open_engine_adopts_a_legacy_bots_json_for_its_ledger() {
+    let temp = TempDir::new("registry-legacy");
+    let store = temp.store();
+    create_ledger(&store);
+    let registry = RegistryFile::beside_ledger(&store);
+    let legacy = temp.path().join("bots.json");
+    assert_ne!(
+        registry.path(),
+        legacy,
+        "the per-ledger registry must not share the legacy name"
+    );
+    let bot = persisted_bot(7);
+    RegistryFile::new(&legacy)
+        .save(std::slice::from_ref(&bot))
+        .unwrap();
+
+    let capture = Capture::default();
+    let mut out = capture.output();
+    let (engine, file) = open_engine(&store, &mut out).unwrap();
+
+    assert_eq!(file.path(), registry.path());
+    assert!(
+        registry.path().exists(),
+        "the adopted registry must be at the per-ledger path"
+    );
+    assert!(
+        !legacy.exists(),
+        "the legacy bots.json must be moved, not copied"
+    );
+    let ids: Vec<BotId> = engine
+        .list()
+        .iter()
+        .map(|record| record.spec().id)
+        .collect();
+    assert_eq!(ids, [bot.spec.id]);
+    assert_eq!(registry.load().unwrap(), [bot]);
+    let printed = capture.lines().join("\n");
+    assert!(printed.contains("bots.json"), "{printed}");
+    assert!(printed.contains(&path_text(registry.path())), "{printed}");
+}
+
+#[test]
+fn open_engine_leaves_legacy_bots_json_alone_when_the_per_ledger_file_exists() {
+    let temp = TempDir::new("registry-both");
+    let store = temp.store();
+    create_ledger(&store);
+    let registry = RegistryFile::beside_ledger(&store);
+    let legacy = temp.path().join("bots.json");
+    assert_ne!(registry.path(), legacy);
+    RegistryFile::new(&legacy)
+        .save(&[persisted_bot(1)])
+        .unwrap();
+    let legacy_text = std::fs::read_to_string(&legacy).unwrap();
+    let current = persisted_bot(2);
+    registry.save(std::slice::from_ref(&current)).unwrap();
+
+    let capture = Capture::default();
+    let mut out = capture.output();
+    let (engine, _file) = open_engine(&store, &mut out).unwrap();
+
+    assert!(legacy.exists(), "a legacy bots.json must be left alone");
+    assert_eq!(std::fs::read_to_string(&legacy).unwrap(), legacy_text);
+    let ids: Vec<BotId> = engine
+        .list()
+        .iter()
+        .map(|record| record.spec().id)
+        .collect();
+    assert_eq!(ids, [current.spec.id]);
+    assert!(capture.lines().is_empty(), "{:?}", capture.lines());
+}
+
 fn later(now: Timestamp, millis: i64) -> Timestamp {
     now.checked_add(SignedDuration::from_millis(millis))
         .unwrap()

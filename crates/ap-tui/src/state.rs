@@ -683,6 +683,14 @@ const MAX_LIVE_SPARK_POINTS: usize = 48;
 /// Maximum book depth per side kept in [`LiveOrderBook`].
 const MAX_LIVE_BOOK_LEVELS: usize = 20;
 
+/// Upper bound on how many candles a live chart series keeps.
+///
+/// A live feed may grow the loaded series up to this many bars before the
+/// oldest are evicted, so an indefinitely running session stays bounded.
+/// History explicitly loaded above this cap is kept in full: a live append
+/// never trims a series below the number of bars the store returned.
+const MAX_LIVE_SERIES_BARS: usize = 5_000;
+
 /// Stored output of the last interactive `DuckDB` `:sql` query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqlResultState {
@@ -701,6 +709,10 @@ pub struct MtfPaneData {
     pub response: CandlesResponse,
     /// Technical indicators computed over `response.candles`.
     pub indicators: Option<IndicatorSnapshot>,
+    /// Bars present when the series was last loaded from the store.
+    ///
+    /// Live appends never trim below this count (see [`MAX_LIVE_SERIES_BARS`]).
+    pub loaded_candles: usize,
 }
 
 /// State of the synchronized 2×2 multi-timeframe Markets chart grid.
@@ -739,6 +751,7 @@ impl MtfGridState {
 
     /// Inserts or replaces closed candles for `response.timeframe`.
     pub fn store_pane(&mut self, response: CandlesResponse) {
+        let loaded_candles = response.candles.len();
         let indicators = if response.candles.is_empty() {
             None
         } else {
@@ -751,11 +764,13 @@ impl MtfGridState {
         {
             existing.response = response;
             existing.indicators = indicators;
+            existing.loaded_candles = loaded_candles;
         } else {
             self.panes.push(MtfPaneData {
                 timeframe: response.timeframe,
                 response,
                 indicators,
+                loaded_candles,
             });
         }
     }
@@ -1091,6 +1106,10 @@ pub struct AppState {
     /// The status-line text a running indicator job replaced, restored when
     /// that job finishes (see [`AppState::begin_indicator_load`]).
     indicator_banner: Option<IndicatorBanner>,
+    /// Bars in the main chart series when it was last loaded from the store.
+    ///
+    /// Live appends never trim the series below this count.
+    candles_loaded: usize,
 }
 
 /// A click on the shell chrome rather than a pane.
@@ -1144,6 +1163,7 @@ impl AppState {
             chrome: ChromeState::default(),
             daemon: DaemonState::default(),
             indicator_banner: None,
+            candles_loaded: 0,
         }
     }
 
@@ -2180,6 +2200,7 @@ impl AppState {
     /// the reducer's [`crate::reduce::Effect::Indicators`] job answers later
     /// through [`Self::apply_indicators`].
     pub(crate) fn store_candles(&mut self, candles: CandlesResponse) {
+        self.candles_loaded = candles.candles.len();
         self.data.candles = Some(candles);
         self.data.last_error = None;
         self.dirty = true;
@@ -2539,6 +2560,7 @@ impl AppState {
                 );
                 append_live_bar(
                     &mut self.data.candles,
+                    &mut self.candles_loaded,
                     &mut self.data.indicators,
                     &mut self.data.mtf,
                     bar,
@@ -3019,6 +3041,20 @@ fn base_of(symbol: &str) -> String {
     symbol.split('/').next().unwrap_or(symbol).to_lowercase()
 }
 
+/// Evicts the oldest candles of a live series beyond its retention cap.
+///
+/// The cap is `max(loaded_candles, MAX_LIVE_SERIES_BARS)`: history explicitly
+/// loaded from the store is never trimmed below the number of bars requested,
+/// and live growth above it is bounded so a long session cannot grow without
+/// limit.
+fn trim_live_series(candles: &mut Vec<Candle>, loaded_candles: usize) {
+    let cap = loaded_candles.max(MAX_LIVE_SERIES_BARS);
+    if candles.len() > cap {
+        let excess = candles.len() - cap;
+        candles.drain(0..excess);
+    }
+}
+
 /// Appends or updates a closed live bar into the active chart or MTF pane.
 ///
 /// A bar is only merged into a series from the same symbol, timeframe, and
@@ -3026,6 +3062,7 @@ fn base_of(symbol: &str) -> String {
 /// move that never traded. A series with no venue yet adopts the bar's.
 fn append_live_bar(
     candles_slot: &mut Option<CandlesResponse>,
+    candles_loaded: &mut usize,
     indicators_slot: &mut Option<IndicatorSnapshot>,
     mtf: &mut MtfGridState,
     bar: &Bar,
@@ -3049,15 +3086,13 @@ fn append_live_bar(
                 *existing = candle;
             } else {
                 response.candles.push(candle);
-                if response.candles.len() > 500 {
-                    let excess = response.candles.len() - 500;
-                    response.candles.drain(0..excess);
-                }
+                trim_live_series(&mut response.candles, *candles_loaded);
             }
             *indicators_slot = Some(IndicatorSnapshot::from_candles(&response.candles));
         }
     } else {
         let candles = vec![candle];
+        *candles_loaded = 1;
         *indicators_slot = Some(IndicatorSnapshot::from_candles(&candles));
         *candles_slot = Some(CandlesResponse {
             symbol: bar.symbol.clone(),
@@ -3082,6 +3117,7 @@ fn append_live_bar(
             *existing = candle;
         } else {
             pane.response.candles.push(candle);
+            trim_live_series(&mut pane.response.candles, pane.loaded_candles);
         }
         pane.indicators = Some(IndicatorSnapshot::from_candles(&pane.response.candles));
     }
@@ -3311,5 +3347,44 @@ mod tests {
                 entry.symbol
             );
         }
+    }
+
+    #[test]
+    fn a_live_append_keeps_loaded_history_and_bounds_growth() {
+        fn series(len: usize) -> Vec<Candle> {
+            (0..len)
+                .map(|index| Candle {
+                    time: Timestamp::from_millisecond(i64::try_from(index).unwrap() * 60_000)
+                        .unwrap(),
+                    open: Price::try_from("100").unwrap(),
+                    high: Price::try_from("100").unwrap(),
+                    low: Price::try_from("100").unwrap(),
+                    close: Price::try_from("100").unwrap(),
+                    volume: "1".parse().unwrap(),
+                    trades: Some(1),
+                })
+                .collect()
+        }
+
+        // An explicitly loaded 720-bar window survives a live append whole.
+        let mut candles = series(721);
+        trim_live_series(&mut candles, 720);
+        assert_eq!(candles.len(), 721, "loaded history must not be trimmed");
+
+        // A short load may grow up to the named live cap, and no further.
+        let mut candles = series(MAX_LIVE_SERIES_BARS + 7);
+        trim_live_series(&mut candles, 3);
+        assert_eq!(candles.len(), MAX_LIVE_SERIES_BARS);
+        assert_eq!(
+            candles.first().map(|candle| candle.time.as_millisecond()),
+            Some(7 * 60_000),
+            "the oldest bars beyond the cap were evicted"
+        );
+
+        // History loaded above the cap is never trimmed below its loaded length.
+        let loaded = MAX_LIVE_SERIES_BARS + 500;
+        let mut candles = series(loaded + 1);
+        trim_live_series(&mut candles, loaded);
+        assert_eq!(candles.len(), loaded);
     }
 }

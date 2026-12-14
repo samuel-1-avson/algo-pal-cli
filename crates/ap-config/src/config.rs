@@ -45,6 +45,23 @@ const PATH_ENV_KEYS: [&str; 5] = [
     "history_dir",
 ];
 
+/// Venue base-URL environment variables read by the market commands, not by
+/// the config tree.
+///
+/// `ALGOPAL_KRAKEN_BASE_URL`, `ALGOPAL_HYPERLIQUID_BASE_URL`, and
+/// `ALGOPAL_COINBASE_BASE_URL` choose the endpoint a venue adapter calls
+/// (testnet, UAT, wiremock). Keep this in step with the `ENV_*_BASE_URL`
+/// constants in `ap-cli`'s command module: each is a single-segment name, so
+/// without this list the environment provider would offer it as a top-level
+/// setting and the `deny_unknown_fields` deserialisation of [`AppConfig`]
+/// would refuse every configuration load while one is set. A variable that is
+/// neither a setting nor listed here is still refused.
+const VENUE_URL_ENV_KEYS: [&str; 3] = [
+    "kraken_base_url",
+    "hyperliquid_base_url",
+    "coinbase_base_url",
+];
+
 /// Operating mode of the engine.
 ///
 /// `live` requires a build with the `live` Cargo feature and is always rejected
@@ -407,8 +424,9 @@ pub fn load_with_overrides(
 ///
 /// `file` is `None` when no configuration file is present. `env` is a map of
 /// full variable names (`ALGOPAL_*`) to string values, exactly as the process
-/// environment would expose them; variables that belong to [`AppPaths`] are
-/// ignored here.
+/// environment would expose them; variables that belong to [`AppPaths`] or that
+/// configure venue base URLs (read by the market commands, not the config tree)
+/// are ignored here.
 ///
 /// # Errors
 ///
@@ -513,7 +531,7 @@ impl Provider for MapEnv<'_> {
             if segments.iter().any(|segment| segment.is_empty()) {
                 continue;
             }
-            if segments.len() == 1 && PATH_ENV_KEYS.contains(&segments[0]) {
+            if segments.len() == 1 && is_env_only_key(segments[0]) {
                 continue;
             }
 
@@ -526,6 +544,11 @@ impl Provider for MapEnv<'_> {
 
         Ok(Profile::Default.collect(dict))
     }
+}
+
+/// Whether a single-segment key names a variable read outside the config tree.
+fn is_env_only_key(key: &str) -> bool {
+    PATH_ENV_KEYS.contains(&key) || VENUE_URL_ENV_KEYS.contains(&key)
 }
 
 /// Wrap `value` in dictionaries for each path segment.
@@ -563,7 +586,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        AppConfig, ConfigError, ConfigOverrides, Currency, Mode, load_from,
+        AppConfig, ConfigError, ConfigOverrides, Currency, Mode, RiskConfig, load_from,
         load_from_with_overrides, validate,
     };
     use crate::paths::AppPaths;
@@ -854,6 +877,52 @@ reporting_currency = "EUR"
         let config = load_from(&paths, None, &env).unwrap();
 
         assert_eq!(config, AppConfig::default());
+    }
+
+    #[test]
+    fn venue_url_environment_variables_do_not_pollute_the_config_tree() {
+        let paths = temp_paths("venue-url-env");
+        let env = env(&[
+            ("ALGOPAL_KRAKEN_BASE_URL", "http://127.0.0.1:18080"),
+            ("ALGOPAL_HYPERLIQUID_BASE_URL", "http://127.0.0.1:18081"),
+            ("ALGOPAL_COINBASE_BASE_URL", "http://127.0.0.1:18082"),
+            ("ALGOPAL_MODE", "testnet"),
+        ]);
+
+        // `load_from` validates before returning, so `Ok` proves the three URL
+        // overrides no longer break deserialisation or validation (B-67).
+        let config = load_from(&paths, None, &env).unwrap();
+
+        assert_eq!(config.mode, Mode::Testnet);
+        assert_eq!(config.timezone, "UTC");
+        assert_eq!(config.risk, RiskConfig::default());
+        validate(&config).unwrap();
+
+        // The URL variables are venue wiring, not settings: none of their names
+        // may appear in the loaded configuration.
+        let rendered = toml::Value::try_from(&config).unwrap();
+        let table = rendered.as_table().unwrap();
+        for key in [
+            "kraken_base_url",
+            "hyperliquid_base_url",
+            "coinbase_base_url",
+        ] {
+            assert!(!table.contains_key(key), "{key} leaked into {table:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_environment_variable_is_refused() {
+        let paths = temp_paths("unknown-env");
+        let env = env(&[("ALGOPAL_NOT_A_SETTING", "1")]);
+
+        let error = load_from(&paths, None, &env).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Figment { .. }), "{error}");
+        assert!(
+            error.to_string().contains("not_a_setting"),
+            "the error must name the offending variable: {error}"
+        );
     }
 
     #[test]

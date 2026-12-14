@@ -236,8 +236,17 @@ impl OmsService {
     }
 
     /// A fresh client order id for a service-generated order.
+    ///
+    /// The counter alone can repeat after a restart because failed previews
+    /// consume values without writing events, so the id carries an OS-seeded
+    /// random suffix as well (AP-031). The suffix only feeds the id and the
+    /// idempotency index; it never affects fills, prices or quantities.
     pub(super) fn fresh_client_id(&mut self, prefix: &str) -> Result<String, OmsError> {
-        Ok(format!("{prefix}-{}", self.next_random()?))
+        let (first, second) = random_suffix();
+        Ok(format!(
+            "{prefix}-{}-{first:016x}{second:016x}",
+            self.next_random()?
+        ))
     }
 
     /// The next random component of an identifier.
@@ -248,4 +257,32 @@ impl OmsService {
         })?;
         Ok(random)
     }
+}
+
+/// A 128-bit value from OS-seeded hashers, mixed with the clock, process id
+/// and a process-wide counter so two calls in one process cannot collide.
+fn random_suffix() -> (u64, u64) {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let pid = u64::from(std::process::id());
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+
+    // `RandomState` is seeded from OS entropy and bumped per instance, so two
+    // instances over distinct inputs yield two independent values.
+    let mut first = RandomState::new().build_hasher();
+    first.write_u128(nanos);
+    first.write_u64(pid);
+    first.write_u64(counter);
+    let mut second = RandomState::new().build_hasher();
+    second.write_u64(counter);
+    second.write_u64(pid);
+    second.write_u128(nanos);
+    (first.finish(), second.finish())
 }

@@ -289,3 +289,30 @@ fn the_zoom_marker_still_fits_at_eighty_columns() {
     assert!(line.contains("ZOOM"), "zoom marker missing: {line:?}");
     assert!(line.contains("PAPER"), "mode badge missing next to zoom");
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_slow_debug_frame_does_not_read_sys_critical() {
+    use std::time::Duration;
+
+    // Debug builds draw far slower than the release binary the 16.7 ms frame
+    // budget describes, so a frame over budget here says nothing about
+    // overload. The strip must stay neutral instead of alarming.
+    let mut state = fully_populated_state();
+    for _ in 0..3 {
+        state.record_frame_time(Duration::from_millis(30));
+    }
+    state.publish_telemetry();
+
+    let text = render(&state, 160, 48);
+    let strip = text.lines().nth(1).expect("telemetry strip row");
+    assert!(strip.contains("SYS "), "telemetry strip missing: {strip:?}");
+    assert!(
+        strip.contains("SYS ◇ DEBUG"),
+        "a debug build shows the neutral DEBUG state: {strip:?}"
+    );
+    assert!(
+        !strip.contains("CRITICAL"),
+        "slow debug drawing is not system overload: {strip:?}"
+    );
+}

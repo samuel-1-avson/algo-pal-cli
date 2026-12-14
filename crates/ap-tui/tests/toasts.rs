@@ -198,6 +198,66 @@ fn toasts_stay_above_the_footer_at_both_reference_sizes() {
 }
 
 #[test]
+fn a_long_store_command_wraps_and_its_tail_stays_readable() {
+    let mut state = AppState::new();
+    let path = "C:/Users/samue/.algopal-audit-20261213/agents/tui/soak/ledger.sqlite";
+    notify(
+        &mut state,
+        ToastSeverity::Warning,
+        &format!(
+            "STOPPED NOTHING: algopal kill halt --store \"{path}\" stops trading; \
+             not connected to the daemon"
+        ),
+    );
+
+    let text = render(&state, 80, 24);
+    let rows: Vec<&str> = text.lines().collect();
+    let first = rows
+        .iter()
+        .position(|row| row.contains("STOPPED NOTHING"))
+        .expect("warning row");
+    let last = first
+        + rows[first..]
+            .iter()
+            .position(|row| row.contains("daemon"))
+            .expect("tail row");
+    // Slice the toast's own 46 columns (x = 80 - 46 - 2).
+    let toast_text: String = rows[first..=last]
+        .iter()
+        .map(|row| row.chars().skip(32).take(46).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let flat: String = toast_text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains(
+            "--store\"C:/Users/samue/.algopal-audit-20261213/agents/tui/soak/ledger.sqlite\""
+        ),
+        "the store command was not readable in full:\n{toast_text}"
+    );
+    assert!(
+        flat.contains("notconnectedtothedaemon"),
+        "the hint's tail was elided:\n{toast_text}"
+    );
+    // The toast's own rows are wrapped, never elided.
+    assert!(
+        toast_text.lines().all(|row| !row.contains('…')),
+        "a readable hint must not be elided:\n{toast_text}"
+    );
+    // Every wrapped row stays above the footer.
+    let footer = rows.len() - 1;
+    assert!(
+        rows[..footer]
+            .iter()
+            .all(|row| !row.contains("quant@os:~$")),
+        "the toast covered the footer:\n{text}"
+    );
+    assert!(
+        rows[footer].contains("quant@os:~$"),
+        "the footer must stay on the last row:\n{text}"
+    );
+}
+
+#[test]
 fn a_multibyte_toast_message_is_cut_between_characters() {
     let mut state = AppState::new();
     notify(

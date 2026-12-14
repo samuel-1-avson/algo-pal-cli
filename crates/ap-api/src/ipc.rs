@@ -26,16 +26,18 @@
 //! - **Windows.** Every pipe instance rejects remote (SMB) clients, and the
 //!   first instance also sets `first_pipe_instance` so no other process can
 //!   preempt the name.
-//! - **Keys.** [`bind`] generates one 32-hex-character key per [`Client`] from
-//!   OS-seeded entropy, writes each to [`Endpoint::token_path_for`] before the
+//! - **Keys.** [`bind`] removes any token files left by an earlier daemon,
+//!   generates one 32-hex-character key per [`Client`] from OS-seeded entropy,
+//!   publishes each atomically at [`Endpoint::token_path_for`] before the
 //!   endpoint can be connected, and removes them when the [`Listener`] is
 //!   dropped. Every request object must carry one as `auth`; a missing or
 //!   unknown value is refused with [`UNAUTHORIZED`] and the connection is
 //!   closed. The key tells the [`Handler`] which client called (AP-023).
 //!   [`call`] and [`call_blocking`] present the command line's key, the file
 //!   every client read before keys were per client; [`call_as`] presents its
-//!   client's own and falls back to that file for an older server. A missing
-//!   file fails closed. Keys are never logged or included in error messages.
+//!   client's own and falls back to that file for an older server or when its
+//!   own key is refused. A missing file fails closed. Keys are never logged
+//!   or included in error messages.
 //! - **Limits.** [`Limits`] bounds a request line, the time a connection has
 //!   to send a request with a valid key, and the connections served at once.
 //!   A longer line is refused with [`INVALID_REQUEST`] before it ends, a slow
@@ -48,7 +50,7 @@
 //! connect as that client. The keys separate users, prevent accidental
 //! connections and tell honest clients apart; they do not defend against a
 //! compromised session of the same account. A crash leaves stale key files;
-//! the next [`bind`] replaces them.
+//! the next [`bind`] removes them before publishing fresh keys atomically.
 //!
 //! # Error codes
 //!
@@ -70,7 +72,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -389,7 +391,6 @@ impl Proof {
     fn generate() -> Self {
         use std::collections::hash_map::RandomState;
         use std::hash::{BuildHasher, Hasher};
-        use std::sync::atomic::{AtomicU64, Ordering};
 
         static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -441,10 +442,11 @@ impl Keys {
 
     /// Writes every key to its file, before the endpoint can be connected.
     fn publish(&self, endpoint: &Endpoint) -> Result<Vec<ProofFile>, IpcError> {
+        cleanup_stale_tokens(endpoint)?;
         self.0
             .iter()
             .map(|(client, proof)| {
-                ProofFile::create(&endpoint.token_path_for(*client), proof.expose())
+                ProofFile::create(&endpoint.token_path_for(*client), *client, proof.expose())
             })
             .collect()
     }
@@ -487,35 +489,143 @@ impl Drop for Slot {
 #[derive(Debug)]
 struct ProofFile {
     path: PathBuf,
+    client: Client,
 }
 
 impl ProofFile {
     /// Writes `proof` to `path` and arms the cleanup guard.
-    fn create(path: &Path, proof: &str) -> Result<Self, IpcError> {
+    fn create(path: &Path, client: Client, proof: &str) -> Result<Self, IpcError> {
         write_token(path, proof)?;
         Ok(Self {
             path: path.to_owned(),
+            client,
         })
     }
 }
 
 impl Drop for ProofFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // Best effort: a listener shutting down cannot report a failed
+        // removal, but the failure is logged rather than silently swallowed.
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                log_token_event(
+                    "ERROR",
+                    "ipc.token_cleanup_failed",
+                    self.client,
+                    &self.path,
+                    Some(&error),
+                );
+            }
+        }
     }
 }
 
-/// Writes the auth file and, on Unix, restricts it to the owner.
+/// Removes token files left by an earlier daemon before fresh keys are
+/// written. A file that cannot be removed fails the bind instead of being
+/// published over: it may still authorize a caller or shadow the fresh key.
+/// A missing file is normal and ignored.
+fn cleanup_stale_tokens(endpoint: &Endpoint) -> Result<(), IpcError> {
+    for client in Client::ALL {
+        let path = endpoint.token_path_for(client);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                log_token_event("WARN", "ipc.stale_token_removed", client, &path, None);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                log_token_event(
+                    "ERROR",
+                    "ipc.stale_token_cleanup_failed",
+                    client,
+                    &path,
+                    Some(&error),
+                );
+                return Err(token_file_error(&path, &error));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes the auth file atomically: a temporary sibling is filled, restricted
+/// to the owner on Unix, and renamed over `path`. Any failure removes the
+/// temporary file and reports the path, never the secret.
 fn write_token(path: &Path, proof: &str) -> Result<(), IpcError> {
-    std::fs::write(path, proof.as_bytes()).map_err(|error| token_file_error(path, &error))?;
+    let (temp_path, mut file) = create_temp_token(path)?;
+    let prepared = write_temp_token(&mut file, &temp_path, proof);
+    drop(file);
+    if let Err(error) = prepared {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temp_path, path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(token_file_error(path, &error));
+    }
+    Ok(())
+}
+
+/// Creates a uniquely named temporary file beside `path`, owner-only on Unix.
+fn create_temp_token(path: &Path) -> Result<(PathBuf, std::fs::File), IpcError> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().map_or_else(
+        || "token".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temp_path = parent.join(format!(".{name}.tmp-{pid}-{serial}"));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(0o600);
+        }
+        match options.open(&temp_path) {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(token_file_error(&temp_path, &error)),
+        }
+    }
+    Err(token_file_error(
+        path,
+        &std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "no free temporary auth file name",
+        ),
+    ))
+}
+
+/// Fills `temp_path` through its open handle, then makes it owner-only on Unix
+/// before it is published by rename.
+fn write_temp_token(
+    file: &mut std::fs::File,
+    temp_path: &Path,
+    proof: &str,
+) -> Result<(), IpcError> {
+    use std::io::Write;
+
+    file.write_all(proof.as_bytes())
+        .map_err(|error| token_file_error(temp_path, &error))?;
+    file.flush()
+        .map_err(|error| token_file_error(temp_path, &error))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-            let _ = std::fs::remove_file(path);
-            return Err(token_file_error(path, &error));
-        }
+        std::fs::set_permissions(temp_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| token_file_error(temp_path, &error))?;
     }
     Ok(())
 }
@@ -528,6 +638,32 @@ fn token_file_error(path: &Path, error: &std::io::Error) -> IpcError {
             path.display()
         ),
     }
+}
+
+/// Emits one structured JSON log line for token cleanup to stderr.
+///
+/// `ap-api` has no logging-crate dependency, so this writes the daemon's
+/// level/event/field shape directly. Callers pass only paths and I/O errors;
+/// proof values are never passed.
+fn log_token_event(
+    level: &str,
+    event: &str,
+    client: Client,
+    path: &Path,
+    error: Option<&std::io::Error>,
+) {
+    let mut fields = json!({
+        "level": level,
+        "event": event,
+        "client": client.as_str(),
+        "path": path.display().to_string(),
+    });
+    if let Some(error) = error
+        && let Some(object) = fields.as_object_mut()
+    {
+        object.insert("error".to_owned(), json!(error.to_string()));
+    }
+    eprintln!("{fields}");
 }
 
 /// Answers one request. Implementations must be cheap to call from any thread:
@@ -831,7 +967,11 @@ pub async fn call(endpoint: &Endpoint, method: &str, params: Value) -> Result<Va
 ///
 /// A daemon from before keys per client wrote only the command line's key.
 /// When `client`'s own key file is absent, its call uses that one, and the
-/// daemon takes it for the command line.
+/// daemon takes it for the command line. When its own key file is present but
+/// stale and the daemon refuses it with [`UNAUTHORIZED`], the call is retried
+/// once with that shared key on a fresh connection, so a stale key left on
+/// disk does not lock the client out. If the retry also fails, its error is
+/// returned.
 ///
 /// # Errors
 ///
@@ -842,14 +982,30 @@ pub async fn call_as(
     method: &str,
     params: Value,
 ) -> Result<Value, IpcError> {
-    let stream = connect(endpoint).await?;
     let own = endpoint.token_path_for(client);
-    let presented = if own.exists() {
-        read_token_at(endpoint, &own)?
-    } else {
-        read_token(endpoint)?
-    };
-    let frame = request_frame(method, &params, &presented)?;
+    let shared = endpoint.token_path();
+    if own == shared || !own.exists() {
+        return call_with_token(endpoint, &shared, method, &params).await;
+    }
+    match call_with_token(endpoint, &own, method, &params).await {
+        Err(IpcError::Rpc(error)) if error.code == UNAUTHORIZED => {
+            call_with_token(endpoint, &shared, method, &params).await
+        }
+        result => result,
+    }
+}
+
+/// Opens a fresh connection, presents the key at `token_path`, and returns the
+/// parsed response.
+async fn call_with_token(
+    endpoint: &Endpoint,
+    token_path: &Path,
+    method: &str,
+    params: &Value,
+) -> Result<Value, IpcError> {
+    let stream = connect(endpoint).await?;
+    let presented = read_token_at(endpoint, token_path)?;
+    let frame = request_frame(method, params, &presented)?;
     let line = exchange_on(stream, &frame).await?;
     parse_response(&line)
 }
@@ -1236,7 +1392,7 @@ fn error_reply(id: &Value, error: &RpcError) -> Value {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use super::Endpoint;
+    use super::{Endpoint, IpcError, write_token};
 
     #[test]
     fn one_store_has_one_endpoint_however_it_is_spelled() {
@@ -1261,6 +1417,71 @@ mod tests {
             Endpoint::for_store(&odd),
             "the same file must name the same daemon"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_publish_removes_the_temp_file_and_never_names_the_secret() {
+        let dir = std::env::temp_dir().join(format!("algopal-ipc-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let target = dir.join("endpoint.app.token");
+        std::fs::create_dir(&target).expect("placeholder directory");
+        let proof = "super-secret-proof";
+
+        let error = write_token(&target, proof).expect_err("a file cannot replace a directory");
+        let message = match &error {
+            IpcError::Io { message } => message.clone(),
+            _ => String::new(),
+        };
+        assert!(
+            matches!(error, IpcError::Io { .. }),
+            "expected an io error, got {error:?}"
+        );
+        assert!(
+            message.contains("auth file"),
+            "the error should name the auth file, got: {message}"
+        );
+        assert!(
+            !message.contains(proof),
+            "the error must not include the proof value"
+        );
+
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .expect("read temp dir")
+            .map(|entry| {
+                entry
+                    .expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.starts_with(".endpoint.app.token.tmp-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "a failed write must remove its temporary file, left: {leftovers:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_published_token_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("algopal-ipc-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("endpoint.app.token");
+
+        write_token(&path, "secret-proof").expect("publish token");
+        let mode = std::fs::metadata(&path)
+            .expect("token metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the token file is restricted to its owner");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

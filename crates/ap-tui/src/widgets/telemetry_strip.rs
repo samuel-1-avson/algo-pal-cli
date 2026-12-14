@@ -9,9 +9,12 @@
 //!
 //! Every value is real or explicitly absent: `--` before a symbol or sample
 //! exists, `WS off` without a live feed, `OMS AWAIT` until a daemon answers and
-//! `OMS LOST` when it stops, `SYS ◌ SYNC` before the first measured frame. Nothing is simulated.
-//! The bands (`NOMINAL` / `ELEVATED` / `CRITICAL`) are spelled out, so colour
-//! is never the only signal. Fields drop by priority so the row never clips.
+//! `OMS LOST` when it stops, `SYS ◌ SYNC` before the first measured frame,
+//! `SYS ◇ DEBUG` in debug builds where frame draw times are shown but not
+//! banded (only the release binary matches the frame budget). Nothing is
+//! simulated. The bands (`NOMINAL` / `ELEVATED` / `CRITICAL`) are spelled out,
+//! so colour is never the only signal. Fields drop by priority so the row never
+//! clips.
 
 // The module is named after its central widget.
 #![allow(clippy::module_name_repetitions)]
@@ -289,21 +292,23 @@ fn system_fields(
         spans: vec![label("OMS "), Span::styled(oms, theme.style(oms_role))],
     });
     let system = telemetry.system_band();
+    let system_span = if let Some(band) = system {
+        Span::styled(
+            format!("{} {}", band_glyph(band), band.label()),
+            band_style(band, theme).add_modifier(Modifier::BOLD),
+        )
+    } else if telemetry.frame_timing_unbanded() {
+        // Debug builds draw slower than the release budget describes; show a
+        // neutral state instead of a severity word. A real network band is
+        // still reported above.
+        Span::styled("◇ DEBUG", theme.style(ColorRole::Muted))
+    } else {
+        Span::styled("◌ SYNC", theme.style(ColorRole::Muted))
+    };
     fields.push(Field {
         zone: Zone::System,
         priority: 15,
-        spans: vec![
-            label("SYS "),
-            system.map_or_else(
-                || Span::styled("◌ SYNC", theme.style(ColorRole::Muted)),
-                |band| {
-                    Span::styled(
-                        format!("{} {}", band_glyph(band), band.label()),
-                        band_style(band, theme).add_modifier(Modifier::BOLD),
-                    )
-                },
-            ),
-        ],
+        spans: vec![label("SYS "), system_span],
     });
     if !telemetry.frame_tape.is_empty() {
         fields.push(Field {

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
 use ap_core::instruments::InstrumentRegistry;
-use ap_core::ledger::{BookId, KillSwitchLevel};
+use ap_core::ledger::{BookId, KillSwitchLevel, LedgerEvent};
 use ap_core::money::{Price, Qty};
 use ap_core::types::{MarketQuote, RiskPolicy};
 use ap_core::{AccountId, BotId, OrderId};
@@ -1314,6 +1314,137 @@ fn a_resting_order_rests_again_after_a_restart() {
         .cost_basis;
     assert_eq!(cost, dec("5900"));
     assert_time_moves_forward(&service, written);
+}
+
+// --- AP-031: flatten client order ids do not repeat ---------------------------
+
+/// The `client_order_id` the submitted order with this id carries in the log.
+fn client_order_id_of(service: &OmsService, order_id: OrderId) -> String {
+    service
+        .store()
+        .read_range(1, 10_000)
+        .expect("read log")
+        .into_iter()
+        .find_map(|stored| match stored.entry.event {
+            LedgerEvent::OrderSubmitted { order, .. } if order.id == order_id => {
+                Some(order.client_order_id)
+            }
+            _ => None,
+        })
+        .expect("order submitted event")
+}
+
+#[test]
+fn a_flatten_after_a_restart_does_not_reuse_an_earlier_client_order_id() {
+    // AP-031: ids consumed by failed previews are not written to the log, so
+    // after a restart the shared counter can return to a value an old flatten
+    // already used. Reusing that client order id makes preview return the old,
+    // already-filled intent, and the flatten closes nothing.
+    let desk = Desk::new("flatten-restart", roomy());
+    let mut service = desk.open();
+    go_long(&mut service, "0.1");
+
+    // Failed previews consume the flatten's fresh id without writing events.
+    desk.market.quotes.lock().unwrap().remove(BTC);
+    for _ in 0..64 {
+        let refused = service.flatten(Actor::Operator, BookId::Manual, ts(100));
+        assert!(refused.is_err(), "a flatten without a quote must fail");
+    }
+    desk.market.set(BTC, "60000", ts(100));
+    let first = service
+        .flatten(Actor::Operator, BookId::Manual, ts(100))
+        .expect("first flatten");
+    assert_eq!(first.len(), 1, "one position, one close order");
+    let first_order = first[0];
+    let first_client_id = client_order_id_of(&service, first_order);
+    assert!(
+        first_client_id.starts_with("flatten-"),
+        "{first_client_id:?}"
+    );
+    // The flatten generates its client order id, intent id and order id in that
+    // order from the shared counter, so the order's random component is two
+    // above the client order id's counter.
+    let old_counter = first_order
+        .random()
+        .checked_sub(2)
+        .expect("counter above two");
+    service.pump(ts(200)).expect("close the first position");
+    assert_eq!(position(&service, BookId::Manual, BTC), Decimal::ZERO);
+    drop(service);
+
+    // A restart restores the counter from the last event, behind old_counter.
+    let mut service = desk.open();
+    desk.market.set(BTC, "60000", ts(1_000));
+    let intent = service
+        .preview(
+            Actor::Operator,
+            market(OrderSide::Buy, "0.1", "re-entry"),
+            ts(1_000),
+        )
+        .expect("second entry preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    let order = match service
+        .confirm(Actor::Operator, intent.id, ts(1_000))
+        .expect("confirm")
+    {
+        ConfirmOutcome::Order(order) => order,
+        other => panic!("expected an order, got {other:?}"),
+    };
+    service.pump(ts(1_100)).expect("second entry fill");
+
+    // Where the shared counter stands now, read from the ids the second entry
+    // just spent.
+    let mut highest = intent.id.random().max(order.random());
+    {
+        let account = service.projection().account(&account()).expect("account");
+        for (fill_id, fill) in &account.ledger.fills {
+            if fill.order_id == order {
+                highest = highest.max(fill_id.random());
+            }
+        }
+    }
+    let failed_previews = old_counter
+        .checked_sub(highest + 1)
+        .expect("failed previews must have pushed the old id ahead");
+
+    // Walk the counter back to old_counter with failed previews, which write
+    // nothing, then flatten the same position as the first flatten did.
+    desk.market.quotes.lock().unwrap().remove(BTC);
+    let head = service.store().head().expect("head").seq;
+    for _ in 0..failed_previews {
+        let refused = service.flatten(Actor::Operator, BookId::Manual, ts(1_200));
+        assert!(refused.is_err(), "a flatten without a quote must fail");
+    }
+    assert_eq!(
+        service.store().head().expect("head").seq,
+        head,
+        "refused previews must write no events"
+    );
+    desk.market.set(BTC, "60000", ts(1_200));
+    let second = service
+        .flatten(Actor::Operator, BookId::Manual, ts(1_200))
+        .expect("second flatten");
+    assert_eq!(second.len(), 1, "one position, one close order");
+    let second_order = second[0];
+    let second_client_id = client_order_id_of(&service, second_order);
+    assert_ne!(
+        second_client_id, first_client_id,
+        "a flatten after a restart must not reuse an earlier client order id"
+    );
+    assert_ne!(
+        second_order, first_order,
+        "the flatten must submit a new close, not return the old one"
+    );
+    service.pump(ts(1_300)).expect("close the second position");
+    assert_eq!(
+        position(&service, BookId::Manual, BTC),
+        Decimal::ZERO,
+        "the second flatten must close the new position"
+    );
 }
 
 // --- The harness itself -------------------------------------------------------

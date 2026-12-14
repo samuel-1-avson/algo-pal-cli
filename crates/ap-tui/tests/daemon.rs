@@ -630,6 +630,63 @@ fn the_kill_control_without_a_daemon_names_the_command_for_its_ledger() {
     }
 }
 
+#[test]
+fn a_long_ledger_path_in_the_kill_box_wraps_instead_of_being_elided() {
+    let path = "C:/Users/samue/.algopal-audit-20261213/agents/tui/soak/ledger.sqlite";
+    let mut state = AppState::new();
+    let _ = reduce(
+        &mut state,
+        Action::WatchDaemon(WatchedLedger {
+            path: path.into(),
+            named: true,
+        }),
+    );
+    let _ = reduce(&mut state, Action::SetMarketClock(noon()));
+    hears(&mut state, daemon());
+    let _ = reduce(&mut state, Action::KillSwitchRequested);
+    assert!(state.kill_confirm_visible(), "a confirmation opens");
+
+    let terminal = draw(&state, Workspace::Governance, 80, 24);
+    let buffer = terminal.backend().buffer();
+    let text = (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("STOP TRADING"), "box missing:\n{text}");
+    // Read the popup's interior, between its double-line side borders.
+    let inside: String = text
+        .lines()
+        .filter(|line| line.contains('║'))
+        .map(|line| {
+            let chars: Vec<char> = line.chars().collect();
+            let start = chars
+                .iter()
+                .position(|character| *character == '║')
+                .expect("left border")
+                + 1;
+            let end = chars
+                .iter()
+                .rposition(|character| *character == '║')
+                .expect("right border");
+            chars[start..end].iter().collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let flat: String = inside.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains("soak/ledger.sqlite"),
+        "the ledger path's tail was elided:\n{inside}"
+    );
+    assert!(
+        text.contains("Type HALT and press Enter"),
+        "the confirmation row must stay inside the grown box:\n{text}"
+    );
+}
+
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }

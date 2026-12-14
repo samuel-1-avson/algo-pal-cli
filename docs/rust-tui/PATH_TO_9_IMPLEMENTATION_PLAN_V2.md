@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Proposed v2 — supersedes `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN.md` (v1) |
 | Date | 2026-12-14 |
-| Baseline commit | `cef9f65` on `phase-5/engine-oms-risk` (`D-111` + `D-112` `[KILL]` committed; clean tracked tree; 2,320 tests passed, 10 skipped) |
+| Baseline commit | `03815e2` on `phase-5/engine-oms-risk` (`D-112` + `D-113` committed; `T-00a` slices 2–8 + `O-01` docs done, awaiting owner commit approval; 2,346 tests passed, 10 skipped after slices 2–8) |
 | Current verified score | **6.2 / 10** overall (**6.9 / 10** core engine excluding unstarted Phase 6–8 crates; replaces v1's stale 7.6/10 — see §3) |
 | Target score | **9.0+ / 10** (earned by code + 3-OS CI + 8 weeks external field evidence) |
 | Execution model | 1 solo lead engineer + up to 2 concurrent AI coding agent sessions (3 tracks: A, B, C) |
@@ -35,9 +35,9 @@ Every package, tool, plugin, and operational runbook in this plan obeys all eigh
 
 | Metric | Current Value |
 | --- | --- |
-| **Baseline / Active Branch** | `cef9f65` on `phase-5/engine-oms-risk` (local only, unpushed) |
-| **Completed Packages / Slices** | `0 / 45` core packages complete (`T-00a` in progress: 2 of 9 slices done — `D-112` `[KILL]` committed at `cef9f65`; `AP-027` `audit verify --store <missing>` done, awaiting commit approval) |
-| **Currently Active** | `T-00a` → Slice 2 (`AP-028`: bot registry named per ledger, fail closed on I/O error) — next |
+| **Baseline / Active Branch** | `03815e2` on `phase-5/engine-oms-risk` (local only, unpushed) |
+| **Completed Packages / Slices** | `0 / 45` core packages complete (`T-00a` slices 0–8 done — `AP-027` committed at `03815e2`, slices 2–8 uncommitted; `O-01` README + PRIVACY done, uncommitted) |
+| **Currently Active** | Awaiting owner approval to commit `T-00a` slices 2–8 + `O-01`; next parallel wave: `V-01` (preflight), `V-02a` (licenses + `AP-025`), `O-01a` (installer + manifests) |
 | **Remaining** | 45 core packages (+ 2 optional: `R-05`, `M-08`), starting with Run-4-safe Sprint 0 (`T-00a`, `O-01`, `V-01`, `O-01a`, `V-02a`) |
 | **Hard Freeze Until `2026-12-21T03:30Z`** | Run 4 (`C:\Users\samue\.algopal\soak-e07c`, pid 19480) — read-only; no daemon restart or Schema v3 (`T-04`) until Run 4 closes |
 

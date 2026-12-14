@@ -59,6 +59,69 @@ pub(crate) fn sanitize(text: &str) -> String {
         .collect()
 }
 
+/// Width of one character in terminal cells, without allocating.
+fn char_width(character: char) -> usize {
+    let mut buffer = [0u8; 4];
+    text_width(character.encode_utf8(&mut buffer))
+}
+
+/// Word-wraps `text` into lines of at most `width` terminal cells.
+///
+/// Breaks between words where it can and inside a word when a single token
+/// (a file path, a URL) is wider than a whole line. Runs of whitespace collapse
+/// to one space between words; a width of zero yields no lines.
+#[must_use]
+pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_width = 0usize;
+
+    for word in text.split_whitespace() {
+        let word_width = text_width(word);
+        let gap = usize::from(!current.is_empty());
+        if current_width + gap + word_width <= width {
+            if gap == 1 {
+                current.push(' ');
+            }
+            current.push_str(word);
+            current_width += gap + word_width;
+            continue;
+        }
+        if !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+            current_width = 0;
+        }
+        if word_width <= width {
+            current.push_str(word);
+            current_width = word_width;
+            continue;
+        }
+        // The token is wider than a line: cut it between characters.
+        let mut chunk = String::new();
+        let mut chunk_width = 0usize;
+        for character in word.chars() {
+            let width_of_character = char_width(character);
+            if chunk_width + width_of_character > width && !chunk.is_empty() {
+                lines.push(std::mem::take(&mut chunk));
+                chunk_width = 0;
+            }
+            chunk.push(character);
+            chunk_width += width_of_character;
+        }
+        if !chunk.is_empty() {
+            current = chunk;
+            current_width = chunk_width;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
 /// Cuts `text` to at most `max` terminal cells, between character boundaries.
 ///
 /// Returns an owned string because the cut point may fall inside a multi-byte
@@ -92,7 +155,31 @@ pub(crate) fn elide(text: &str, max: usize) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{elide, sanitize, truncate_to_width};
+    use super::{elide, sanitize, truncate_to_width, wrap_text};
+
+    #[test]
+    fn wrapping_breaks_at_words_and_inside_long_tokens() {
+        assert_eq!(wrap_text("short message", 20), vec!["short message"]);
+        assert_eq!(
+            wrap_text("STOPPED NOTHING: algopal kill halt", 16),
+            vec!["STOPPED NOTHING:", "algopal kill", "halt"]
+        );
+
+        // A single path longer than a line is broken between characters, never
+        // dropped, and every row fits the budget.
+        let path = "\"C:/Users/samue/.algopal-audit/agents/tui/ledger.sqlite\"";
+        let wrapped = wrap_text(path, 12);
+        assert_eq!(wrapped.concat(), path);
+        assert!(wrapped.iter().all(|line| super::text_width(line) <= 12));
+
+        // Wide characters are measured in cells, not characters.
+        let wide = wrap_text("日本語テスト", 5);
+        assert_eq!(wide, vec!["日本", "語テ", "スト"]);
+        assert!(wide.iter().all(|line| super::text_width(line) <= 5));
+
+        assert!(wrap_text("ignored", 0).is_empty());
+        assert!(wrap_text("   ", 10).is_empty());
+    }
 
     #[test]
     fn truncation_counts_cells_not_bytes() {

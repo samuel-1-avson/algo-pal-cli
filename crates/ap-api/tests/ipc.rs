@@ -343,6 +343,157 @@ async fn an_app_without_its_own_key_uses_the_shared_one() {
     assert_eq!(who, json!("cli"));
 }
 
+/// A stale app key left on disk by a crashed daemon must not lock the app out:
+/// when the server refuses it, the app retries once with the shared key.
+#[tokio::test]
+async fn a_stale_app_token_falls_back_to_the_shared_key() {
+    let endpoint = endpoint("stale-call");
+    start(&endpoint).await;
+    std::fs::write(endpoint.token_path_for(Client::App), b"stale-token").unwrap();
+    let who = call_as(&endpoint, Client::App, "who", Value::Null)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("a stale app key must fall back to the shared key: {error:?}")
+        });
+    assert_eq!(
+        who,
+        json!("cli"),
+        "the shared key identifies the caller as the command line"
+    );
+}
+
+/// A stale app key present before the daemon binds is replaced with a fresh
+/// key that the daemon knows, so the app is still taken for the app.
+#[tokio::test]
+async fn a_stale_app_token_left_before_start_is_replaced_with_a_working_app_key() {
+    let endpoint = endpoint("stale-start");
+    std::fs::write(endpoint.token_path_for(Client::App), b"stale-token").unwrap();
+    start(&endpoint).await;
+    let who = call_as(&endpoint, Client::App, "who", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(who, json!("app"));
+}
+
+/// Startup replaces stale keys atomically (a rename, not an in-place rewrite)
+/// and leaves no temporary files behind; dropping the listener removes both.
+#[tokio::test]
+async fn bind_replaces_stale_tokens_atomically_and_removes_every_key_on_drop() {
+    let endpoint = endpoint("stale-bind");
+    let shared_path = endpoint.token_path_for(Client::CommandLine);
+    let app_path = endpoint.token_path_for(Client::App);
+    std::fs::write(&shared_path, b"stale-shared").unwrap();
+    std::fs::write(&app_path, b"stale-token").unwrap();
+    #[cfg(unix)]
+    let stale_inodes = {
+        use std::os::unix::fs::MetadataExt;
+        (
+            std::fs::metadata(&shared_path).unwrap().ino(),
+            std::fs::metadata(&app_path).unwrap().ino(),
+        )
+    };
+
+    let listener = bind(&endpoint).unwrap();
+
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("no key at {}: {error}", path.display()))
+            .trim()
+            .to_owned()
+    };
+    let shared = read(&shared_path);
+    let app = read(&app_path);
+    assert!(shared_path.exists(), "bind writes the shared key");
+    assert!(app_path.exists(), "bind writes the app key");
+    assert_ne!(shared, "stale-shared", "the stale shared key is replaced");
+    assert_ne!(app, "stale-token", "the stale app key is replaced");
+    assert_eq!(shared.len(), 32);
+    assert_eq!(app.len(), 32);
+    assert_ne!(shared, app);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_ne!(
+            std::fs::metadata(&shared_path).unwrap().ino(),
+            stale_inodes.0,
+            "the shared key is published by atomic rename, not rewritten in place"
+        );
+        assert_ne!(
+            std::fs::metadata(&app_path).unwrap().ino(),
+            stale_inodes.1,
+            "the app key is published by atomic rename, not rewritten in place"
+        );
+    }
+
+    let parent = app_path.parent().unwrap();
+    let app_name = app_path.file_name().unwrap().to_string_lossy().into_owned();
+    let shared_name = shared_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let leftovers: Vec<String> = std::fs::read_dir(parent)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with(&format!(".{app_name}.tmp-"))
+                || name.starts_with(&format!(".{shared_name}.tmp-"))
+        })
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no temporary token files remain: {leftovers:?}"
+    );
+
+    drop(listener);
+    assert!(
+        !shared_path.exists(),
+        "dropping the listener removes the shared key"
+    );
+    assert!(
+        !app_path.exists(),
+        "dropping the listener removes the app key"
+    );
+}
+
+/// The fallback must not hide a real authentication failure: when both keys
+/// are wrong, the call still fails with UNAUTHORIZED.
+#[tokio::test]
+async fn a_stale_app_token_and_a_bad_shared_key_still_fail_unauthorized() {
+    let endpoint = endpoint("both-wrong");
+    start(&endpoint).await;
+    std::fs::write(endpoint.token_path_for(Client::App), b"stale-token").unwrap();
+    std::fs::write(endpoint.token_path(), b"also-stale").unwrap();
+    match call_as(&endpoint, Client::App, "who", Value::Null).await {
+        Err(IpcError::Rpc(error)) => assert_eq!(error.code, UNAUTHORIZED),
+        other => panic!("expected unauthorized, got {other:?}"),
+    }
+}
+
+/// A stale key that cannot be removed fails the bind instead of being
+/// silently ignored or published over.
+#[tokio::test]
+async fn a_stale_token_that_cannot_be_removed_fails_bind() {
+    let endpoint = endpoint("stale-dir");
+    let path = endpoint.token_path_for(Client::App);
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::write(endpoint.token_path(), b"stale-shared").unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    match bind(&endpoint) {
+        Err(IpcError::Io { message }) => {
+            assert!(
+                message.contains("auth file"),
+                "the error should name the auth file, got: {message}"
+            );
+        }
+        other => panic!("expected an io error from bind, got {other:?}"),
+    }
+
+    std::fs::remove_dir(&path).unwrap();
+    let _ = std::fs::remove_file(endpoint.token_path());
+}
+
 /// AP-023: a line is refused once it is longer than the limit, before it ends,
 /// so a client cannot make the server hold an endless line.
 #[tokio::test]

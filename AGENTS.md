@@ -17,7 +17,7 @@ Algo Pal is a terminal-first quantitative research and paper-trading platform wi
 
 1. `docs/rust-tui/PLAN_V2_STATUS.md`: **live Path to 9 v2 execution board, active micro-slice, Run 4 guardrails, and step-by-step build memory log. Read FIRST on every builder turn and update after every slice.**
 2. `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md`: **active v2 implementation plan (45 core + 2 optional packages, Gates G1–G7, Appendix H working rules). Load the `algopal-path-to-9-builder` Hermes skill before editing code.**
-3. `docs/rust-tui/PROGRESS.md`: current phase, historical task board, decisions (next: `D-113`), backlog (next: `B-73`), blockers. Keep updated alongside `PLAN_V2_STATUS.md`.
+3. `docs/rust-tui/PROGRESS.md`: current phase, historical task board, decisions and backlog (next free IDs live in `PLAN_V2_STATUS.md` §1), blockers. Keep updated alongside `PLAN_V2_STATUS.md`.
 4. `docs/rust-tui/ROADMAP_AND_IMPLEMENTATION_PLAN.md`: phases, deliverables, exit criteria, port map, parity contract, Definition of Done.
 5. `docs/rust-tui/TARGET_ARCHITECTURE.md`: the design to implement.
 6. `docs/rust-tui/FEATURES_AND_TECH_STACK.md`: features by priority, chosen crates.

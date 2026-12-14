@@ -27,7 +27,7 @@ use ap_strategy::StrategyId;
 use ap_tui::workspaces::markets;
 use ap_tui::{
     Action, AppState, Effect, InProcessClient, Keymap, UtcClock, Workspace, clock_actions,
-    normal_mode_action, reduce,
+    execute_effect, normal_mode_action, reduce,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use jiff::Timestamp;
@@ -294,6 +294,95 @@ fn a_live_bar_only_lands_in_a_series_from_its_own_venue() {
     assert_eq!(
         series.candles.last().map(|bar| bar.close),
         Some(Price::try_from("101").unwrap())
+    );
+}
+
+#[test]
+fn a_live_bar_keeps_an_explicitly_loaded_720_bar_window() {
+    fn flat_candle(open_ms: i64) -> Candle {
+        Candle {
+            time: instant(open_ms),
+            open: Price::try_from("100").unwrap(),
+            high: Price::try_from("100").unwrap(),
+            low: Price::try_from("100").unwrap(),
+            close: Price::try_from("100").unwrap(),
+            volume: Qty::try_from("1").unwrap(),
+            trades: Some(1),
+        }
+    }
+
+    let mut state = markets_state();
+    let _ = reduce(&mut state, Action::EnableLiveFeed(ProviderId::Hyperliquid));
+    // A 30-day `:candles --limit 720` (or `:backtest --from` window) window.
+    let candles = (0..720_i64)
+        .map(|hour| flat_candle(OPEN_MS + hour * HOUR_MS))
+        .collect();
+    let _ = reduce(
+        &mut state,
+        Action::CandlesLoaded(Box::new(CandlesResponse {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: Timeframe::H1,
+            venue: Some(ProviderId::Hyperliquid),
+            candles,
+        })),
+    );
+
+    let _ = reduce(
+        &mut state,
+        Action::LiveMarketEvent(Box::new(MarketEvent::Bar(hourly_bar(
+            ProviderId::Hyperliquid,
+            720,
+            "101",
+            0,
+        )))),
+    );
+    let series = state.data().candles.as_ref().expect("chart loaded");
+    assert_eq!(
+        series.candles.len(),
+        721,
+        "the live bar must not trim an explicitly loaded 720-bar series to 500"
+    );
+    assert_eq!(
+        series.candles.first().map(|candle| candle.time),
+        Some(instant(OPEN_MS)),
+        "the oldest loaded bar is still the first bar"
+    );
+    assert_eq!(
+        series.candles.last().map(|candle| candle.time),
+        Some(instant(OPEN_MS + 720 * HOUR_MS)),
+        "the live bar landed at the end"
+    );
+}
+
+#[test]
+fn the_app_backtest_command_uses_every_bar_in_the_from_window() {
+    let dir = TempDir::new("backtest-720");
+    let client = InProcessClient::with_store(two_venue_store(&dir, 720));
+    let now = instant(OPEN_MS + 720 * HOUR_MS);
+    let mut state = AppState::new();
+    let _ = reduce(&mut state, Action::OpenCommandLine);
+    let effects = reduce(
+        &mut state,
+        Action::CommandLineSubmit {
+            input: "backtest --strategy ema_crossover --symbol BTC/USD --tf 1h --from 2026-01-01"
+                .to_owned(),
+            now,
+        },
+    );
+    let effect = effects
+        .into_iter()
+        .next()
+        .expect("the command emits an effect");
+    assert!(
+        matches!(effect, Effect::Backtest(_)),
+        "expected one backtest effect, got {effect:?}"
+    );
+    let action = execute_effect(&client, &effect).expect("the client answers the backtest");
+    let _ = reduce(&mut state, action);
+    let result = state.data().backtest.as_ref().expect("backtest report");
+    assert_eq!(
+        result.candle_count, 720,
+        "the app's :backtest must use all 720 bars in the --from window"
     );
 }
 

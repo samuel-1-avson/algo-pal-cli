@@ -19,7 +19,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 use crate::theme::{ColorRole, ResolvedTheme, active as active_theme};
-use crate::widgets::{elide, sanitize, text_width};
+use crate::widgets::{elide, sanitize, text_width, wrap_text};
 
 /// Toasts are at most this many rows tall; the oldest is dropped first.
 pub const MAX_VISIBLE_TOASTS: usize = 3;
@@ -29,6 +29,10 @@ const TOAST_WIDTH: u16 = 46;
 
 /// Horizontal inset from the right edge.
 const TOAST_INSET: u16 = 2;
+
+/// Most rows one toast may use before its remaining words are elided. A
+/// 46-column toast carrying a long `--store` command needs about six rows.
+const MAX_TOAST_ROWS: usize = 6;
 
 /// How serious a toast is.
 ///
@@ -226,18 +230,121 @@ impl Default for Toasts {
     }
 }
 
-/// The rectangle the toast stack occupies, above the footer and inset from the
-/// right edge. Empty when there is nothing to show.
-#[must_use]
-pub fn area(viewport: Rect, footer: Rect, count: usize) -> Rect {
-    if count == 0 {
-        return Rect::default();
+/// Most rows the stack may cover: half the space above the footer, so a long
+/// message never hides the workspace behind it. A very short terminal still
+/// gets one row when there is room for it; the newest toasts win the cap.
+fn max_stack_rows(viewport: Rect, footer: Rect) -> u16 {
+    let available = if footer.height > 0 {
+        footer.y.saturating_sub(viewport.y)
+    } else {
+        viewport.height
+    };
+    if available == 0 {
+        0
+    } else {
+        (available / 2).max(1)
     }
-    let height = u16::try_from(count.min(MAX_VISIBLE_TOASTS)).unwrap_or(1);
-    let width = viewport
+}
+
+/// Toast stack width for `viewport`: 46 cells, inset from both edges.
+fn toast_width(viewport: Rect) -> u16 {
+    viewport
         .width
         .saturating_sub(TOAST_INSET * 2)
-        .min(TOAST_WIDTH);
+        .min(TOAST_WIDTH)
+}
+
+/// The severity bar and word before the message: `▌ ℹ INFO `.
+fn prefix_of(toast: &Toast) -> String {
+    format!(
+        " {} {} ",
+        toast.severity().glyph(),
+        toast.severity().label()
+    )
+}
+
+/// Wraps a toast's message to the cells left beside its prefix, capped at
+/// `max_rows`; anything past the cap ends in an ellipsis on the last row.
+fn wrapped_message(toast: &Toast, available: usize, max_rows: usize) -> Vec<String> {
+    let cap = max_rows.max(1);
+    let mut lines = wrap_text(toast.message(), available);
+    if lines.len() > cap {
+        let tail = lines.split_off(cap - 1).join(" ");
+        lines.push(elide(&tail, available));
+    }
+    lines
+}
+
+/// One toast laid out inside the stack: its prefix, wrapped body rows, and
+/// the body width those rows fit.
+struct PlacedToast<'a> {
+    toast: &'a Toast,
+    prefix: String,
+    available: usize,
+    body: Vec<String>,
+}
+
+impl PlacedToast<'_> {
+    /// Rows this toast occupies; an empty body still keeps its severity row.
+    fn height(&self) -> usize {
+        self.body.len().max(1)
+    }
+}
+
+/// Places the newest toasts first until each toast's rows no longer fit in
+/// [`max_stack_rows`]; older toasts are dropped whole. Returns oldest-first so
+/// the stack reads top to bottom.
+fn place<'a>(viewport: Rect, footer: Rect, toasts: &'a Toasts) -> Vec<PlacedToast<'a>> {
+    let width = toast_width(viewport);
+    let cap = usize::from(max_stack_rows(viewport, footer));
+    let mut placed: Vec<PlacedToast<'a>> = Vec::new();
+    let mut rows = 0usize;
+    if width == 0 || cap == 0 {
+        return placed;
+    }
+    for toast in toasts.visible().iter().rev() {
+        let remaining = cap.saturating_sub(rows);
+        if remaining == 0 {
+            break;
+        }
+        let prefix = prefix_of(toast);
+        let available = usize::from(width).saturating_sub(1 + text_width(&prefix));
+        // The newest toast always shows, clipped to the remaining budget; an
+        // older toast is shown only if its whole body fits.
+        let limit = if rows == 0 {
+            remaining.min(MAX_TOAST_ROWS)
+        } else {
+            MAX_TOAST_ROWS
+        };
+        let body = wrapped_message(toast, available, limit);
+        let height = body.len().max(1);
+        if rows > 0 && height > remaining {
+            break;
+        }
+        rows += height;
+        placed.push(PlacedToast {
+            toast,
+            prefix,
+            available,
+            body,
+        });
+    }
+    placed.reverse();
+    placed
+}
+
+/// The rectangle the toast stack occupies, above the footer and inset from the
+/// right edge, tall enough for the wrapped messages up to the stack cap. Empty
+/// when there is nothing to show.
+#[must_use]
+pub fn area(viewport: Rect, footer: Rect, toasts: &Toasts) -> Rect {
+    let placed = place(viewport, footer, toasts);
+    let rows: usize = placed.iter().map(PlacedToast::height).sum();
+    if rows == 0 {
+        return Rect::default();
+    }
+    let width = toast_width(viewport);
+    let height = u16::try_from(rows).unwrap_or(u16::MAX);
     let x = viewport
         .right()
         .saturating_sub(width)
@@ -267,45 +374,55 @@ pub fn render_with_theme(
     toasts: &Toasts,
     theme: &ResolvedTheme,
 ) {
-    let visible = toasts.visible();
-    let area = area(viewport, footer, visible.len());
-    if area.is_empty() {
+    let placed = place(viewport, footer, toasts);
+    let area = area(viewport, footer, toasts);
+    if placed.is_empty() || area.is_empty() {
         return;
     }
     frame.render_widget(Clear, area);
     let bg_style = theme.surface_alt_style();
-    for (index, toast) in visible.iter().enumerate() {
-        let Ok(offset) = u16::try_from(index) else {
-            break;
-        };
-        let row = Rect::new(area.x, area.y.saturating_add(offset), area.width, 1);
-        frame.render_widget(
-            Paragraph::new(line_for(toast, area.width, theme)).style(bg_style),
-            row,
-        );
+    let mut y = area.y;
+    for placed_toast in &placed {
+        for line in rows_for(placed_toast, theme) {
+            let row = Rect::new(area.x, y, area.width, 1);
+            frame.render_widget(Paragraph::new(line).style(bg_style), row);
+            y = y.saturating_add(1);
+        }
     }
 }
 
-/// Builds one toast row, eliding the message to the available width.
-fn line_for(toast: &Toast, width: u16, theme: &ResolvedTheme) -> Line<'static> {
-    let severity = toast.severity();
+/// Builds the rows for one toast: the prefix on the first row and the same
+/// indent on continuation rows, every row padded to the stack width.
+fn rows_for(placed: &PlacedToast<'_>, theme: &ResolvedTheme) -> Vec<Line<'static>> {
+    let severity = placed.toast.severity();
     let role_style = if severity == ToastSeverity::Info {
         theme.info_style().add_modifier(Modifier::BOLD)
     } else {
         theme.style(severity.role()).add_modifier(Modifier::BOLD)
     };
     let bar = "▌";
-    let prefix = format!(" {} {} ", severity.glyph(), severity.label());
-    let prefix_width = text_width(bar) + text_width(&prefix);
-    let available = usize::from(width).saturating_sub(prefix_width);
-    let message = elide(toast.message(), available);
-    let pad = available.saturating_sub(text_width(&message));
-    Line::from(vec![
+    let indent = " ".repeat(1 + text_width(&placed.prefix));
+    let first_text = placed.body.first().map_or("", String::as_str);
+    let mut lines = vec![Line::from(vec![
         Span::styled(bar, role_style),
-        Span::styled(prefix, role_style),
-        Span::styled(message, theme.bright_style()),
-        Span::styled(" ".repeat(pad), Style::default()),
-    ])
+        Span::styled(placed.prefix.clone(), role_style),
+        Span::styled(first_text.to_owned(), theme.bright_style()),
+        Span::styled(
+            " ".repeat(placed.available.saturating_sub(text_width(first_text))),
+            Style::default(),
+        ),
+    ])];
+    for continuation in placed.body.iter().skip(1) {
+        lines.push(Line::from(vec![
+            Span::styled(indent.clone(), Style::default()),
+            Span::styled(continuation.clone(), theme.bright_style()),
+            Span::styled(
+                " ".repeat(placed.available.saturating_sub(text_width(continuation))),
+                Style::default(),
+            ),
+        ]));
+    }
+    lines
 }
 
 #[cfg(test)]

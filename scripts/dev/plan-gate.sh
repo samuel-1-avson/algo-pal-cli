@@ -22,7 +22,14 @@ if [[ -z "${CARGO_TARGET_DIR:-}" ]] || { [[ ! -d "${CARGO_TARGET_DIR}" ]] && [[ 
 fi
 
 # Isolated sandbox dirs — never point at ~/.algopal/soak-e07c.
-SANDBOX_ROOT="${ALGOPAL_GATE_SANDBOX:-C:/Users/samue/.algopal-audit-20261213}"
+# NOTE: ALGOPAL_GATE_SANDBOX is only an *input* to this script. It must never
+# reach child processes: ap-config reads every ALGOPAL_* env var as a config
+# override, so an inherited ALGOPAL_GATE_SANDBOX becomes the unknown setting
+# `gate_sandbox` and breaks any test that spawns the real `algopal` binary
+# (e.g. daemon_logging_e2e). Keep the input name for compatibility but unset it
+# before anything runs.
+SANDBOX_ROOT="${ALGOPAL_GATE_SANDBOX:-${GATE_SANDBOX:-C:/Users/samue/.algopal-audit-20261213}}"
+unset ALGOPAL_GATE_SANDBOX GATE_SANDBOX
 mkdir -p "$SANDBOX_ROOT/tmp" "$SANDBOX_ROOT/logs" "$SANDBOX_ROOT/iso"/{config,data,cache,logs,history}
 
 export PATH="/c/Users/samue/.cargo/bin:/c/Program Files/Git/cmd:$PATH"

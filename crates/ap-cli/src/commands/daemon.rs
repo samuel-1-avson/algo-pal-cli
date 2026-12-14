@@ -87,7 +87,8 @@ use ap_core::instruments::InstrumentRegistry;
 use ap_core::money::{Price, Qty};
 use ap_data::{BookDelta, BookSnapshot};
 use ap_engine::{
-    BotControl, BotRecord, BotSize, BotSpec, BotState, Engine, EngineStatus, RegistryFile,
+    BotControl, BotRecord, BotSize, BotSpec, BotState, Engine, EngineStatus, RegistryError,
+    RegistryFile,
 };
 use ap_oms::{OmsService, TradePrint};
 use ap_strategy::StrategyId;
@@ -1272,14 +1273,49 @@ impl Core {
     }
 }
 
-/// Rehydrates the bot registry that lives beside `store`.
+/// Rehydrates the bot registry that lives beside `store` at its per-ledger
+/// name (`<store file name>.bots.json`).
 ///
-/// A registry this build cannot read must not keep the ledger daemon down: it
-/// is moved aside as `bots.json.bad` and the engine starts empty, with the
-/// reason printed. Losing bot definitions is visible at once (`bots list`); a
-/// daemon that will not start hides the ledger as well.
+/// Before loading, a legacy shared `bots.json` in the same folder is moved to
+/// the per-ledger name when the per-ledger registry does not exist yet. Once
+/// the per-ledger registry exists, any legacy `bots.json` is left alone. An
+/// adopted file is printed and logged.
+///
+/// A registry this build cannot parse or understand must not keep the ledger
+/// daemon down: it is moved aside as `<registry>.json.bad` and the engine
+/// starts empty, with the reason printed and logged. Losing bot definitions is
+/// visible at once (`bots list`); a daemon that will not start hides the
+/// ledger as well.
+///
+/// An I/O error is different: when the registry exists but cannot be read (or
+/// the legacy file cannot be adopted), the daemon cannot tell whether bots were
+/// configured, so it refuses to start instead of abandoning or overwriting
+/// them (AP-028).
 fn open_engine(store: &Path, out: &mut Output) -> Result<(Engine, RegistryFile), CliError> {
     let file = RegistryFile::beside_ledger(store);
+    match file.adopt_legacy() {
+        Ok(Some(legacy)) => {
+            out.text(&format!(
+                "bot registry {} adopted from legacy {}",
+                path_text(file.path()),
+                path_text(&legacy)
+            ))?;
+            tracing::warn!(
+                registry = %path_text(file.path()),
+                legacy = %path_text(&legacy),
+                "legacy bot registry moved to the per-ledger name"
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::error!(
+                registry = %path_text(file.path()),
+                %error,
+                "bot registry could not be migrated; refusing to start"
+            );
+            return Err(CliError::new(ErrorKind::Config, error.to_string()));
+        }
+    }
     let mut engine = Engine::new();
     match file.load() {
         Ok(bots) => {
@@ -1290,6 +1326,14 @@ fn open_engine(store: &Path, out: &mut Output) -> Result<(Engine, RegistryFile),
                 )
             })?;
         }
+        Err(error @ RegistryError::Io { .. }) => {
+            tracing::error!(
+                registry = %path_text(file.path()),
+                %error,
+                "bot registry could not be read; refusing to start"
+            );
+            return Err(CliError::new(ErrorKind::Config, error.to_string()));
+        }
         Err(error) => {
             let aside = file.path().with_extension("json.bad");
             let _ = std::fs::rename(file.path(), &aside);
@@ -1297,6 +1341,12 @@ fn open_engine(store: &Path, out: &mut Output) -> Result<(Engine, RegistryFile),
                 "bot registry moved aside to {}: {error}",
                 path_text(&aside)
             ))?;
+            tracing::warn!(
+                registry = %path_text(file.path()),
+                aside = %path_text(&aside),
+                %error,
+                "bot registry moved aside; starting empty"
+            );
         }
     }
     Ok((engine, file))

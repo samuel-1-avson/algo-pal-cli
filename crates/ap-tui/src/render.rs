@@ -149,7 +149,7 @@ pub fn ascii_fallback(character: char) -> &'static str {
         }
         '▀' | '▔' => "\"",
         '●' | '◆' | '◈' | '■' | '★' | '•' => "*",
-        '○' | '◐' | '◑' | '◒' | '◓' | '◯' | '□' => "o",
+        '○' | '◇' | '◐' | '◑' | '◒' | '◓' | '◯' | '□' => "o",
         '▲' | '△' | '↑' | '⇡' => "^",
         '▼' | '▽' | '↓' | '⇣' | '✓' | '✔' => "v",
         '◄' | '◀' | '←' | '«' | '‹' => "<",
@@ -532,9 +532,16 @@ fn plain_telemetry_line(state: &AppState) -> String {
             |us| format!("{:.2}ms", f64::from(us) / 1_000.0),
         )
     };
-    let band = telemetry
-        .system_band()
-        .map_or("SYNC", crate::chrome::TelemetryBand::label);
+    let band = telemetry.system_band().map_or_else(
+        || {
+            if telemetry.frame_timing_unbanded() {
+                "DEBUG"
+            } else {
+                "SYNC"
+            }
+        },
+        crate::chrome::TelemetryBand::label,
+    );
     let oms = match state.daemon_link() {
         DaemonLink::Absent => "AWAITING DAEMON",
         DaemonLink::Live(_) => "CONNECTED",

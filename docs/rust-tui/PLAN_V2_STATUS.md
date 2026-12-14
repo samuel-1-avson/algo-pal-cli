@@ -8,21 +8,21 @@
 | Field | Value |
 | --- | --- |
 | **Active branch** | `phase-5/engine-oms-risk` (local only, unpushed) |
-| **Baseline commit** | `cef9f65` (`D-112` `[KILL]` button on top of `d803f93` `D-111` caller identity) |
-| **Active package / slice** | `T-00a` → Slice 2: **`AP-028`** (bot registry named per ledger, fail closed on read/write error) — **NEXT** (Slice 1 `AP-027` done, uncommitted) |
+| **Baseline commit** | `03815e2` (`AP-027` + `D-113` on `257ce17` execution board on `cef9f65` `D-112`; `T-00a` slices 0–1 committed) |
+| **Active package / slice** | `T-00a` Slices 0–8 + `O-01` docs **DONE, uncommitted** — awaiting owner approval to commit; next wave: `V-01`, `V-02a`, `O-01a` (safe during Run 4) |
 | **Active Run 4 Guardrail** | **DO NOT TOUCH** `C:\Users\samue\.algopal\soak-e07c` (pid 19480, scheduled task `Algo Pal daemon check (7-day run)`, `bin\algopal-20261214.exe`). Ends **`2026-12-21T03:30Z`**. Read-only inspection only. |
-| **Next doc IDs** | Decision: **`D-114`** · Backlog: **`B-73`** |
-| **Last known full gate** | `2026-12-14` (`AP-027` uncommitted): 2,321 passed, 10 skipped; parity 6/6; fmt/clippy/doctests/deny/audit exit 0 |
-| **Build target & cleanup** | `CARGO_TARGET_DIR` = `C:/Users/samue/.algopal-audit-20261213/target` (18.98 GB, C: 47.90 GB free after Tier-1 clean) · Cleanup: `bash scripts/dev/plan-gate.sh cleanup --dry-run` |
+| **Next doc IDs** | Decision: **`D-119`** · Backlog: **`B-74`** (B-73 reserved for O-04 News/Calendar empty state) |
+| **Last known full gate** | `2026-12-14 18:52Z` (`T-00a` slices 2–8 + `plan-gate.sh` env fix): 2,346 passed, 10 skipped; parity 6/6; fmt/clippy/doctests/deny/audit exit 0 |
+| **Build target & cleanup** | `CARGO_TARGET_DIR` = `C:/Users/samue/.algopal-audit-20261213/target` (~12 GB, C: 41 GB free after full gate) · Cleanup: `bash scripts/dev/plan-gate.sh cleanup --dry-run` |
 
 ### Gate Progress Summary (45 Core + 2 Optional = 47 Packages)
 
 | Gate | Scope | Done | In Progress | Remaining | Status |
 | --- | --- | ---: | ---: | ---: | --- |
-| **G1 — Trust Loop** | `T-00a..T-07a` (10 pkgs) | 0 | 1 (`T-00a` partial: `D-112` committed, `AP-027` done uncommitted) | 9 | Sprint 0 active (`T-00a` safe during Run 4) |
+| **G1 — Trust Loop** | `T-00a..T-07a` (10 pkgs) | 0 | 1 (`T-00a` slices 0–8 done; slices 2–8 uncommitted) | 9 | Sprint 0 active (`T-00a` safe during Run 4) |
 | **G2 — Prove & Ship** | `V-01..V-06` (7 pkgs) | 0 | 0 | 7 | `V-01`, `V-02a` safe during Run 4 |
 | **G3 — Research Depth** | `R-01a..R-04` (+ opt `R-05`) | 0 | 0 | 5 (+1 opt) | Queued after `T-01` |
-| **G4 — Onboarding & Ops** | `O-01..O-05` (6 pkgs) | 0 | 0 | 6 | `O-01`, `O-01a` safe during Run 4 |
+| **G4 — Onboarding & Ops** | `O-01..O-05` (6 pkgs) | 1 (`O-01` done, uncommitted) | 0 | 5 | `O-01a` safe during Run 4 |
 | **G5 — Audited MCP** | `M-01..M-07` (+ opt `M-08`) | 0 | 0 | 7 (+1 opt) | Queued after `V-04` + `T-04` |
 | **G6 — Plugins & Hosts** | `P-00a..P-05` (6 pkgs) | 0 | 0 | 6 | Queued after `V-01` / `M-05` |
 | **G7 — Venue Realism** | `N-01..N-04` (4 pkgs) | 0 | 0 | 4 | Queued after `T-03`, `T-07a`, `P-00a` |
@@ -34,14 +34,15 @@
 Work **strictly one slice at a time** (RED failing test -> smallest fix -> targeted test -> full gate once -> real binary on practice ledger -> update docs/memory -> review diff -> ask owner before commit):
 
 - [x] **Slice 0 (`D-112`):** App `[KILL]` button & `Tier::Guard` halt-only access — committed at `cef9f65`
-- [x] **Slice 1 (`AP-027`):** `algopal audit verify --store <missing>` fails closed with non-zero exit — **DONE 2026-12-14 (uncommitted; awaiting owner approval)**
-- [ ] **Slice 2 (`AP-028`):** Name bot registry per ledger & fail closed on I/O error instead of silently overwriting — **ACTIVE NEXT**
-- [ ] **Slice 3 (`AP-031`):** Add random/UUID suffix to `flatten` client order IDs to prevent collisions
-- [ ] **Slice 4 (`B-67`):** Fix env URL override conflict in `ap-config`
-- [ ] **Slice 5 (D-111 limit):** Atomically clean stale `<endpoint>.app.token` on daemon startup/shutdown
-- [ ] **Slice 6 (D-112 limit):** Word-wrap long TUI modal/toast messages so `--store` commands are never truncated
-- [ ] **Slice 7 (H.3 bug):** Fix TUI 500-bar backtest cap (`crates/ap-tui/src/state.rs:3052`) when `--from` asks for more
-- [ ] **Slice 8 (H.3 bug):** Fix debug-only `SYS CRITICAL` false alarm in TUI status strip (`crates/ap-tui/src/chrome.rs:172`)
+- [x] **Slice 1 (`AP-027`):** `algopal audit verify --store <missing>` fails closed with non-zero exit — **DONE + COMMITTED `03815e2` (D-113)**
+- [x] **Slice 2 (`AP-028`):** Registry named `<ledger file name>.bots.json`; legacy `bots.json` adopted (renamed) when per-ledger absent; corrupt JSON moves aside `.json.bad`; I/O error refuses to start (`config` error, exit 1) — **DONE 2026-12-14 (uncommitted, D-114)**
+- [x] **Slice 3 (`AP-031`):** `flatten` client IDs now `flatten-<counter>-<32 hex>` from OS-seeded random + nanos/PID/counter, no new dependency — **DONE 2026-12-14 (uncommitted, D-115)**
+- [x] **Slice 4 (`B-67`):** `ap-config` ignores `ALGOPAL_{KRAKEN,HYPERLIQUID,COINBASE}_BASE_URL` like directory env keys; other unknown `ALGOPAL_*` still refused — **DONE 2026-12-14 (uncommitted, D-116)**
+- [x] **Slice 5 (D-111 limit):** Token files written atomically (temp + rename, `0600` Unix); stale `.app.token`/shared token removed at bind; app retries once with shared key on `UNAUTHORIZED` — **DONE 2026-12-14 (uncommitted, D-117)**
+- [x] **Slice 6 (D-112 limit):** Toast and kill-confirm messages word-wrap (`wrap_text` in `widgets/mod.rs`), paths split mid-token; toast stack capped, modal capped at 16 rows — **DONE 2026-12-14 (uncommitted, D-118)**
+- [x] **Slice 7 (H.3 bug):** Live series capped at `max(loaded, 5_000)` (`MAX_LIVE_SERIES_BARS`); explicitly loaded window never trimmed on live bar; `:backtest --from` was never capped at 500 (pinned by test) — **DONE 2026-12-14 (uncommitted, D-118)**
+- [x] **Slice 8 (H.3 bug):** Frame timing banded only in release builds; debug frames with no banded channel show muted `◇ DEBUG` / `sys DEBUG` instead of `SYS CRITICAL`; network round trips stay banded in every build — **DONE 2026-12-14 (uncommitted, D-118)**
+- [x] **O-01 docs:** `README.md` rewritten Rust-first (no Next.js 15) + `docs/PRIVACY.md` (Zero-Telemetry notice) — **DONE 2026-12-14, delegated (uncommitted)**; README links `docs/DATA_LICENSING.md`, which lands with `V-02a`
 
 ---
 
@@ -52,7 +53,7 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 ### WS1 — Trust Loop & Phase 5 Closeout (Gate G1)
 | Status | ID | Package | Deps | Run 4 Constraint | Commit(s) | Notes |
 | :---: | --- | --- | --- | --- | --- | --- |
-| `[~]` | `T-00a` | Quick AP/B bugs & TUI polish (`AP-027/028/031`, `B-67`, stale token, wrap, 500-bar, `SYS CRITICAL`) | — | **SAFE NOW** | `cef9f65` (`D-112`) | Next slice: `AP-027` |
+| `[~]` | `T-00a` | Quick AP/B bugs & TUI polish (`AP-027/028/031`, `B-67`, stale token, wrap, 500-bar, `SYS CRITICAL`) | — | **SAFE NOW** | `cef9f65` (`D-112`), `03815e2` (`AP-027`) | Slices 0–8 all done; slices 2–8 uncommitted, awaiting owner approval |
 | `[ ]` | `T-01` | Close & publish 7-day Run 4 (`docs/rust-tui/reports/PHASE-5.md`) | — | **WAIT `2026-12-21T03:30Z`** | — | Remove scheduled task after close |
 | `[ ]` | `T-02` | Exact per-book/actor daily budgets (`B-54`) | `T-01` | After Run 4 | — | — |
 | `[ ]` | `T-03` | Complete restart reconciliation (GTD/trailing/venue drift) + `B-70` | `T-02` | After Run 4 | — | — |
@@ -87,7 +88,7 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 ### WS4 — Onboarding, Docs & Operations (Gate G4)
 | Status | ID | Package | Deps | Run 4 Constraint | Commit(s) | Notes |
 | :---: | --- | --- | --- | --- | --- | --- |
-| `[ ]` | `O-01` | Rewrite `README.md`, `SECURITY.md`, `PRIVACY.md` | — | **SAFE NOW** | — | — |
+| `[~]` | `O-01` | Rewrite `README.md`, `SECURITY.md`, `PRIVACY.md` | — | **SAFE NOW** | — | README.md + docs/PRIVACY.md done 2026-12-14 (uncommitted); `SECURITY.md` lands with `V-02a` |
 | `[ ]` | `O-01a` | Fix installer (`AP-029`) + Homebrew/Scoop/Winget manifests | `O-01` | **SAFE NOW** | — | — |
 | `[ ]` | `O-02` | `algopal tour` interactive offline onboarding | `O-01`, `T-01` | — | — | — |
 | `[ ]` | `O-03` | `doctor --json` (incl. stale tokens), `daemon health --json`, price alerts + webhooks, `OPERATIONS.md` + 4 runbooks | `T-03`, `T-07a` | — | — | — |
@@ -146,6 +147,30 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 - **Not tested:** Linux/macOS; `audit tail` with a missing `--store` (left unchanged on purpose); Run 4 (not touched).
 - **Commit:** uncommitted — awaiting owner approval (`audit.rs`, `ledger_commands.rs`, plus the uncommitted Plan v2 harness files from Entry 000).
 - **Next exact step:** **`T-00a` Slice 2 (`AP-028`)** — failing test for bot registry naming per ledger + fail-closed read/write errors.
+
+### Entry 002 — 2026-12-14 (`T-00a` / Slices 2–8 + `O-01` docs + gate env fix)
+- **Status:** DONE, uncommitted — awaiting owner approval to commit. Parallel subagent wave `deleg_6a3a6d8e` (5 leaf agents) implemented Slices 2–8 on disjoint crates; a separate delegated agent wrote `README.md` + `docs/PRIVACY.md`.
+- **RED test proof (from each subagent, all seen failing first):**
+  - `AP-028`: `ap-engine::registry` failed on old `/data/bots.json` path; `ap-cli::open_engine` failed on equal path / I/O error moving a directory aside.
+  - `AP-031`: `flatten` after restart reused `"flatten-69"` (`left == right`).
+  - `B-67`: `Figment ... path: ["coinbase_base_url"], kind: UnknownField`.
+  - Token ACLs: `a_stale_app_token_falls_back_to_the_shared_key` got `Rpc(-32001)` UNAUTHORIZED.
+  - TUI wrap: "the store path's tail was elided" / "the ledger path's tail was elided"; 500-bar: loaded 720 bars then live bar left 500; SYS: strip read `SYS ▲ CRITICAL` in debug for 30 ms frames.
+- **Changes:**
+  - `crates/ap-engine/src/registry.rs`: `beside_ledger` = `<ledger file name>.bots.json`; `adopt_legacy()` renames legacy `bots.json` when per-ledger absent (`RegistryError::Io` on inspection/rename failure).
+  - `crates/ap-cli/src/commands/daemon.rs` (+`daemon_tests.rs`): `open_engine` adopts legacy, fails closed (`CliError::Config`, exit 1) on `RegistryError::Io`, keeps move-aside `.json.bad` for JSON/version errors.
+  - `crates/ap-oms/src/service/open.rs` (+`tests/safety.rs`): `fresh_client_id` = `"{prefix}-{counter}-{32 hex}"` (RandomState hashers + nanos + pid + atomic counter; no new dep).
+  - `crates/ap-config/src/config.rs`: `VENUE_URL_ENV_KEYS` (`kraken_base_url`, `hyperliquid_base_url`, `coinbase_base_url`) skipped in `MapEnv` like `PATH_ENV_KEYS`.
+  - `crates/ap-api/src/ipc.rs` (+`tests/ipc.rs`): atomic token publish (temp+rename, `0600` Unix, temp removed on error), stale tokens removed at bind (non-NotFound errors fail bind), drop-time removal failure logged as JSON stderr line, `call_as` retries once with shared key on `UNAUTHORIZED` (retry answers as `cli`).
+  - `crates/ap-tui/`: `widgets/mod.rs` `wrap_text`; `toast.rs` wraps + stack cap; `kill_confirm.rs` wraps + `MAX_HEIGHT=16`; `state.rs` `MAX_LIVE_SERIES_BARS=5_000` + `trim_live_series` + `candles_loaded`; `chrome.rs` `frame_band_for(release)` (`FRAME_TIMING_IS_REPRESENTATIVE = !cfg!(debug_assertions)`); `telemetry_strip.rs` muted `◇ DEBUG`; `render.rs` `sys DEBUG`. Snapshot `daemon_alert_80x24.snap` updated (warning toast now 4 rows).
+  - `scripts/dev/plan-gate.sh`: unset `ALGOPAL_GATE_SANDBOX`/`GATE_SANDBOX` after resolving `SANDBOX_ROOT` (`ap-config` treated the var as `gate_sandbox` → spawned daemon failed in `daemon_logging_e2e`).
+  - `README.md` (rewritten Rust-first; no Next.js 15) + `docs/PRIVACY.md` (Zero-Telemetry notice).
+  - Fixed clippy `unnecessary_clone` in `daemon_tests.rs` (`std::slice::from_ref`) and simplified `CliError` creation in `daemon.rs`.
+- **Verification:** targeted tests green per subagent (ap-api 50/50, ap-config 81/81, ap-oms 163/163, ap-tui 497 passed/3 skipped, ap-engine 77/77); after rebuilding DuckDB sequentially (`-j 1`, fixing MSVC `cl.exe` `0xc0000142` under memory pressure) full gate `FULL GATE PASSED`: fmt/clippy/doctests/deny/audit exit 0, `2346 passed, 10 skipped`, parity 6/6. Rebuilt real `algopal.exe` (previous binary was stale, so earlier e2e ran old binary); real binary on isolated practice env: venue URL vars accepted (`config validate` exit 0), unknown var refused; per-ledger `ledger.sqlite.bots.json` created by daemon `bot.create`; legacy `bots.json` moved to per-ledger on daemon start and bot restored (`bots list` shows alpha; WARN log adoption); corrupt registry moved aside `.bots.json.bad` and daemon starts empty; directory at registry path → daemon refuses exit 1, `bot registry <path>: Access is denied. (os error 5)`; `tui --offline --plain` renders and exits 0.
+- **Cleanup:** DuckDB preserved; target ~12 GB after runs; C: 41 GB free.
+- **Not tested:** Unix-only token assertions (`0600`, rename semantics, Unix `call_blocking`); release-profile test run for `frame_band_for(true)`; 5 000-bar eviction through live AppState; full O-01 doc link check (`docs/DATA_LICENSING.md` comes with `V-02a`); governance pane elision at 80x24 (backlog B-74); Run 4 untouched.
+- **Commit:** uncommitted — awaiting owner approval (suggested split: O-01 docs; AP-028; AP-031; B-67; token ACLs; TUI slices; plan-gate fix + docs).
+- **Next exact step:** on approval, commit the work (per-slice commits), then dispatch parallel wave: `V-01` (preflight), `V-02a` (licenses + supply chain), `O-01a` (installer + manifests).
 
 <!-- APPEND NEW ENTRIES BELOW USING THIS FORMAT:
 ### Entry NNN — YYYY-MM-DD (<Task ID> / <Slice>)
