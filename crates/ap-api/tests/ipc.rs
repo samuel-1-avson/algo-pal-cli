@@ -6,19 +6,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ap_api::ipc::{
-    DOMAIN_ERROR, Endpoint, Handler, INVALID_REQUEST, IpcError, METHOD_NOT_FOUND, PARSE_ERROR,
-    RpcError, UNAUTHORIZED, bind, call, call_blocking, is_live, serve,
+    BUSY, Client, DOMAIN_ERROR, Endpoint, Handler, INVALID_REQUEST, IpcError, Limits,
+    METHOD_NOT_FOUND, PARSE_ERROR, RpcError, UNAUTHORIZED, bind, call, call_as, call_blocking,
+    is_live, serve,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// Echoes `params` back, refuses `refuse`, and reports any other method as unknown.
+/// Echoes `params` back, names its caller for `who`, refuses `refuse`, and
+/// reports any other method as unknown.
 struct Echo;
 
 impl Handler for Echo {
-    fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError> {
         match method {
             "echo" => Ok(params),
+            "who" => Ok(json!(caller.as_str())),
             "refuse" => Err(RpcError::domain("no")),
             other => Err(RpcError::method_not_found(other)),
         }
@@ -37,6 +40,19 @@ fn endpoint(tag: &str) -> Endpoint {
 async fn start(endpoint: &Endpoint) {
     let served = endpoint.clone();
     tokio::spawn(async move { serve(&served, Arc::new(Echo)).await });
+    for _ in 0..200 {
+        if call(endpoint, "echo", json!(null)).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the server never answered on {}", endpoint.as_str());
+}
+
+/// Starts a server with `limits` and waits until it answers.
+async fn start_with(endpoint: &Endpoint, limits: Limits) {
+    let listener = bind(endpoint).unwrap().with_limits(limits);
+    tokio::spawn(async move { listener.run(Arc::new(Echo)).await });
     for _ in 0..200 {
         if call(endpoint, "echo", json!(null)).await.is_ok() {
             return;
@@ -274,4 +290,154 @@ async fn the_auth_file_lives_with_the_listener() {
         !endpoint.token_path().exists(),
         "dropping the listener removes the auth file"
     );
+}
+
+/// AP-023: the key a request carries tells the handler who sent it.
+#[tokio::test]
+async fn the_handler_learns_which_client_called() {
+    let endpoint = endpoint("who");
+    start(&endpoint).await;
+    let cli = call(&endpoint, "who", Value::Null).await.unwrap();
+    assert_eq!(cli, json!("cli"));
+    let app = call_as(&endpoint, Client::App, "who", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(app, json!("app"));
+}
+
+#[tokio::test]
+async fn each_client_has_its_own_key_and_every_key_goes_with_the_listener() {
+    let endpoint = endpoint("keys");
+    let listener = bind(&endpoint).unwrap();
+    let read = |client| {
+        let path = endpoint.token_path_for(client);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("no key at {}: {error}", path.display()))
+            .trim()
+            .to_owned()
+    };
+    let cli = read(Client::CommandLine);
+    let app = read(Client::App);
+    assert_eq!(app.len(), 32, "the app's key is as long as the other");
+    assert_ne!(cli, app, "the app's key is not the command line's");
+
+    drop(listener);
+    for client in Client::ALL {
+        assert!(
+            !endpoint.token_path_for(client).exists(),
+            "dropping the listener removes the {client} key"
+        );
+    }
+}
+
+/// A daemon from before keys per client wrote only the shared key. The app
+/// uses it there, and is taken for the command line.
+#[tokio::test]
+async fn an_app_without_its_own_key_uses_the_shared_one() {
+    let endpoint = endpoint("fallback");
+    start(&endpoint).await;
+    let _ = std::fs::remove_file(endpoint.token_path_for(Client::App));
+    let who = call_as(&endpoint, Client::App, "who", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(who, json!("cli"));
+}
+
+/// AP-023: a line is refused once it is longer than the limit, before it ends,
+/// so a client cannot make the server hold an endless line.
+#[tokio::test]
+async fn a_line_longer_than_the_limit_is_refused_before_it_ends() {
+    let endpoint = endpoint("long");
+    let limits = Limits {
+        max_line_bytes: 256,
+        ..Limits::default()
+    };
+    start_with(&endpoint, limits).await;
+    let key = auth_file(&endpoint);
+
+    let (read, mut write) = tokio::io::split(open_raw(&endpoint).await);
+    let writer = tokio::spawn(async move {
+        let frame = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"echo","auth":"{key}","params":"{}"#,
+            "x".repeat(64 * 1024)
+        );
+        // The server may close before the frame is all written.
+        let _ = write.write_all(frame.as_bytes()).await;
+        let _ = write.flush().await;
+        write
+    });
+    let mut lines = BufReader::new(read).lines();
+    let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .expect("the server answers before the line ends")
+        .unwrap()
+        .expect("a reply line");
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["error"]["code"], json!(INVALID_REQUEST), "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("256 bytes"), "{message}");
+    assert!(
+        !matches!(lines.next_line().await, Ok(Some(_))),
+        "the connection is closed"
+    );
+    drop(writer);
+
+    let result = call(&endpoint, "echo", json!("ok")).await.unwrap();
+    assert_eq!(result, json!("ok"), "the listener keeps serving");
+}
+
+/// AP-023: a connection that sends no request in time is closed.
+#[tokio::test]
+async fn a_connection_that_sends_no_request_in_time_is_closed() {
+    let endpoint = endpoint("silent");
+    let limits = Limits {
+        first_request_within: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    start_with(&endpoint, limits).await;
+
+    let (read, _write) = tokio::io::split(open_raw(&endpoint).await);
+    let mut lines = BufReader::new(read).lines();
+    let ended = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .expect("the server closes a silent connection");
+    assert!(!matches!(ended, Ok(Some(_))), "{ended:?}");
+
+    let result = call(&endpoint, "echo", json!("ok")).await.unwrap();
+    assert_eq!(result, json!("ok"), "the listener keeps serving");
+}
+
+/// AP-023: one connection more than the limit is told so, and a freed place
+/// is served again.
+#[tokio::test]
+async fn a_connection_beyond_the_limit_is_told_the_server_is_busy() {
+    let endpoint = endpoint("busy");
+    let limits = Limits {
+        max_connections: 2,
+        first_request_within: Duration::from_secs(30),
+        ..Limits::default()
+    };
+    start_with(&endpoint, limits).await;
+
+    let first = open_raw(&endpoint).await;
+    let second = open_raw(&endpoint).await;
+    match call(&endpoint, "echo", Value::Null).await {
+        Err(IpcError::Rpc(error)) => {
+            assert_eq!(error.code, BUSY, "{error:?}");
+            assert!(error.message.contains("2 connections"), "{error:?}");
+        }
+        other => panic!("expected the server to be busy, got {other:?}"),
+    }
+
+    drop(first);
+    let mut served = false;
+    for _ in 0..200 {
+        if call(&endpoint, "echo", Value::Null).await.is_ok() {
+            served = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(served, "a freed place is served again");
+    drop(second);
 }

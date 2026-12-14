@@ -28,12 +28,14 @@
 
 #![warn(missing_docs)]
 
+pub mod access;
 pub mod client;
 pub mod error;
 pub mod ipc;
 pub mod monitor;
 pub mod types;
 
+pub use access::{Access, Client, DAEMON_METHODS, Tier, method_access};
 pub use client::ApiClient;
 pub use error::ApiError;
 pub use monitor::{DaemonHealth, DaemonSnapshot, Monitor, Part, daemon_health, risk_status};
@@ -45,7 +47,8 @@ pub use types::{
     HealthStatus, KillSetParams, KillStatusParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS,
     METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE, METHOD_BOTS_INFO,
     METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS,
-    METHOD_KILL_SET, METHOD_KILL_STATUS, METHOD_ORDER_CANCEL, METHOD_RISK_STATUS,
+    METHOD_KILL_SET, METHOD_KILL_STATUS, METHOD_MARK_SET, METHOD_ORDER_CANCEL,
+    METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW, METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH,
     OrderCancelParams, OrderView, ParameterKind, PositionView, RiskDay, RiskStatusResponse,
     SeriesView, SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategyParameter,
     StrategySummary,

@@ -26,21 +26,29 @@
 //! - **Windows.** Every pipe instance rejects remote (SMB) clients, and the
 //!   first instance also sets `first_pipe_instance` so no other process can
 //!   preempt the name.
-//! - **Token.** [`bind`] generates a 32-hex-character token from OS-seeded
-//!   entropy, writes it to [`Endpoint::token_path`] before the endpoint can be
-//!   connected, and removes it when the [`Listener`] is dropped. Every request
-//!   object must carry it as `auth`; a missing or wrong value is refused with
-//!   [`UNAUTHORIZED`] and the connection is closed. [`call`] and
-//!   [`call_blocking`] read the file automatically and fail closed when it is
-//!   absent. The token is never logged or included in error messages.
+//! - **Keys.** [`bind`] generates one 32-hex-character key per [`Client`] from
+//!   OS-seeded entropy, writes each to [`Endpoint::token_path_for`] before the
+//!   endpoint can be connected, and removes them when the [`Listener`] is
+//!   dropped. Every request object must carry one as `auth`; a missing or
+//!   unknown value is refused with [`UNAUTHORIZED`] and the connection is
+//!   closed. The key tells the [`Handler`] which client called (AP-023).
+//!   [`call`] and [`call_blocking`] present the command line's key, the file
+//!   every client read before keys were per client; [`call_as`] presents its
+//!   client's own and falls back to that file for an older server. A missing
+//!   file fails closed. Keys are never logged or included in error messages.
+//! - **Limits.** [`Limits`] bounds a request line, the time a connection has
+//!   to send a request with a valid key, and the connections served at once.
+//!   A longer line is refused with [`INVALID_REQUEST`] before it ends, a slow
+//!   connection is closed, and one too many is answered with [`BUSY`].
 //!
 //! Not covered: the Windows pipe keeps the default security descriptor (owner,
 //! administrators, SYSTEM) because a descriptor limited to the current user
 //! needs `SECURITY_ATTRIBUTES` and this crate forbids `unsafe`. A process
-//! running as the same user, or an administrator, can read the token file and
-//! connect. The handshake separates users and prevents accidental
-//! connections; it does not defend against a compromised session of the same
-//! account. A crash leaves a stale token file; the next [`bind`] replaces it.
+//! running as the same user, or an administrator, can read any key file and
+//! connect as that client. The keys separate users, prevent accidental
+//! connections and tell honest clients apart; they do not defend against a
+//! compromised session of the same account. A crash leaves stale key files;
+//! the next [`bind`] replaces them.
 //!
 //! # Error codes
 //!
@@ -50,7 +58,9 @@
 //! gets [`UNAUTHORIZED`]. Method dispatch then answers with
 //! [`INVALID_PARAMS`], [`METHOD_NOT_FOUND`], [`DOMAIN_ERROR`], or
 //! [`INTERNAL_ERROR`] (a handler panic). `-32000..=-32099` is reserved for the
-//! daemon: `-32000` is [`DOMAIN_ERROR`] and `-32001` is [`UNAUTHORIZED`].
+//! daemon: `-32000` is [`DOMAIN_ERROR`], `-32001` [`UNAUTHORIZED`], `-32002`
+//! [`FORBIDDEN`] (the caller's tier does not allow the method) and `-32003`
+//! [`BUSY`].
 //!
 //! # Ownership
 //!
@@ -60,11 +70,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+
+pub use crate::access::Client;
 
 /// The JSON-RPC protocol version every frame carries.
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -93,6 +107,12 @@ pub const DOMAIN_ERROR: i64 = -32000;
 /// `-32000..=-32099` is reserved for implementation-defined server errors; the
 /// daemon uses `-32000` for [`DOMAIN_ERROR`] and `-32001` here.
 pub const UNAUTHORIZED: i64 = -32001;
+
+/// The caller is known, and its tier does not allow the method (AP-023).
+pub const FORBIDDEN: i64 = -32002;
+
+/// The server already serves as many connections as it allows (AP-023).
+pub const BUSY: i64 = -32003;
 
 /// Windows `ERROR_PIPE_BUSY`: every instance of the pipe is serving a client.
 #[cfg(windows)]
@@ -147,6 +167,30 @@ impl RpcError {
         Self::new(UNAUTHORIZED, "the request did not carry a valid auth token")
     }
 
+    /// `caller` may not call `method`.
+    #[must_use]
+    pub fn forbidden(caller: Client, method: &str) -> Self {
+        Self::new(
+            FORBIDDEN,
+            format!(
+                "the {} may not call {method}: its key allows reading only",
+                caller_words(caller)
+            ),
+        )
+    }
+
+    /// The server already serves `max_connections` connections.
+    #[must_use]
+    pub fn busy(max_connections: usize) -> Self {
+        Self::new(
+            BUSY,
+            format!(
+                "the daemon is already serving {max_connections} connections, its most; \
+                 try again shortly"
+            ),
+        )
+    }
+
     /// The server refused or failed the call in its domain.
     #[must_use]
     pub fn domain(message: impl Into<String>) -> Self {
@@ -157,6 +201,14 @@ impl RpcError {
     #[must_use]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(INTERNAL_ERROR, message)
+    }
+}
+
+/// How a refusal names a client.
+const fn caller_words(caller: Client) -> &'static str {
+    match caller {
+        Client::CommandLine => "command line",
+        Client::App => "terminal app",
     }
 }
 
@@ -285,6 +337,21 @@ impl Endpoint {
         }
     }
 
+    /// The key file of one kind of client.
+    ///
+    /// The command line's is [`Endpoint::token_path`], the file every client
+    /// read before keys were issued per client, so older programs keep working
+    /// and are taken for the command line. The app's sits beside it, ending in
+    /// `.app.token`.
+    #[must_use]
+    pub fn token_path_for(&self, client: Client) -> PathBuf {
+        let shared = self.token_path();
+        match client {
+            Client::CommandLine => shared,
+            Client::App => shared.with_extension("app.token"),
+        }
+    }
+
     /// The socket path on Unix.
     #[cfg(unix)]
     fn path(&self) -> PathBuf {
@@ -349,16 +416,69 @@ impl Proof {
     fn expose(&self) -> &str {
         &self.0
     }
-
-    /// Takes the secret out for one connection's request loop.
-    fn into_string(self) -> String {
-        self.0.to_string()
-    }
 }
 
 impl std::fmt::Debug for Proof {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Proof(<redacted>)")
+    }
+}
+
+/// One key per kind of client (AP-023).
+#[derive(Debug, Clone)]
+struct Keys(Arc<[(Client, Proof)]>);
+
+impl Keys {
+    fn generate() -> Self {
+        Self(
+            Client::ALL
+                .iter()
+                .map(|client| (*client, Proof::generate()))
+                .collect(),
+        )
+    }
+
+    /// Writes every key to its file, before the endpoint can be connected.
+    fn publish(&self, endpoint: &Endpoint) -> Result<Vec<ProofFile>, IpcError> {
+        self.0
+            .iter()
+            .map(|(client, proof)| {
+                ProofFile::create(&endpoint.token_path_for(*client), proof.expose())
+            })
+            .collect()
+    }
+
+    /// The client whose key `presented` is. Every key is compared in full, so
+    /// the time taken does not tell which one came close.
+    fn identify(&self, presented: &str) -> Option<Client> {
+        let mut found = None;
+        for (client, proof) in self.0.iter() {
+            if proof_matches(presented, proof.expose()) && found.is_none() {
+                found = Some(*client);
+            }
+        }
+        found
+    }
+}
+
+/// One of the connections a listener serves at once; it frees its place when dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    /// Takes a place among `max`, or `None` when all are taken.
+    fn take(active: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        active
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                (count < max).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -412,12 +532,37 @@ fn token_file_error(path: &Path, error: &std::io::Error) -> IpcError {
 /// Answers one request. Implementations must be cheap to call from any thread:
 /// the server runs each call on the blocking pool.
 pub trait Handler: Send + Sync + 'static {
-    /// Serves `method` with `params`, or refuses with a [`RpcError`].
+    /// Serves `method` with `params` for `caller`, or refuses with a [`RpcError`].
+    ///
+    /// `caller` is the client whose key the request carried.
     ///
     /// # Errors
     ///
     /// Returns the error object to send back to the caller.
-    fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError>;
+    fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError>;
+}
+
+/// Bounds on what one client can make the server hold (AP-023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The longest request line, newline excluded. A longer one is refused and
+    /// its connection closed.
+    pub max_line_bytes: usize,
+    /// How long a new connection has to send a complete request with a valid
+    /// key. A connection that has not by then is closed without an answer.
+    pub first_request_within: Duration,
+    /// How many connections are served at once. One more is told so and closed.
+    pub max_connections: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_line_bytes: 1024 * 1024,
+            first_request_within: Duration::from_secs(5),
+            max_connections: 32,
+        }
+    }
 }
 
 /// Probes an endpoint without sending a request.
@@ -448,7 +593,7 @@ fn probe(endpoint: &Endpoint) -> bool {
 
 /// A bound endpoint that has not started serving yet.
 ///
-/// Dropping it releases the socket or pipe and removes the auth file.
+/// Dropping it releases the socket or pipe and removes every key file.
 #[derive(Debug)]
 pub struct Listener {
     #[cfg(unix)]
@@ -459,10 +604,20 @@ pub struct Listener {
     next: tokio::net::windows::named_pipe::NamedPipeServer,
     #[cfg(windows)]
     name: String,
-    proof: Proof,
-    /// Held only so its `Drop` removes the auth file with the listener.
+    keys: Keys,
+    /// Held only so their `Drop` removes the key files with the listener.
     #[expect(dead_code, reason = "held for its Drop side effect")]
-    guard: ProofFile,
+    guards: Vec<ProofFile>,
+    limits: Limits,
+}
+
+impl Listener {
+    /// Serves with `limits` instead of [`Limits::default`].
+    #[must_use]
+    pub const fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
 }
 
 /// Claims `endpoint` so that no other server can serve it.
@@ -487,9 +642,9 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
     // A socket file left by a killed daemon answers nothing, so it is safe to remove.
     let _ = std::fs::remove_file(&path);
 
-    let proof = Proof::generate();
-    // The secret lands before the socket exists, so `is_live` implies a secret.
-    let guard = ProofFile::create(&endpoint.token_path(), proof.expose())?;
+    let keys = Keys::generate();
+    // The keys land before the socket exists, so `is_live` implies keys.
+    let guards = keys.publish(endpoint)?;
     let socket = tokio::net::UnixListener::bind(&path).map_err(|error| IpcError::Io {
         message: format!("cannot serve {}: {error}", endpoint.as_str()),
     })?;
@@ -502,8 +657,9 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
     Ok(Listener {
         socket,
         path,
-        proof,
-        guard,
+        keys,
+        guards,
+        limits: Limits::default(),
     })
 }
 
@@ -527,8 +683,8 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
         });
     }
 
-    let proof = Proof::generate();
-    let guard = ProofFile::create(&endpoint.token_path(), proof.expose())?;
+    let keys = Keys::generate();
+    let guards = keys.publish(endpoint)?;
     let next = ServerOptions::new()
         // The pipe is a local control channel; SMB clients must not reach it.
         .reject_remote_clients(true)
@@ -540,8 +696,9 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
     Ok(Listener {
         next,
         name,
-        proof,
-        guard,
+        keys,
+        guards,
+        limits: Limits::default(),
     })
 }
 
@@ -564,17 +721,14 @@ impl Listener {
                 message: format!("cannot read the owner of {}: {error}", self.path.display()),
             })?
             .uid();
+        let active = Arc::new(AtomicUsize::new(0));
         loop {
             let (stream, _) = self.socket.accept().await?;
             if !stream.peer_cred().is_ok_and(|cred| cred.uid() == owner) {
                 // Another user reached the socket: drop the connection now.
                 continue;
             }
-            let handler = Arc::clone(&handler);
-            let proof = self.proof.clone();
-            tokio::spawn(async move {
-                let _ = serve_connection(stream, handler, proof).await;
-            });
+            spawn_connection(stream, &handler, &self.keys, self.limits, &active);
         }
     }
 }
@@ -600,6 +754,7 @@ impl Listener {
         use tokio::net::windows::named_pipe::ServerOptions;
 
         let mut server = self.next;
+        let active = Arc::new(AtomicUsize::new(0));
         loop {
             server.connect().await?;
             let connected = server;
@@ -608,13 +763,48 @@ impl Listener {
             server = ServerOptions::new()
                 .reject_remote_clients(true)
                 .create(&self.name)?;
-            let handler = Arc::clone(&handler);
-            let proof = self.proof.clone();
-            tokio::spawn(async move {
-                let _ = serve_connection(connected, handler, proof).await;
-            });
+            spawn_connection(connected, &handler, &self.keys, self.limits, &active);
         }
     }
+}
+
+/// Serves one accepted connection on a task of its own, or tells it the
+/// server is busy when `limits` allows no more.
+fn spawn_connection<S, H>(
+    stream: S,
+    handler: &Arc<H>,
+    keys: &Keys,
+    limits: Limits,
+    active: &Arc<AtomicUsize>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    H: Handler,
+{
+    // The place is taken here, in accept order, so the next accepted
+    // connection already counts this one.
+    let slot = Slot::take(active, limits.max_connections);
+    let handler = Arc::clone(handler);
+    let keys = keys.clone();
+    tokio::spawn(async move {
+        match slot {
+            Some(slot) => {
+                let _ = serve_connection(stream, handler, keys, limits).await;
+                drop(slot);
+            }
+            None => turn_away(stream, limits.max_connections).await,
+        }
+    });
+}
+
+/// Tells a connection beyond the limit that the server is busy, and closes it.
+async fn turn_away<S: AsyncWrite + Unpin>(mut stream: S, max_connections: usize) {
+    let reply = error_reply(&Value::Null, &RpcError::busy(max_connections));
+    if let Ok(mut frame) = serde_json::to_vec(&reply) {
+        frame.push(b'\n');
+        let _ = stream.write_all(&frame).await;
+        let _ = stream.flush().await;
+    }
+    let _ = stream.shutdown().await;
 }
 
 /// Binds and serves `handler` on `endpoint` until the task is dropped.
@@ -633,8 +823,31 @@ pub async fn serve<H: Handler>(endpoint: &Endpoint, handler: Arc<H>) -> Result<(
 /// [`IpcError::NotRunning`] when no daemon answers, [`IpcError::Rpc`] for an
 /// error object, and the transport errors otherwise.
 pub async fn call(endpoint: &Endpoint, method: &str, params: Value) -> Result<Value, IpcError> {
+    call_as(endpoint, Client::CommandLine, method, params).await
+}
+
+/// Calls one method on a daemon as `client`, with that client's key.
+///
+/// A daemon from before keys per client wrote only the command line's key.
+/// When `client`'s own key file is absent, its call uses that one, and the
+/// daemon takes it for the command line.
+///
+/// # Errors
+///
+/// The same errors as [`call`].
+pub async fn call_as(
+    endpoint: &Endpoint,
+    client: Client,
+    method: &str,
+    params: Value,
+) -> Result<Value, IpcError> {
     let stream = connect(endpoint).await?;
-    let presented = read_token(endpoint)?;
+    let own = endpoint.token_path_for(client);
+    let presented = if own.exists() {
+        read_token_at(endpoint, &own)?
+    } else {
+        read_token(endpoint)?
+    };
     let frame = request_frame(method, &params, &presented)?;
     let line = exchange_on(stream, &frame).await?;
     parse_response(&line)
@@ -734,10 +947,14 @@ fn request_frame(method: &str, params: &Value, proof: &str) -> Result<Vec<u8>, I
     Ok(frame)
 }
 
-/// Reads the endpoint's secret, failing closed when the file is absent.
+/// Reads the endpoint's shared secret, failing closed when the file is absent.
 fn read_token(endpoint: &Endpoint) -> Result<String, IpcError> {
-    let path = endpoint.token_path();
-    let presented = std::fs::read_to_string(&path).map_err(|error| IpcError::Io {
+    read_token_at(endpoint, &endpoint.token_path())
+}
+
+/// Reads the key at `path`, failing closed when the file is absent.
+fn read_token_at(endpoint: &Endpoint, path: &Path) -> Result<String, IpcError> {
+    let presented = std::fs::read_to_string(path).map_err(|error| IpcError::Io {
         message: format!(
             "the endpoint auth file at {} is not readable ({error}); is a daemon serving {}?",
             path.display(),
@@ -815,33 +1032,129 @@ where
     lines.next_line().await?.ok_or(IpcError::Closed)
 }
 
-async fn serve_connection<S, H>(stream: S, handler: Arc<H>, proof: Proof) -> Result<(), IpcError>
+async fn serve_connection<S, H>(
+    stream: S,
+    handler: Arc<H>,
+    keys: Keys,
+    limits: Limits,
+) -> Result<(), IpcError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     H: Handler,
 {
-    let proof = proof.into_string();
     let (read, mut write) = tokio::io::split(stream);
-    let mut lines = BufReader::new(read).lines();
-    while let Some(line) = lines.next_line().await? {
-        let (reply, close) = answer(&line, &handler, &proof).await;
+    let mut reader = BufReader::new(read);
+    // Until a request carries a valid key, the connection has a deadline.
+    let deadline = tokio::time::Instant::now() + limits.first_request_within;
+    let mut known = false;
+    loop {
+        let read = read_line(&mut reader, limits.max_line_bytes);
+        let line = if known {
+            read.await?
+        } else {
+            match tokio::time::timeout_at(deadline, read).await {
+                Ok(line) => line?,
+                // Silent, or never a valid key: close without an answer.
+                Err(_) => break,
+            }
+        };
+        let (reply, next) = match line {
+            Line::End => break,
+            Line::TooLong => (
+                error_reply(
+                    &Value::Null,
+                    &RpcError::invalid_request(format!(
+                        "a request line is longer than {} bytes",
+                        limits.max_line_bytes
+                    )),
+                ),
+                Next::Close,
+            ),
+            Line::Text(text) => answer(&text, &handler, &keys).await,
+        };
         let mut frame = serde_json::to_vec(&reply).map_err(|error| IpcError::Protocol {
             message: error.to_string(),
         })?;
         frame.push(b'\n');
         write.write_all(&frame).await?;
         write.flush().await?;
-        if close {
-            // A refused request ends the connection after its answer.
-            let _ = write.shutdown().await;
-            break;
+        match next {
+            Next::Served => known = true,
+            Next::Malformed => {}
+            Next::Close => {
+                // A refused request ends the connection after its answer.
+                let _ = write.shutdown().await;
+                break;
+            }
         }
     }
     Ok(())
 }
 
-/// Builds the response for one request line, and whether to close afterwards.
-async fn answer<H: Handler>(line: &str, handler: &Arc<H>, expected: &str) -> (Value, bool) {
+/// One request line, read with a bound on its length.
+enum Line {
+    /// The line, without its `\n` or `\r\n`.
+    Text(String),
+    /// The line went past the limit before it ended.
+    TooLong,
+    /// The client closed the connection.
+    End,
+}
+
+/// Reads one line of at most `max` bytes, and stops reading as soon as it is
+/// longer, so a client cannot make the server hold an endless line.
+async fn read_line<R>(reader: &mut R, max: usize) -> Result<Line, IpcError>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            // A last line without its newline is still a request.
+            return if line.is_empty() {
+                Ok(Line::End)
+            } else {
+                text_of(line).map(Line::Text)
+            };
+        }
+        let (taken, ended) = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or((available.len(), false), |at| (at, true));
+        if line.len() + taken > max {
+            return Ok(Line::TooLong);
+        }
+        line.extend_from_slice(&available[..taken]);
+        reader.consume(if ended { taken + 1 } else { taken });
+        if ended {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return text_of(line).map(Line::Text);
+        }
+    }
+}
+
+/// A line as text; a line that is not UTF-8 ends the connection.
+fn text_of(line: Vec<u8>) -> Result<String, IpcError> {
+    String::from_utf8(line).map_err(|_| IpcError::Protocol {
+        message: "a request line is not UTF-8".to_owned(),
+    })
+}
+
+/// What becomes of a connection after one answer.
+enum Next {
+    /// The request carried a valid key and was answered.
+    Served,
+    /// The request was not a valid request; the client may send another.
+    Malformed,
+    /// The request was refused; the connection closes after the answer.
+    Close,
+}
+
+/// Builds the response for one request line, and what happens next.
+async fn answer<H: Handler>(line: &str, handler: &Arc<H>, keys: &Keys) -> (Value, Next) {
     let request: Value = match serde_json::from_str(line) {
         Ok(request) => request,
         Err(error) => {
@@ -850,7 +1163,7 @@ async fn answer<H: Handler>(line: &str, handler: &Arc<H>, expected: &str) -> (Va
                     &Value::Null,
                     &RpcError::parse_error(format!("not JSON: {error}")),
                 ),
-                false,
+                Next::Malformed,
             );
         }
     };
@@ -858,13 +1171,13 @@ async fn answer<H: Handler>(line: &str, handler: &Arc<H>, expected: &str) -> (Va
     if request.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
         return (
             error_reply(&id, &RpcError::invalid_request("jsonrpc must be \"2.0\"")),
-            false,
+            Next::Malformed,
         );
     }
     if request.get("id").is_none() {
         return (
             error_reply(&id, &RpcError::invalid_request("missing id")),
-            false,
+            Next::Malformed,
         );
     }
     let Some(method) = request
@@ -874,30 +1187,26 @@ async fn answer<H: Handler>(line: &str, handler: &Arc<H>, expected: &str) -> (Va
     else {
         return (
             error_reply(&id, &RpcError::invalid_request("missing method")),
-            false,
+            Next::Malformed,
         );
     };
-    let authenticated = request
+    let caller = request
         .get("auth")
         .and_then(Value::as_str)
-        .is_some_and(|presented| proof_matches(presented, expected));
-    if !authenticated {
-        return (error_reply(&id, &RpcError::unauthorized()), true);
-    }
+        .and_then(|presented| keys.identify(presented));
+    let Some(caller) = caller else {
+        return (error_reply(&id, &RpcError::unauthorized()), Next::Close);
+    };
     let params = request.get("params").cloned().unwrap_or(Value::Null);
     let handler = Arc::clone(handler);
-    let outcome = tokio::task::spawn_blocking(move || handler.handle(&method, params)).await;
-    match outcome {
-        Ok(Ok(result)) => (
-            json!({ "jsonrpc": JSONRPC_VERSION, "id": id, "result": result }),
-            false,
-        ),
-        Ok(Err(error)) => (error_reply(&id, &error), false),
-        Err(_) => (
-            error_reply(&id, &RpcError::internal("the request handler panicked")),
-            false,
-        ),
-    }
+    let outcome =
+        tokio::task::spawn_blocking(move || handler.handle(caller, &method, params)).await;
+    let reply = match outcome {
+        Ok(Ok(result)) => json!({ "jsonrpc": JSONRPC_VERSION, "id": id, "result": result }),
+        Ok(Err(error)) => error_reply(&id, &error),
+        Err(_) => error_reply(&id, &RpcError::internal("the request handler panicked")),
+    };
+    (reply, Next::Served)
 }
 
 /// Compares a presented secret with the expected one without early exit.

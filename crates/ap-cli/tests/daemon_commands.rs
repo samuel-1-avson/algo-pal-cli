@@ -257,6 +257,41 @@ fn a_kill_halt_is_routed_to_the_owning_daemon() {
     assert_eq!(status["data"]["level"], "halt", "{status}");
 }
 
+/// The daemon knows the app by its own key, and lets it read but not change
+/// anything until the app has a confirmed way to (AP-023, D-111).
+#[test]
+fn the_app_may_read_the_daemon_but_not_change_it() {
+    let sandbox = Sandbox::new("app-key");
+    let store = sandbox.store_arg();
+    let _daemon = sandbox.start_daemon();
+    let endpoint = Endpoint::for_store(&sandbox.store);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let as_app = |method: &str, params: Value| {
+        runtime.block_on(ipc::call_as(&endpoint, ipc::Client::App, method, params))
+    };
+
+    let health = as_app("system.health", serde_json::json!({}));
+    assert!(health.is_ok(), "the app may read: {health:?}");
+    let halt = as_app(
+        ap_api::METHOD_KILL_SET,
+        serde_json::json!({ "level": "halt", "reason": "test" }),
+    );
+    match halt {
+        Err(ipc::IpcError::Rpc(error)) => {
+            assert_eq!(error.code, ipc::FORBIDDEN, "{error:?}");
+            assert!(error.message.contains("terminal app"), "{error:?}");
+        }
+        other => panic!("the app may not set the kill switch, got {other:?}"),
+    }
+
+    let (output, status) = sandbox.json(&["kill", "status", "--store", store]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_ne!(status["data"]["level"], "halt", "{status}");
+}
+
 /// A daemon applies the limits it started with. Editing the file does not change
 /// them, so showing the file's would be wrong exactly when somebody looks (B-69).
 #[test]
@@ -297,7 +332,7 @@ fn risk_show_says_when_the_daemon_does_not_name_its_limits() {
         hangs: bool,
     }
     impl Handler for Mute {
-        fn handle(&self, method: &str, _: Value) -> Result<Value, RpcError> {
+        fn handle(&self, _: ipc::Client, method: &str, _: Value) -> Result<Value, RpcError> {
             if self.hangs {
                 std::thread::sleep(Duration::from_secs(60));
             }

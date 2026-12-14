@@ -68,15 +68,17 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ap_api::ipc::{self, Endpoint, Handler, IpcError, RpcError};
+use ap_api::ipc::{self, Client, Endpoint, Handler, IpcError, RpcError};
+use ap_api::{Access, method_access};
 use ap_api::{
     AccountListParams, AlertView, BotControlParams, BotCreateParams, BotInfoParams, BotResponse,
     BotView, BotsListResponse, DaemonStopResponse, EngineControlParams, EngineControlResponse,
     EngineStatusResponse, KillSetParams, KillStatusParams, METHOD_ACCOUNT_FILLS,
     METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE,
     METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP, METHOD_ENGINE_CONTROL,
-    METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS, METHOD_ORDER_CANCEL,
-    METHOD_RISK_STATUS, OrderCancelParams, SeriesView,
+    METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS, METHOD_MARK_SET,
+    METHOD_ORDER_CANCEL, METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW, METHOD_RISK_STATUS,
+    METHOD_SYSTEM_HEALTH, OrderCancelParams, SeriesView,
 };
 use ap_config::AppPaths;
 use ap_config::logging::{LoggingConfig, LoggingGuard, init_logging};
@@ -1416,12 +1418,23 @@ impl feed::Ingest for Core {
 }
 
 impl Handler for Core {
-    fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError> {
+        // Who may call what is decided here, before any method runs (AP-023).
+        let Some(access) = method_access(method) else {
+            return Err(RpcError::method_not_found(method));
+        };
+        if !caller.tier().permits(access) {
+            tracing::warn!(client = %caller, method, "refused: the caller's key reads only");
+            return Err(RpcError::forbidden(caller, method));
+        }
+        if access == Access::Change {
+            tracing::info!(client = %caller, actor = %caller.actor(), method, "change requested");
+        }
         match method {
-            "system.health" => Ok(self.health_json()),
-            "mark.set" => self.mark_set(&params),
-            "order.preview" => self.order_preview(&params),
-            "order.confirm" => self.order_confirm(&params),
+            METHOD_SYSTEM_HEALTH => Ok(self.health_json()),
+            METHOD_MARK_SET => self.mark_set(&params),
+            METHOD_ORDER_PREVIEW => self.order_preview(&params),
+            METHOD_ORDER_CONFIRM => self.order_confirm(&params),
             METHOD_ORDER_CANCEL => self.order_cancel(&params),
             METHOD_ACCOUNT_POSITIONS => self.account_list(Listing::Positions, &params),
             METHOD_ACCOUNT_ORDERS => self.account_list(Listing::Orders, &params),

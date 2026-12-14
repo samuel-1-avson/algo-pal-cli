@@ -2,7 +2,8 @@
 //!
 //! [`Monitor::read`] asks the daemon that owns a ledger for its health, bots,
 //! positions, orders, fills and limits and returns them as one
-//! [`DaemonSnapshot`]. It calls reading methods only.
+//! [`DaemonSnapshot`]. It calls reading methods only, with the app's key, and
+//! the daemon refuses the app anything else (AP-023, D-111).
 //!
 //! # A part that could not be read is not an empty part
 //!
@@ -27,11 +28,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::ipc::{self, Endpoint, IpcError, METHOD_NOT_FOUND};
+use crate::ipc::{self, Client, Endpoint, IpcError, METHOD_NOT_FOUND};
 use crate::types::{
     AccountListParams, AlertView, BotView, FillView, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS,
-    METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_LIST, METHOD_KILL_STATUS, METHOD_RISK_STATUS, OrderView,
-    PositionView, RiskStatusResponse,
+    METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_LIST, METHOD_KILL_STATUS, METHOD_RISK_STATUS,
+    METHOD_SYSTEM_HEALTH, OrderView, PositionView, RiskStatusResponse,
 };
 
 /// How long a daemon may take to answer one whole look.
@@ -134,7 +135,7 @@ impl Monitor {
     }
 
     async fn look(&mut self, endpoint: &Endpoint) -> Result<DaemonSnapshot, IpcError> {
-        let health = health(endpoint).await?;
+        let health = health(endpoint, Client::App).await?;
         let list = |all, limit| AccountListParams {
             book: None,
             all,
@@ -149,7 +150,7 @@ impl Monitor {
         let newest = list(true, Some(RECENT));
         let recent = routed(endpoint, METHOD_ACCOUNT_ORDERS, &newest, "orders").await?;
         let fills = routed(endpoint, METHOD_ACCOUNT_FILLS, &newest, "fills").await?;
-        let risk = risk(endpoint).await?;
+        let risk = risk(endpoint, Client::App).await?;
         let kill_switch = match &risk {
             Ok(risk) => Ok(risk.kill_switch.clone()),
             Err(_) => self.kill_status(endpoint).await?,
@@ -189,11 +190,11 @@ impl Monitor {
 /// As for [`Monitor::read`].
 pub async fn daemon_health(store: &Path) -> Result<DaemonHealth, IpcError> {
     let endpoint = Endpoint::for_store(store);
-    in_time(health(&endpoint)).await
+    in_time(health(&endpoint, Client::CommandLine)).await
 }
 
-async fn health(endpoint: &Endpoint) -> Result<DaemonHealth, IpcError> {
-    let reply = ipc::call(endpoint, "system.health", json!({})).await?;
+async fn health(endpoint: &Endpoint, client: Client) -> Result<DaemonHealth, IpcError> {
+    let reply = ipc::call_as(endpoint, client, METHOD_SYSTEM_HEALTH, json!({})).await?;
     serde_json::from_value(reply).map_err(|error| IpcError::Protocol {
         message: error.to_string(),
     })
@@ -206,7 +207,7 @@ async fn health(endpoint: &Endpoint) -> Result<DaemonHealth, IpcError> {
 /// As for [`Monitor::read`].
 pub async fn risk_status(store: &Path) -> Result<Part<RiskStatusResponse>, IpcError> {
     let endpoint = Endpoint::for_store(store);
-    in_time(risk(&endpoint)).await
+    in_time(risk(&endpoint, Client::CommandLine)).await
 }
 
 /// `ask`, or an error once [`READ_LIMIT`] has passed: a frozen daemon accepts a
@@ -222,8 +223,8 @@ async fn in_time<T>(ask: impl Future<Output = Result<T, IpcError>>) -> Result<T,
 }
 
 /// The account and its limits, or why this daemon does not give them.
-async fn risk(endpoint: &Endpoint) -> Result<Part<RiskStatusResponse>, IpcError> {
-    match ipc::call(endpoint, METHOD_RISK_STATUS, json!({})).await {
+async fn risk(endpoint: &Endpoint, client: Client) -> Result<Part<RiskStatusResponse>, IpcError> {
+    match ipc::call_as(endpoint, client, METHOD_RISK_STATUS, json!({})).await {
         Ok(reply) => Ok(serde_json::from_value(reply).map_err(|error| error.to_string())),
         Err(IpcError::Rpc(error)) if error.code == METHOD_NOT_FOUND => {
             Ok(Err("this daemon is from an older version".to_owned()))
@@ -233,7 +234,7 @@ async fn risk(endpoint: &Endpoint) -> Result<Part<RiskStatusResponse>, IpcError>
     }
 }
 
-/// What a routed command answers under `key`.
+/// What a routed command answers the app under `key`.
 ///
 /// Its reply is an envelope: `outcome`, and then `data` or `error`.
 async fn routed<T: DeserializeOwned>(
@@ -245,7 +246,7 @@ async fn routed<T: DeserializeOwned>(
     let params = serde_json::to_value(params).map_err(|error| IpcError::Protocol {
         message: error.to_string(),
     })?;
-    let mut reply = match ipc::call(endpoint, method, params).await {
+    let mut reply = match ipc::call_as(endpoint, Client::App, method, params).await {
         Ok(reply) => reply,
         Err(IpcError::Rpc(error)) => return Ok(Err(error.message)),
         Err(error) => return Err(error),

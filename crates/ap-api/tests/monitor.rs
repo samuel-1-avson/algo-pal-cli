@@ -9,18 +9,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ap_api::Monitor;
-use ap_api::ipc::{self, Endpoint, Handler, IpcError, RpcError};
+use ap_api::ipc::{self, Client, Endpoint, Handler, IpcError, RpcError};
 use serde_json::{Value, json};
 
 /// A daemon that answers from a script and records what it was asked.
 struct Scripted {
     script: fn(&str) -> Result<Value, RpcError>,
     asked: Mutex<Vec<String>>,
+    callers: Mutex<Vec<Client>>,
 }
 
 impl Handler for Scripted {
-    fn handle(&self, method: &str, _: Value) -> Result<Value, RpcError> {
+    fn handle(&self, caller: Client, method: &str, _: Value) -> Result<Value, RpcError> {
         self.asked.lock().unwrap().push(method.to_owned());
+        self.callers.lock().unwrap().push(caller);
         (self.script)(method)
     }
 }
@@ -48,6 +50,7 @@ fn daemon(tag: &str, script: fn(&str) -> Result<Value, RpcError>) -> (Arc<Script
     let daemon = Arc::new(Scripted {
         script,
         asked: Mutex::default(),
+        callers: Mutex::default(),
     });
     let served = Arc::clone(&daemon);
     tokio::spawn(async move { listener.run(served).await });
@@ -106,6 +109,40 @@ async fn an_older_daemon_is_readable_and_its_slow_answer_is_not_asked_for_every_
             "a monitor only reads, and it asked for {asked}"
         );
     }
+}
+
+/// The daemon knows the app by its own key (AP-023).
+#[tokio::test]
+async fn the_monitor_calls_as_the_app() {
+    let (daemon, mut monitor) = daemon("as-app", older);
+    monitor.read().await.unwrap();
+    let callers = daemon.callers.lock().unwrap().clone();
+    assert!(!callers.is_empty());
+    assert!(
+        callers.iter().all(|caller| *caller == Client::App),
+        "every call is the app's: {callers:?}"
+    );
+}
+
+/// A daemon from before keys per client wrote only the command line's key,
+/// and the app must still read it, as it reads run 4's.
+#[tokio::test]
+async fn the_monitor_reads_a_daemon_that_has_only_the_shared_key() {
+    let store = store("shared-key");
+    let endpoint = Endpoint::for_store(&store);
+    let listener = ipc::bind(&endpoint).unwrap();
+    let _ = std::fs::remove_file(endpoint.token_path_for(Client::App));
+    let daemon = Arc::new(Scripted {
+        script: older,
+        asked: Mutex::default(),
+        callers: Mutex::default(),
+    });
+    let served = Arc::clone(&daemon);
+    tokio::spawn(async move { listener.run(served).await });
+
+    let look = Monitor::new(store).read().await.unwrap();
+    assert_eq!(look.health.pid, 7);
+    assert_eq!(look.positions, Ok(Vec::new()));
 }
 
 #[tokio::test]

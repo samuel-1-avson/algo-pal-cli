@@ -190,3 +190,17 @@ What this does not do: nothing is sent to a phone or another computer. Nothing r
 Seven tests failed first. After: 2,301 tests passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0. Seven stored screens changed, in the order book only. Seen in the real app on both venues at three sizes.
 
 No strategy looks ahead: on real candles of three symbols and four timeframes, each of the 14 gave the same signal with and without the bars after it, 2,424 times. Their accuracy over all of them was between 44 and 60%.
+
+## 13. Follow-up on 2026-12-14: who calls the daemon (AP-023, first part, D-111)
+
+| Gap | Correction |
+| --- | --- |
+| One shared token: every client was the operator | One key per kind of client. The key names the caller, and the daemon maps it to an actor and a tier |
+| Any client could call any method | Each method is a read or a change. The command line may do both; the app may only read until it has a confirmed way to change something |
+| Lines without a size limit before authentication | 1 MiB; a longer line is refused before it ends |
+| Connections without a time limit before authentication | 5 s to send a request with a valid key |
+| No limit on connections | 32 at once; one more is told the daemon is busy |
+
+Eight of ten new tests failed first: the matrix of both clients against all 18 methods, the keys, the three limits, the app's monitor, and a real daemon that let the app's key halt trading. The other two keep what must not change: the app reads a daemon that has only the shared key. After: 2,311 tests passed, 10 skipped. Formatting, lint, parity, doc tests, `cargo deny` and `cargo audit`: exit 0. Tried on two practice ledgers, with a daemon of this build and one of the build before, which writes only the shared key as run 4's does.
+
+Still open: the ledger records the app and the command line both as `USER` (B-72); agents and MCP clients need their own keys and tiers (Phases 6 and 7); every key can be read by the account that runs the daemon.

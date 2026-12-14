@@ -23,6 +23,15 @@ use serde::{Deserialize, Serialize};
 /// schedule (`TARGET_ARCHITECTURE` §10.1).
 pub const API_VERSION: &str = "0.1.0";
 
+/// The daemon's health and counters: no parameters → the `system.health` document.
+pub const METHOD_SYSTEM_HEALTH: &str = "system.health";
+/// Set the mark price of one symbol.
+pub const METHOD_MARK_SET: &str = "mark.set";
+/// Check an order against the risk limits and record it as an intent.
+pub const METHOD_ORDER_PREVIEW: &str = "order.preview";
+/// Submit a previewed intent.
+pub const METHOD_ORDER_CONFIRM: &str = "order.confirm";
+
 /// RPC method that reads or changes the daemon's kill switch.
 ///
 /// The parameter document is [`KillSetParams`]: a `level` of `None` reads the

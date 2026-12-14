@@ -200,7 +200,7 @@ fn scripted(sandbox: &Sandbox, answer: fn() -> Value) {
     struct Scripted(fn() -> Value);
 
     impl Handler for Scripted {
-        fn handle(&self, _: &str, _: Value) -> Result<Value, RpcError> {
+        fn handle(&self, _: ipc::Client, _: &str, _: Value) -> Result<Value, RpcError> {
             Ok(self.0())
         }
     }
