@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "account.positions",
+  "params": {
+    "book": "MANUAL",
+    "all": false,
+    "limit": 50
+  },
+  "auth": "fixture-proof"
+}

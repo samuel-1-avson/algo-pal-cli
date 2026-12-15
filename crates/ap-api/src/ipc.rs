@@ -6,7 +6,18 @@
 //! request-response pairs, answered in order. Requests run one at a time per
 //! connection, so a client that needs parallel work opens more connections.
 //! Every request object carries an `auth` member holding the endpoint's token
-//! (see below).
+//! (see below) and a `schema_version` member holding [`IPC_SCHEMA_VERSION`].
+//!
+//! # Schema contract
+//!
+//! IPC v1 is frozen. A request envelope has exactly `jsonrpc`,
+//! `schema_version`, `id`, `method`, `params` and `auth`; a response envelope
+//! has exactly `jsonrpc`, `schema_version`, `id` and one of `result` or
+//! `error`. Unknown members are refused. Versionless frames are still accepted
+//! during the 1.0 deprecation window (one minor release) and logged as a
+//! deprecated `ipc.schema_mismatch`; any other `schema_version` is refused and
+//! logged as `ipc.schema_mismatch`. Golden fixtures live in `tests/golden/`
+//! and are checked by `tests/contract_goldens.rs`.
 //!
 //! # Endpoint
 //!
@@ -40,8 +51,10 @@
 //!   or included in error messages.
 //! - **Limits.** [`Limits`] bounds a request line, the time a connection has
 //!   to send a request with a valid key, and the connections served at once.
-//!   A longer line is refused with [`INVALID_REQUEST`] before it ends, a slow
-//!   connection is closed, and one too many is answered with [`BUSY`].
+//!   A longer line is refused with [`INVALID_REQUEST`] before it ends and
+//!   logged as `ipc.frame_rejected_oversize`; the connection closes at once,
+//!   even before a key has been presented, and no buffer grows past the limit.
+//!   A slow connection is closed, and one too many is answered with [`BUSY`].
 //!
 //! Not covered: the Windows pipe keeps the default security descriptor (owner,
 //! administrators, SYSTEM) because a descriptor limited to the current user
@@ -54,10 +67,12 @@
 //!
 //! # Error codes
 //!
-//! A frame `serde_json` cannot parse gets [`PARSE_ERROR`]. A parsed frame whose
-//! `jsonrpc` is not `"2.0"`, whose `id` is absent, or whose `method` is not a
-//! string gets [`INVALID_REQUEST`]. A request without the right `auth` token
-//! gets [`UNAUTHORIZED`]. Method dispatch then answers with
+//! A frame `serde_json` cannot parse gets [`PARSE_ERROR`]. A parsed frame that
+//! is not an object, has an unknown envelope field, whose `jsonrpc` is not
+//! `"2.0"`, whose `schema_version` is neither [`IPC_SCHEMA_VERSION`] nor
+//! absent during the deprecation window, whose `id` is absent, or whose
+//! `method` is not a string gets [`INVALID_REQUEST`]. A request without the
+//! right `auth` token gets [`UNAUTHORIZED`]. Method dispatch then answers with
 //! [`INVALID_PARAMS`], [`METHOD_NOT_FOUND`], [`DOMAIN_ERROR`], or
 //! [`INTERNAL_ERROR`] (a handler panic). `-32000..=-32099` is reserved for the
 //! daemon: `-32000` is [`DOMAIN_ERROR`], `-32001` [`UNAUTHORIZED`], `-32002`
@@ -84,6 +99,12 @@ pub use crate::access::Client;
 
 /// The JSON-RPC protocol version every frame carries.
 pub const JSONRPC_VERSION: &str = "2.0";
+
+/// The IPC schema version every request and response envelope carries.
+pub const IPC_SCHEMA_VERSION: &str = "1.0";
+
+/// The envelope member that carries [`IPC_SCHEMA_VERSION`].
+pub const IPC_SCHEMA_FIELD: &str = "schema_version";
 
 /// Parse error: the frame is not JSON (JSON-RPC 2.0 standard code).
 pub const PARSE_ERROR: i64 = -32700;
@@ -666,6 +687,84 @@ fn log_token_event(
     eprintln!("{fields}");
 }
 
+/// Envelope members accepted on a request (V-04).
+const REQUEST_ENVELOPE_FIELDS: [&str; 6] = [
+    "auth",
+    "id",
+    "jsonrpc",
+    "method",
+    "params",
+    IPC_SCHEMA_FIELD,
+];
+
+/// Envelope members accepted on a response; use [`REQUEST_ENVELOPE_FIELDS`] for
+/// requests. A response carries exactly `jsonrpc`, `id`, `schema_version` and
+/// one of `result` or `error`.
+const RESPONSE_ENVELOPE_FIELDS: [&str; 5] = ["error", "id", "jsonrpc", "result", IPC_SCHEMA_FIELD];
+
+/// Builds the structured `ipc.schema_mismatch` warning record.
+///
+/// Emitted when a frame carries a malformed or unsupported `schema_version`.
+fn schema_mismatch_record(side: &str, method: Option<&str>, got: &Value) -> Value {
+    let mut record = json!({
+        "level": "WARN",
+        "event": "ipc.schema_mismatch",
+        "side": side,
+        "expected": IPC_SCHEMA_VERSION,
+        "got": bounded_field(got),
+    });
+    if let (Some(method), Some(object)) = (method, record.as_object_mut()) {
+        object.insert("method".to_owned(), json!(method));
+    }
+    record
+}
+
+/// Builds the structured `ipc.schema_mismatch` deprecation warning.
+///
+/// Emitted when a frame omits `schema_version`, which stays accepted for one
+/// minor release after the v1 contract freeze. `got` is null and `deprecated`
+/// is true so a log reader can tell the tolerated case from a refusal.
+fn schema_version_missing_record(side: &str, method: Option<&str>) -> Value {
+    let mut record = json!({
+        "level": "WARN",
+        "event": "ipc.schema_mismatch",
+        "side": side,
+        "expected": IPC_SCHEMA_VERSION,
+        "got": Value::Null,
+        "deprecated": true,
+    });
+    if let (Some(method), Some(object)) = (method, record.as_object_mut()) {
+        object.insert("method".to_owned(), json!(method));
+    }
+    record
+}
+
+/// Builds the structured `ipc.frame_rejected_oversize` warning record.
+///
+/// `authenticated` is false when the line was refused before any valid key was
+/// seen; `read_line` already stopped at the limit, so no buffer grew past it.
+fn oversize_record(max_line_bytes: usize, authenticated: bool) -> Value {
+    json!({
+        "level": "WARN",
+        "event": "ipc.frame_rejected_oversize",
+        "max_line_bytes": max_line_bytes,
+        "authenticated": authenticated,
+    })
+}
+
+/// Renders a version field for a log record: short, bounded, and text-only.
+fn bounded_field(value: &Value) -> String {
+    let text = value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned);
+    if text.chars().count() <= 64 {
+        return text;
+    }
+    let mut bounded: String = text.chars().take(64).collect();
+    bounded.push_str("...");
+    bounded
+}
+
 /// Answers one request. Implementations must be cheap to call from any thread:
 /// the server runs each call on the blocking pool.
 pub trait Handler: Send + Sync + 'static {
@@ -1092,6 +1191,7 @@ where
 fn request_frame(method: &str, params: &Value, proof: &str) -> Result<Vec<u8>, IpcError> {
     let request = json!({
         "jsonrpc": JSONRPC_VERSION,
+        IPC_SCHEMA_FIELD: IPC_SCHEMA_VERSION,
         "id": 1,
         "method": method,
         "params": params,
@@ -1133,6 +1233,43 @@ fn parse_response(line: &str) -> Result<Value, IpcError> {
         serde_json::from_str(line.trim_end()).map_err(|error| IpcError::Protocol {
             message: error.to_string(),
         })?;
+    let Some(object) = response.as_object() else {
+        return Err(IpcError::Protocol {
+            message: "a response must be a JSON object".to_owned(),
+        });
+    };
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !RESPONSE_ENVELOPE_FIELDS.contains(&key.as_str()))
+    {
+        return Err(IpcError::Protocol {
+            message: format!("unknown response field `{unknown}`"),
+        });
+    }
+    if object.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
+        return Err(IpcError::Protocol {
+            message: format!("a response must use jsonrpc {JSONRPC_VERSION:?}"),
+        });
+    }
+    match object.get(IPC_SCHEMA_FIELD) {
+        Some(version) if version.as_str() == Some(IPC_SCHEMA_VERSION) => {}
+        Some(version) => {
+            eprintln!("{}", schema_mismatch_record("response", None, version));
+            return Err(IpcError::Protocol {
+                message: format!(
+                    "unsupported schema_version {version}; this client speaks {IPC_SCHEMA_VERSION:?}"
+                ),
+            });
+        }
+        None => {
+            eprintln!("{}", schema_version_missing_record("response", None));
+        }
+    }
+    if object.contains_key("result") == object.contains_key("error") {
+        return Err(IpcError::Protocol {
+            message: "a response carries exactly one of result or error".to_owned(),
+        });
+    }
     if let Some(error) = response.get("error").cloned() {
         let error: RpcError =
             serde_json::from_value(error).map_err(|error| IpcError::Protocol {
@@ -1217,16 +1354,19 @@ where
         };
         let (reply, next) = match line {
             Line::End => break,
-            Line::TooLong => (
-                error_reply(
-                    &Value::Null,
-                    &RpcError::invalid_request(format!(
-                        "a request line is longer than {} bytes",
-                        limits.max_line_bytes
-                    )),
-                ),
-                Next::Close,
-            ),
+            Line::TooLong => {
+                eprintln!("{}", oversize_record(limits.max_line_bytes, known));
+                (
+                    error_reply(
+                        &Value::Null,
+                        &RpcError::invalid_request(format!(
+                            "a request line is longer than {} bytes",
+                            limits.max_line_bytes
+                        )),
+                    ),
+                    Next::Close,
+                )
+            }
             Line::Text(text) => answer(&text, &handler, &keys).await,
         };
         let mut frame = serde_json::to_vec(&reply).map_err(|error| IpcError::Protocol {
@@ -1310,56 +1450,144 @@ enum Next {
     Close,
 }
 
-/// Builds the response for one request line, and what happens next.
-async fn answer<H: Handler>(line: &str, handler: &Arc<H>, keys: &Keys) -> (Value, Next) {
-    let request: Value = match serde_json::from_str(line) {
-        Ok(request) => request,
-        Err(error) => {
-            return (
-                error_reply(
-                    &Value::Null,
-                    &RpcError::parse_error(format!("not JSON: {error}")),
-                ),
-                Next::Malformed,
-            );
-        }
-    };
+/// A request envelope that passed every transport-level check except `auth`.
+struct ParsedRequest {
+    id: Value,
+    method: String,
+    params: Value,
+    auth: Option<String>,
+}
+
+/// Validates one request line against the IPC v1 envelope contract.
+///
+/// `emit_log` is false only for the fuzz harness, so malformed inputs do not
+/// flood stderr; production servers always pass true.
+fn parse_request_fields(line: &str, emit_log: bool) -> Result<ParsedRequest, (Value, Next)> {
+    let request: Value = serde_json::from_str(line).map_err(|error| {
+        (
+            error_reply(
+                &Value::Null,
+                &RpcError::parse_error(format!("not JSON: {error}")),
+            ),
+            Next::Malformed,
+        )
+    })?;
     let id = request.get("id").cloned().unwrap_or(Value::Null);
-    if request.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
-        return (
-            error_reply(&id, &RpcError::invalid_request("jsonrpc must be \"2.0\"")),
+    let Some(object) = request.as_object() else {
+        return Err((
+            error_reply(
+                &Value::Null,
+                &RpcError::invalid_request("a request must be a JSON object"),
+            ),
             Next::Malformed,
-        );
-    }
-    if request.get("id").is_none() {
-        return (
-            error_reply(&id, &RpcError::invalid_request("missing id")),
-            Next::Malformed,
-        );
-    }
-    let Some(method) = request
+        ));
+    };
+    let method = object
         .get("method")
         .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        return (
+        .map(str::to_owned);
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !REQUEST_ENVELOPE_FIELDS.contains(&key.as_str()))
+    {
+        return Err((
+            error_reply(
+                &id,
+                &RpcError::invalid_request(format!("unknown request field `{unknown}`")),
+            ),
+            Next::Malformed,
+        ));
+    }
+    match object.get(IPC_SCHEMA_FIELD) {
+        Some(version) if version.as_str() == Some(IPC_SCHEMA_VERSION) => {}
+        Some(version) => {
+            if emit_log {
+                eprintln!(
+                    "{}",
+                    schema_mismatch_record("request", method.as_deref(), version)
+                );
+            }
+            return Err((
+                error_reply(
+                    &id,
+                    &RpcError::invalid_request(format!(
+                        "unsupported schema_version {version}; this endpoint speaks {IPC_SCHEMA_VERSION:?}"
+                    )),
+                ),
+                Next::Malformed,
+            ));
+        }
+        // Deprecated: versionless frames stay accepted for one minor release.
+        None => {
+            if emit_log {
+                eprintln!(
+                    "{}",
+                    schema_version_missing_record("request", method.as_deref())
+                );
+            }
+        }
+    }
+    if object.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
+        return Err((
+            error_reply(&id, &RpcError::invalid_request("jsonrpc must be \"2.0\"")),
+            Next::Malformed,
+        ));
+    }
+    if object.get("id").is_none() {
+        return Err((
+            error_reply(&id, &RpcError::invalid_request("missing id")),
+            Next::Malformed,
+        ));
+    }
+    let Some(method) = method else {
+        return Err((
             error_reply(&id, &RpcError::invalid_request("missing method")),
             Next::Malformed,
-        );
+        ));
     };
-    let caller = request
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    let auth = object
         .get("auth")
         .and_then(Value::as_str)
-        .and_then(|presented| keys.identify(presented));
+        .map(str::to_owned);
+    Ok(ParsedRequest {
+        id,
+        method,
+        params,
+        auth,
+    })
+}
+
+/// Fuzz-only entrypoint over the real request-envelope parser.
+///
+/// Enabled with the `fuzz-parsers` feature so production builds are unchanged.
+#[cfg(feature = "fuzz-parsers")]
+#[doc(hidden)]
+#[must_use]
+pub fn fuzz_parse_request_line(line: &str) -> bool {
+    parse_request_fields(line, false).is_ok()
+}
+
+/// Builds the response for one request line, and what happens next.
+async fn answer<H: Handler>(line: &str, handler: &Arc<H>, keys: &Keys) -> (Value, Next) {
+    let ParsedRequest {
+        id,
+        method,
+        params,
+        auth,
+    } = match parse_request_fields(line, true) {
+        Ok(parsed) => parsed,
+        Err((reply, next)) => return (reply, next),
+    };
+    let caller = auth.and_then(|presented| keys.identify(&presented));
     let Some(caller) = caller else {
         return (error_reply(&id, &RpcError::unauthorized()), Next::Close);
     };
-    let params = request.get("params").cloned().unwrap_or(Value::Null);
     let handler = Arc::clone(handler);
     let outcome =
         tokio::task::spawn_blocking(move || handler.handle(caller, &method, params)).await;
     let reply = match outcome {
-        Ok(Ok(result)) => json!({ "jsonrpc": JSONRPC_VERSION, "id": id, "result": result }),
+        Ok(Ok(result)) => result_reply(&id, &result),
         Ok(Err(error)) => error_reply(&id, &error),
         Err(_) => error_reply(&id, &RpcError::internal("the request handler panicked")),
     };
@@ -1380,9 +1608,19 @@ fn proof_matches(presented: &str, expected: &str) -> bool {
     differing == 0
 }
 
+fn result_reply(id: &Value, result: &Value) -> Value {
+    json!({
+        "jsonrpc": JSONRPC_VERSION,
+        IPC_SCHEMA_FIELD: IPC_SCHEMA_VERSION,
+        "id": id,
+        "result": result,
+    })
+}
+
 fn error_reply(id: &Value, error: &RpcError) -> Value {
     json!({
         "jsonrpc": JSONRPC_VERSION,
+        IPC_SCHEMA_FIELD: IPC_SCHEMA_VERSION,
         "id": id,
         "error": { "code": error.code, "message": error.message },
     })
@@ -1392,7 +1630,7 @@ fn error_reply(id: &Value, error: &RpcError) -> Value {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use super::{Endpoint, IpcError, write_token};
+    use super::{Endpoint, IpcError, Line, parse_response, read_line, request_frame, write_token};
 
     #[test]
     fn one_store_has_one_endpoint_however_it_is_spelled() {
@@ -1483,5 +1721,133 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o600, "the token file is restricted to its owner");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn request_frame_carries_the_schema_version() {
+        let frame = request_frame("echo", &serde_json::json!({"x": 1}), "fixture-proof")
+            .expect("build the request frame");
+        let line = std::str::from_utf8(&frame).expect("the frame is UTF-8");
+        assert!(line.ends_with('\n'), "a frame ends with a newline");
+        let request: serde_json::Value =
+            serde_json::from_str(line.trim_end()).expect("the frame is JSON");
+        assert_eq!(request["jsonrpc"], "2.0");
+        assert_eq!(request["schema_version"], "1.0");
+        assert_eq!(request["method"], "echo");
+        assert_eq!(request["params"], serde_json::json!({"x": 1}));
+    }
+
+    #[test]
+    fn parse_response_rejects_an_unknown_envelope_field() {
+        let line = r#"{"jsonrpc":"2.0","schema_version":"1.0","id":1,"result":{},"extra":true}"#;
+        let error = parse_response(line).expect_err("unknown response fields are rejected");
+        assert!(
+            matches!(&error, IpcError::Protocol { .. }),
+            "expected a protocol error, got {error:?}"
+        );
+        if let IpcError::Protocol { message } = &error {
+            assert!(message.contains("extra"), "{message}");
+        }
+    }
+
+    #[test]
+    fn parse_response_rejects_malformed_or_unsupported_schema_versions() {
+        for version in [r#""2.0""#, r#""1""#, r#""1.0.0""#, "2", "null", "{}"] {
+            let line =
+                format!(r#"{{"jsonrpc":"2.0","schema_version":{version},"id":1,"result":{{}}}}"#);
+            let error = parse_response(&line).expect_err("a bad schema_version is rejected");
+            assert!(
+                matches!(&error, IpcError::Protocol { .. }),
+                "schema_version {version}: expected a protocol error, got {error:?}"
+            );
+            if let IpcError::Protocol { message } = &error {
+                assert!(
+                    message.contains("schema_version") && message.contains("1.0"),
+                    "schema_version {version}: {message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parse_response_dual_accepts_a_versionless_envelope() {
+        let line = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+        let result = parse_response(line).expect("a versionless frame stays accepted for now");
+        assert_eq!(result, serde_json::json!({"ok": true}));
+    }
+
+    #[tokio::test]
+    async fn read_line_stops_at_the_bound_without_consuming_an_endless_line() {
+        use tokio::io::BufReader;
+
+        let max = 4096usize;
+        let payload = vec![b'x'; 8 * 1024 * 1024];
+        let mut reader = BufReader::with_capacity(1024, std::io::Cursor::new(payload));
+        let line = read_line(&mut reader, max)
+            .await
+            .expect("read the bounded line");
+        assert!(
+            matches!(line, Line::TooLong),
+            "an oversized line is refused"
+        );
+        let consumed = reader.into_inner().position();
+        let allowed = u64::try_from(max + 1024).expect("the bound fits in u64");
+        assert!(
+            consumed <= allowed,
+            "read_line consumed {consumed} bytes of an 8 MiB line (max {max})"
+        );
+    }
+
+    #[test]
+    fn ipc_schema_version_is_pinned() {
+        assert_eq!(super::IPC_SCHEMA_VERSION, "1.0");
+        assert_eq!(super::IPC_SCHEMA_FIELD, "schema_version");
+    }
+
+    #[test]
+    fn schema_mismatch_record_is_structured_and_bounded() {
+        let long = serde_json::json!("v".repeat(200));
+        let record = super::schema_mismatch_record("request", Some("system.health"), &long);
+        assert_eq!(record["level"], "WARN");
+        assert_eq!(record["event"], "ipc.schema_mismatch");
+        assert_eq!(record["side"], "request");
+        assert_eq!(record["expected"], "1.0");
+        assert_eq!(record["method"], "system.health");
+        let got = record["got"].as_str().expect("got is text");
+        assert!(
+            got.chars().count() <= 67,
+            "got must be bounded, got {} chars",
+            got.chars().count()
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&record.to_string()).expect("a record is one JSON line");
+        assert_eq!(value["event"], "ipc.schema_mismatch");
+        let response = super::schema_mismatch_record("response", None, &serde_json::json!("2.0"));
+        assert!(response.get("method").is_none());
+        assert_eq!(response["got"], "2.0");
+    }
+
+    #[test]
+    fn versionless_record_is_a_deprecation_warning() {
+        let record = super::schema_version_missing_record("request", Some("echo"));
+        assert_eq!(record["level"], "WARN");
+        assert_eq!(record["event"], "ipc.schema_mismatch");
+        assert!(record["got"].is_null());
+        assert_eq!(record["side"], "request");
+        assert_eq!(record["expected"], "1.0");
+        assert_eq!(record["deprecated"], true);
+        assert_eq!(record["method"], "echo");
+    }
+
+    #[test]
+    fn oversize_record_reports_limit_and_connection_state() {
+        let before_login = super::oversize_record(1024 * 1024, false);
+        assert_eq!(before_login["level"], "WARN");
+        assert_eq!(before_login["event"], "ipc.frame_rejected_oversize");
+        assert_eq!(before_login["max_line_bytes"], 1024 * 1024);
+        assert_eq!(before_login["authenticated"], false);
+        let known = super::oversize_record(256, true);
+        assert_eq!(known["max_line_bytes"], 256);
+        assert_eq!(known["authenticated"], true);
     }
 }

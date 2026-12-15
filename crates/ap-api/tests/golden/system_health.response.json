@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "ok": true,
+    "pid": 4242,
+    "endpoint": "/run/user/1000/algopal.sock",
+    "store": "/home/trader/.algopal/ledger.sqlite",
+    "account": "paper",
+    "startedAt": 1767225600000,
+    "pumps": 120,
+    "events": 7,
+    "lastPumpError": null,
+    "lastPumpErrorAt": null,
+    "pumpErrors": 0,
+    "pumpFailing": false,
+    "feed": "live",
+    "history": null,
+    "alerts": []
+  }
+}

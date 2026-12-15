@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "kill switch: halt (manual drill)"
+    ],
+    "data": {
+      "level": "halt",
+      "book": "MANUAL",
+      "reason": "manual drill",
+      "seq": 9
+    },
+    "error": null
+  }
+}

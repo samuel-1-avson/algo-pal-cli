@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "1 fill"
+    ],
+    "data": {
+      "fills": [
+        {
+          "orderId": "order-0001",
+          "qty": "0.01",
+          "realizedPnl": "10"
+        }
+      ]
+    },
+    "error": null
+  }
+}

@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 description = "JSON-RPC IPC over local sockets or named pipes; optional HTTP."
 
+[features]
+# Exposes parser entrypoints used only by the out-of-workspace fuzz/ crate.
+fuzz-parsers = []
+
 [dependencies]
 ap-backtest = { path = "../ap-backtest" }
 ap-core = { path = "../ap-core" }

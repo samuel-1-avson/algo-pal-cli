@@ -1,0 +1,34 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "order order-0001 submitted: intent intent-0001"
+    ],
+    "data": {
+      "store": "/home/trader/.algopal/ledger.sqlite",
+      "account": "paper",
+      "intentId": "intent-0001",
+      "outcome": "submitted",
+      "orderId": "order-0001",
+      "order": {
+        "orderId": "order-0001",
+        "book": "MANUAL",
+        "symbol": "BTC/USD",
+        "side": "BUY",
+        "type": "LIMIT",
+        "qty": "0.01",
+        "filledQty": "0",
+        "limitPrice": "59000",
+        "stopPrice": null,
+        "avgFillPrice": null,
+        "status": "ACCEPTED",
+        "submittedAt": 1767225600000
+      }
+    },
+    "error": null
+  }
+}

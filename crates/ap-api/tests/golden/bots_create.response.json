@@ -1,0 +1,28 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "created bot bot-0001 alpha"
+    ],
+    "data": {
+      "bot": {
+        "id": "bot-0001",
+        "name": "alpha",
+        "symbol": "BTC/USD",
+        "timeframe": "1h",
+        "strategy": "ema_crossover",
+        "qty": "0.01",
+        "stopAtr": "2",
+        "windowBars": 2000,
+        "state": "running",
+        "barsSeen": 7,
+        "lastBarAt": "2026-12-14T12:00:00Z"
+      }
+    },
+    "error": null
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "equity": "100000",
+    "cash": "100000",
+    "lockedMargin": "0",
+    "unrealizedPnl": "0",
+    "grossExposure": "0",
+    "day": {
+      "tradingDay": "2026-12-14",
+      "timezone": "UTC",
+      "startOfDayEquity": "100000",
+      "dailyPnlPct": 0.0,
+      "drawdownPct": 0.0
+    },
+    "killSwitch": "off",
+    "policySource": "config",
+    "policy": {
+      "maxOrderNotionalUsd": "25000",
+      "maxPositionConcentrationPct": 35.0,
+      "maxDailyLossPct": 5.0,
+      "maxAccountDrawdownPct": 12.0,
+      "maxLeverage": 1.0,
+      "maxSpreadBps": 120.0,
+      "maxDataAgeSeconds": 180,
+      "maxOpenPositions": 6,
+      "killSwitchActive": false,
+      "freezeNewPositions": false,
+      "reduceOnlyMode": false,
+      "liveTradingLocked": true,
+      "blackoutWindowEnabled": false,
+      "blackoutMinutesBeforeAfter": 30,
+      "allowShorting": false,
+      "maxGrossLeverage": 3.0,
+      "maxNetLeverage": 3.0,
+      "tradingDayTimeZone": "UTC"
+    },
+    "books": [
+      {
+        "book": "MANUAL",
+        "netPnl": "0"
+      }
+    ]
+  }
+}

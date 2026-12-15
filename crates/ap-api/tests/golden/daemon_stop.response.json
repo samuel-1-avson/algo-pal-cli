@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "stopping": true,
+    "pid": 4242
+  }
+}

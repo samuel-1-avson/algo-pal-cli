@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "bots.create",
+  "params": {
+    "name": "alpha",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "strategy": "ema_crossover",
+    "qty": "0.01"
+  },
+  "auth": "fixture-proof"
+}

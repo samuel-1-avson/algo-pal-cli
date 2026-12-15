@@ -1,0 +1,37 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "preview APPROVED: buy 0.01 BTC/USD @ 59000"
+    ],
+    "data": {
+      "store": "/home/trader/.algopal/ledger.sqlite",
+      "account": "paper",
+      "book": "MANUAL",
+      "intentId": "intent-0001",
+      "clientOrderId": "preview-0001",
+      "symbol": "BTC/USD",
+      "side": "buy",
+      "orderType": "limit",
+      "qty": "0.01",
+      "limitPrice": "59000",
+      "referencePrice": "60000",
+      "reduceOnly": false,
+      "mode": "PAPER",
+      "approved": true,
+      "blockedReasons": [],
+      "checks": [],
+      "notionalUsd": "590",
+      "feeUsd": "0.236",
+      "slippageUsd": "0.177",
+      "createdAt": 1767225600000,
+      "expiresAt": 1767225660000,
+      "seq": 8
+    },
+    "error": null
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "order order-0001 cancel requested: buy 0.01 BTC/USD filled 0"
+    ],
+    "data": {
+      "store": "/home/trader/.algopal/ledger.sqlite",
+      "account": "paper",
+      "orderId": "order-0001",
+      "book": "MANUAL",
+      "symbol": "BTC/USD",
+      "side": "BUY",
+      "qty": "0.01",
+      "filledQty": "0",
+      "status": "CANCELED",
+      "cancelRequested": true
+    },
+    "error": null
+  }
+}

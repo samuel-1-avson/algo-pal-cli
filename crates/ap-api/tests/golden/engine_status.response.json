@@ -1,0 +1,28 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "engine: 1 bot, 1 running"
+    ],
+    "data": {
+      "total": 1,
+      "created": 0,
+      "running": 1,
+      "paused": 0,
+      "halted": 0,
+      "stopped": 0,
+      "series": [
+        {
+          "symbol": "BTC/USD",
+          "timeframe": "1h",
+          "bars": 12
+        }
+      ]
+    },
+    "error": null
+  }
+}

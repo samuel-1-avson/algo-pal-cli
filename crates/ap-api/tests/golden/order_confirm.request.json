@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "order.confirm",
+  "params": {
+    "intentId": "intent-0001"
+  },
+  "auth": "fixture-proof"
+}

@@ -1,0 +1,31 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "1 order in MANUAL"
+    ],
+    "data": {
+      "orders": [
+        {
+          "orderId": "order-0001",
+          "book": "MANUAL",
+          "symbol": "BTC/USD",
+          "side": "BUY",
+          "type": "LIMIT",
+          "qty": "0.01",
+          "filledQty": "0",
+          "limitPrice": "59000",
+          "stopPrice": null,
+          "avgFillPrice": null,
+          "status": "ACCEPTED",
+          "submittedAt": 1767225600000
+        }
+      ]
+    },
+    "error": null
+  }
+}

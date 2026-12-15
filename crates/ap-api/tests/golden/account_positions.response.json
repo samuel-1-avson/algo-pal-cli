@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "1 open position in MANUAL"
+    ],
+    "data": {
+      "positions": [
+        {
+          "book": "MANUAL",
+          "symbol": "BTC/USD",
+          "side": "LONG",
+          "qty": "0.02",
+          "avgEntry": "60000",
+          "mark": "61000",
+          "markAt": 1767225600000,
+          "unrealizedPnl": "20"
+        }
+      ]
+    },
+    "error": null
+  }
+}

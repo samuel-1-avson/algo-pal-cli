@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "outcome": "done",
+    "exit": 0,
+    "text": [
+      "mark BTC/USD = 60000 (recorded as seq 7)"
+    ],
+    "data": {
+      "store": "/home/trader/.algopal/ledger.sqlite",
+      "account": "paper",
+      "symbol": "BTC/USD",
+      "price": "60000",
+      "observedAt": 1767225600000,
+      "seq": 7
+    },
+    "error": null
+  }
+}
