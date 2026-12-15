@@ -2438,3 +2438,392 @@ fn preview_and_confirm_agree_on_the_reference_price_for_a_limit_order() {
     assert_eq!(submitted.requested_price, price("100000"));
     assert_eq!(submitted.qty, qty("0.2"));
 }
+
+/// A budget with generous limits except for the fields this test sets.
+fn test_budget(max_orders_per_day: u32, max_loss_usd: &str) -> Budget {
+    Budget {
+        max_order_notional: Money::parse("1000000", Currency::Usd).expect("money"),
+        max_orders_per_day,
+        max_loss_per_day: Money::parse(max_loss_usd, Currency::Usd).expect("money"),
+        expires_at: None,
+    }
+}
+
+/// Writes an operator entry at `at` into the setup's store while no service
+/// is open, mirroring the fixture pattern used by the existing budget cases.
+fn append_operator_entry(setup: &Setup, at: Timestamp, event: LedgerEvent) {
+    let mut store = setup.db.open();
+    let entry = LedgerEntry {
+        at,
+        actor: Actor::Operator,
+        account: setup.account,
+        epoch: Epoch::FIRST,
+        correlation: None,
+        causation_seq: None,
+        event,
+    };
+    store.append(&entry).expect("append fixture entry");
+}
+
+#[test]
+fn budget_usage_scopes_bot_daily_loss_to_the_bots_own_book() {
+    // T-02: a drawdown on one bot's book must exhaust only that bot's daily
+    // loss budget. Before the fix, budget_usage measured account-wide loss, so
+    // bot A's loss silently blocked bot B's unrelated book.
+    let setup = Setup::new("t02-loss", &[BTC], permissive());
+    let first = bot(31);
+    let second = bot(32);
+    drop(setup.open(None));
+    for (index, owner) in [first, second].into_iter().enumerate() {
+        let offset = i64::try_from(index).expect("small") * 10 + 1;
+        append_operator_entry(
+            &setup,
+            ts(offset),
+            LedgerEvent::CashDeposited {
+                book: BookId::Bot(owner),
+                amount: Money::parse("100000", Currency::Usd).expect("money"),
+            },
+        );
+        append_operator_entry(
+            &setup,
+            ts(offset + 1),
+            LedgerEvent::BudgetSet {
+                subject: BudgetSubject::Bot(owner),
+                budget: Some(test_budget(100, "100")),
+            },
+        );
+    }
+    let mut service = setup.open(None);
+    let intent = service
+        .preview(
+            Actor::Bot(first),
+            market_request(BookId::Bot(first), BTC, OrderSide::Buy, "1", "t02-open"),
+            ts(100),
+        )
+        .expect("first bot may open");
+    assert!(
+        intent.risk_evaluation.approved,
+        "opening order must pass: {:?}",
+        intent.risk_evaluation
+    );
+    confirmed_order(&mut service, Actor::Bot(first), intent.id, ts(100));
+    service.pump(ts(150)).expect("pump the fill");
+    service
+        .update_mark(Actor::System, BTC, price("58000"), ts(160), ts(160))
+        .expect("mark the drawdown");
+    setup
+        .quotes
+        .set_quote(quote(BTC, "PERPETUAL", 58_000, ts(160)));
+    setup.quotes.set_book(book(BTC, 57_999, 58_000, ts(160)));
+
+    let blocked = service
+        .preview(
+            Actor::Bot(first),
+            market_request(
+                BookId::Bot(first),
+                BTC,
+                OrderSide::Buy,
+                "0.1",
+                "t02-first-again",
+            ),
+            ts(170),
+        )
+        .expect("the refusal is recorded in the returned intent");
+    assert!(
+        !blocked.risk_evaluation.approved,
+        "the bot whose book lost more than $100 must be blocked"
+    );
+    assert!(
+        blocked
+            .risk_evaluation
+            .blocked_reasons
+            .iter()
+            .any(|reason| reason.starts_with("BUDGET_LOSS_PER_DAY")),
+        "expected the budget loss rule: {:?}",
+        blocked.risk_evaluation
+    );
+
+    let allowed = service
+        .preview(
+            Actor::Bot(second),
+            market_request(
+                BookId::Bot(second),
+                BTC,
+                OrderSide::Buy,
+                "0.1",
+                "t02-second",
+            ),
+            ts(170),
+        )
+        .expect("the second bot's preview is recorded");
+    assert!(
+        allowed.risk_evaluation.approved,
+        "the second bot's own book has no loss and must not inherit the first bot's drawdown: {:?}",
+        allowed.risk_evaluation
+    );
+}
+
+#[test]
+fn budget_usage_counts_orders_for_the_proposing_agent_not_every_order() {
+    // T-02: an agent's order-count budget follows the agent's own proposals,
+    // not every order in the account. An operator order must not consume it,
+    // while an agent proposal confirmed by the operator must.
+    let setup = Setup::new("t02-agent", &[BTC], permissive());
+    let [agent, _, _] = proposers();
+    let Actor::Agent(agent_id) = agent else {
+        panic!("the first proposer is an agent");
+    };
+    drop(setup.open(None));
+    append_operator_entry(
+        &setup,
+        ts(1),
+        LedgerEvent::BudgetSet {
+            subject: BudgetSubject::Agent(agent_id),
+            budget: Some(test_budget(1, "1000000")),
+        },
+    );
+    let mut service = setup.open(None);
+
+    // An operator order today: it must not spend the agent's one-order budget.
+    let operator_intent = service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "t02-operator"),
+            ts(10),
+        )
+        .expect("operator preview");
+    confirmed_order(&mut service, Actor::Operator, operator_intent.id, ts(10));
+    service.pump(ts(20)).expect("operator fill");
+
+    let proposal = service
+        .preview(
+            agent,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "t02-agent-first"),
+            ts(30),
+        )
+        .expect("agent proposal");
+    assert!(
+        proposal.risk_evaluation.approved,
+        "the agent still has its one order today: {:?}",
+        proposal.risk_evaluation
+    );
+    service
+        .approve(Actor::Operator, proposal.id, ts(40))
+        .expect("approve the agent proposal");
+    confirmed_order(&mut service, Actor::Operator, proposal.id, ts(50));
+    service.pump(ts(60)).expect("agent proposal fill");
+
+    let second = service
+        .preview(
+            agent,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "t02-agent-second"),
+            ts(70),
+        )
+        .expect("the refusal is recorded in the returned intent");
+    assert!(
+        !second.risk_evaluation.approved,
+        "the operator-confirmed order was the agent's one order today"
+    );
+    assert!(
+        second
+            .risk_evaluation
+            .blocked_reasons
+            .iter()
+            .any(|reason| reason.starts_with("BUDGET_ORDERS_PER_DAY")),
+        "expected the budget order-count rule: {:?}",
+        second.risk_evaluation
+    );
+}
+
+#[test]
+fn budget_usage_excludes_cash_flows_from_a_bots_daily_loss() {
+    // T-02: a withdrawal is not a trading loss. With the per-book day
+    // baseline, the equity drop from moving cash out is offset by the drop in
+    // the book's contributions, so the bot's loss budget stays unspent.
+    let setup = Setup::new("t02-flow", &[BTC], permissive());
+    let owner = bot(33);
+    drop(setup.open(None));
+    append_operator_entry(
+        &setup,
+        ts(1),
+        LedgerEvent::CashDeposited {
+            book: BookId::Bot(owner),
+            amount: Money::parse("100000", Currency::Usd).expect("money"),
+        },
+    );
+    append_operator_entry(
+        &setup,
+        ts(2),
+        LedgerEvent::BudgetSet {
+            subject: BudgetSubject::Bot(owner),
+            budget: Some(test_budget(100, "100")),
+        },
+    );
+    let mut service = setup.open(None);
+    // Roll the day with the bot's $100,000 baseline in place.
+    service
+        .preview(
+            Actor::Operator,
+            market_request(manual(), BTC, OrderSide::Buy, "0.1", "t02-roll"),
+            ts(10),
+        )
+        .expect("roll the day");
+    drop(service);
+    append_operator_entry(
+        &setup,
+        ts(20),
+        LedgerEvent::CashWithdrawn {
+            book: BookId::Bot(owner),
+            amount: Money::parse("50000", Currency::Usd).expect("money"),
+        },
+    );
+    let mut service = setup.open(None);
+    let intent = service
+        .preview(
+            Actor::Bot(owner),
+            market_request(
+                BookId::Bot(owner),
+                BTC,
+                OrderSide::Buy,
+                "0.1",
+                "t02-after-withdrawal",
+            ),
+            ts(30),
+        )
+        .expect("the withdrawal is not a loss");
+    assert!(
+        intent.risk_evaluation.approved,
+        "a $50,000 withdrawal must not exhaust a $100 loss budget: {:?}",
+        intent.risk_evaluation
+    );
+}
+
+mod budget_randomized {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(12))]
+        #[test]
+        fn budget_usage_randomized_sequence_stays_exact_for_each_bot_book(
+            ops in prop::collection::vec((any::<bool>(), 52_000i64..68_000i64), 1..14),
+        ) {
+            let setup = Setup::new("t02-random", &[BTC], permissive());
+            let first = bot(41);
+            let second = bot(42);
+            let owners = [first, second];
+            drop(setup.open(None));
+            for (index, owner) in owners.into_iter().enumerate() {
+                let offset = i64::try_from(index).expect("small") * 10 + 1;
+                append_operator_entry(
+                    &setup,
+                    ts(offset),
+                    LedgerEvent::CashDeposited {
+                        book: BookId::Bot(owner),
+                        amount: Money::parse("100000", Currency::Usd).expect("money"),
+                    },
+                );
+                append_operator_entry(
+                    &setup,
+                    ts(offset + 1),
+                    LedgerEvent::BudgetSet {
+                        subject: BudgetSubject::Bot(owner),
+                        budget: Some(test_budget(1000, "500")),
+                    },
+                );
+            }
+            let mut service = setup.open(None);
+            let mut baseline: BTreeMap<BotId, (Decimal, Decimal)> = BTreeMap::new();
+            let limit = Decimal::from(500);
+
+            for (step, (use_second, mark)) in ops.into_iter().enumerate() {
+                let owner = if use_second { second } else { first };
+                let book_id = BookId::Bot(owner);
+                let now = ts(1_000 + i64::try_from(step).expect("small") * 100);
+                service
+                    .update_mark(
+                        Actor::System,
+                        BTC,
+                        price(&mark.to_string()),
+                        now,
+                        now,
+                    )
+                    .expect("mark update");
+                if step == 0 {
+                    // The first preview rolls the day; snapshot the baseline
+                    // before the first fill so the expected loss is independent
+                    // of the projection's own baseline storage.
+                    let probe = service
+                        .preview(
+                            Actor::Bot(owner),
+                            market_request(book_id, BTC, OrderSide::Buy, "0.01", "t02-r0"),
+                            now,
+                        )
+                        .expect("first preview");
+                    prop_assert!(probe.risk_evaluation.approved);
+                    let valuation = service
+                        .projection()
+                        .valuation(&setup.account)
+                        .expect("valuation");
+                    for owner in owners {
+                        let value = valuation
+                            .books
+                            .get(&BookId::Bot(owner))
+                            .expect("funded book is valued");
+                        baseline.insert(owner, (value.equity, value.contributions));
+                    }
+                    let order = confirmed_order(&mut service, Actor::Bot(owner), probe.id, now);
+                    let _ = order;
+                    service.pump(now).expect("first fill");
+                    continue;
+                }
+                let valuation = service
+                    .projection()
+                    .valuation(&setup.account)
+                    .expect("valuation");
+                let value = valuation.books.get(&book_id).expect("book is valued");
+                let Some((start_equity, start_contributions)) = baseline.get(&owner) else {
+                    prop_assert!(false, "baseline was captured for both bots");
+                    unreachable!()
+                };
+                let pnl = (value.equity - *start_equity)
+                    - (value.contributions - *start_contributions);
+                let loss = (-pnl).max(Decimal::ZERO);
+                let expected_block = loss >= limit;
+                let intent = service
+                    .preview(
+                        Actor::Bot(owner),
+                        market_request(
+                            book_id,
+                            BTC,
+                            OrderSide::Buy,
+                            "0.01",
+                            &format!("t02-r{step}"),
+                        ),
+                        now,
+                    )
+                    .expect("random step preview");
+                prop_assert_eq!(
+                    intent.risk_evaluation.approved,
+                    !expected_block,
+                    "step {} loss {} reasons {:?}",
+                    step,
+                    loss,
+                    intent.risk_evaluation.blocked_reasons
+                );
+                if expected_block {
+                    prop_assert!(
+                        intent
+                            .risk_evaluation
+                            .blocked_reasons
+                            .iter()
+                            .any(|reason| reason.starts_with("BUDGET_LOSS_PER_DAY"))
+                    );
+                } else {
+                    confirmed_order(&mut service, Actor::Bot(owner), intent.id, now);
+                    service.pump(now).expect("random step fill");
+                }
+            }
+        }
+    }
+}

@@ -104,8 +104,8 @@ use self::fold::Change;
 pub use self::error::{ProjectionError, SpecError};
 pub use self::spec::{InstrumentSpec, ValuationKind};
 pub use self::state::{
-    AccountState, BookState, DayState, EpochState, FillState, IntentPhase, IntentState, MarkState,
-    OrderPhase, OrderState, OrderTerms, PositionState,
+    AccountState, BookDayPnl, BookDayStart, BookState, DayState, EpochState, FillState,
+    IntentPhase, IntentState, MarkState, OrderPhase, OrderState, OrderTerms, PositionState,
 };
 pub use self::validate::ValidateError;
 pub use self::valuation::{AccountValuation, PositionValuation, Valuation};
@@ -349,6 +349,89 @@ impl Projection {
                 valuation::value_book(Calc::at(self.last_seq), &self.specs, account, book, state)
             },
         )
+    }
+
+    /// One book's exact `PnL` since its current day-start baseline.
+    ///
+    /// `realized_pnl` includes fees, funding and borrow; `unrealized_pnl` is
+    /// the movement of open-position `PnL` since the day roll; `total_pnl` is
+    /// their sum and excludes cash flows (deposits and withdrawals). A book
+    /// nothing has touched in this epoch values at zero `PnL`. A book present
+    /// in the ledger without a baseline for the current day (a legacy snapshot
+    /// or a corrupt state) is refused with
+    /// [`ProjectionError::MissingDayBaseline`], never assumed flat.
+    ///
+    /// # Errors
+    ///
+    /// [`ProjectionError::UnknownAccount`],
+    /// [`ProjectionError::NoTradingDay`] before the epoch's first
+    /// `DAY_ROLLED`, [`ProjectionError::MissingDayBaseline`], or the errors of
+    /// [`Projection::book_valuation`].
+    pub fn book_day_pnl(
+        &self,
+        id: &AccountId,
+        book: BookId,
+    ) -> Result<BookDayPnl, ProjectionError> {
+        let account = self.known(id)?;
+        let day = account
+            .ledger
+            .day
+            .as_ref()
+            .ok_or(ProjectionError::NoTradingDay {
+                seq: self.last_seq,
+                account: *id,
+            })?;
+        let Some(state) = account.ledger.books.get(&book) else {
+            return Ok(BookDayPnl {
+                trading_day: day.trading_day,
+                start_equity: Decimal::ZERO,
+                realized_pnl: Decimal::ZERO,
+                unrealized_pnl: Decimal::ZERO,
+                total_pnl: Decimal::ZERO,
+            });
+        };
+        let baseline = state
+            .day_start
+            .as_ref()
+            .filter(|baseline| baseline.trading_day == day.trading_day)
+            .ok_or(ProjectionError::MissingDayBaseline {
+                seq: self.last_seq,
+                account: *id,
+                book,
+                trading_day: day.trading_day,
+            })?;
+        let value = self.book_valuation(id, book)?;
+        let calc = Calc::at(self.last_seq);
+        let realized = calc.sub(
+            value.realized_pnl,
+            baseline.realized_pnl,
+            "day realized pnl",
+        )?;
+        let funding = calc.sub(value.funding, baseline.funding, "day funding")?;
+        let fees = calc.sub(value.fees, baseline.fees, "day fees")?;
+        let borrow = calc.sub(value.borrow, baseline.borrow, "day borrow")?;
+        let realized_pnl = calc.sub(
+            calc.sub(
+                calc.add(realized, funding, "day realized and funding pnl")?,
+                fees,
+                "day realized pnl after fees",
+            )?,
+            borrow,
+            "day realized pnl after borrow",
+        )?;
+        let unrealized_pnl = calc.sub(
+            value.unrealized_pnl,
+            baseline.unrealized_pnl,
+            "day unrealized pnl",
+        )?;
+        let total_pnl = calc.add(realized_pnl, unrealized_pnl, "day total pnl")?;
+        Ok(BookDayPnl {
+            trading_day: day.trading_day,
+            start_equity: baseline.equity,
+            realized_pnl,
+            unrealized_pnl,
+            total_pnl,
+        })
     }
 
     /// The account as an [`ap_core::types::PortfolioState`] for risk.

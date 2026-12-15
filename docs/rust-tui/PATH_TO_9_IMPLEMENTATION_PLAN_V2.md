@@ -35,10 +35,10 @@ Every package, tool, plugin, and operational runbook in this plan obeys all eigh
 
 | Metric | Current Value |
 | --- | --- |
-| **Baseline / Active Branch** | `8f51c6b` on `phase-5/engine-oms-risk` (tracks origin through `012f399`; `R-03` `f352501`, Run 5 closeout docs `012f399`; owner decisions `D-119`–`D-138`) |
-| **Completed Packages / Slices** | `13 / 45` core packages complete (`T-00a` `55137b5`, `T-01` `D-138`, `O-01` `6c5ab04`, `V-01` `8bd5f45`, `V-02a` `633fc95`, `O-01a` `1120d1b`, `V-03` `9ae7045`, `O-04` `64a359a`, `P-00a` `8f51c6b`, `R-01a` `f12917d`, `R-02` `7a4c4a9`, `R-01` `af29947`, `R-03` `f352501`; `V-04` partial `1d22cfb`) |
-| **Currently Active** | **`T-02` Exact per-book/actor daily budgets (`B-54`) — NEXT.** `T-01` closeout is DONE (`D-138`): owner paused Run 5 at `2026-12-15T22:16:56Z` after 4h13m06s; `audit verify` PASS 1,128 events; 5/5 bots within backtest cost model; supervisor disabled; ledger preserved read-only; preliminary `reports/PHASE-5.md` + `run5_compare.json` published. |
-| **Remaining** | 32 core packages (+ 2 optional: `R-05`, `M-08`), including partial `V-04`; 7-day soak evidence deferred to `B-79` after implementation |
+| **Baseline / Active Branch** | `8f51c6b` on `phase-5/engine-oms-risk` (tracks origin through `012f399`; `T-02` exact budgets in this commit, `R-03` `f352501`, Run 5 closeout docs `012f399`; owner decisions `D-119`–`D-139`) |
+| **Completed Packages / Slices** | `14 / 45` core packages complete (`T-00a` `55137b5`, `T-01` `D-138`, `T-02` `D-139`, `O-01` `6c5ab04`, `V-01` `8bd5f45`, `V-02a` `633fc95`, `O-01a` `1120d1b`, `V-03` `9ae7045`, `O-04` `64a359a`, `P-00a` `8f51c6b`, `R-01a` `f12917d`, `R-02` `7a4c4a9`, `R-01` `af29947`, `R-03` `f352501`; `V-04` partial `1d22cfb`) |
+| **Currently Active** | **`T-03` Complete restart reconciliation (GTD/trailing/venue drift) + `B-70` — NEXT.** `T-02` exact per-book/actor daily budgets is DONE (`D-139`): per-book `day_start` baselines + `Projection::book_day_pnl` (realized+unrealized, excludes flows, fail-closed `MissingDayBaseline`), `created_by`/`origin` actor attribution, exact `budget_usage` + `risk.budget_evaluated`, randomized proptest; full gate **2,434 passed / 12 skipped**, parity 6/6. `T-01` closeout DONE (`D-138`), Run 5 paused and archived read-only, 7-day soak deferred `B-79`. |
+| **Remaining** | 31 core packages (+ 2 optional: `R-05`, `M-08`), including partial `V-04`; 7-day soak evidence deferred to `B-79` after implementation |
 | **Run 5 Guardrail** | **Run 5 ENDED 2026-12-15T22:16:56Z by owner directive (`D-138`); no active soak.** `soak-run5-20261215` and `soak-e07c` are archived read-only; supervisor task `Algo Pal soak supervisor (Run 5)` is disabled; daemon/OMS/ledger code freeze is lifted for Plan v2 implementation. Resume a fresh multi-day soak after implementation (`B-79`). |
 
 ---

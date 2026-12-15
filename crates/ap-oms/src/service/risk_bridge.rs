@@ -172,7 +172,16 @@ impl OmsService {
         }) else {
             return Ok(None);
         };
-        let usage = self.budget_usage(&subject)?;
+        let usage = self.budget_usage(&subject, request.book)?;
+        tracing::info!(
+            target: "risk.budget_evaluated",
+            book = %request.book,
+            actor = %actor,
+            orders_today = usage.orders_today,
+            loss_today = %usage.loss_today,
+            subject = ?subject,
+            "risk budget evaluated"
+        );
         let today = account
             .ledger
             .day
@@ -194,11 +203,15 @@ impl OmsService {
 
     /// The ledger-derived counters one budget reads.
     ///
-    /// `orders_today` counts orders the subject's book already submitted today.
-    /// `loss_today` is the account's equity loss since the day opened, which is
-    /// conservative because it includes unrealized `PnL`; the ledger does not
-    /// keep a per-day realized total.
-    fn budget_usage(&self, subject: &BudgetSubject) -> Result<BudgetUsage, OmsError> {
+    /// `orders_today` counts only the subject's own consumption: orders on a
+    /// bot's own book, or orders originated by an agent (a proposal the
+    /// operator confirms still belongs to the proposing agent). `loss_today`
+    /// is the exact loss of the book the order will trade (the bot's book, or
+    /// for an agent the request's book), computed from the projection's
+    /// per-book day-start baseline and inclusive of realized and unrealized
+    /// `PnL`. Cash flows are excluded. A missing baseline fails closed as an
+    /// error rather than assuming zero loss.
+    fn budget_usage(&self, subject: &BudgetSubject, book: BookId) -> Result<BudgetUsage, OmsError> {
         let account = self.account_state()?;
         let day = account.ledger.day.as_ref().ok_or(OmsError::Ledger {
             source: ProjectionError::NoTradingDay {
@@ -210,9 +223,18 @@ impl OmsService {
         let timezone = account.timezone.clone();
         let mut orders_today: u32 = 0;
         for order in account.ledger.orders.values() {
-            if let BudgetSubject::Bot(bot) = subject
-                && order.book != BookId::Bot(*bot)
-            {
+            let belongs = match subject {
+                BudgetSubject::Bot(bot) => order.book == BookId::Bot(*bot),
+                BudgetSubject::Agent(agent) => match order.origin {
+                    Some(origin) => origin == Actor::Agent(*agent),
+                    // A legacy snapshot has no origin: count the order against
+                    // every agent (conservative, never under-counts).
+                    None => true,
+                },
+                // A subject this build does not know is charged conservatively.
+                _ => true,
+            };
+            if !belongs {
                 continue;
             }
             let order_day = trading_day(order.submitted_at, &timezone).map_err(|source| {
@@ -226,14 +248,16 @@ impl OmsService {
                 })?;
             }
         }
-        let equity = self
+        let loss_book = match subject {
+            BudgetSubject::Bot(bot) => BookId::Bot(*bot),
+            // An agent's loss is the book its order will trade.
+            _ => book,
+        };
+        let pnl = self
             .projection
-            .valuation(&self.config.account)?
-            .total
-            .equity;
-        let loss = day
-            .start_of_day_equity
-            .checked_sub(equity)
+            .book_day_pnl(&self.config.account, loss_book)?;
+        let loss = Decimal::ZERO
+            .checked_sub(pnl.total_pnl)
             .ok_or(OmsError::Overflow { what: "daily loss" })?;
         let loss_today = if loss > Decimal::ZERO {
             Money::new(loss, account.currency)

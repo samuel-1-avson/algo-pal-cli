@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use ap_core::enums::{OperationalMode, OrderSide, OrderType, TimeInForce};
+use ap_core::enums::{Actor, OperationalMode, OrderSide, OrderType, TimeInForce};
 use ap_core::ledger::{BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel};
 use ap_core::money::{Currency, Price, Qty};
 use ap_core::types::{Order, OrderIntent, RiskPolicy};
@@ -110,6 +110,66 @@ impl EpochState {
     }
 }
 
+/// One book's snapshot at the start of the current trading day.
+///
+/// The baseline is persisted with the book so exact daily `PnL` survives a
+/// snapshot restore. `equity` includes unrealized `PnL`; the components let the
+/// projection split the day's movement into realized and unrealized parts and
+/// remove cash flows (`contributions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookDayStart {
+    /// The trading day this baseline belongs to.
+    pub trading_day: Date,
+    /// Book equity at the day roll.
+    pub equity: Decimal,
+    /// Contributions (starting cash plus deposits minus withdrawals) then.
+    pub contributions: Decimal,
+    /// Realized `PnL` of the epoch at the day roll.
+    pub realized_pnl: Decimal,
+    /// Unrealized `PnL` at the day roll.
+    pub unrealized_pnl: Decimal,
+    /// Fees charged up to the day roll.
+    pub fees: Decimal,
+    /// Funding exchanged up to the day roll.
+    pub funding: Decimal,
+    /// Borrow charged up to the day roll.
+    pub borrow: Decimal,
+}
+
+impl BookDayStart {
+    /// The zero baseline for a book first touched after the day rolled.
+    #[must_use]
+    pub const fn zero(trading_day: Date) -> Self {
+        Self {
+            trading_day,
+            equity: Decimal::ZERO,
+            contributions: Decimal::ZERO,
+            realized_pnl: Decimal::ZERO,
+            unrealized_pnl: Decimal::ZERO,
+            fees: Decimal::ZERO,
+            funding: Decimal::ZERO,
+            borrow: Decimal::ZERO,
+        }
+    }
+}
+
+/// One book's exact `PnL` since its current day's baseline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookDayPnl {
+    /// The trading day of the baseline.
+    pub trading_day: Date,
+    /// Equity at the day roll.
+    pub start_equity: Decimal,
+    /// Realized `PnL` since the day roll, including fees, funding and borrow.
+    pub realized_pnl: Decimal,
+    /// Unrealized `PnL` movement since the day roll.
+    pub unrealized_pnl: Decimal,
+    /// The sum of realized and unrealized daily `PnL`.
+    pub total_pnl: Decimal,
+}
+
 /// Cash, totals and open positions of one book (the manual book or one bot's
 /// sub-account).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -132,6 +192,10 @@ pub struct BookState {
     pub positions: BTreeMap<String, PositionState>,
     /// Highest book equity seen in this epoch while the book had a valuation.
     pub peak_equity: Option<Decimal>,
+    /// Baseline at the current day roll. `None` only on a legacy snapshot or
+    /// before the first roll; budgets treat it as missing and fail closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_start: Option<BookDayStart>,
 }
 
 /// One open position under average cost (D-038).
@@ -207,6 +271,11 @@ pub struct IntentState {
     pub expires_at: Timestamp,
     /// When the intent last changed.
     pub updated_at: Timestamp,
+    /// Actor that created the intent. Orders keep this origin so an agent's
+    /// budget counts a proposal the operator confirms. `None` only on a legacy
+    /// snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Actor>,
 }
 
 /// The execution terms an order must copy from its intent.
@@ -370,6 +439,11 @@ pub struct OrderState {
     pub submitted_at: Timestamp,
     /// When the order last changed.
     pub updated_at: Timestamp,
+    /// Actor that originated the order (the intent's creator, or the submitter
+    /// when the intent predates origin tracking). `None` only on a legacy
+    /// snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Actor>,
 }
 
 /// One fill and the fees charged against it.

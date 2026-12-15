@@ -615,6 +615,19 @@ pub enum ProjectionError {
         account: AccountId,
     },
 
+    /// A per-book query has no day-start baseline for the current trading day.
+    #[error("seq {seq}: account {account} book {book} has no day-start baseline for {trading_day}")]
+    MissingDayBaseline {
+        /// The queried `seq`.
+        seq: u64,
+        /// The account.
+        account: AccountId,
+        /// The book that has no baseline.
+        book: BookId,
+        /// The current trading day.
+        trading_day: Date,
+    },
+
     /// A ratio whose denominator is zero or negative.
     #[error("seq {seq}: {what} is undefined for a denominator of {denominator}")]
     UndefinedRatio {
@@ -715,6 +728,7 @@ impl ProjectionError {
             | Self::DayStartEquityMismatch { seq, .. }
             | Self::OpenOrdersAtReset { seq, .. }
             | Self::NoTradingDay { seq, .. }
+            | Self::MissingDayBaseline { seq, .. }
             | Self::UndefinedRatio { seq, .. }
             | Self::PrecisionLoss { seq, .. }
             | Self::Overflow { seq, .. }

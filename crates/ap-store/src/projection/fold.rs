@@ -25,8 +25,8 @@ use super::accounting::{self, Calc};
 use super::error::ProjectionError;
 use super::spec::{InstrumentSpec, ValuationKind};
 use super::state::{
-    AccountState, BookState, DayState, EpochState, FillState, IntentPhase, IntentState, MarkState,
-    OrderPhase, OrderState, OrderTerms,
+    AccountState, BookDayStart, BookState, DayState, EpochState, FillState, IntentPhase,
+    IntentState, MarkState, OrderPhase, OrderState, OrderTerms,
 };
 use super::valuation::value_account;
 
@@ -530,14 +530,18 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// A copy of `id`'s book to modify, or an empty book.
+    /// A copy of `id`'s book to modify, or an empty book. A book first touched
+    /// after the day rolled starts from a zero baseline, so a later deposit is
+    /// a contribution, not trading `PnL`.
     fn book(&self, id: BookId) -> BookState {
-        self.account
-            .ledger
-            .books
-            .get(&id)
-            .cloned()
-            .unwrap_or_default()
+        if let Some(book) = self.account.ledger.books.get(&id) {
+            return book.clone();
+        }
+        let mut book = BookState::default();
+        if let Some(day) = &self.account.ledger.day {
+            book.day_start = Some(BookDayStart::zero(day.trading_day));
+        }
+        book
     }
 
     // --- account-level events ----------------------------------------------
@@ -616,9 +620,8 @@ impl<'a> Planner<'a> {
                 latest,
             });
         }
-        let equity = value_account(self.calc, self.specs, self.account)?
-            .total
-            .equity;
+        let valuation = value_account(self.calc, self.specs, self.account)?;
+        let equity = valuation.total.equity;
         if found != equity {
             return Err(ProjectionError::DayStartEquityMismatch {
                 seq: self.seq(),
@@ -626,12 +629,32 @@ impl<'a> Planner<'a> {
                 found,
             });
         }
-        Ok(vec![Change::Day(Box::new(DayState {
+        let mut changes = Vec::with_capacity(self.account.ledger.books.len() + 1);
+        for (id, book) in &self.account.ledger.books {
+            let value = valuation
+                .books
+                .get(id)
+                .ok_or_else(|| self.calc.overflow("book valuation at day roll"))?;
+            let mut next = book.clone();
+            next.day_start = Some(BookDayStart {
+                trading_day,
+                equity: value.equity,
+                contributions: value.contributions,
+                realized_pnl: value.realized_pnl,
+                unrealized_pnl: value.unrealized_pnl,
+                fees: value.fees,
+                funding: value.funding,
+                borrow: value.borrow,
+            });
+            changes.push(Change::Book(*id, Box::new(next)));
+        }
+        changes.push(Change::Day(Box::new(DayState {
             trading_day,
             timezone: timezone.to_owned(),
             start_of_day_equity: found,
             rolled_at: self.entry.at,
-        }))])
+        })));
+        Ok(changes)
     }
 
     /// Plans `BUDGET_SET`.
@@ -820,6 +843,7 @@ impl<'a> Planner<'a> {
             created_at: intent.created_at,
             expires_at: intent.expires_at,
             updated_at: self.entry.at,
+            created_by: Some(self.entry.actor),
         };
         Ok(vec![Change::Intent(intent.id, Box::new(state))])
     }
@@ -995,6 +1019,7 @@ impl<'a> Planner<'a> {
             venue_order_id: None,
             submitted_at: self.entry.at,
             updated_at: self.entry.at,
+            origin: intent.created_by.or(Some(self.entry.actor)),
         };
         Ok(vec![Change::Order(order.id, Box::new(state))])
     }

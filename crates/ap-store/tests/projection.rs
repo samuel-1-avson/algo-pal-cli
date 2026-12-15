@@ -2553,3 +2553,88 @@ fn a_negative_or_zero_mark_is_rejected() {
         );
     }
 }
+
+#[test]
+fn book_day_pnl_splits_realized_and_unrealized_and_ignores_cash_flows() {
+    let mut h = Harness::opened("100000");
+    h.ok(day_rolled(1, "100000"));
+
+    // Open before the close: the fee is realized cost today, and the position
+    // starts the day with zero unrealized PnL.
+    h.mark(SPOT, "50000");
+    h.trade(BookId::Manual, SPOT, OrderSide::Buy, "2", "50000", "20");
+    let flat = h
+        .projection
+        .book_day_pnl(&h.account, BookId::Manual)
+        .expect("the roll wrote a baseline");
+    assert_eq!(flat.trading_day, day(1));
+    assert_eq!(flat.start_equity, dec("100000"));
+    assert_eq!(flat.realized_pnl, dec("-20"));
+    assert_eq!(flat.unrealized_pnl, dec("0"));
+    assert_eq!(flat.total_pnl, dec("-20"));
+
+    // A mark, a deposit and a withdrawal move equity; only the mark is PnL.
+    h.mark(SPOT, "55000");
+    h.deposit(BookId::Manual, "5000");
+    h.ok(LedgerEvent::CashWithdrawn {
+        book: BookId::Manual,
+        amount: usd("3000"),
+    });
+    let marked = h
+        .projection
+        .book_day_pnl(&h.account, BookId::Manual)
+        .expect("the baseline survives flows");
+    assert_eq!(marked.realized_pnl, dec("-20"));
+    assert_eq!(marked.unrealized_pnl, dec("10000"));
+    assert_eq!(marked.total_pnl, dec("9980"));
+
+    // Close half: realize the gain less its fee, and re-mark the remainder.
+    h.mark(SPOT, "56000");
+    h.trade(BookId::Manual, SPOT, OrderSide::Sell, "1", "56000", "5");
+    h.mark(SPOT, "60000");
+    let closed = h
+        .projection
+        .book_day_pnl(&h.account, BookId::Manual)
+        .expect("the baseline still applies");
+    assert_eq!(closed.realized_pnl, dec("5975"));
+    assert_eq!(closed.unrealized_pnl, dec("10000"));
+    assert_eq!(closed.total_pnl, dec("15975"));
+}
+
+fn strip_book_baselines(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove("dayStart");
+            for child in map.values_mut() {
+                strip_book_baselines(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                strip_book_baselines(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn book_day_pnl_fails_closed_without_a_baseline() {
+    let mut h = Harness::opened("100000");
+    h.ok(day_rolled(1, "100000"));
+
+    // A snapshot written before per-book baselines existed has no dayStart.
+    let mut json = serde_json::to_value(&h.projection).expect("projection serializes");
+    strip_book_baselines(&mut json);
+    let legacy: Projection = serde_json::from_value(json).expect("legacy snapshot loads");
+    let error = legacy
+        .book_day_pnl(&h.account, BookId::Manual)
+        .expect_err("a missing baseline must not read as zero loss");
+    assert_rejects!(
+        error,
+        ProjectionError::MissingDayBaseline {
+            book: BookId::Manual,
+            ..
+        }
+    );
+}
