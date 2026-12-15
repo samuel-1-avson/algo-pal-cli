@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Proposed v2 — supersedes `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN.md` (v1) |
 | Date | 2026-12-14 |
-| Baseline commit | `8f51c6b` on `phase-5/engine-oms-risk` (`P-00a` OS keyring creds + IPC token rotation CLI on `64a359a` `O-04` TUI robustness, on `1d22cfb` `V-04` IPC contract freeze partial, on `9ae7045` `V-03` fuzz targets); **9/45 core packages complete** (`R-01a` CPCV/PSR/DSR/PBO/MinTRL offline research done 2026-12-15 under `D-132`, commit `f12917d`; full `plan-gate.sh full --no-cleanup` PASS 2,400 passed, 11 skipped, parity 6/6; decisions `D-126`–`D-132` recorded; last preflight coverage 88.66% line) |
+| Baseline commit | `8f51c6b` on `phase-5/engine-oms-risk` (`P-00a` OS keyring creds + IPC token rotation CLI on `64a359a` `O-04` TUI robustness, on `1d22cfb` `V-04` IPC contract freeze partial, on `9ae7045` `V-03` fuzz targets); **10/45 core packages complete** (`R-01a` CPCV/PSR/DSR/PBO/MinTRL offline research `f12917d` and `R-02` Reality-Check verdict `7a4c4a9`, done 2026-12-15 under `D-132`/`D-133`; full `plan-gate.sh full --no-cleanup` PASS 2,404 passed, 12 skipped, parity 6/6; decisions `D-126`–`D-133` recorded; last preflight coverage 88.66% line) |
 | Current verified score | **6.2 / 10** overall (**6.9 / 10** core engine excluding unstarted Phase 6–8 crates; replaces v1's stale 7.6/10 — see §3) |
 | Target score | **9.0+ / 10** (earned by code + 3-OS CI + 8 weeks external field evidence) |
 | Execution model | 1 solo lead engineer + up to 2 concurrent AI coding agent sessions (3 tracks: A, B, C) |
