@@ -566,10 +566,10 @@ fn news_and_calendar_render_deterministic_empty_states() {
             "news heading missing at {width}x{height}:\n{news_text}"
         );
         assert!(
-            news_text.contains("No verified headlines loaded."),
+            news_text.contains("News feed unconfigured."),
             "news empty state missing at {width}x{height}:\n{news_text}"
         );
-        assert!(news_text.contains("Feed: offline"));
+        assert!(news_text.contains("Feed: not configured"));
         assert_eq!(news_text, render_content(&state, &news, width, height));
 
         let calendar_text = render_content(&state, &calendar, width, height);
@@ -578,9 +578,10 @@ fn news_and_calendar_render_deterministic_empty_states() {
             "calendar heading missing at {width}x{height}:\n{calendar_text}"
         );
         assert!(
-            calendar_text.contains("No scheduled economic events loaded."),
+            calendar_text.contains("Feed unconfigured."),
             "calendar empty state missing at {width}x{height}:\n{calendar_text}"
         );
+        assert!(calendar_text.contains("Feed: not configured"));
         assert!(calendar_text.contains("UTC"));
         assert_eq!(
             calendar_text,

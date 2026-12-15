@@ -42,13 +42,88 @@ pub(crate) fn text_width(text: &str) -> usize {
     Span::raw(text).width()
 }
 
-/// Replaces control characters (including newlines and tabs) with a space.
+/// Removes ANSI/ECMA-48 escape sequences (CSI, OSC, DCS/SOS/PM/APC strings,
+/// and two-byte `ESC` commands) plus C1 control characters from untrusted text.
+///
+/// Market symbols and feed messages arrive from outside the process; a raw
+/// `ESC [ 31 m` or `ESC ] 0 ; title BEL` must never reach the terminal.
+#[must_use]
+pub(crate) fn strip_escape_sequences(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut stripped = String::with_capacity(text.len());
+    let mut index = 0;
+    while let Some(&character) = characters.get(index) {
+        match character {
+            '\u{1b}' => match characters.get(index + 1).copied() {
+                Some('[') => index = skip_csi(&characters, index + 2),
+                Some(']') => index = skip_osc(&characters, index + 2),
+                Some('P' | 'X' | '^' | '_') => {
+                    index = skip_st_string(&characters, index + 2);
+                }
+                Some(_) => index += 2,
+                None => index += 1,
+            },
+            '\u{9b}' => index = skip_csi(&characters, index + 1),
+            '\u{9d}' => index = skip_osc(&characters, index + 1),
+            '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => {
+                index = skip_st_string(&characters, index + 1);
+            }
+            '\u{80}'..='\u{9f}' => index += 1,
+            _ => {
+                stripped.push(character);
+                index += 1;
+            }
+        }
+    }
+    stripped
+}
+
+/// Skips the body and final byte of a CSI sequence (`ESC [` or C1 CSI).
+fn skip_csi(characters: &[char], mut index: usize) -> usize {
+    while let Some(&character) = characters.get(index) {
+        match character {
+            '\u{20}'..='\u{3f}' => index += 1,
+            '\u{40}'..='\u{7e}' => return index + 1,
+            _ => return index,
+        }
+    }
+    index
+}
+
+/// Skips an OSC string up to BEL, ST (`ESC \`), or C1 ST.
+fn skip_osc(characters: &[char], mut index: usize) -> usize {
+    while let Some(&character) = characters.get(index) {
+        match character {
+            '\u{7}' | '\u{9c}' => return index + 1,
+            '\u{1b}' if characters.get(index + 1) == Some(&'\\') => return index + 2,
+            _ => index += 1,
+        }
+    }
+    index
+}
+
+/// Skips a DCS/SOS/PM/APC string up to ST (`ESC \`) or C1 ST.
+fn skip_st_string(characters: &[char], mut index: usize) -> usize {
+    while let Some(&character) = characters.get(index) {
+        match character {
+            '\u{9c}' => return index + 1,
+            '\u{1b}' if characters.get(index + 1) == Some(&'\\') => return index + 2,
+            _ => index += 1,
+        }
+    }
+    index
+}
+
+/// Replaces control characters (including newlines and tabs) with a space
+/// after stripping any complete terminal escape sequences.
 ///
 /// Status lines, toast rows, and help titles are single-line surfaces; a
-/// message carrying a newline from an API error must not break the frame.
+/// message carrying a newline or an ANSI sequence from an API error must not
+/// break or hijack the frame.
 #[must_use]
 pub(crate) fn sanitize(text: &str) -> String {
-    text.chars()
+    strip_escape_sequences(text)
+        .chars()
         .map(|character| {
             if character.is_control() {
                 ' '

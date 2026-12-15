@@ -51,6 +51,7 @@ use crate::widgets::chart::ChartScale;
 use crate::widgets::clock::MarketVenue;
 use crate::widgets::help;
 use crate::widgets::nav_rail::rail_layout;
+use crate::widgets::sanitize;
 use crate::widgets::status::kill_switch_area;
 use crate::widgets::status::{FeedHealth, FeedProvider, FeedStatus, UtcClock};
 use crate::widgets::toast::{ToastSeverity, Toasts};
@@ -1110,7 +1111,12 @@ pub struct AppState {
     ///
     /// Live appends never trim the series below this count.
     candles_loaded: usize,
+    /// Frames whose draw pass exceeded [`FRAME_DROP_THRESHOLD`].
+    frame_drops: u64,
 }
+
+/// A render pass slower than this is counted as a dropped frame.
+const FRAME_DROP_THRESHOLD: Duration = Duration::from_millis(50);
 
 /// A click on the shell chrome rather than a pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1164,6 +1170,7 @@ impl AppState {
             daemon: DaemonState::default(),
             indicator_banner: None,
             candles_loaded: 0,
+            frame_drops: 0,
         }
     }
 
@@ -1671,9 +1678,19 @@ impl AppState {
     }
 
     /// Records one measured frame draw. Does not mark the state dirty: the
-    /// next [`Self::publish_telemetry`] makes it visible.
+    /// next [`Self::publish_telemetry`] makes it visible. A draw slower than
+    /// [`FRAME_DROP_THRESHOLD`] also increments [`Self::frame_drops`].
     pub fn record_frame_time(&mut self, elapsed: Duration) {
         self.chrome.samples.record_frame(elapsed);
+        if elapsed > FRAME_DROP_THRESHOLD {
+            self.frame_drops = self.frame_drops.saturating_add(1);
+        }
+    }
+
+    /// Number of frames whose render took longer than 50 ms.
+    #[must_use]
+    pub const fn frame_drops(&self) -> u64 {
+        self.frame_drops
     }
 
     /// Records one measured API round trip.
@@ -2199,7 +2216,8 @@ impl AppState {
     /// has already dropped the previous one and marked the window as computing;
     /// the reducer's [`crate::reduce::Effect::Indicators`] job answers later
     /// through [`Self::apply_indicators`].
-    pub(crate) fn store_candles(&mut self, candles: CandlesResponse) {
+    pub(crate) fn store_candles(&mut self, mut candles: CandlesResponse) {
+        candles.symbol = sanitize(&candles.symbol);
         self.candles_loaded = candles.candles.len();
         self.data.candles = Some(candles);
         self.data.last_error = None;
@@ -2382,7 +2400,8 @@ impl AppState {
     }
 
     /// Stores a completed backtest report.
-    pub(crate) fn store_backtest(&mut self, result: BacktestResult) {
+    pub(crate) fn store_backtest(&mut self, mut result: BacktestResult) {
+        result.symbol = sanitize(&result.symbol);
         self.data.backtest = Some(result);
         self.data.last_error = None;
         self.dirty = true;
@@ -2419,12 +2438,13 @@ impl AppState {
         symbol: Option<String>,
         timeframes: Option<[Timeframe; 4]>,
     ) {
-        if let Some(sym) = symbol
-            && !sym.eq_ignore_ascii_case(&self.data.mtf.symbol)
-        {
-            self.data.mtf.symbol = sym;
-            self.data.mtf.panes.clear();
-            self.data.mtf.crosshair_time_ms = None;
+        if let Some(symbol) = symbol {
+            let symbol = sanitize(&symbol);
+            if !symbol.eq_ignore_ascii_case(&self.data.mtf.symbol) {
+                self.data.mtf.symbol = symbol;
+                self.data.mtf.panes.clear();
+                self.data.mtf.crosshair_time_ms = None;
+            }
         }
         if let Some(tfs) = timeframes {
             self.data.mtf.timeframes = tfs;
@@ -2434,7 +2454,8 @@ impl AppState {
     }
 
     /// Stores one timeframe series loaded for the 2×2 MTF grid.
-    pub(crate) fn store_mtf_candles(&mut self, candles: CandlesResponse) {
+    pub(crate) fn store_mtf_candles(&mut self, mut candles: CandlesResponse) {
+        candles.symbol = sanitize(&candles.symbol);
         if let Some(last) = candles.candles.last()
             && self.data.mtf.crosshair_time_ms.is_none()
         {
@@ -2509,9 +2530,10 @@ impl AppState {
             MarketEvent::Tick(tick) => {
                 self.data.live.venue = Some(tick.venue);
                 if let Some(price) = tick.last.or(tick.bid).or(tick.ask) {
+                    let symbol = sanitize(&tick.symbol);
                     record_live_price(
                         &mut self.data.live,
-                        &tick.symbol,
+                        &symbol,
                         tick.venue,
                         price,
                         tick.bid,
@@ -2522,9 +2544,10 @@ impl AppState {
             }
             MarketEvent::Trade(trade) => {
                 self.data.live.venue = Some(trade.venue);
+                let symbol = sanitize(&trade.symbol);
                 record_live_price(
                     &mut self.data.live,
-                    &trade.symbol,
+                    &symbol,
                     trade.venue,
                     trade.price,
                     None,
@@ -2534,12 +2557,14 @@ impl AppState {
             }
             MarketEvent::BookSnapshot(snapshot) => {
                 self.data.live.venue = Some(snapshot.venue);
-                live_book(&mut self.data.live.books, &snapshot.symbol, snapshot.venue)
+                let symbol = sanitize(&snapshot.symbol);
+                live_book(&mut self.data.live.books, &symbol, snapshot.venue)
                     .apply_snapshot(snapshot);
             }
             MarketEvent::BookDelta(delta) => {
                 self.data.live.venue = Some(delta.venue);
-                let book = live_book(&mut self.data.live.books, &delta.symbol, delta.venue);
+                let symbol = sanitize(&delta.symbol);
+                let book = live_book(&mut self.data.live.books, &symbol, delta.venue);
                 // A delta needs a baseline. After a promotion the ladder is
                 // empty until the new venue's snapshot lands, so dropping the
                 // delta here is the only way two tapes' levels stay apart.
@@ -2549,9 +2574,10 @@ impl AppState {
             }
             MarketEvent::Bar(bar) => {
                 self.data.live.venue = Some(bar.venue);
+                let symbol = sanitize(&bar.symbol);
                 record_live_price(
                     &mut self.data.live,
-                    &bar.symbol,
+                    &symbol,
                     bar.venue,
                     bar.close,
                     None,
@@ -3077,8 +3103,9 @@ fn append_live_bar(
         trades: bar.trades,
     };
 
+    let symbol = sanitize(&bar.symbol);
     if let Some(response) = candles_slot.as_mut() {
-        if response.symbol.eq_ignore_ascii_case(&bar.symbol)
+        if response.symbol.eq_ignore_ascii_case(&symbol)
             && response.timeframe == bar.timeframe
             && response.venue.is_none_or(|venue| venue == bar.venue)
         {
@@ -3095,14 +3122,14 @@ fn append_live_bar(
         *candles_loaded = 1;
         *indicators_slot = Some(IndicatorSnapshot::from_candles(&candles));
         *candles_slot = Some(CandlesResponse {
-            symbol: bar.symbol.clone(),
+            symbol: symbol.clone(),
             timeframe: bar.timeframe,
             venue: Some(bar.venue),
             candles,
         });
     }
 
-    if mtf.symbol.eq_ignore_ascii_case(&bar.symbol)
+    if mtf.symbol.eq_ignore_ascii_case(&symbol)
         && let Some(pane) = mtf
             .panes
             .iter_mut()

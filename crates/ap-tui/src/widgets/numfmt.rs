@@ -147,10 +147,10 @@ pub(crate) fn to_locale_string(value: f64, min_digits: usize, max_digits: usize)
     text
 }
 
-/// Pads `text` on the left with `fill` to `width` characters, never cutting.
+/// Pads `text` on the left with `fill` to `width` terminal cells, never cutting.
 #[must_use]
 pub(crate) fn pad_start(text: &str, width: usize, fill: char) -> String {
-    let length = text.chars().count();
+    let length = crate::widgets::text_width(text);
     if length >= width {
         return text.to_owned();
     }
@@ -162,10 +162,10 @@ pub(crate) fn pad_start(text: &str, width: usize, fill: char) -> String {
     padded
 }
 
-/// Pads `text` on the right with `fill` to `width` characters, never cutting.
+/// Pads `text` on the right with `fill` to `width` terminal cells, never cutting.
 #[must_use]
 pub(crate) fn pad_end(text: &str, width: usize, fill: char) -> String {
-    let length = text.chars().count();
+    let length = crate::widgets::text_width(text);
     if length >= width {
         return text.to_owned();
     }
@@ -306,6 +306,16 @@ mod tests {
         assert_eq!(pad_start("44", 5, ' '), "   44");
         assert_eq!(pad_end("44", 5, ' '), "44   ");
         assert_eq!(pad_start("toolong", 3, ' '), "toolong");
+    }
+
+    #[test]
+    fn padding_uses_terminal_cells_for_wide_characters() {
+        // Each CJK glyph occupies two terminal cells; padding must count
+        // cells rather than scalar values so table columns line up.
+        assert_eq!(pad_start("日本", 5, ' '), " 日本");
+        assert_eq!(pad_end("日本", 5, ' '), "日本 ");
+        assert_eq!(pad_start("日", 4, '0'), "00日");
+        assert_eq!(pad_end("日", 4, '.'), "日..");
     }
 
     #[test]

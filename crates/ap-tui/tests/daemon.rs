@@ -8,12 +8,15 @@ use ap_api::{
     PositionView, RiskDay, RiskStatusResponse,
 };
 use ap_core::types::RiskPolicy;
+use ap_tui::widgets::status::kill_switch_area;
 use ap_tui::{
-    Action, AppState, ColorCapability, Effect, ResolveOptions, Theme, ThemeName, Viewport,
-    WatchedLedger, Workspace, kill_confirm_action, reduce, render_plain, render_with_theme,
-    resolve as resolve_theme,
+    Action, AppState, ColorCapability, Effect, Keymap, ResolveOptions, Theme, ThemeName, Viewport,
+    WatchedLedger, Workspace, action_for_input_event, kill_confirm_action, reduce, render_plain,
+    render_with_theme, resolve as resolve_theme,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -757,6 +760,58 @@ fn the_kill_control_stops_trading_only_once_halt_is_typed() {
     // While the stop is on its way, another press sends nothing more.
     assert!(reduce(&mut state, Action::KillSwitchRequested).is_empty());
     assert!(!state.kill_confirm_visible());
+}
+
+/// D-112 only exercised the keyboard path. A real crossterm mouse click on
+/// the drawn `[KILL]` label must reach the same confirmation box.
+#[test]
+fn kill_mouse_click_on_the_status_button_opens_the_confirmation_box() {
+    let mut state = connected();
+    state.set_viewport(Viewport::new(120, 36));
+    let regions = state.frame_regions();
+    let area = kill_switch_area(regions.status).expect("kill button is drawn at 120x36");
+    let terminal = draw(&state, Workspace::Governance, 120, 36);
+    let buffer = terminal.backend().buffer();
+    let label: String = (area.x..area.x + area.width)
+        .map(|x| buffer[(x, area.y)].symbol())
+        .collect();
+    assert_eq!(
+        label.trim(),
+        "[KILL]",
+        "the mouse hit area must match the drawn button label"
+    );
+
+    let column = area.x + 2;
+    let click = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row: area.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    let action = action_for_input_event(&click, &Keymap::default())
+        .expect("a left mouse down maps to an action");
+    assert!(
+        matches!(action, Action::MouseDown { column: c, row } if c == column && row == area.y),
+        "unexpected action for the click: {action:?}"
+    );
+    assert!(
+        reduce(&mut state, action).is_empty(),
+        "a click alone must not halt trading"
+    );
+    assert!(
+        state.kill_confirm_visible(),
+        "clicking [KILL] opens the D-112 confirmation box"
+    );
+    assert!(!state.kill().sending());
+
+    assert!(type_word(&mut state, "halt").is_empty());
+    let effects = press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        effects,
+        vec![Effect::HaltTrading("C:/runs/ledger.sqlite".into())]
+    );
+    assert!(!state.kill_confirm_visible());
+    assert!(state.kill().sending());
 }
 
 #[test]

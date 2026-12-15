@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/snapshot_test.rs
+expression: terminal.backend()
+---
+" ◈ QUANT//OS   PAPER  │ Governance │ api 0.1.0 online        14:32:07 UTC [KILL]"
+"╭───╮┏ ◈ Risk Policy ━━━━━━━━━━━━━━ [LIVE LOCKED] ┓╭ Audit ────────────────────╮"
+"│ R │┃ LIVE LOCKED  RISK POLICY                   ┃│APPEND-ONLY HASH-CHAINED A…│"
+"│ M │┃                                            ┃│                           │"
+"│ E │┃Live Lock       ENFORCED (not in this build)┃│Chain Hash      BLAKE3(pre…│"
+"│ I │┃Kill Switch     unknown here                ┃│SQLite Guards   WAL + sync…│"
+"│▌G │┃Risk Limits     unknown here                ┃│Account Resets  PaperAccou…│"
+"│   │┃                                            ┃│Attribution     Every even…│"
+"│   │┃Not connected to the daemon.                ┃│                           │"
+"│   │┃What is in force, from a shell:             ┃│CLI: algopal audit verify …│"
+"│   │┃Kill switch     algopal kill status         ┃│Not connected to the daemo…│"
+"│   │┃Limits, P&L     algopal risk show           ┃╰───────────────────────────╯"
+"│   │┃Stop trading    algopal kill halt           ┃╭ Health ───────────────────╮"
+"│   │┃Close all       algopal kill flatten        ┃│SYSTEM HEALTH & TERMINAL C…│"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│API Endpoint    online     │"
+"│   │┃                                            ┃│API Schema      0.1.0      │"
+"│   │┃                                            ┃│Mode            PAPER      │"
+"│   │┃                                            ┃│Theme           Obsidian   │"
+"│^K │┃                                            ┃│Colour Depth    truecolor  │"
+"│^J │┃                                            ┃│Image Proto     none       │"
+"│ » │┃                                            ┃│Render Cap      30 fps (di…│"
+"╰───╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────╯"
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (0) "

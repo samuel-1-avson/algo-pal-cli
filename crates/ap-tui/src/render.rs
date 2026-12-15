@@ -597,9 +597,11 @@ fn plain_daemon_line(state: &AppState) -> Option<String> {
     ))
 }
 
-/// Replaces control characters and any box-drawing glyph with ASCII.
+/// Replaces control characters and any box-drawing glyph with ASCII after
+/// removing complete ANSI/ECMA-48 escape sequences.
 fn plain_text(text: &str) -> String {
-    text.chars()
+    crate::widgets::strip_escape_sequences(text)
+        .chars()
         .map(|character| {
             if is_box_drawing(character) {
                 '-'

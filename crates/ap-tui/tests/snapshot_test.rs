@@ -449,6 +449,35 @@ fn the_status_bar_and_toast_stack_render_at_both_reference_sizes() {
 }
 
 #[test]
+fn workspace_snapshots_cover_every_workspace_at_80x24_and_200x60() {
+    let mut views = 0_usize;
+    for workspace in Workspace::ALL {
+        let empty = connected_state(workspace);
+        let loaded = loaded_state(workspace);
+        for (width, height) in SIZES {
+            let id = workspace.as_str();
+            assert_frame_snapshot(
+                &format!("{id}_empty_{width}x{height}"),
+                &empty,
+                width,
+                height,
+            );
+            assert_frame_snapshot(
+                &format!("{id}_loaded_{width}x{height}"),
+                &loaded,
+                width,
+                height,
+            );
+            views += 2;
+        }
+    }
+    assert!(
+        views >= 16,
+        "the golden corpus needs at least 16 workspace views, got {views}"
+    );
+}
+
+#[test]
 fn draw_frame_matches_the_injected_theme_frame() {
     let mut state = connected_state(Workspace::Markets);
     state.set_viewport(Viewport::new(80, 24));

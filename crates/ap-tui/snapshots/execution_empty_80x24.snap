@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/snapshot_test.rs
+expression: terminal.backend()
+---
+" ◈ QUANT//OS   PAPER  │ Execution │ ●◐◌○◌ │ api 0.1.0 online 14:32:07 UTC [KILL]"
+"╭───╮┏ ◈ Order Ticket ━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Blotter ──────────────────╮"
+"│ R │┃ PAPER  INTENT → CONFIRM (120s TTL)         ┃│ORDER BLOTTER · PAPER VENUE│"
+"│ M │┃                                            ┃│ID         SYMBOL    SIDE …│"
+"│▌E │┃Symbol         BTC/USD                      ┃│───────────────────────────│"
+"│ I │┃Mark / Close   --                           ┃│                           │"
+"│ G │┃Order Types    MARKET · LIMIT · STOP · STOP…┃│Not connected to the daemo…│"
+"│   │┃Time In Force  GTC · IOC · FOK · POST_ONLY …┃│CLI: algopal orders | fill…│"
+"│   │┃Live Gate      LOCKED (compile-time off)    ┃│                           │"
+"│   │┃                                            ┃│                           │"
+"│   │┃PRE-TRADE RISK GATE (16 CHECKS)             ┃│                           │"
+"│   │┃· Intent checked on preview & re-checked on…┃╰───────────────────────────╯"
+"│   │┃· Blackout, spread, staleness, leverage & l…┃╭ Positions ────────────────╮"
+"│   │┃                                            ┃│OPEN POSITIONS · PER-BOT S…│"
+"│   │┃Not connected to the daemon: this ticket se…┃│Cash —  ·  Equity —  ·  uP…│"
+"│   │┃CLI: algopal order preview|confirm · kill h…┃│SYMBOL    BOOK       QTY  …│"
+"│   │┃                                            ┃│───────────────────────────│"
+"│   │┃                                            ┃│                           │"
+"│   │┃                                            ┃│Not connected to the daemo…│"
+"│^K │┃                                            ┃│CLI: algopal positions | r…│"
+"│^J │┃                                            ┃│                           │"
+"│ » │┃                                            ┃│                           │"
+"╰───╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────╯"
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (0) "

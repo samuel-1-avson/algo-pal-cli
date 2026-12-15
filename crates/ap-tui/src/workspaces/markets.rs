@@ -1711,11 +1711,31 @@ fn order_book_lines(
         .as_ref()
         .map_or("--", |response| response.symbol.as_str());
 
-    let mut heading = format!("ORDER BOOK · {display_symbol} · L2 placeholder");
-    if pane.scroll > 0 {
-        let _ = write!(heading, " · scroll {}", pane.scroll);
+    // B-46: describe placeholder bars honestly as SCHEMATIC instead of a
+    // fictitious L2 feed. When the full heading fits (32 cells for BTC/USD),
+    // keep it on one line; otherwise stack "ORDER BOOK" and "SCHEMATIC
+    // LADDER" so both the pane identity and the disclaimer stay readable.
+    let full_heading = format!("ORDER BOOK · {display_symbol} · SCHEMATIC");
+    let compact_heading = format!("ORDER BOOK · {display_symbol} SCHEMATIC");
+    let mut lines = Vec::new();
+    if full_heading.len() <= width || compact_heading.len() <= width {
+        let mut heading = if full_heading.len() <= width {
+            full_heading
+        } else {
+            compact_heading
+        };
+        if pane.scroll > 0 {
+            let _ = write!(heading, " · scroll {}", pane.scroll);
+        }
+        lines.push(header_line(&heading, width, theme));
+    } else {
+        let mut heading = "ORDER BOOK".to_owned();
+        if pane.scroll > 0 {
+            let _ = write!(heading, " · scroll {}", pane.scroll);
+        }
+        lines.push(header_line(&heading, width, theme));
+        lines.push(header_line("SCHEMATIC LADDER", width, theme));
     }
-    let mut lines = vec![header_line(&heading, width, theme)];
 
     let footer_rows = 1;
     let show_columns = height >= 12 && LadderRow::for_width(width).size;
@@ -1728,7 +1748,7 @@ fn order_book_lines(
     }
 
     let section_rows = usize::from(height >= 8);
-    let remaining = height.saturating_sub(lines.len() + footer_rows + 1 + section_rows);
+    let remaining = height.saturating_sub(lines.len() + footer_rows + 1 + 2 * section_rows);
     let per_side = (remaining / 2).min(MAX_BOOK_LEVELS);
     let offset = usize::from(pane.scroll);
 
@@ -1779,6 +1799,22 @@ fn order_book_lines(
         } else {
             "no depth feed · schematic bars".to_owned()
         };
+        // B-46: at 80×24 the Order Book has only 18 inner cells, so the long
+        // disclaimer was elided after "schema…". Keep the explicit no-feed
+        // disclaimer intact; the narrow heading already reads SCHEMATIC.
+        let footer = if footer.len() <= width {
+            footer
+        } else if focused {
+            if pane.scroll > 0 {
+                format!("focused · s{}", pane.scroll)
+            } else {
+                "focused · no depth".to_owned()
+            }
+        } else if pane.scroll > 0 {
+            format!("no depth feed · s{}", pane.scroll)
+        } else {
+            "no depth feed".to_owned()
+        };
         push_footer(&mut lines, &footer, width, theme);
     }
 
@@ -1816,7 +1852,7 @@ fn live_order_book_lines(
     }
 
     let section_rows = usize::from(height >= 8);
-    let remaining = height.saturating_sub(lines.len() + footer_rows + 1 + section_rows);
+    let remaining = height.saturating_sub(lines.len() + footer_rows + 1 + 2 * section_rows);
     let per_side = (remaining / 2).min(MAX_BOOK_LEVELS);
     let offset = usize::from(pane.scroll);
 
@@ -1971,8 +2007,8 @@ fn news_lines(
         state,
         theme,
         "NEWS · MARKET INTELLIGENCE",
-        "No verified headlines loaded.",
-        "The pane stays empty until a news feed is connected.",
+        "News feed unconfigured.",
+        "Connect a news provider to load verified headlines.",
     )
 }
 
@@ -1989,8 +2025,8 @@ fn calendar_lines(
         state,
         theme,
         "CALENDAR · ECONOMIC EVENTS",
-        "No scheduled economic events loaded.",
-        "Times are UTC; the pane fills when a calendar feed is connected.",
+        "Feed unconfigured.",
+        "No calendar provider; all times UTC.",
     )
 }
 
@@ -2016,14 +2052,10 @@ fn empty_feed_lines(
         lines.push(muted_line(detail, width, theme));
     }
     if height > lines.len() {
-        lines.push(muted_line(
-            &format!("Feed: {}", state.status().connection.label()),
-            width,
-            theme,
-        ));
+        lines.push(muted_line("Feed: not configured", width, theme));
     }
     if focused && height > lines.len() {
-        push_footer(&mut lines, "focused · waiting for feed", width, theme);
+        push_footer(&mut lines, "focused · no feed configured", width, theme);
     }
 
     lines
