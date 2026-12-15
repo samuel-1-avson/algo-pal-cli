@@ -1,0 +1,149 @@
+{
+  "schema": 1,
+  "sourceTag": "algopal-v2-rust",
+  "function": "runRealityCheck",
+  "input": {
+    "dataset": "spy_1h",
+    "params": {
+      "strategyId": "ema_crossover",
+      "initialCapital": 100000.0,
+      "feeBps": 4.0,
+      "slippageBps": 3.0
+    },
+    "cpcv": {
+      "groups": 6,
+      "testGroups": 2,
+      "purgeBars": 1,
+      "embargoBars": 1
+    }
+  },
+  "output": {
+    "symbol": "SPY",
+    "timeframe": "1h",
+    "strategyId": "ema_crossover",
+    "assumptions": {
+      "trialCount": 9,
+      "feeMultipliers": [
+        1.0,
+        2.0,
+        3.0
+      ],
+      "cpcv": {
+        "groups": 6,
+        "testGroups": 2,
+        "purgeBars": 1,
+        "embargoBars": 1
+      },
+      "baseFeeBps": 4.0,
+      "baseSlippageBps": 3.0
+    },
+    "verdict": "FAIL",
+    "suggestedAction": "REJECT",
+    "dsr": 0.5484398862556367,
+    "psr": 0.8435299851632932,
+    "pbo": 0.65,
+    "avgInSampleSharpe": 0.2564317621151387,
+    "avgOutOfSampleSharpe": -1.0890459003127417,
+    "oosDecay": -4.246922812251926,
+    "combinedOosReturnPct": 5.679935619614818,
+    "oosObservations": 1994,
+    "minTrackRecordLength": 363943.9350308053,
+    "costStress": [
+      {
+        "multiplier": 1.0,
+        "feeBps": 4.0,
+        "slippageBps": 3.0,
+        "totalReturnPct": 5.679935619614818,
+        "sharpeRatio": -0.8221173907311891,
+        "maxDrawdownPct": 3.4063011269840016,
+        "totalTrades": 20
+      },
+      {
+        "multiplier": 2.0,
+        "feeBps": 8.0,
+        "slippageBps": 6.0,
+        "totalReturnPct": 3.428783792586154,
+        "sharpeRatio": -1.5125250528660776,
+        "maxDrawdownPct": 3.845186664072346,
+        "totalTrades": 20
+      },
+      {
+        "multiplier": 3.0,
+        "feeBps": 12.0,
+        "slippageBps": 9.0,
+        "totalReturnPct": 1.1659723224574092,
+        "sharpeRatio": -2.238659331023933,
+        "maxDrawdownPct": 4.282116812904089,
+        "totalTrades": 20
+      }
+    ],
+    "checks": [
+      {
+        "code": "OVERFITTING_PBO",
+        "status": "FAIL",
+        "value": 0.65,
+        "threshold": 0.5,
+        "message": "PBO 0.6500 is at or above the chance ceiling 0.50"
+      },
+      {
+        "code": "DEFLATED_SHARPE",
+        "status": "FAIL",
+        "value": 0.5484398862556367,
+        "threshold": 0.9,
+        "message": "DSR 0.5484 is below 0.90 after deflating for 9 trials"
+      },
+      {
+        "code": "PROBABILISTIC_SHARPE",
+        "status": "WARN",
+        "value": 0.8435299851632932,
+        "threshold": 0.95,
+        "message": "unadjusted PSR 0.8435 is below the 0.95 confidence bar"
+      },
+      {
+        "code": "OUT_OF_SAMPLE_DECAY",
+        "status": "FAIL",
+        "value": -4.246922812251926,
+        "threshold": 0.0,
+        "message": "out-of-sample Sharpe -1.0890 is not positive after selection"
+      },
+      {
+        "code": "MINIMUM_TRACK_RECORD_LENGTH",
+        "status": "WARN",
+        "value": 363943.9350308053,
+        "threshold": 1994.0,
+        "message": "required track record 363943.9 bars exceeds 1994 out-of-sample observations"
+      },
+      {
+        "code": "COMBINED_OUT_OF_SAMPLE_RETURN",
+        "status": "PASS",
+        "value": 5.679935619614818,
+        "threshold": 0.0,
+        "message": "compounded out-of-sample return 5.68% is positive at base costs"
+      },
+      {
+        "code": "COST_STRESS_DOUBLE",
+        "status": "FAIL",
+        "value": 3.428783792586154,
+        "threshold": 0.0,
+        "message": "edge breaks at 2x fees+slippage (return +3.43%, Sharpe -1.513)"
+      },
+      {
+        "code": "COST_STRESS_TRIPLE",
+        "status": "WARN",
+        "value": 1.1659723224574092,
+        "threshold": 0.0,
+        "message": "edge breaks at 3x fees+slippage (return +1.17%, Sharpe -2.239)"
+      }
+    ],
+    "reasonCodes": [
+      "OVERFITTING_PBO",
+      "DEFLATED_SHARPE",
+      "PROBABILISTIC_SHARPE",
+      "OUT_OF_SAMPLE_DECAY",
+      "MINIMUM_TRACK_RECORD_LENGTH",
+      "COST_STRESS_DOUBLE",
+      "COST_STRESS_TRIPLE"
+    ],
+    "generatedAt": 1767225600000
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "sourceTag": "algopal-v2-rust",
+  "function": "runRealityCheck",
+  "input": {
+    "dataset": "btc_1h",
+    "params": {
+      "strategyId": "ema_crossover",
+      "initialCapital": 100000.0,
+      "feeBps": 4.0,
+      "slippageBps": 3.0
+    },
+    "cpcv": {
+      "groups": 6,
+      "testGroups": 2,
+      "purgeBars": 1,
+      "embargoBars": 1
+    }
+  },
+  "output": {
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "strategyId": "ema_crossover",
+    "assumptions": {
+      "trialCount": 9,
+      "feeMultipliers": [
+        1.0,
+        2.0,
+        3.0
+      ],
+      "cpcv": {
+        "groups": 6,
+        "testGroups": 2,
+        "purgeBars": 1,
+        "embargoBars": 1
+      },
+      "baseFeeBps": 4.0,
+      "baseSlippageBps": 3.0
+    },
+    "verdict": "FAIL",
+    "suggestedAction": "REJECT",
+    "dsr": 0.6542956355720239,
+    "psr": 0.8442843779841467,
+    "pbo": 0.0,
+    "avgInSampleSharpe": -0.10769072351759106,
+    "avgOutOfSampleSharpe": -1.187287737604561,
+    "oosDecay": 0.0,
+    "combinedOosReturnPct": 9.752774732459502,
+    "oosObservations": 2994,
+    "minTrackRecordLength": 51393.84971813465,
+    "costStress": [
+      {
+        "multiplier": 1.0,
+        "feeBps": 4.0,
+        "slippageBps": 3.0,
+        "totalReturnPct": 9.752774732459502,
+        "sharpeRatio": -0.790700971312566,
+        "maxDrawdownPct": 4.863685659560051,
+        "totalTrades": 27
+      },
+      {
+        "multiplier": 2.0,
+        "feeBps": 8.0,
+        "slippageBps": 6.0,
+        "totalReturnPct": 7.327563643006196,
+        "sharpeRatio": -1.2279802832053943,
+        "maxDrawdownPct": 5.295724752342514,
+        "totalTrades": 27
+      },
+      {
+        "multiplier": 3.0,
+        "feeBps": 12.0,
+        "slippageBps": 9.0,
+        "totalReturnPct": 4.955253983908481,
+        "sharpeRatio": -1.640161323480334,
+        "maxDrawdownPct": 5.787702682435901,
+        "totalTrades": 27
+      }
+    ],
+    "checks": [
+      {
+        "code": "OVERFITTING_PBO",
+        "status": "PASS",
+        "value": 0.0,
+        "threshold": 0.1,
+        "message": "PBO 0.0000 is at or below 0.10"
+      },
+      {
+        "code": "DEFLATED_SHARPE",
+        "status": "FAIL",
+        "value": 0.6542956355720239,
+        "threshold": 0.9,
+        "message": "DSR 0.6543 is below 0.90 after deflating for 9 trials"
+      },
+      {
+        "code": "PROBABILISTIC_SHARPE",
+        "status": "WARN",
+        "value": 0.8442843779841467,
+        "threshold": 0.95,
+        "message": "unadjusted PSR 0.8443 is below the 0.95 confidence bar"
+      },
+      {
+        "code": "OUT_OF_SAMPLE_DECAY",
+        "status": "FAIL",
+        "value": 0.0,
+        "threshold": 0.0,
+        "message": "out-of-sample Sharpe -1.1873 is not positive after selection"
+      },
+      {
+        "code": "MINIMUM_TRACK_RECORD_LENGTH",
+        "status": "WARN",
+        "value": 51393.84971813465,
+        "threshold": 2994.0,
+        "message": "required track record 51393.8 bars exceeds 2994 out-of-sample observations"
+      },
+      {
+        "code": "COMBINED_OUT_OF_SAMPLE_RETURN",
+        "status": "PASS",
+        "value": 9.752774732459502,
+        "threshold": 0.0,
+        "message": "compounded out-of-sample return 9.75% is positive at base costs"
+      },
+      {
+        "code": "COST_STRESS_DOUBLE",
+        "status": "FAIL",
+        "value": 7.327563643006196,
+        "threshold": 0.0,
+        "message": "edge breaks at 2x fees+slippage (return +7.33%, Sharpe -1.228)"
+      },
+      {
+        "code": "COST_STRESS_TRIPLE",
+        "status": "WARN",
+        "value": 4.955253983908481,
+        "threshold": 0.0,
+        "message": "edge breaks at 3x fees+slippage (return +4.96%, Sharpe -1.640)"
+      }
+    ],
+    "reasonCodes": [
+      "DEFLATED_SHARPE",
+      "PROBABILISTIC_SHARPE",
+      "OUT_OF_SAMPLE_DECAY",
+      "MINIMUM_TRACK_RECORD_LENGTH",
+      "COST_STRESS_DOUBLE",
+      "COST_STRESS_TRIPLE"
+    ],
+    "generatedAt": 1767225600000
+  }
+}

@@ -55,6 +55,7 @@ pub mod error;
 pub mod margin;
 pub mod metrics;
 pub mod model;
+pub mod reality_check;
 pub mod research;
 pub mod sim;
 
@@ -68,6 +69,15 @@ pub use metrics::Annualization;
 pub use model::{
     BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade,
     EquityPoint, ExitReason, TradeSide,
+};
+pub use reality_check::{
+    CostStressResult, REALITY_CHECK_DECAY_FAIL_BELOW, REALITY_CHECK_DECAY_MEASURABLE_ABOVE,
+    REALITY_CHECK_DECAY_PASS_MIN, REALITY_CHECK_FEE_MULTIPLIERS, REALITY_CHECK_PBO_FAIL_MIN,
+    REALITY_CHECK_PBO_PASS_MAX, REALITY_CHECK_SIGNIFICANCE_FAIL_BELOW,
+    REALITY_CHECK_SIGNIFICANCE_PASS_MIN, RealityCheckAction, RealityCheckAssumptions,
+    RealityCheckCheck, RealityCheckCheckCode, RealityCheckCheckStatus, RealityCheckError,
+    RealityCheckEvidence, RealityCheckInput, RealityCheckReport, RealityCheckVerdict,
+    evaluate_reality_check, run_reality_check, run_reality_check_with,
 };
 pub use research::{
     AnalysisError, DEFAULT_MONTE_CARLO_BLOCK_SIZE, DEFAULT_MONTE_CARLO_ITERATIONS, GridParameters,
