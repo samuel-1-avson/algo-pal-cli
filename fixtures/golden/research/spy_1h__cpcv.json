@@ -1,0 +1,928 @@
+{
+  "schema": 1,
+  "sourceTag": "algopal-v2-rust",
+  "function": "runCpcvValidation",
+  "input": {
+    "dataset": "spy_1h",
+    "params": {
+      "strategyId": "ema_crossover",
+      "initialCapital": 100000.0,
+      "feeBps": 4.0,
+      "slippageBps": 3.0
+    },
+    "cpcv": {
+      "groups": 6,
+      "testGroups": 2,
+      "purgeBars": 1,
+      "embargoBars": 1
+    }
+  },
+  "output": {
+    "symbol": "SPY",
+    "timeframe": "1h",
+    "strategyId": "ema_crossover",
+    "config": {
+      "groups": 6,
+      "testGroups": 2,
+      "purgeBars": 1,
+      "embargoBars": 1
+    },
+    "folds": [
+      {
+        "pathIndex": 1,
+        "testGroups": [
+          1,
+          2
+        ],
+        "trainRanges": [
+          {
+            "start": 668,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 0,
+            "end": 333
+          },
+          {
+            "start": 333,
+            "end": 666
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": 3.4426793313842636,
+        "inSampleSharpe": 4.059218118757401,
+        "outOfSampleReturnPct": -3.1911377632646953,
+        "outOfSampleSharpe": -4.974651004771719,
+        "outOfSampleMaxDrawdownPct": 3.4063011269840016,
+        "outOfSampleTrades": 8,
+        "testSegments": [
+          {
+            "range": {
+              "start": 0,
+              "end": 333
+            },
+            "totalReturnPct": -0.09243654997048724,
+            "sharpeRatio": -0.012129774648993253,
+            "maxDrawdownPct": 1.3878048921472774,
+            "totalTrades": 3
+          },
+          {
+            "range": {
+              "start": 333,
+              "end": 666
+            },
+            "totalReturnPct": -3.1015681959295036,
+            "sharpeRatio": -9.937172234894444,
+            "maxDrawdownPct": 3.4063011269840016,
+            "totalTrades": 5
+          }
+        ]
+      },
+      {
+        "pathIndex": 2,
+        "testGroups": [
+          1,
+          3
+        ],
+        "trainRanges": [
+          {
+            "start": 335,
+            "end": 665
+          },
+          {
+            "start": 1002,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 0,
+            "end": 333
+          },
+          {
+            "start": 666,
+            "end": 1000
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": -3.989425489337186,
+        "inSampleSharpe": -4.699433644429296,
+        "outOfSampleReturnPct": 12.93630678417983,
+        "outOfSampleSharpe": 7.899968499514456,
+        "outOfSampleMaxDrawdownPct": 1.3878048921472774,
+        "outOfSampleTrades": 4,
+        "testSegments": [
+          {
+            "range": {
+              "start": 0,
+              "end": 333
+            },
+            "totalReturnPct": -0.09243654997048724,
+            "sharpeRatio": -0.012129774648993253,
+            "maxDrawdownPct": 1.3878048921472774,
+            "totalTrades": 3
+          },
+          {
+            "range": {
+              "start": 666,
+              "end": 1000
+            },
+            "totalReturnPct": 13.040797797723163,
+            "sharpeRatio": 15.788377856689392,
+            "maxDrawdownPct": 1.035661807038857,
+            "totalTrades": 1
+          }
+        ]
+      },
+      {
+        "pathIndex": 3,
+        "testGroups": [
+          1,
+          4
+        ],
+        "trainRanges": [
+          {
+            "start": 335,
+            "end": 999
+          },
+          {
+            "start": 1335,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 0,
+            "end": 333
+          },
+          {
+            "start": 1000,
+            "end": 1333
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": -0.3149426837973287,
+        "inSampleSharpe": -0.1537296476457844,
+        "outOfSampleReturnPct": -1.6963907535975542,
+        "outOfSampleSharpe": -2.6802438841772056,
+        "outOfSampleMaxDrawdownPct": 2.91339671129907,
+        "outOfSampleTrades": 6,
+        "testSegments": [
+          {
+            "range": {
+              "start": 0,
+              "end": 333
+            },
+            "totalReturnPct": -0.26525308022569516,
+            "sharpeRatio": -0.715339587344326,
+            "maxDrawdownPct": 0.8969700951260593,
+            "totalTrades": 3
+          },
+          {
+            "range": {
+              "start": 1000,
+              "end": 1333
+            },
+            "totalReturnPct": -1.4349439062827878,
+            "sharpeRatio": -4.645148181010086,
+            "maxDrawdownPct": 2.91339671129907,
+            "totalTrades": 3
+          }
+        ]
+      },
+      {
+        "pathIndex": 4,
+        "testGroups": [
+          1,
+          5
+        ],
+        "trainRanges": [
+          {
+            "start": 335,
+            "end": 1332
+          },
+          {
+            "start": 1668,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 0,
+            "end": 333
+          },
+          {
+            "start": 1333,
+            "end": 1666
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": 1.9777639443516533,
+        "inSampleSharpe": 1.5785228389013002,
+        "outOfSampleReturnPct": 0.6351476808654555,
+        "outOfSampleSharpe": 0.7601152490884701,
+        "outOfSampleMaxDrawdownPct": 3.2550505184531358,
+        "outOfSampleTrades": 7,
+        "testSegments": [
+          {
+            "range": {
+              "start": 0,
+              "end": 333
+            },
+            "totalReturnPct": -0.09243654997048724,
+            "sharpeRatio": -0.012129774648993253,
+            "maxDrawdownPct": 1.3878048921472774,
+            "totalTrades": 3
+          },
+          {
+            "range": {
+              "start": 1333,
+              "end": 1666
+            },
+            "totalReturnPct": 0.7282574068577524,
+            "sharpeRatio": 1.5323602728259333,
+            "maxDrawdownPct": 3.2550505184531358,
+            "totalTrades": 4
+          }
+        ]
+      },
+      {
+        "pathIndex": 5,
+        "testGroups": [
+          1,
+          6
+        ],
+        "trainRanges": [
+          {
+            "start": 335,
+            "end": 1665
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 0,
+            "end": 333
+          },
+          {
+            "start": 1666,
+            "end": 2000
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": 3.5673541067700056,
+        "inSampleSharpe": 3.8997604744217105,
+        "outOfSampleReturnPct": -2.82237441059362,
+        "outOfSampleSharpe": -3.855946413720334,
+        "outOfSampleMaxDrawdownPct": 2.876109141756664,
+        "outOfSampleTrades": 7,
+        "testSegments": [
+          {
+            "range": {
+              "start": 0,
+              "end": 333
+            },
+            "totalReturnPct": -0.09243654997048724,
+            "sharpeRatio": -0.012129774648993253,
+            "maxDrawdownPct": 1.3878048921472774,
+            "totalTrades": 3
+          },
+          {
+            "range": {
+              "start": 1666,
+              "end": 2000
+            },
+            "totalReturnPct": -2.73246365575571,
+            "sharpeRatio": -7.688254619740563,
+            "maxDrawdownPct": 2.876109141756664,
+            "totalTrades": 4
+          }
+        ]
+      },
+      {
+        "pathIndex": 6,
+        "testGroups": [
+          2,
+          3
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 332
+          },
+          {
+            "start": 1002,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 333,
+            "end": 666
+          },
+          {
+            "start": 666,
+            "end": 1000
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": -2.658981014523605,
+        "inSampleSharpe": -2.2067867337511733,
+        "outOfSampleReturnPct": 9.534760364804008,
+        "outOfSampleSharpe": 2.944887331206008,
+        "outOfSampleMaxDrawdownPct": 3.4063011269840016,
+        "outOfSampleTrades": 6,
+        "testSegments": [
+          {
+            "range": {
+              "start": 333,
+              "end": 666
+            },
+            "totalReturnPct": -3.1015681959295036,
+            "sharpeRatio": -9.937172234894444,
+            "maxDrawdownPct": 3.4063011269840016,
+            "totalTrades": 5
+          },
+          {
+            "range": {
+              "start": 666,
+              "end": 1000
+            },
+            "totalReturnPct": 13.040797797723163,
+            "sharpeRatio": 15.788377856689392,
+            "maxDrawdownPct": 1.035661807038857,
+            "totalTrades": 1
+          }
+        ]
+      },
+      {
+        "pathIndex": 7,
+        "testGroups": [
+          2,
+          4
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 332
+          },
+          {
+            "start": 668,
+            "end": 999
+          },
+          {
+            "start": 1335,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 333,
+            "end": 666
+          },
+          {
+            "start": 1000,
+            "end": 1333
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": -1.6485321544716687,
+        "inSampleSharpe": 0.8400031527355465,
+        "outOfSampleReturnPct": -5.097194031974295,
+        "outOfSampleSharpe": -7.786136110203747,
+        "outOfSampleMaxDrawdownPct": 3.734555306326111,
+        "outOfSampleTrades": 8,
+        "testSegments": [
+          {
+            "range": {
+              "start": 333,
+              "end": 666
+            },
+            "totalReturnPct": -3.1015681959295036,
+            "sharpeRatio": -9.937172234894444,
+            "maxDrawdownPct": 3.4063011269840016,
+            "totalTrades": 5
+          },
+          {
+            "range": {
+              "start": 1000,
+              "end": 1333
+            },
+            "totalReturnPct": -2.0595027173194684,
+            "sharpeRatio": -5.635099985513052,
+            "maxDrawdownPct": 3.734555306326111,
+            "totalTrades": 3
+          }
+        ]
+      },
+      {
+        "pathIndex": 8,
+        "testGroups": [
+          2,
+          5
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 332
+          },
+          {
+            "start": 668,
+            "end": 1332
+          },
+          {
+            "start": 1668,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 333,
+            "end": 666
+          },
+          {
+            "start": 1333,
+            "end": 1666
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": 1.068603313314287,
+        "inSampleSharpe": 2.2797626692975457,
+        "outOfSampleReturnPct": -2.395898189187351,
+        "outOfSampleSharpe": -4.202405981034255,
+        "outOfSampleMaxDrawdownPct": 3.4063011269840016,
+        "outOfSampleTrades": 9,
+        "testSegments": [
+          {
+            "range": {
+              "start": 333,
+              "end": 666
+            },
+            "totalReturnPct": -3.1015681959295036,
+            "sharpeRatio": -9.937172234894444,
+            "maxDrawdownPct": 3.4063011269840016,
+            "totalTrades": 5
+          },
+          {
+            "range": {
+              "start": 1333,
+              "end": 1666
+            },
+            "totalReturnPct": 0.7282574068577524,
+            "sharpeRatio": 1.5323602728259333,
+            "maxDrawdownPct": 3.2550505184531358,
+            "totalTrades": 4
+          }
+        ]
+      },
+      {
+        "pathIndex": 9,
+        "testGroups": [
+          2,
+          6
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 332
+          },
+          {
+            "start": 668,
+            "end": 1665
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 333,
+            "end": 666
+          },
+          {
+            "start": 1666,
+            "end": 2000
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": 3.5206856689293025,
+        "inSampleSharpe": 4.810641315888208,
+        "outOfSampleReturnPct": -5.7492826279729625,
+        "outOfSampleSharpe": -8.811027582028782,
+        "outOfSampleMaxDrawdownPct": 3.4063011269840016,
+        "outOfSampleTrades": 9,
+        "testSegments": [
+          {
+            "range": {
+              "start": 333,
+              "end": 666
+            },
+            "totalReturnPct": -3.1015681959295036,
+            "sharpeRatio": -9.937172234894444,
+            "maxDrawdownPct": 3.4063011269840016,
+            "totalTrades": 5
+          },
+          {
+            "range": {
+              "start": 1666,
+              "end": 2000
+            },
+            "totalReturnPct": -2.73246365575571,
+            "sharpeRatio": -7.688254619740563,
+            "maxDrawdownPct": 2.876109141756664,
+            "totalTrades": 4
+          }
+        ]
+      },
+      {
+        "pathIndex": 10,
+        "testGroups": [
+          3,
+          4
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 665
+          },
+          {
+            "start": 1335,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 666,
+            "end": 1000
+          },
+          {
+            "start": 1000,
+            "end": 1333
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": -4.932275814860236,
+        "inSampleSharpe": -4.991166682742866,
+        "outOfSampleReturnPct": 10.712719495399448,
+        "outOfSampleSharpe": 5.092698514180526,
+        "outOfSampleMaxDrawdownPct": 3.734555306326111,
+        "outOfSampleTrades": 4,
+        "testSegments": [
+          {
+            "range": {
+              "start": 666,
+              "end": 1000
+            },
+            "totalReturnPct": 13.040797797723163,
+            "sharpeRatio": 15.788377856689392,
+            "maxDrawdownPct": 1.035661807038857,
+            "totalTrades": 1
+          },
+          {
+            "range": {
+              "start": 1000,
+              "end": 1333
+            },
+            "totalReturnPct": -2.0595027173194684,
+            "sharpeRatio": -5.635099985513052,
+            "maxDrawdownPct": 3.734555306326111,
+            "totalTrades": 3
+          }
+        ]
+      },
+      {
+        "pathIndex": 11,
+        "testGroups": [
+          3,
+          5
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 665
+          },
+          {
+            "start": 1002,
+            "end": 1332
+          },
+          {
+            "start": 1668,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 666,
+            "end": 1000
+          },
+          {
+            "start": 1333,
+            "end": 1666
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 0.5,
+          "stopLossAtrMult": 2.2
+        },
+        "inSampleScore": -4.591634330257969,
+        "inSampleSharpe": -5.546899949733511,
+        "outOfSampleReturnPct": 5.137232728751084,
+        "outOfSampleSharpe": 6.99714205456561,
+        "outOfSampleMaxDrawdownPct": 2.4539726883229656,
+        "outOfSampleTrades": 5,
+        "testSegments": [
+          {
+            "range": {
+              "start": 666,
+              "end": 1000
+            },
+            "totalReturnPct": 5.736518618333008,
+            "sharpeRatio": 15.75134095655944,
+            "maxDrawdownPct": 0.48860969952952904,
+            "totalTrades": 1
+          },
+          {
+            "range": {
+              "start": 1333,
+              "end": 1666
+            },
+            "totalReturnPct": -0.5667728590016196,
+            "sharpeRatio": -1.7833457330197928,
+            "maxDrawdownPct": 2.4539726883229656,
+            "totalTrades": 4
+          }
+        ]
+      },
+      {
+        "pathIndex": 12,
+        "testGroups": [
+          3,
+          6
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 665
+          },
+          {
+            "start": 1002,
+            "end": 1665
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 666,
+            "end": 1000
+          },
+          {
+            "start": 1666,
+            "end": 2000
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": -3.070479965991155,
+        "inSampleSharpe": -2.710276193367284,
+        "outOfSampleReturnPct": 9.951999081724061,
+        "outOfSampleSharpe": 4.050061618474415,
+        "outOfSampleMaxDrawdownPct": 2.876109141756664,
+        "outOfSampleTrades": 5,
+        "testSegments": [
+          {
+            "range": {
+              "start": 666,
+              "end": 1000
+            },
+            "totalReturnPct": 13.040797797723163,
+            "sharpeRatio": 15.788377856689392,
+            "maxDrawdownPct": 1.035661807038857,
+            "totalTrades": 1
+          },
+          {
+            "range": {
+              "start": 1666,
+              "end": 2000
+            },
+            "totalReturnPct": -2.73246365575571,
+            "sharpeRatio": -7.688254619740563,
+            "maxDrawdownPct": 2.876109141756664,
+            "totalTrades": 4
+          }
+        ]
+      },
+      {
+        "pathIndex": 13,
+        "testGroups": [
+          4,
+          5
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 999
+          },
+          {
+            "start": 1668,
+            "end": 2000
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 1000,
+            "end": 1333
+          },
+          {
+            "start": 1333,
+            "end": 1666
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": 1.9689846910996107,
+        "inSampleSharpe": 1.6994997552692799,
+        "outOfSampleReturnPct": -1.346243791545032,
+        "outOfSampleSharpe": -2.0513698563435594,
+        "outOfSampleMaxDrawdownPct": 3.734555306326111,
+        "outOfSampleTrades": 7,
+        "testSegments": [
+          {
+            "range": {
+              "start": 1000,
+              "end": 1333
+            },
+            "totalReturnPct": -2.0595027173194684,
+            "sharpeRatio": -5.635099985513052,
+            "maxDrawdownPct": 3.734555306326111,
+            "totalTrades": 3
+          },
+          {
+            "range": {
+              "start": 1333,
+              "end": 1666
+            },
+            "totalReturnPct": 0.7282574068577524,
+            "sharpeRatio": 1.5323602728259333,
+            "maxDrawdownPct": 3.2550505184531358,
+            "totalTrades": 4
+          }
+        ]
+      },
+      {
+        "pathIndex": 14,
+        "testGroups": [
+          4,
+          6
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 999
+          },
+          {
+            "start": 1335,
+            "end": 1665
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 1000,
+            "end": 1333
+          },
+          {
+            "start": 1666,
+            "end": 2000
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": 1.9971750244586286,
+        "inSampleSharpe": 1.6423656903909325,
+        "outOfSampleReturnPct": -4.7356912098351245,
+        "outOfSampleSharpe": -6.6632163990542645,
+        "outOfSampleMaxDrawdownPct": 3.734555306326111,
+        "outOfSampleTrades": 7,
+        "testSegments": [
+          {
+            "range": {
+              "start": 1000,
+              "end": 1333
+            },
+            "totalReturnPct": -2.0595027173194684,
+            "sharpeRatio": -5.635099985513052,
+            "maxDrawdownPct": 3.734555306326111,
+            "totalTrades": 3
+          },
+          {
+            "range": {
+              "start": 1666,
+              "end": 2000
+            },
+            "totalReturnPct": -2.73246365575571,
+            "sharpeRatio": -7.688254619740563,
+            "maxDrawdownPct": 2.876109141756664,
+            "totalTrades": 4
+          }
+        ]
+      },
+      {
+        "pathIndex": 15,
+        "testGroups": [
+          5,
+          6
+        ],
+        "trainRanges": [
+          {
+            "start": 0,
+            "end": 1332
+          }
+        ],
+        "testRanges": [
+          {
+            "start": 1333,
+            "end": 1666
+          },
+          {
+            "start": 1666,
+            "end": 2000
+          }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 1.5
+        },
+        "inSampleScore": 2.8358600895010904,
+        "inSampleSharpe": 3.3176566552481344,
+        "outOfSampleReturnPct": -2.024105617860694,
+        "outOfSampleSharpe": -3.084859178624156,
+        "outOfSampleMaxDrawdownPct": 3.2550505184531358,
+        "outOfSampleTrades": 8,
+        "testSegments": [
+          {
+            "range": {
+              "start": 1333,
+              "end": 1666
+            },
+            "totalReturnPct": 0.7282574068577524,
+            "sharpeRatio": 1.5323602728259333,
+            "maxDrawdownPct": 3.2550505184531358,
+            "totalTrades": 4
+          },
+          {
+            "range": {
+              "start": 1666,
+              "end": 2000
+            },
+            "totalReturnPct": -2.73246365575571,
+            "sharpeRatio": -7.688254619740563,
+            "maxDrawdownPct": 2.876109141756664,
+            "totalTrades": 4
+          }
+        ]
+      }
+    ],
+    "trialCount": 9,
+    "pbo": 0.65,
+    "psr": 0.8435299851632932,
+    "dsr": 0.5484398862556367,
+    "expectedMaxSharpe": 0.019434753621254453,
+    "minTrackRecordLength": 363943.9350308053,
+    "avgInSampleSharpe": 0.2564317621151387,
+    "avgOutOfSampleSharpe": -1.0890459003127417,
+    "combinedOosReturnPct": 5.679935619614818,
+    "generatedAt": 1767225600000
+  }
+}

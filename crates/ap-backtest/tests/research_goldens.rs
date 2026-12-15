@@ -1,8 +1,8 @@
 //! Golden-fixture parity and invariants for the deterministic research
 //! studies.
 //!
-//! Six frozen fixtures cover two datasets x three studies:
-//! `research/{btc_1h,spy_1h}__{grid,walk_forward,monte_carlo}.json`. The
+//! Eight frozen fixtures cover two datasets x four studies:
+//! `research/{btc_1h,spy_1h}__{cpcv,grid,walk_forward,monte_carlo}.json`. The
 //! comparison rules are the parity contract's: strings, enums, booleans, and
 //! integral numbers are exact; `f64` fields use
 //! `abs(a - b) <= max(1e-9 * max(|a|, |b|), 1e-12)`; arrays align element for
@@ -356,7 +356,7 @@ fn run_monte_carlo_fixture(dataset: &str) {
 
 /// Every research fixture in the frozen tree is present exactly once.
 #[test]
-fn all_six_research_fixtures_are_present() {
+fn all_eight_research_fixtures_are_present() {
     let directory = GoldenFixtures::new().root().join("research");
     let mut names: Vec<String> = std::fs::read_dir(&directory)
         .expect("research directory")
@@ -376,7 +376,7 @@ fn all_six_research_fixtures_are_present() {
     let expected: Vec<String> = ["btc_1h", "spy_1h"]
         .iter()
         .flat_map(|dataset| {
-            ["grid", "monte_carlo", "walk_forward"]
+            ["cpcv", "grid", "monte_carlo", "walk_forward"]
                 .iter()
                 .map(move |study| format!("{dataset}__{study}.json"))
         })

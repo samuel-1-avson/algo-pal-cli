@@ -467,11 +467,22 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), FixtureErro
         })?;
         if file_type.is_dir() {
             collect_files(&path, files)?;
-        } else if file_type.is_file() && FixtureKind::from_path(&path).is_some() {
+        } else if file_type.is_file()
+            && FixtureKind::from_path(&path).is_some()
+            && !is_v2_research_fixture(&path)
+        {
             files.push(path);
         }
     }
     Ok(())
+}
+
+/// `fixtures/golden/research/*__cpcv.json` are Rust-generated v2 fixtures; they
+/// live beside the web-reference tree but are not part of its immutable count.
+fn is_v2_research_fixture(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with("__cpcv.json"))
 }
 
 /// Strips `root` from an absolute fixture path.

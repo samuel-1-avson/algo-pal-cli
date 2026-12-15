@@ -438,8 +438,152 @@ fn backtest_rejects_bad_timeframes_and_dates() {
 }
 
 #[test]
-fn backtest_cpcv_is_a_typed_not_yet_error() {
+fn backtest_cpcv_reports_folds_pbo_psr_dsr_and_mintrl() {
     let root = temp_root("backtest-cpcv");
+    seed(&root, usize::MAX, ProviderId::Coinbase);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--compat",
+            "--cpcv",
+        ],
+    );
+    let data = ok_data(&output, "backtest");
+    let research = &data["research"];
+
+    let folds = research["cpcv_folds"].as_array().unwrap();
+    assert_eq!(folds.len(), 15);
+    assert_eq!(folds[0]["pathIndex"], 1);
+    assert_eq!(folds[0]["testGroups"], serde_json::json!([1, 2]));
+    assert_eq!(folds[14]["testGroups"], serde_json::json!([5, 6]));
+    assert_eq!(folds[0]["testSegments"].as_array().map(Vec::len), Some(2));
+    assert_eq!(research["trial_count"], 9);
+    assert_eq!(research["config"]["groups"], 6);
+    assert_eq!(research["config"]["testGroups"], 2);
+    assert_eq!(research["config"]["purgeBars"], 1);
+    assert_eq!(research["config"]["embargoBars"], 1);
+
+    let pbo = research["pbo"].as_f64().unwrap();
+    let psr = research["psr"].as_f64().unwrap();
+    let dsr = research["dsr"].as_f64().unwrap();
+    assert!((0.0..=1.0).contains(&pbo));
+    assert!((0.0..=1.0).contains(&psr));
+    assert!((0.0..=1.0).contains(&dsr));
+    assert!(dsr <= psr);
+    assert!(research["expected_max_sharpe"].is_number());
+    assert!(research["avg_in_sample_sharpe"].is_number());
+    assert!(research["avg_out_of_sample_sharpe"].is_number());
+    assert!(data.get("walkForward").is_none());
+}
+
+#[test]
+fn backtest_cpcv_honors_custom_groups_purge_and_embargo_flags() {
+    let root = temp_root("backtest-cpcv-custom");
+    seed(&root, usize::MAX, ProviderId::Coinbase);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--compat",
+            "--cpcv",
+            "--cpcv-groups",
+            "4",
+            "--cpcv-test-groups",
+            "1",
+            "--cpcv-purge",
+            "2",
+            "--cpcv-embargo",
+            "3",
+        ],
+    );
+    let data = ok_data(&output, "backtest");
+    let research = &data["research"];
+
+    assert_eq!(research["cpcv_folds"].as_array().map(Vec::len), Some(4));
+    assert_eq!(research["config"]["groups"], 4);
+    assert_eq!(research["config"]["testGroups"], 1);
+    assert_eq!(research["config"]["purgeBars"], 2);
+    assert_eq!(research["config"]["embargoBars"], 3);
+    for fold in research["cpcv_folds"].as_array().unwrap() {
+        let fold = &fold;
+        let test = &fold["testRanges"][0];
+        let test_start = usize::try_from(test["start"].as_u64().unwrap()).unwrap();
+        let test_end = usize::try_from(test["end"].as_u64().unwrap()).unwrap();
+        let forbidden_start = test_start.saturating_sub(2);
+        let forbidden_end = test_end + 2 + 3;
+        for train in fold["trainRanges"].as_array().unwrap() {
+            let start = usize::try_from(train["start"].as_u64().unwrap()).unwrap();
+            let end = usize::try_from(train["end"].as_u64().unwrap()).unwrap();
+            assert!(end <= forbidden_start || start >= forbidden_end);
+        }
+    }
+}
+
+#[test]
+fn backtest_cpcv_rejects_invalid_groups_with_typed_error() {
+    let root = temp_root("backtest-cpcv-invalid");
+    seed(&root, 400, ProviderId::Coinbase);
+
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--cpcv",
+            "--cpcv-groups",
+            "4",
+            "--cpcv-test-groups",
+            "4",
+        ],
+    );
+    let error = error_value(&output, "backtest");
+
+    assert_eq!(error["kind"], "validation");
+    assert_eq!(error["field"], "cpcv-test-groups");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("test groups must be between")),
+        "unexpected message: {error}"
+    );
+}
+
+#[test]
+fn backtest_cpcv_rejects_short_history_with_the_required_minimum() {
+    let root = temp_root("backtest-cpcv-short");
+    seed(&root, 100, ProviderId::Hyperliquid);
 
     let output = run(
         &root,
@@ -461,11 +605,11 @@ fn backtest_cpcv_is_a_typed_not_yet_error() {
     let error = error_value(&output, "backtest");
 
     assert_eq!(error["kind"], "validation");
-    assert_eq!(error["field"], "cpcv");
+    assert_eq!(error["field"], "bars");
     assert!(
         error["message"]
             .as_str()
-            .is_some_and(|message| message.contains("not implemented")),
+            .is_some_and(|message| message.contains("at least 210 candles")),
         "unexpected message: {error}"
     );
 }
@@ -849,6 +993,7 @@ fn quant_help_lists_the_new_surface() {
 
     for (args, needle) in [
         (vec!["backtest", "--help"], "walk-forward"),
+        (vec!["backtest", "--help"], "cpcv-purge"),
         (vec!["strategy", "--help"], "explain"),
         (vec!["scan", "--help"], "SYMBOL"),
     ] {

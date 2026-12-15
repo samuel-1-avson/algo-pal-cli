@@ -22,17 +22,18 @@
 //! slippage, 1% risk per trade, and a 2.0 ATR stop. The Sharpe and Sortino ratios
 //! are annualized by the market's session calendar (AP-020); `--compat` uses the
 //! reference's rule that every market is always open. `--wf` adds the
-//! chronological walk-forward study over the same bars. `--cpcv` is rejected
-//! with a typed error instead of being silently ignored, because combinatorial
-//! purged cross-validation is not ported yet.
+//! chronological walk-forward study over the same bars. `--cpcv` adds a
+//! combinatorial purged cross-validation study with configurable group counts,
+//! purge and embargo bars; its folds, PBO, PSR, DSR and `MinTRL` are emitted
+//! under `research` in `--json` mode.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ap_backtest::{
-    AnalysisError, Annualization, BacktestError, BacktestRequest, BacktestResult, MINIMUM_CANDLES,
-    StudyRequest, WalkForwardResult, WalkForwardVerdict, run_historical_backtest_with,
-    run_walk_forward_validation_with,
+    AnalysisError, Annualization, BacktestError, BacktestRequest, BacktestResult, CpcvConfig,
+    CpcvError, CpcvResult, MINIMUM_CANDLES, StudyRequest, WalkForwardResult, WalkForwardVerdict,
+    run_cpcv_validation_with, run_historical_backtest_with, run_walk_forward_validation_with,
 };
 use ap_config::AppPaths;
 use ap_core::enums::{ProviderId, Timeframe};
@@ -75,18 +76,12 @@ pub const REFERENCE_STOP_LOSS_ATR_MULT: f64 = 2.0;
 /// Returns a typed [`CliError`] for an unknown strategy, symbol, timeframe, or
 /// date, for `--cpcv`, for a missing or too-short history sample, and for any
 /// failure of the research simulator. Every failure exits non-zero.
+#[allow(clippy::too_many_lines)]
 pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliError> {
     let timeframe = parse_timeframe(&args.tf)?;
     let symbol = canonical_symbol(&args.symbol);
     let start = parse_date(&args.from, "from")?;
     let strategy_id = parse_strategy_id(&args.strategy)?;
-
-    if args.cpcv {
-        return Err(CliError::validation(
-            "cpcv",
-            "combinatorial purged cross-validation is not implemented; `--cpcv` is not silently ignored. Use `--wf` for chronological walk-forward validation.",
-        ));
-    }
 
     let generated_at = WallClock.now();
     if start >= generated_at {
@@ -133,15 +128,15 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
     )
     .map_err(|error| backtest_error(&error))?;
 
+    let study = StudyRequest {
+        symbol: symbol.clone(),
+        timeframe,
+        strategy_id,
+        initial_capital: REFERENCE_INITIAL_CAPITAL,
+        fee_bps: REFERENCE_FEE_BPS,
+        slippage_bps: REFERENCE_SLIPPAGE_BPS,
+    };
     let walk_forward = if args.wf {
-        let study = StudyRequest {
-            symbol: symbol.clone(),
-            timeframe,
-            strategy_id,
-            initial_capital: REFERENCE_INITIAL_CAPITAL,
-            fee_bps: REFERENCE_FEE_BPS,
-            slippage_bps: REFERENCE_SLIPPAGE_BPS,
-        };
         Some(
             run_walk_forward_validation_with(
                 &study,
@@ -151,6 +146,27 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
                 &annualization,
             )
             .map_err(|error| analysis_error(&error))?,
+        )
+    } else {
+        None
+    };
+    let cpcv = if args.cpcv {
+        let config = CpcvConfig {
+            groups: args.cpcv_groups,
+            test_groups: args.cpcv_test_groups,
+            purge_bars: args.cpcv_purge,
+            embargo_bars: args.cpcv_embargo,
+        };
+        Some(
+            run_cpcv_validation_with(
+                &study,
+                &history.candles,
+                venue,
+                generated_at,
+                &config,
+                &annualization,
+            )
+            .map_err(|error| cpcv_error(&error))?,
         )
     } else {
         None
@@ -173,8 +189,31 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
     if let Some(report) = &walk_forward {
         data["walkForward"] = serde_json::to_value(report).map_err(|error| encode_error(&error))?;
     }
+    if let Some(report) = &cpcv {
+        data["research"] = json!({
+            "cpcv_folds": &report.folds,
+            "pbo": report.pbo,
+            "dsr": report.dsr,
+            "psr": report.psr,
+            "expected_max_sharpe": report.expected_max_sharpe,
+            "min_track_record_length": report.min_track_record_length,
+            "avg_in_sample_sharpe": report.avg_in_sample_sharpe,
+            "avg_out_of_sample_sharpe": report.avg_out_of_sample_sharpe,
+            "combined_oos_return_pct": report.combined_oos_return_pct,
+            "trial_count": report.trial_count,
+            "config": &report.config,
+            "generated_at": report.generated_at,
+        });
+    }
 
-    report(out, &result, venue, &history.root, walk_forward.as_ref())?;
+    report(
+        out,
+        &result,
+        venue,
+        &history.root,
+        walk_forward.as_ref(),
+        cpcv.as_ref(),
+    )?;
 
     Ok(Outcome::Done { data })
 }
@@ -186,6 +225,7 @@ fn report(
     venue: ProviderId,
     root: &Path,
     walk_forward: Option<&WalkForwardResult>,
+    cpcv: Option<&CpcvResult>,
 ) -> Result<(), CliError> {
     let metrics = &result.metrics;
     out.text(&format!(
@@ -237,6 +277,29 @@ fn report(
                 window.out_of_sample_return_pct,
                 window.selected_params.stop_loss_atr_mult,
                 window.selected_params.risk_per_trade_pct
+            ))?;
+        }
+    }
+    if let Some(report) = cpcv {
+        out.text(&format!(
+            "cpcv: {} splits  PBO {:.2}  DSR {:.2}  PSR {:.2}  MinTRL {}",
+            report.folds.len(),
+            report.pbo,
+            report.dsr,
+            report.psr,
+            report.min_track_record_length.map_or_else(
+                || "not reached".to_owned(),
+                |value| format!("{value:.0} bars")
+            )
+        ))?;
+        for fold in &report.folds {
+            out.text(&format!(
+                "  split {}: test groups {:?}  OOS return {:.2}%  ({:.2} ATR stop, {:.2}% risk)",
+                fold.path_index,
+                fold.test_groups,
+                fold.out_of_sample_return_pct,
+                fold.selected_params.stop_loss_atr_mult,
+                fold.selected_params.risk_per_trade_pct
             ))?;
         }
     }
@@ -498,6 +561,28 @@ fn analysis_error(error: &AnalysisError) -> CliError {
         }
         AnalysisError::Backtest(source) => backtest_error(source),
         _ => CliError::new(ErrorKind::Config, error.to_string()),
+    }
+}
+
+/// Maps a CPCV study failure onto the CLI error contract.
+fn cpcv_error(error: &CpcvError) -> CliError {
+    match error {
+        CpcvError::InvalidConfig { field, .. } => {
+            let cli_field = match *field {
+                "groups" => "cpcv-groups",
+                "testGroups" => "cpcv-test-groups",
+                "purgeBars" => "cpcv-purge",
+                "embargoBars" => "cpcv-embargo",
+                _ => "cpcv",
+            };
+            CliError::validation(cli_field, error.to_string())
+        }
+        CpcvError::InsufficientCandles { .. } => CliError::validation("bars", error.to_string()),
+        CpcvError::InvalidStatisticInput { .. } => {
+            CliError::new(ErrorKind::Config, error.to_string())
+        }
+        CpcvError::Backtest(source) => backtest_error(source),
+        other => CliError::new(ErrorKind::Config, other.to_string()),
     }
 }
 

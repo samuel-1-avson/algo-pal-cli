@@ -490,9 +490,21 @@ pub struct BacktestArgs {
     /// session calendar.
     #[arg(long)]
     pub compat: bool,
-    /// Request combinatorial purged cross-validation (rejected until it lands).
+    /// Request combinatorial purged cross-validation (`--cpcv`).
     #[arg(long)]
     pub cpcv: bool,
+    /// Number of contiguous base groups for `--cpcv`.
+    #[arg(long, value_name = "GROUPS", default_value_t = 6)]
+    pub cpcv_groups: usize,
+    /// Number of base groups held out per `--cpcv` split.
+    #[arg(long, value_name = "TEST_GROUPS", default_value_t = 2)]
+    pub cpcv_test_groups: usize,
+    /// Bars purged on each side of every `--cpcv` test group.
+    #[arg(long, value_name = "BARS", default_value_t = 1)]
+    pub cpcv_purge: usize,
+    /// Extra embargo bars after each `--cpcv` test group and purge window.
+    #[arg(long, value_name = "BARS", default_value_t = 1)]
+    pub cpcv_embargo: usize,
 }
 
 /// `algopal strategy <action>`.
