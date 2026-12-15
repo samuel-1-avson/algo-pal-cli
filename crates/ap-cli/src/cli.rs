@@ -505,6 +505,13 @@ pub struct BacktestArgs {
     /// Extra embargo bars after each `--cpcv` test group and purge window.
     #[arg(long, value_name = "BARS", default_value_t = 1)]
     pub cpcv_embargo: usize,
+    /// Write an offline, self-contained HTML tearsheet to this path.
+    ///
+    /// The report includes the equity curve, drawdown, monthly returns,
+    /// MAE/MFE excursions, the trade table and a Reality-Check block. It is
+    /// additive and never changes the backtest result or the order path.
+    #[arg(long, value_name = "PATH")]
+    pub export_html: Option<PathBuf>,
 }
 
 /// `algopal strategy <action>`.

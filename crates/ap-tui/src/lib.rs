@@ -72,9 +72,9 @@ pub use live::{LiveFeedConfig, LiveVenue, StartupOptions, spawn_live_feed};
 pub use palette::{Entry, PaletteState, entries as palette_entries, filtered as palette_filtered};
 pub use preset::{
     LayoutNodeDto, LayoutPreset, LayoutProfile, PresetError, layouts_dir_with,
-    list_profiles_in_dir, load_profile_from_dir, save_profile_to_dir,
+    list_profiles_in_dir, load_profile_from_dir, save_profile_to_dir, tearsheets_dir_with,
 };
-pub use reduce::{Effect, reduce};
+pub use reduce::{Effect, TearsheetJob, reduce, run_tearsheet_export};
 pub use render::{
     PLAIN_ENV, plain_requested, plain_requested_from_env, render_plain, render_with_theme,
 };

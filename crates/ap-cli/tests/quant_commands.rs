@@ -1130,3 +1130,70 @@ fn a_venue_that_never_closes_is_annualized_around_the_clock() {
         );
     }
 }
+
+#[test]
+fn backtest_export_html_is_a_self_contained_tearsheet_and_reports_its_path_and_size() {
+    let root = temp_root("backtest-tearsheet");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+    let html_path = root.join("exports").join("ts.html");
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--export-html",
+            html_path.to_str().unwrap(),
+        ],
+    );
+    let data = ok_data(&output, "backtest");
+
+    let reported_path = data["tearsheet"]["path"].as_str().unwrap();
+    assert_eq!(Path::new(reported_path), html_path.as_path());
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert_eq!(
+        data["tearsheet"]["sizeBytes"].as_u64().unwrap(),
+        u64::try_from(html.len()).unwrap()
+    );
+    assert!(
+        html.len() < 500 * 1024,
+        "tearsheet is {} bytes, over the 500 KB budget",
+        html.len()
+    );
+    assert!(html.starts_with("<!doctype html>"));
+    for section in [
+        "equity-curve",
+        "drawdown",
+        "monthly-returns",
+        "mae-mfe",
+        "trades",
+        "reality-check",
+    ] {
+        assert!(
+            html.contains(&format!("id=\"{section}\"")),
+            "missing tearsheet section {section}"
+        );
+    }
+    assert!(html.contains("Equity curve"));
+    assert!(html.contains("Drawdown"));
+    assert!(html.contains("Monthly returns"));
+    assert!(html.contains("MAE / MFE"));
+    assert!(html.contains("Reality Check"));
+    assert!(
+        !html.contains("http://") && !html.contains("https://"),
+        "the tearsheet must not reference external URLs"
+    );
+    assert!(!html.contains("<script"), "no scripts in the tearsheet");
+    assert!(
+        data["realityCheck"]["verdict"].is_string(),
+        "the reality-check verdict is included in the JSON envelope: {data}"
+    );
+}

@@ -38,7 +38,7 @@ use crate::keymap::Keymap;
 use crate::layout::Viewport;
 use crate::live::{StartupOptions, spawn_live_feed};
 use crate::preset;
-use crate::reduce::{Effect, IndicatorsJob, reduce, run_indicators_job};
+use crate::reduce::{Effect, IndicatorsJob, reduce, run_indicators_job, run_tearsheet_export};
 use crate::saved_theme;
 use crate::state::{AppState, Workspace};
 use crate::theme::{THEME_ENV, ThemeName};
@@ -306,6 +306,7 @@ pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action>
             Err(error) => request_failed(RequestKind::MtfCandles, &error),
         }),
         Effect::Indicators(job) => Some(run_indicators_job(job)),
+        Effect::ExportTearsheet(job) => Some(run_tearsheet_export(job)),
         Effect::Sql { query, request } => Some(match client.sql_query(request) {
             Ok(response) => Action::SqlLoaded {
                 query: query.clone(),

@@ -58,6 +58,7 @@ pub mod model;
 pub mod reality_check;
 pub mod research;
 pub mod sim;
+pub mod tearsheet;
 
 pub use divergence::{Agreement, Divergence, Exit, Pair, RoundTrip, compare, round_trips};
 pub use error::{BacktestError, MINIMUM_CANDLES};
@@ -88,4 +89,8 @@ pub use research::{
 };
 pub use sim::{
     LiveConditions, run_backtest_under, run_historical_backtest, run_historical_backtest_with,
+};
+pub use tearsheet::{
+    MAX_SCATTER_TRADES, MAX_TABLE_ROWS, MAX_TEARSHEET_BYTES, RealityCheckSection, TearsheetExport,
+    TearsheetInput, render_html, suggested_file_name, write_tearsheet,
 };

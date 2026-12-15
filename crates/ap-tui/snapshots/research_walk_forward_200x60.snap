@@ -28,7 +28,7 @@ expression: terminal.backend()
 "│                  │┃                                                    ┃│W02      +5.11%    -6.18%      -6.31   6.44%      8  1.00/1.5x                                                              │"
 "│                  │┃                                                    ┃│W03      -5.58%    -2.67%      -4.52   4.06%      5  0.50/1.5x                                                              │"
 "│                  │┃                                                    ┃│                                                                                                                            │"
-"│                  │┃                                                    ┃│F6 cycles tabs · :research wf|cpcv|mc runs a study over the last backtest                                                   │"
+"│                  │┃                                                    ┃│F6 tabs · F7 HTML tearsheet · :research wf|cpcv|mc studies the last backtest                                                │"
 "│                  │┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛│                                                                                                                            │"
 "│                  │╭ Strategy Lab ──────────────────────────────────────╮│                                                                                                                            │"
 "│                  ││YAML strategy editor                                ││                                                                                                                            │"

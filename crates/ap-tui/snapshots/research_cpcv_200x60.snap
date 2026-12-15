@@ -46,7 +46,7 @@ expression: terminal.backend()
 "│                  ││                                                    ││F14   4,6           2.60     -6.50%      -6.01   4.06%     12  0.50/1.5x                                                    │"
 "│                  ││:strategy <id>  open a built-in                     ││F15   5,6           3.42     -5.38%      -5.16   4.06%     10  0.50/1.5x                                                    │"
 "│                  ││:backtest ...   run a report                        ││                                                                                                                            │"
-"│                  ││Ctrl+K          fuzzy palette                       ││F6 cycles tabs · :research wf|cpcv|mc runs a study over the last backtest                                                   │"
+"│                  ││Ctrl+K          fuzzy palette                       ││F6 tabs · F7 HTML tearsheet · :research wf|cpcv|mc studies the last backtest                                                │"
 "│                  ││F1              key reference                       ││                                                                                                                            │"
 "│                  ││                                                    ││                                                                                                                            │"
 "│                  ││                                                    ││                                                                                                                            │"

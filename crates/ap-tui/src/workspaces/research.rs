@@ -546,7 +546,7 @@ fn report_lines(
     }
     lines.push(blank());
     lines.push(Line::from(Span::styled(
-        "F6 cycles tabs · :research wf|cpcv|mc runs a study over the last backtest",
+        "F6 tabs · F7 HTML tearsheet · :research wf|cpcv|mc studies the last backtest",
         theme.style(ColorRole::Muted),
     )));
     lines

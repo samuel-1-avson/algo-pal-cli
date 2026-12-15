@@ -424,6 +424,17 @@ pub enum Action {
     /// Copy the focused view as plain ASCII over OSC 52 (`y`): the Markets matrix
     /// chart, the Research report, or the open exec log.
     CopyFocused,
+    /// Export the stored backtest report as a self-contained HTML tearsheet (`F7`).
+    ExportTearsheet,
+    /// The tearsheet was written to this path and is this many bytes long.
+    TearsheetExported {
+        /// Full path written on disk.
+        path: String,
+        /// Exact file size in bytes.
+        size_bytes: u64,
+    },
+    /// Writing the tearsheet failed; the reason is shown in a toast.
+    TearsheetExportFailed(String),
     /// Write the current theme to the saved-theme file (`:theme save`).
     SaveTheme,
     /// The saved theme was written to this path.
@@ -635,6 +646,7 @@ impl Action {
             "commit_theme" => Some(Self::CommitTheme),
             "cancel_theme" => Some(Self::CancelTheme),
             "copy_focused" => Some(Self::CopyFocused),
+            "export_tearsheet" => Some(Self::ExportTearsheet),
             "save_theme" => Some(Self::SaveTheme),
             "cycle_overlays" => Some(Self::CycleOverlays),
             "cycle_layout_preset" => Some(Self::CycleLayoutPreset),

@@ -69,7 +69,7 @@ static LAYOUT: &[Row] = &[
     Row::Entry("mouse drag", "resize a split"),
     Row::Entry("wheel", "scroll the pane under the cursor"),
     Row::Section(" Data and overlays"),
-    Row::Entry("F5", "refresh health"),
+    Row::Entry("F5 / F7", "refresh health / export HTML tearsheet"),
     Row::Entry("F1 or ?", "toggle this help"),
     Row::Entry("Enter, :candles", "load history · ,/. crosshair · :sql"),
     Row::Entry("t/c/o/p/f", "theme / chart / overlays / layout / MTF"),

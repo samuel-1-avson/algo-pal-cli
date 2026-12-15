@@ -15,11 +15,15 @@
 #![allow(clippy::module_name_repetitions)]
 
 use ap_api::{BacktestRunRequest, CandlesQuery, SqlQueryRequest};
+use ap_backtest::{
+    BacktestResult, RealityCheckSection, TearsheetInput, suggested_file_name, write_tearsheet,
+};
 use ap_core::enums::Timeframe;
 use ap_core::types::Candle;
 use ap_data::{Bar, MarketEvent, timeframe_millis};
 use ap_strategy::{IndicatorSnapshot, StrategyId};
 use jiff::{SignedDuration, Timestamp};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::action::{Action, IndicatorOutput, RequestKind, ResearchStudy};
@@ -88,6 +92,49 @@ pub enum Effect {
     /// Ask the daemon of this ledger to halt trading, as the app, and answer
     /// with [`Action::KillSwitchAnswered`] (D-112).
     HaltTrading(std::path::PathBuf),
+    /// Render the last backtest report to an offline HTML tearsheet (`F7`).
+    ///
+    /// Dispatched on a blocking worker because it formats and writes the file;
+    /// the answer re-enters as [`Action::TearsheetExported`] or
+    /// [`Action::TearsheetExportFailed`].
+    ExportTearsheet(Box<TearsheetJob>),
+}
+
+/// One tearsheet write handed to a blocking worker.
+///
+/// The TUI only keeps the last [`BacktestResult`] (not the candle window the
+/// daemon replayed), so the exported document marks the Reality Check as not
+/// run and points at the CLI for the full report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TearsheetJob {
+    /// The stored backtest report to render.
+    pub result: BacktestResult,
+    /// The destination HTML path; parent directories are created on write.
+    pub destination: PathBuf,
+}
+
+/// Renders and writes one [`TearsheetJob`], mapping the outcome to an action.
+///
+/// The TUI has no copy of the candles the daemon replayed, so the MAE/MFE
+/// panel falls back to exit-price returns and the Reality Check panel records
+/// why it was not run rather than showing a verdict that was never computed.
+#[must_use]
+pub fn run_tearsheet_export(job: &TearsheetJob) -> Action {
+    let input = TearsheetInput {
+        result: &job.result,
+        candles: &[],
+        reality_check: RealityCheckSection::Unavailable {
+            reason: "TUI export has no candle window for the Reality Check; run \
+                     `algopal backtest --export-html <path>` for the full report.",
+        },
+    };
+    match write_tearsheet(&job.destination, &input) {
+        Ok(export) => Action::TearsheetExported {
+            path: job.destination.display().to_string(),
+            size_bytes: export.size_bytes,
+        },
+        Err(error) => Action::TearsheetExportFailed(error.to_string()),
+    }
 }
 
 /// One off-thread indicator computation.
@@ -643,6 +690,40 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::CopyFocused => copy_focused(state),
+        Action::ExportTearsheet => {
+            let Some(result) = state.data().backtest.clone() else {
+                state.notify(
+                    ToastSeverity::Warning,
+                    "Nothing to export — run :backtest first, then press F7",
+                );
+                return Vec::new();
+            };
+            let Some(dir) = crate::preset::default_tearsheets_dir() else {
+                state.notify(
+                    ToastSeverity::Error,
+                    "Could not export tearsheet: no configuration directory is available",
+                );
+                return Vec::new();
+            };
+            vec![Effect::ExportTearsheet(Box::new(TearsheetJob {
+                destination: dir.join(suggested_file_name(&result)),
+                result,
+            }))]
+        }
+        Action::TearsheetExported { path, size_bytes } => {
+            state.notify(
+                ToastSeverity::Success,
+                &format!("Exported tearsheet to {path} ({size_bytes} bytes)"),
+            );
+            Vec::new()
+        }
+        Action::TearsheetExportFailed(reason) => {
+            state.notify(
+                ToastSeverity::Error,
+                &format!("Could not export tearsheet: {reason}"),
+            );
+            Vec::new()
+        }
         Action::SaveTheme => {
             let theme = state
                 .theme_override()

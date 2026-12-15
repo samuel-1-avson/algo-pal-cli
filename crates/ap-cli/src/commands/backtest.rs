@@ -32,8 +32,10 @@ use std::path::{Path, PathBuf};
 
 use ap_backtest::{
     AnalysisError, Annualization, BacktestError, BacktestRequest, BacktestResult, CpcvConfig,
-    CpcvError, CpcvResult, MINIMUM_CANDLES, StudyRequest, WalkForwardResult, WalkForwardVerdict,
-    run_cpcv_validation_with, run_historical_backtest_with, run_walk_forward_validation_with,
+    CpcvError, CpcvResult, MINIMUM_CANDLES, RealityCheckError, RealityCheckReport,
+    RealityCheckSection, StudyRequest, TearsheetInput, WalkForwardResult, WalkForwardVerdict,
+    run_cpcv_validation_with, run_historical_backtest_with, run_reality_check_with,
+    run_walk_forward_validation_with, write_tearsheet,
 };
 use ap_config::AppPaths;
 use ap_core::enums::{ProviderId, Timeframe};
@@ -150,24 +152,61 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
     } else {
         None
     };
+    let cpcv_config = CpcvConfig {
+        groups: args.cpcv_groups,
+        test_groups: args.cpcv_test_groups,
+        purge_bars: args.cpcv_purge,
+        embargo_bars: args.cpcv_embargo,
+    };
     let cpcv = if args.cpcv {
-        let config = CpcvConfig {
-            groups: args.cpcv_groups,
-            test_groups: args.cpcv_test_groups,
-            purge_bars: args.cpcv_purge,
-            embargo_bars: args.cpcv_embargo,
-        };
         Some(
             run_cpcv_validation_with(
                 &study,
                 &history.candles,
                 venue,
                 generated_at,
-                &config,
+                &cpcv_config,
                 &annualization,
             )
             .map_err(|error| cpcv_error(&error))?,
         )
+    } else {
+        None
+    };
+    let reality_check = if args.export_html.is_some() {
+        Some(
+            run_reality_check_with(
+                &study,
+                &history.candles,
+                venue,
+                generated_at,
+                &cpcv_config,
+                &annualization,
+            )
+            .map_err(|error| reality_check_error(&error))?,
+        )
+    } else {
+        None
+    };
+    let tearsheet = if let Some(path) = &args.export_html {
+        let Some(report) = &reality_check else {
+            return Err(CliError::new(
+                ErrorKind::Config,
+                "tearsheet export requested without a Reality-Check report".to_owned(),
+            ));
+        };
+        let input = TearsheetInput {
+            result: &result,
+            candles: &history.candles,
+            reality_check: RealityCheckSection::Report(report),
+        };
+        let export = write_tearsheet(path, &input).map_err(|error| {
+            CliError::new(
+                ErrorKind::Output,
+                format!("could not write tearsheet {}: {error}", path.display()),
+            )
+        })?;
+        Some((path.as_path(), export.size_bytes))
     } else {
         None
     };
@@ -205,17 +244,40 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
             "generated_at": report.generated_at,
         });
     }
+    if let Some(report) = &reality_check {
+        data["realityCheck"] =
+            serde_json::to_value(report).map_err(|error| encode_error(&error))?;
+    }
+    if let Some((path, size_bytes)) = tearsheet {
+        data["tearsheet"] = json!({
+            "path": path.to_string_lossy(),
+            "sizeBytes": size_bytes,
+        });
+    }
 
     report(
         out,
         &result,
         venue,
         &history.root,
-        walk_forward.as_ref(),
-        cpcv.as_ref(),
+        ReportOptions {
+            walk_forward: walk_forward.as_ref(),
+            cpcv: cpcv.as_ref(),
+            reality_check: reality_check.as_ref(),
+            tearsheet,
+        },
     )?;
 
     Ok(Outcome::Done { data })
+}
+
+/// Optional study reports and export details appended to the backtest summary.
+#[derive(Clone, Copy)]
+struct ReportOptions<'a> {
+    walk_forward: Option<&'a WalkForwardResult>,
+    cpcv: Option<&'a CpcvResult>,
+    reality_check: Option<&'a RealityCheckReport>,
+    tearsheet: Option<(&'a Path, u64)>,
 }
 
 /// Writes the human-readable summary; JSON mode ignores it.
@@ -224,9 +286,14 @@ fn report(
     result: &BacktestResult,
     venue: ProviderId,
     root: &Path,
-    walk_forward: Option<&WalkForwardResult>,
-    cpcv: Option<&CpcvResult>,
+    options: ReportOptions<'_>,
 ) -> Result<(), CliError> {
+    let ReportOptions {
+        walk_forward,
+        cpcv,
+        reality_check,
+        tearsheet,
+    } = options;
     let metrics = &result.metrics;
     out.text(&format!(
         "strategy: {} ({})",
@@ -302,6 +369,18 @@ fn report(
                 fold.selected_params.risk_per_trade_pct
             ))?;
         }
+    }
+    if let Some(report) = reality_check {
+        out.text(&format!(
+            "reality-check: {:?}  suggested action: {:?}",
+            report.verdict, report.suggested_action
+        ))?;
+    }
+    if let Some((path, size_bytes)) = tearsheet {
+        out.text(&format!(
+            "tearsheet: {} ({size_bytes} bytes)",
+            path.display()
+        ))?;
     }
     out.text("research only: simulated results, never an order path.")?;
     Ok(())
@@ -583,6 +662,18 @@ fn cpcv_error(error: &CpcvError) -> CliError {
         }
         CpcvError::Backtest(source) => backtest_error(source),
         other => CliError::new(ErrorKind::Config, other.to_string()),
+    }
+}
+
+/// Maps a Reality-Check failure onto the CLI error contract.
+fn reality_check_error(error: &RealityCheckError) -> CliError {
+    match error {
+        RealityCheckError::InvalidInput { field, .. } => {
+            CliError::validation(*field, error.to_string())
+        }
+        RealityCheckError::Cpcv(source) => cpcv_error(source),
+        RealityCheckError::Backtest(source) => backtest_error(source),
+        _ => CliError::new(ErrorKind::Config, error.to_string()),
     }
 }
 

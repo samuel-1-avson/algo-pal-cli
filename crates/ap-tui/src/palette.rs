@@ -233,6 +233,11 @@ pub fn entries(state: &AppState) -> Vec<Entry> {
             "Copy the chart, report, or exec log as plain ASCII (y)",
             Action::CopyFocused,
         ),
+        (
+            "Export tearsheet",
+            "Write the last backtest as a self-contained HTML tearsheet (F7)",
+            Action::ExportTearsheet,
+        ),
     ] {
         entries.push(Entry::new("Actions", label, detail, action));
     }

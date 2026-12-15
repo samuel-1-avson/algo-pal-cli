@@ -524,6 +524,21 @@ pub fn default_layouts_dir() -> Option<PathBuf> {
     layouts_dir_with(|key| std::env::var_os(key))
 }
 
+/// Resolves the user `tearsheets/` directory using an injected environment lookup.
+#[must_use]
+pub fn tearsheets_dir_with<E>(env: E) -> Option<PathBuf>
+where
+    E: Fn(&str) -> Option<OsString>,
+{
+    config_dir_with(env).map(|dir| dir.join("tearsheets"))
+}
+
+/// Resolves the platform user `tearsheets/` directory from process environment variables.
+#[must_use]
+pub fn default_tearsheets_dir() -> Option<PathBuf> {
+    tearsheets_dir_with(|key| std::env::var_os(key))
+}
+
 /// Atomically writes `profile` as `<name>.toml` inside `dir`.
 ///
 /// Built-in preset names cannot be overwritten on disk.
