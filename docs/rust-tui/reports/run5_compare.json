@@ -1,0 +1,704 @@
+{
+  "command": "bots compare",
+  "data": {
+    "bots": [
+      {
+        "backtestNet": -30.25224928033228,
+        "bars": {
+          "closed": 253,
+          "missing": 0,
+          "seen": 250
+        },
+        "closesApartBps": {
+          "max": 20.881415540169247,
+          "median": 0.0
+        },
+        "difference": 2.609312610332278,
+        "id": "01M9XE0A57M2BD8717N51ECFN7",
+        "modelledCosts": 13.269144117423888,
+        "name": "btc-trend",
+        "pairs": [
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 45447.6302,
+              "entryTime": 1797361440000,
+              "exit": {
+                "netPnl": -7.271753408961475,
+                "price": 45414.3716,
+                "stopped": false,
+                "time": 1797364560000
+              },
+              "qty": 0.10447411094486775
+            },
+            "paper": {
+              "entryPrice": 45448.0,
+              "entryTime": 1797361440000,
+              "exit": {
+                "netPnl": -6.14222531,
+                "price": 45425.57215311005,
+                "stopped": false,
+                "time": 1797364560000
+              },
+              "qty": 0.1045
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 45509.648799999995,
+              "entryTime": 1797367320000,
+              "exit": {
+                "netPnl": -22.980495871370806,
+                "price": 45325.3983,
+                "stopped": false,
+                "time": 1797367860000
+              },
+              "qty": 0.10418000316713143
+            },
+            "paper": {
+              "entryPrice": 45511.0,
+              "entryTime": 1797367320000,
+              "exit": {
+                "netPnl": -21.50071136,
+                "price": 45341.0,
+                "stopped": false,
+                "time": 1797367860000
+              },
+              "qty": 0.1042
+            },
+            "reason": null
+          }
+        ],
+        "paperNet": -27.64293667,
+        "since": 1797357840000,
+        "state": "RUNNING",
+        "strategy": "ema_crossover",
+        "symbol": "BTC/USD",
+        "timeframe": "1m",
+        "trades": {
+          "backtestOnly": 0,
+          "different": 0,
+          "open": 0,
+          "paperOnly": 0,
+          "same": 2
+        },
+        "withinCosts": true,
+        "worstPriceGapBps": 3.4421539766147524
+      },
+      {
+        "backtestNet": -16.824259759095572,
+        "bars": {
+          "closed": 253,
+          "missing": 0,
+          "seen": 250
+        },
+        "closesApartBps": {
+          "max": 20.881415540169247,
+          "median": 0.0
+        },
+        "difference": 17.92606311909557,
+        "id": "01M9XE0B2QWY3F5KJ8TCH690Y9",
+        "modelledCosts": 26.635775162722386,
+        "name": "btc-breakout",
+        "pairs": [
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 45405.6176,
+              "entryTime": 1797357900000,
+              "exit": {
+                "netPnl": 11.119243017662185,
+                "price": 45548.3314,
+                "stopped": false,
+                "time": 1797359220000
+              },
+              "qty": 0.1045707780373
+            },
+            "paper": {
+              "entryPrice": 45338.0,
+              "entryTime": 1797357900000,
+              "exit": {
+                "netPnl": 23.60035408,
+                "price": 45600.0,
+                "stopped": false,
+                "time": 1797359220000
+              },
+              "qty": 0.1046
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 45447.6302,
+              "entryTime": 1797361440000,
+              "exit": {
+                "netPnl": 9.662647816140042,
+                "price": 45576.323000000004,
+                "stopped": false,
+                "time": 1797363300000
+              },
+              "qty": 0.1047064455505978
+            },
+            "paper": {
+              "entryPrice": 45448.0,
+              "entryTime": 1797361440000,
+              "exit": {
+                "netPnl": 11.07584552,
+                "price": 45590.0,
+                "stopped": false,
+                "time": 1797363300000
+              },
+              "qty": 0.1049
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 45522.6527,
+              "entryTime": 1797367200000,
+              "exit": {
+                "netPnl": -16.92985883097448,
+                "price": 45397.3767,
+                "stopped": false,
+                "time": 1797367740000
+              },
+              "qty": 0.10473545321376455
+            },
+            "paper": {
+              "entryPrice": 45494.0,
+              "entryTime": 1797367200000,
+              "exit": {
+                "netPnl": -14.002422,
+                "price": 45397.0,
+                "stopped": false,
+                "time": 1797367740000
+              },
+              "qty": 0.105
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 45365.605599999995,
+              "entryTime": 1797370560000,
+              "exit": {
+                "netPnl": -20.67629176192332,
+                "price": 45204.4346,
+                "stopped": false,
+                "time": 1797370680000
+              },
+              "qty": 0.1047436414452257
+            },
+            "paper": {
+              "entryPrice": 45353.0,
+              "entryTime": 1797370560000,
+              "exit": {
+                "netPnl": -19.57197424,
+                "price": 45203.0,
+                "stopped": false,
+                "time": 1797370680000
+              },
+              "qty": 0.1051
+            },
+            "reason": null
+          }
+        ],
+        "paperNet": 1.1018033599999981,
+        "since": 1797357840000,
+        "state": "RUNNING",
+        "strategy": "donchian_breakout",
+        "symbol": "BTC/USD",
+        "timeframe": "1m",
+        "trades": {
+          "backtestOnly": 0,
+          "different": 0,
+          "open": 0,
+          "paperOnly": 0,
+          "same": 4
+        },
+        "withinCosts": true,
+        "worstPriceGapBps": 14.8919018337497
+      },
+      {
+        "backtestNet": 5.951394346686728,
+        "bars": {
+          "closed": 253,
+          "missing": 0,
+          "seen": 251
+        },
+        "closesApartBps": {
+          "max": 15.639439823700862,
+          "median": 0.0
+        },
+        "difference": 4.353369093313271,
+        "id": "01M9XE0CPNX4XTTWTAA1AC35D5",
+        "modelledCosts": 13.306987676404994,
+        "name": "eth-revert",
+        "pairs": [
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 1407.82222,
+              "entryTime": 1797364800000,
+              "exit": {
+                "netPnl": 2.1174222554604745,
+                "price": 1409.577,
+                "stopped": false,
+                "time": 1797366120000
+              },
+              "qty": 3.3726564989833174
+            },
+            "paper": {
+              "entryPrice": 1407.3,
+              "entryTime": 1797364800000,
+              "exit": {
+                "netPnl": 4.96883376,
+                "price": 1409.9,
+                "stopped": false,
+                "time": 1797366120000
+              },
+              "qty": 3.373
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 1403.82102,
+              "entryTime": 1797368400000,
+              "exit": {
+                "netPnl": 3.833972091226254,
+                "price": 1406.07805,
+                "stopped": false,
+                "time": 1797369960000
+              },
+              "qty": 3.383701653462969
+            },
+            "paper": {
+              "entryPrice": 1403.8,
+              "entryTime": 1797368400000,
+              "exit": {
+                "netPnl": 5.33592968,
+                "price": 1406.5,
+                "stopped": false,
+                "time": 1797369960000
+              },
+              "qty": 3.386
+            },
+            "reason": null
+          },
+          {
+            "agreement": "DIFFERENT",
+            "backtest": {
+              "entryPrice": 1397.4190999999998,
+              "entryTime": 1797372120000,
+              "exit": null,
+              "qty": 3.40180860824063
+            },
+            "paper": {
+              "entryPrice": 1399.4,
+              "entryTime": 1797372240000,
+              "exit": null,
+              "qty": 3.401
+            },
+            "reason": "the bar before closed at 1397.0 live and at 1396.9 at the venue, 0.72 bps apart"
+          }
+        ],
+        "paperNet": 10.304763439999999,
+        "since": 1797357840000,
+        "state": "RUNNING",
+        "strategy": "rsi_mean_reversion",
+        "symbol": "ETH/USD",
+        "timeframe": "1m",
+        "trades": {
+          "backtestOnly": 0,
+          "different": 0,
+          "open": 1,
+          "paperOnly": 0,
+          "same": 2
+        },
+        "withinCosts": true,
+        "worstPriceGapBps": 3.709417230252703
+      },
+      {
+        "backtestNet": -25.422820478167587,
+        "bars": {
+          "closed": 253,
+          "missing": 0,
+          "seen": 251
+        },
+        "closesApartBps": {
+          "max": 15.639439823700862,
+          "median": 0.0
+        },
+        "difference": 8.142682198167584,
+        "id": "01M9XE0DRP19Z44DJ2DHW2SYJ0",
+        "modelledCosts": 33.2633210111904,
+        "name": "eth-momentum",
+        "pairs": [
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 1403.0207799999998,
+              "entryTime": 1797361200000,
+              "exit": {
+                "netPnl": 29.202049743666763,
+                "price": 1412.7760400000002,
+                "stopped": false,
+                "time": 1797363120000
+              },
+              "qty": 3.384198457628063
+            },
+            "paper": {
+              "entryPrice": 1403.1,
+              "entryTime": 1797361200000,
+              "exit": {
+                "netPnl": 30.3752298,
+                "price": 1413.2,
+                "stopped": false,
+                "time": 1797363120000
+              },
+              "qty": 3.385
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 1410.2229399999999,
+              "entryTime": 1797364860000,
+              "exit": {
+                "netPnl": -17.175206780913065,
+                "price": 1406.27799,
+                "stopped": false,
+                "time": 1797365400000
+              },
+              "qty": 3.3865791564918375
+            },
+            "paper": {
+              "entryPrice": 1410.3,
+              "entryTime": 1797364860000,
+              "exit": {
+                "netPnl": -15.67573392,
+                "price": 1406.8,
+                "stopped": false,
+                "time": 1797365400000
+              },
+              "qty": 3.388
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 1409.22264,
+              "entryTime": 1797366720000,
+              "exit": {
+                "netPnl": -14.423936731144959,
+                "price": 1406.07805,
+                "stopped": false,
+                "time": 1797366900000
+              },
+              "qty": 3.3774093298258108
+            },
+            "paper": {
+              "entryPrice": 1408.6,
+              "entryTime": 1797366720000,
+              "exit": {
+                "netPnl": -12.931204,
+                "price": 1405.9,
+                "stopped": false,
+                "time": 1797366900000
+              },
+              "qty": 3.38
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 1408.92255,
+              "entryTime": 1797367140000,
+              "exit": {
+                "netPnl": -13.037655441397067,
+                "price": 1406.17802,
+                "stopped": false,
+                "time": 1797367740000
+              },
+              "qty": 3.368406894436865
+            },
+            "paper": {
+              "entryPrice": 1408.5,
+              "entryTime": 1797367140000,
+              "exit": {
+                "netPnl": -11.55206736,
+                "price": 1406.2,
+                "stopped": false,
+                "time": 1797367740000
+              },
+              "qty": 3.372
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 1406.4217999999998,
+              "entryTime": 1797371100000,
+              "exit": {
+                "netPnl": -9.98807126837926,
+                "price": 1404.5785,
+                "stopped": false,
+                "time": 1797371220000
+              },
+              "qty": 3.3655931746837098
+            },
+            "paper": {
+              "entryPrice": 1406.1,
+              "entryTime": 1797371100000,
+              "exit": {
+                "netPnl": -7.4963628,
+                "price": 1405.0,
+                "stopped": false,
+                "time": 1797371220000
+              },
+              "qty": 3.37
+            },
+            "reason": null
+          }
+        ],
+        "paperNet": -17.280138280000003,
+        "since": 1797357840000,
+        "state": "RUNNING",
+        "strategy": "macd_momentum",
+        "symbol": "ETH/USD",
+        "timeframe": "1m",
+        "trades": {
+          "backtestOnly": 0,
+          "different": 0,
+          "open": 0,
+          "paperOnly": 0,
+          "same": 5
+        },
+        "withinCosts": true,
+        "worstPriceGapBps": 4.4183224305851825
+      },
+      {
+        "backtestNet": -45.17902375972513,
+        "bars": {
+          "closed": 253,
+          "missing": 0,
+          "seen": 251
+        },
+        "closesApartBps": {
+          "max": 9.027045385481651,
+          "median": 0.0
+        },
+        "difference": 9.943498219725136,
+        "id": "01M9XE0EW1W4MG4MYQNK5NRHWM",
+        "modelledCosts": 39.73335522263492,
+        "name": "sol-revert",
+        "pairs": [
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 55.926773,
+              "entryTime": 1797359460000,
+              "exit": {
+                "netPnl": -16.06248869403503,
+                "price": 55.782260300000004,
+                "stopped": false,
+                "time": 1797360780000
+              },
+              "qty": 84.89852900499233
+            },
+            "paper": {
+              "entryPrice": 55.93,
+              "entryTime": 1797359460000,
+              "exit": {
+                "netPnl": -16.53256528,
+                "price": 55.78,
+                "stopped": false,
+                "time": 1797360780000
+              },
+              "qty": 84.92
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 56.1048264,
+              "entryTime": 1797364740000,
+              "exit": {
+                "netPnl": 7.200903150095883,
+                "price": 56.235124400000004,
+                "stopped": false,
+                "time": 1797365100000
+              },
+              "qty": 84.35722557982943
+            },
+            "paper": {
+              "entryPrice": 56.11,
+              "entryTime": 1797364740000,
+              "exit": {
+                "netPnl": 6.33239904,
+                "price": 56.23,
+                "stopped": false,
+                "time": 1797365100000
+              },
+              "qty": 84.36
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 55.9977943,
+              "entryTime": 1797366540000,
+              "exit": {
+                "netPnl": 4.362004239703604,
+                "price": 56.0941667,
+                "stopped": false,
+                "time": 1797367200000
+              },
+              "qty": 84.6405769858236
+            },
+            "paper": {
+              "entryPrice": 55.982,
+              "entryTime": 1797366540000,
+              "exit": {
+                "netPnl": 6.19287181,
+                "price": 56.1,
+                "stopped": false,
+                "time": 1797367200000
+              },
+              "qty": 84.64
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 55.9997949,
+              "entryTime": 1797367920000,
+              "exit": {
+                "netPnl": -28.920180175767342,
+                "price": 55.703079986722344,
+                "stopped": true,
+                "time": 1797369240000
+              },
+              "qty": 84.71152215977725
+            },
+            "paper": {
+              "entryPrice": 55.99,
+              "entryTime": 1797367920000,
+              "exit": {
+                "netPnl": -26.10613253,
+                "price": 55.726686054742814,
+                "stopped": true,
+                "time": 1797369240000
+              },
+              "qty": 84.76
+            },
+            "reason": null
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 55.8247424,
+              "entryTime": 1797369720000,
+              "exit": {
+                "netPnl": -5.250113101817897,
+                "price": 55.8072528,
+                "stopped": false,
+                "time": 1797369780000
+              },
+              "qty": 84.48520276059008
+            },
+            "paper": {
+              "entryPrice": 55.809,
+              "entryTime": 1797369720000,
+              "exit": {
+                "netPnl": -3.55388921,
+                "price": 55.811615257244235,
+                "stopped": false,
+                "time": 1797369780000
+              },
+              "qty": 84.55
+            },
+            "reason": null
+          },
+          {
+            "agreement": "PAPER_ONLY",
+            "backtest": null,
+            "paper": {
+              "entryPrice": 55.691377111137356,
+              "entryTime": 1797370380000,
+              "exit": {
+                "netPnl": 1.95102863,
+                "price": 55.759,
+                "stopped": false,
+                "time": 1797371040000
+              },
+              "qty": 84.67
+            },
+            "reason": "the bar before closed at 55.6985 live and at 55.698 at the venue, 0.09 bps apart"
+          },
+          {
+            "agreement": "SAME",
+            "backtest": {
+              "entryPrice": 55.51765029999999,
+              "entryTime": 1797372000000,
+              "exit": {
+                "netPnl": -6.509149177904357,
+                "price": 55.485349400000004,
+                "stopped": false,
+                "time": 1797372720000
+              },
+              "qty": 84.8627245940966
+            },
+            "paper": {
+              "entryPrice": 55.502,
+              "entryTime": 1797372000000,
+              "exit": {
+                "netPnl": -3.519238,
+                "price": 55.505,
+                "stopped": false,
+                "time": 1797372720000
+              },
+              "qty": 85.0
+            },
+            "reason": null
+          }
+        ],
+        "paperNet": -35.23552554,
+        "since": 1797357840000,
+        "state": "RUNNING",
+        "strategy": "bollinger_reversion",
+        "symbol": "SOL/USD",
+        "timeframe": "1m",
+        "trades": {
+          "backtestOnly": 0,
+          "different": 0,
+          "open": 0,
+          "paperOnly": 1,
+          "same": 6
+        },
+        "withinCosts": true,
+        "worstPriceGapBps": 4.2378389177217874
+      }
+    ],
+    "comparedAt": 1797373075941,
+    "store": "<redacted-path>",
+    "withinCosts": true
+  },
+  "ok": true,
+  "schema": "algopal.cli.v1",
+  "status": "ok"
+}
