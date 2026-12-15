@@ -256,23 +256,6 @@ async fn a_frame_with_a_wrong_auth_is_unauthorized() {
 }
 
 #[tokio::test]
-async fn a_missing_auth_file_fails_closed() {
-    let endpoint = endpoint("nofile");
-    start(&endpoint).await;
-    std::fs::remove_file(endpoint.token_path()).unwrap();
-
-    match call(&endpoint, "echo", Value::Null).await {
-        Err(IpcError::Io { message }) => {
-            assert!(
-                message.contains("auth file"),
-                "the error should name the missing auth file, got: {message}"
-            );
-        }
-        other => panic!("expected an io error, got {other:?}"),
-    }
-}
-
-#[tokio::test]
 async fn the_auth_file_lives_with_the_listener() {
     let endpoint = endpoint("authfile");
     let listener = bind(&endpoint).unwrap();
@@ -330,17 +313,25 @@ async fn each_client_has_its_own_key_and_every_key_goes_with_the_listener() {
     }
 }
 
-/// A daemon from before keys per client wrote only the shared key. The app
-/// uses it there, and is taken for the command line.
+/// A key file removed while the daemon runs is reissued under the same owner.
 #[tokio::test]
-async fn an_app_without_its_own_key_uses_the_shared_one() {
+async fn an_app_key_removed_while_serving_is_reissued_as_the_app() {
     let endpoint = endpoint("fallback");
     start(&endpoint).await;
-    let _ = std::fs::remove_file(endpoint.token_path_for(Client::App));
+    let app_path = endpoint.token_path_for(Client::App);
+    std::fs::remove_file(&app_path).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !app_path.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the app key was not reissued"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let who = call_as(&endpoint, Client::App, "who", Value::Null)
         .await
         .unwrap();
-    assert_eq!(who, json!("cli"));
+    assert_eq!(who, json!("app"));
 }
 
 /// A stale app key left on disk by a crashed daemon must not lock the app out:
@@ -367,7 +358,9 @@ async fn a_stale_app_token_falls_back_to_the_shared_key() {
 #[tokio::test]
 async fn a_stale_app_token_left_before_start_is_replaced_with_a_working_app_key() {
     let endpoint = endpoint("stale-start");
-    std::fs::write(endpoint.token_path_for(Client::App), b"stale-token").unwrap();
+    let app_path = endpoint.token_path_for(Client::App);
+    std::fs::create_dir_all(app_path.parent().unwrap()).unwrap();
+    std::fs::write(&app_path, b"stale-token").unwrap();
     start(&endpoint).await;
     let who = call_as(&endpoint, Client::App, "who", Value::Null)
         .await
@@ -456,8 +449,72 @@ async fn bind_replaces_stale_tokens_atomically_and_removes_every_key_on_drop() {
     );
 }
 
-/// The fallback must not hide a real authentication failure: when both keys
-/// are wrong, the call still fails with UNAUTHORIZED.
+/// The endpoint auth files must not live in `%TEMP%`, where cleanup tools and
+/// reboots sweep them away. On Windows they belong under the per-user local
+/// application data directory.
+#[test]
+fn auth_tokens_use_a_durable_per_user_directory() {
+    let endpoint = endpoint("durable-token-dir");
+    let path = endpoint.token_path();
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is set for a user");
+        let expected = std::path::PathBuf::from(base).join("algopal").join("run");
+        assert_eq!(path.parent(), Some(expected.as_path()));
+        assert!(
+            path.starts_with(&expected),
+            "the token {} must be under {}",
+            path.display(),
+            expected.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        assert!(path.to_string_lossy().ends_with(".token"));
+    }
+}
+
+/// AP-023: if a live daemon's key file is removed, the daemon must notice and
+/// republish the same current key so the next client works instead of the
+/// process staying alive but unreachable.
+#[tokio::test]
+async fn a_token_deleted_while_the_daemon_runs_is_republished_and_clients_recover() {
+    let endpoint = endpoint("republish-live");
+    start(&endpoint).await;
+    let cli_path = endpoint.token_path_for(Client::CommandLine);
+    let app_path = endpoint.token_path_for(Client::App);
+    let cli_before = std::fs::read_to_string(&cli_path).unwrap();
+    let app_before = std::fs::read_to_string(&app_path).unwrap();
+
+    std::fs::remove_file(&cli_path).unwrap();
+    std::fs::remove_file(&app_path).unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !(cli_path.exists() && app_path.exists()) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the daemon did not republish its deleted auth files (cli={}, app={})",
+            cli_path.exists(),
+            app_path.exists()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&cli_path).unwrap(), cli_before);
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), app_before);
+    assert_eq!(
+        call(&endpoint, "echo", json!(null)).await.unwrap(),
+        json!(null)
+    );
+    assert_eq!(
+        call_as(&endpoint, Client::App, "who", Value::Null)
+            .await
+            .unwrap(),
+        json!("app")
+    );
+}
+
+/// The legacy per-client fallback must not hide a real authentication failure:
+/// when both keys are wrong, the call still fails with UNAUTHORIZED.
 #[tokio::test]
 async fn a_stale_app_token_and_a_bad_shared_key_still_fail_unauthorized() {
     let endpoint = endpoint("both-wrong");
@@ -477,6 +534,7 @@ async fn a_stale_token_that_cannot_be_removed_fails_bind() {
     let endpoint = endpoint("stale-dir");
     let path = endpoint.token_path_for(Client::App);
     let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(endpoint.token_path().parent().unwrap()).unwrap();
     std::fs::write(endpoint.token_path(), b"stale-shared").unwrap();
     std::fs::create_dir(&path).unwrap();
 

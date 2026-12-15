@@ -35,11 +35,11 @@ Every package, tool, plugin, and operational runbook in this plan obeys all eigh
 
 | Metric | Current Value |
 | --- | --- |
-| **Baseline / Active Branch** | `8f51c6b` on `phase-5/engine-oms-risk` (tracks origin; owner decisions `D-119`–`D-130`) |
-| **Completed Packages / Slices** | `8 / 45` core packages complete (`T-00a` `55137b5`, `O-01` `6c5ab04`, `V-01` `8bd5f45`, `V-02a` `633fc95`, `O-01a` `1120d1b`, `V-03` `9ae7045`, `O-04` `64a359a`, `P-00a` `8f51c6b`; `V-04` partial `1d22cfb`) |
-| **Currently Active** | `P-00a` **DONE + COMMITTED** (`8f51c6b`, docs `8c4c977`) — **the last Run-4-safe package; no SAFE NOW package remains.** Every pending package waits on `T-01` at `2026-12-21T03:30Z` (pre-approved per `D-120`/`D-131`) or an unbuilt dependency. `V-04` partial (strict IPC v1 contract frozen; pre-D-111 fallback removal deferred until after Run 4 / `T-04`, `B-76`); `V-02` workflows pinned, hosted runners wait for owner's GitHub billing fix (`DEC-01`) |
-| **Remaining** | 37 core packages (+ 2 optional: `R-05`, `M-08`), including partial `V-02` and `V-04` (35 not started); `T-01` waits for `2026-12-21T03:30Z` |
-| **Hard Freeze Until `2026-12-21T03:30Z`** | Run 4 (`C:\Users\samue\.algopal\soak-e07c`, pid 19480) — read-only; no daemon restart or Schema v3 (`T-04`) until Run 4 closes |
+| **Baseline / Active Branch** | `8f51c6b` on `phase-5/engine-oms-risk` (tracks origin through `a40bbf5`; Run 5 recovery committed and pushed on this branch; owner decisions `D-119`–`D-135`) |
+| **Completed Packages / Slices** | `10 / 45` core packages complete (`T-00a` `55137b5`, `O-01` `6c5ab04`, `V-01` `8bd5f45`, `V-02a` `633fc95`, `O-01a` `1120d1b`, `V-03` `9ae7045`, `O-04` `64a359a`, `P-00a` `8f51c6b`, `R-01a` `f12917d`, `R-02` `7a4c4a9`; `V-04` partial `1d22cfb`) |
+| **Currently Active** | **Run 5 recovery (`D-134`, `D-135`) — DONE + LAUNCHED at `2026-12-15T18:03:50Z`.** Durable tokens under `%LOCALAPPDATA%\algopal\run`, 1 s self-heal, and `scripts/dev/supervise-soak.cmd` with real exit-code propagation; `Algo Pal soak supervisor (Run 5)` is Ready at logon + every 5 minutes (last result 0; `B-78`: elevated `BootTrigger` pending). Run 5 daemon PID 30644 on `soak-run5-20261215/ledger.sqlite`, Hyperliquid paper feed, 5 bots running, `audit verify` clean at seq 15. Next strictly offline research: `R-01`, then `R-03`. `V-04` pre-D-111 fallback removal deferred to after Run 5 / `T-04` (`B-76`); `V-02` workflows pinned, hosted runners wait for owner's GitHub billing fix (`DEC-01`) |
+| **Remaining** | 35 core packages (+ 2 optional: `R-05`, `M-08`), including partial `V-04`; `T-01` waits for `2026-12-21T03:30Z` |
+| **Run 5 Guardrail** | Run 4 `soak-e07c` is **ARCHIVED** read-only; fresh Run 5 (`C:\Users\samue\.algopal\soak-run5-20261215\ledger.sqlite`) is **live** and paper-only on Hyperliquid. While Run 5 is live, only strictly offline packages (`R-01`/`R-03`) may change; no daemon, IPC or ledger-schema edits during the soak |
 
 ---
 

@@ -344,10 +344,11 @@ impl Endpoint {
     /// The authentication file that guards this endpoint.
     ///
     /// On Unix it is the endpoint's path string with `.token` appended, so the
-    /// file sits beside the socket. On Windows it is `std::env::temp_dir()`
-    /// joined with the pipe name's last segment and `.token`. [`bind`] writes
-    /// the file before the endpoint can be connected, and [`call`] reads it
-    /// automatically.
+    /// file sits beside the socket. On Windows it is the pipe name's last
+    /// segment and `.token` under the per-user runtime directory
+    /// `%LOCALAPPDATA%\algopal\run`, not `%TEMP%`, so temp cleaners and reboots
+    /// do not take the key away. [`bind`] writes the file before the endpoint
+    /// can be connected, and [`call`] reads it automatically.
     #[must_use]
     pub fn token_path(&self) -> PathBuf {
         #[cfg(unix)]
@@ -357,7 +358,7 @@ impl Endpoint {
         #[cfg(windows)]
         {
             let stem = self.raw.rsplit('\\').next().unwrap_or(self.raw.as_str());
-            std::env::temp_dir().join(format!("{stem}.token"))
+            token_dir().join(format!("{stem}.token"))
         }
     }
 
@@ -393,6 +394,26 @@ impl Endpoint {
     fn path(&self) -> PathBuf {
         PathBuf::from(&self.raw)
     }
+}
+
+/// The durable per-user runtime directory for Windows endpoint keys.
+///
+/// `%LOCALAPPDATA%` carries the user profile's inherited ACL (the signed-in
+/// user, SYSTEM and Administrators), unlike `%TEMP%`, which cleanup tools and
+/// storage policies may empty while a daemon is running. Tests and unusual
+/// environments without it fall back to `%USERPROFILE%\AppData\Local`.
+#[cfg(windows)]
+fn token_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|dir| !dir.is_empty())
+                .map(|home| PathBuf::from(home).join("AppData").join("Local"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("algopal").join("run")
 }
 
 /// The directory for Unix sockets: `$XDG_RUNTIME_DIR` when the system sets one
@@ -465,6 +486,9 @@ pub const AUTH_ROTATION_GRACE: Duration = Duration::from_secs(30);
 /// How often a running daemon checks for a rotation request.
 const ROTATION_POLL: Duration = Duration::from_millis(50);
 
+/// How often a running daemon checks that its current key files still exist.
+const TOKEN_SELF_HEAL_INTERVAL: Duration = Duration::from_secs(1);
+
 type ProofSet = Arc<[(Client, Proof)]>;
 type PreviousKeys = (ProofSet, Instant);
 
@@ -532,6 +556,38 @@ impl Keys {
         let old = std::mem::replace(&mut state.current, fresh);
         state.previous = Some((old, Instant::now() + AUTH_ROTATION_GRACE));
         Ok(())
+    }
+
+    /// Repairs any current key file that was removed or emptied while the
+    /// listener is running. The existing in-memory key is written again, so
+    /// clients that already read it are not locked out and the next caller
+    /// recovers without restarting the daemon. A write failure is logged and
+    /// retried on the next check; it never takes down the serving loop.
+    fn republish_missing(&self, endpoint: &Endpoint) {
+        let Ok(state) = self.0.read() else {
+            return;
+        };
+        let current = state.current.clone();
+        drop(state);
+        for (client, proof) in current.iter() {
+            let path = endpoint.token_path_for(*client);
+            let present = std::fs::metadata(&path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0);
+            if present {
+                continue;
+            }
+            if let Err(error) = write_token(&path, proof.expose()) {
+                log_token_event(
+                    "ERROR",
+                    "ipc.token_republish_failed",
+                    *client,
+                    &path,
+                    Some(&std::io::Error::other(error.to_string())),
+                );
+                continue;
+            }
+            log_token_event("WARN", "ipc.token_republished", *client, &path, None);
+        }
     }
 
     /// Drops the previous key set once its grace period has passed.
@@ -625,9 +681,13 @@ pub async fn request_rotation(endpoint: &Endpoint) -> Result<(), IpcError> {
 }
 
 /// Watches for the rotation marker while a listener serves and applies a
-/// rotation when it appears. Runs until aborted with the listener.
+/// rotation when it appears. It also republishes any current key file that
+/// disappears while the daemon runs, so the process cannot stay alive but
+/// unreachable when a temp cleaner or an operator removes a key. Runs until
+/// aborted with the listener.
 async fn watch_auth_rotation(endpoint: Endpoint, keys: Keys) {
     let marker = endpoint.rotate_request_path();
+    let mut next_token_check = Instant::now();
     loop {
         tokio::time::sleep(ROTATION_POLL).await;
         if marker.exists() {
@@ -658,6 +718,10 @@ async fn watch_auth_rotation(endpoint: Endpoint, keys: Keys) {
             }
         } else {
             keys.expire_previous();
+        }
+        if Instant::now() >= next_token_check {
+            next_token_check = Instant::now() + TOKEN_SELF_HEAL_INTERVAL;
+            keys.republish_missing(&endpoint);
         }
     }
 }
@@ -752,6 +816,7 @@ fn cleanup_stale_tokens(endpoint: &Endpoint) -> Result<(), IpcError> {
 /// to the owner on Unix, and renamed over `path`. Any failure removes the
 /// temporary file and reports the path, never the secret.
 fn write_token(path: &Path, proof: &str) -> Result<(), IpcError> {
+    ensure_token_parent(path)?;
     let (temp_path, mut file) = create_temp_token(path)?;
     let prepared = write_temp_token(&mut file, &temp_path, proof);
     drop(file);
@@ -764,6 +829,19 @@ fn write_token(path: &Path, proof: &str) -> Result<(), IpcError> {
         return Err(token_file_error(path, &error));
     }
     Ok(())
+}
+
+/// Creates the auth file's parent directory when it is missing. On Windows the
+/// new directory inherits the ACL of `%LOCALAPPDATA%\algopal` (the user's own
+/// profile), so it stays owner-only without an explicit security descriptor.
+fn ensure_token_parent(path: &Path) -> Result<(), IpcError> {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(parent).map_err(|error| token_file_error(path, &error))
 }
 
 /// Creates a uniquely named temporary file beside `path`, owner-only on Unix.
@@ -1830,8 +1908,29 @@ mod tests {
 
     use super::{
         Client, Endpoint, Handler, IpcError, Keys, Line, RpcError, bind, call, call_with_token,
-        parse_response, read_line, request_frame, request_rotation, write_token,
+        parse_response, read_line, read_token_at, request_frame, request_rotation, write_token,
     };
+
+    #[test]
+    fn a_missing_auth_file_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("algopal-ipc-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let endpoint = Endpoint::for_store(&dir.join("ledger.sqlite"));
+        let missing = dir.join("missing.token");
+
+        let error = read_token_at(&endpoint, &missing);
+        assert!(
+            matches!(error, Err(IpcError::Io { .. })),
+            "expected a fail-closed io error, got {error:?}"
+        );
+        let Err(IpcError::Io { message }) = error else {
+            return;
+        };
+        assert!(message.contains("not readable"), "got: {message}");
+        assert!(message.contains("missing.token"), "got: {message}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn one_store_has_one_endpoint_however_it_is_spelled() {

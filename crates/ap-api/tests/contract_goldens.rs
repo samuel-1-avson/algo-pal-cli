@@ -603,19 +603,21 @@ async fn pre_d111_shared_key_fallback_is_covered_and_bad_keys_still_fail() {
     let endpoint = endpoint("legacy-shared-key");
     start_golden(&endpoint).await;
 
-    // An app without its own key falls back to the shared key, as an older
-    // daemon that wrote only the shared key expects.
+    // An app key that was deleted now gets self-healed by the live daemon;
+    // wait for it so this test checks the stale-key fallback deterministically.
     let _ = std::fs::remove_file(endpoint.token_path_for(Client::App));
-    let who = call_as(&endpoint, Client::App, "who", Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(
-        who,
-        json!("cli"),
-        "the shared key identifies the caller as cli"
-    );
+    let reissued = endpoint.token_path_for(Client::App);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !reissued.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the app key was not reissued"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 
-    // A stale app key also falls back to the shared key.
+    // A stale app key falls back to the shared key, as a client from before
+    // per-client keys does.
     std::fs::write(endpoint.token_path_for(Client::App), b"stale-app").unwrap();
     let who = call_as(&endpoint, Client::App, "who", Value::Null)
         .await
