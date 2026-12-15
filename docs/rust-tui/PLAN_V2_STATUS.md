@@ -10,8 +10,8 @@
 | **Active branch** | `phase-5/engine-oms-risk` (tracked by `origin/phase-5/engine-oms-risk`, pushed through `2775439`; doc-only commits pushed as they land) |
 | **Baseline commit** | `8f51c6b` (`P-00a` on `64a359a` `O-04` TUI robustness, on `1d22cfb` `V-04` IPC contract freeze, on `9ae7045` `V-03` fuzz targets, on `6cf1ed7` `V-02` pinned workflows, on `8bd5f45` `V-01` preflight, on `1120d1b` `O-01a` installer/packaging, on `633fc95` `V-02a` licenses/metadata, on `6c5ab04` `O-01` docs, on `55137b5` `T-00a` slices 2–8) |
 | **Active package / slice** | `R-02` (`7a4c4a9`) **DONE + COMMITTED** — deterministic Reality-Check verdict engine in `ap-backtest` (`PASS`/`WARN`/`FAIL`, reason codes, explicit trial-count and 1x/2x/3x fee assumptions, golden fixtures, 100-trial noise rejection). Offline-only under D-132; no daemon IPC, no soak writes. Next offline research candidate: `R-01` (TUI Walk-Forward + CPCV surfaces; `R-01a` and `O-04` are done). Previous packages `R-01a` (`f12917d`), `P-00a` (`8f51c6b`). `T-01` still waits for `2026-12-21T03:30Z`; `V-04` (`1d22cfb`) pre-D-111 fallback stays until after Run 4 / `T-04` (`B-76`); `V-02` (`6cf1ed7`) hosted run **BLOCKED** on GitHub Actions billing (DEC-01) |
-| **Active Run 4 Guardrail** | **DO NOT TOUCH** `C:\Users\samue\.algopal\soak-e07c` (pid 19480, scheduled task `Algo Pal daemon check (7-day run)`, `bin\algopal-20261214.exe`). Ends **`2026-12-21T03:30Z`**. Read-only inspection only. |
-| **Next doc IDs** | Decision: **`D-134`** · Backlog: **`B-78`** (`B-73` closed by `O-04`; `B-76` tracks post-Run-4 removal of the pre-D-111 IPC fallback; `B-77` tracks real macOS/Linux keyring smoke once CI/hosts exist) |
+| **Active Run 4 Guardrail** | **ARCHIVED 2026-12-15** — `soak-e07c` is retired read-only (last event `2026-12-15T01:45:00Z`, seq 6182; incident at `reports/RUN4-INCIDENT-2026-12-15.md`). Never resume or write to it. **Fixes must land before launch.** Scheduled task `Algo Pal daemon check (7-day run)` will supervise Run 5 after the token/supervision gates. |
+| **Next doc IDs** | Decision: **`D-135`** · Backlog: **`B-78`** (`B-73` closed by `O-04`; `B-76` tracks post-Run-4 removal of the pre-D-111 IPC fallback; `B-77` tracks real macOS/Linux keyring smoke once CI/hosts exist) |
 | **Last known full gate** | `2026-12-15` `bash scripts/dev/plan-gate.sh full --no-cleanup` on `R-02` working tree: **FULL GATE PASSED** — fmt exit 0, clippy exit 0, nextest **2,404 passed, 12 skipped**, parity **6/6**, doctests exit 0, deny exit 0, audit exit 0; `C:` free ~58 GB |
 | **Build target & cleanup** | `CARGO_TARGET_DIR` = `C:/Users/samue/.algopal-audit-20261213/target` plus `llvm-cov-target` coverage build; `C:` free ~61 GB after the 2026-12-15 PDB cleanup (above 15 GB floor) · Cleanup: `bash scripts/dev/plan-gate.sh cleanup --dry-run` |
 | **Owner-approved operating protocol (2026-12-14, `D-120`)** | Lead commits each finished gated slice locally without a per-commit ask; approved commits are pushed to `origin/phase-5/engine-oms-risk` as we go; merge, tags/releases, branch ops, deletes, history rewrites and stopping live services still need a fresh yes (one action each). Cleanup `--apply` freely; `--prune-pdbs` only when C: free < 15 GB. Up to 5 parallel subagents on disjoint crates; one full gate per integrated wave; branch stays `phase-5/engine-oms-risk`; `T-01` closeout pre-approved at `2026-12-21T03:30Z` (never before). |
@@ -210,6 +210,22 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 - **Not tested:** real macOS Keychain and Linux Secret Service runtime smoke (cross-target compilation only; tracked as `B-77` because hosted Actions are blocked by `DEC-01`); locked/unavailable keyring on Windows live host (hermetic fallback tests use in-memory unavailable backend). Run 4 untouched.
 - **Commit:** `8f51c6b` (`feat(ap-config): add OS keyring credentials and IPC token rotation [P-00a]`); docs `8c4c977`; status correction `2775439`.
 - **Next exact step:** none before `2026-12-21T03:30Z`; at Run 4 closeout start `T-01` (pre-approved per `D-120`; never before the deadline) and read `PLAN_V2_STATUS.md` §1–§3 before any edit.
+
+### Entry 006b — 2026-12-15 (`R-01a`, `R-02`; offline during Run 4)
+- **Status:** DONE + COMMITTED (`f12917d`, `7a4c4a9`); full gate PASS (2,404 passed, 12 skipped; parity 6/6).
+- **Changes:** `ap-backtest::cpcv` (combinatorial purged CV, PBO/PSR/DSR/MinTRL, offline `backtest --cpcv`, goldens) and `ap-backtest::reality_check` (deterministic PASS/WARN/FAIL verdict with assumptions and stress replay); strictly offline, no daemon/IPC/ledger/soak edits (`D-132`, `D-133`).
+- **Verification:** `plan-gate.sh full --no-cleanup` FULL GATE PASSED; real `algopal.exe` offline on isolated roots; Run 4 untouched.
+- **Not tested:** hosted CI (billing blocked); TUI surfaces (`R-01`) and HTML tearsheet (`R-03`) remain.
+
+### Entry 007 — 2026-12-15 (Run 4 incident `D-134`; Run 5 recovery)
+- **Status:** IN_PROGRESS — incident recorded; durable token directory, republish, supervision, rehearsal and Run 5 launch pending. Run 4 mission ended `2026-12-15T01:45:00Z`; archive `soak-e07c` retired read-only.
+- **RED / failure proof:** incident evidence read from `check-run4.log` and the Task Scheduler definition: token missing from `2026-12-14T13:00:00Z`; daemon absent from `2026-12-15T01:58:44Z`; check exit `3`, task result `0` through `conhost.exe --headless`; audit chain valid through seq 6182.
+- **Changes:** `docs/rust-tui/reports/RUN4-INCIDENT-2026-12-15.md`; `PROGRESS.md` `D-134` entry.
+- **Verification:** read-only inspection only; `soak-e07c` untouched; no daemon/IPC/ledger edits during Run 4 mission.
+- **Cleanup:** none.
+- **Not tested:** pending fixes below.
+- **Commit:** docs commit follows.
+- **Next exact step:** move endpoint token files out of `%TEMP%` to the per-user runtime directory with restricted permissions; then daemon republish + delete/restart tests; then boot/periodic supervision + scratch rehearsal; then full gate, isolated real-binary burn-in, fresh Run 5.
 
 <!-- APPEND NEW ENTRIES BELOW USING THIS FORMAT:
 ### Entry NNN — YYYY-MM-DD (<Task ID> / <Slice>)
