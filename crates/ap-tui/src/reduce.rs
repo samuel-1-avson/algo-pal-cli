@@ -22,7 +22,7 @@ use ap_strategy::{IndicatorSnapshot, StrategyId};
 use jiff::{SignedDuration, Timestamp};
 use std::sync::Arc;
 
-use crate::action::{Action, IndicatorOutput, RequestKind};
+use crate::action::{Action, IndicatorOutput, RequestKind, ResearchStudy};
 use crate::cmdline;
 use crate::layout::Direction;
 use crate::palette;
@@ -53,6 +53,13 @@ pub enum Effect {
     Candles(Box<CandlesQuery>),
     /// Replay a strategy over stored candles.
     Backtest(Box<BacktestRunRequest>),
+    /// Run one offline research study over the last backtest request.
+    Research {
+        /// Which study to run.
+        study: ResearchStudy,
+        /// The backtest window the study replays.
+        request: Box<BacktestRunRequest>,
+    },
     /// Save a custom layout profile TOML file under `layouts/`.
     SaveLayoutProfile(Box<LayoutProfile>),
     /// Load a named custom layout profile from `layouts/<name>.toml`.
@@ -444,8 +451,33 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::SetChartTimeframe { timeframe, now } => set_chart_timeframe(state, timeframe, now),
         Action::CycleChartTimeframe { delta, now } => cycle_chart_timeframe(state, delta, now),
         Action::RunBacktest(request) => {
+            state.start_backtest(*request.clone());
             state.begin_request(RequestKind::Backtest);
             vec![Effect::Backtest(request)]
+        }
+        Action::RunResearchStudy(study) => {
+            if let Some(request) = state.data().last_backtest_request.clone() {
+                state.set_research_tab(study.tab());
+                state.begin_request(RequestKind::Research);
+                vec![Effect::Research {
+                    study,
+                    request: Box::new(request),
+                }]
+            } else {
+                state.notify(
+                    ToastSeverity::Warning,
+                    &format!("Run :backtest first, then :{}.", study.command()),
+                );
+                Vec::new()
+            }
+        }
+        Action::CycleResearchTab => {
+            state.cycle_research_tab();
+            Vec::new()
+        }
+        Action::SetResearchTab(tab) => {
+            state.set_research_tab(tab);
+            Vec::new()
         }
         Action::HealthLoaded(health) => {
             state.apply_health(&health);
@@ -487,6 +519,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::BacktestFinished(result) => {
             state.store_backtest(*result);
             state.finish_request(RequestKind::Backtest);
+            Vec::new()
+        }
+        Action::ResearchFinished { study, result } => {
+            state.store_research_result(study, *result);
+            state.finish_request(RequestKind::Research);
             Vec::new()
         }
         Action::RequestFailed { request, reason } => {

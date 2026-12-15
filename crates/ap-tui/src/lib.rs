@@ -48,7 +48,7 @@ pub mod theme;
 pub mod widgets;
 pub mod workspaces;
 
-pub use action::{Action, RequestKind};
+pub use action::{Action, RequestKind, ResearchResult, ResearchStudy};
 pub use app::{TerminalSession, draw_frame, run};
 pub use chrome::{
     ChromeState, MarketClockReading, RailCounts, RailMode, TelemetryBand, TelemetryMode,
@@ -80,7 +80,7 @@ pub use render::{
 };
 pub use state::{
     AppState, ChartStyle, ChromeHit, ConnectionState, DataState, Mode, OverlayPreset, PaneId,
-    PaneState, StatusState, ThemeModalState, Workspace,
+    PaneState, ResearchTab, StatusState, ThemeModalState, Workspace,
 };
 pub use theme::{
     ColorCapability, ColorRole, ImageProtocol, Movement, NO_COLOR_ENV, Palette, ResolveOptions,

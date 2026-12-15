@@ -24,10 +24,10 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use crate::action::Action;
+use crate::action::{Action, ResearchStudy};
 use crate::chrome::{RailMode, TelemetryMode};
 use crate::preset::LayoutPreset;
-use crate::state::{ChartStyle, OverlayPreset, Workspace};
+use crate::state::{ChartStyle, OverlayPreset, ResearchTab, Workspace};
 use crate::theme::ThemeName;
 use crate::widgets::chart::ChartScale;
 use crate::widgets::clock::MarketVenue;
@@ -88,6 +88,8 @@ pub enum Command {
         /// Inclusive start instant, parsed from `--from`.
         start: Timestamp,
     },
+    /// Open the Research Report tabs, optionally running one study.
+    Research(Option<ResearchStudy>),
     /// Load the latest closed candles of one symbol into the Markets chart.
     Candles {
         /// Internal symbol.
@@ -214,6 +216,17 @@ impl Command {
                 vec![Action::RunBacktest(Box::new(
                     ap_api::BacktestRunRequest::new(request, start, now, now),
                 ))]
+            }
+            Self::Research(study) => {
+                let mut actions = vec![
+                    Action::SelectWorkspace(Workspace::Research),
+                    Action::FocusPaneNamed("Report".to_owned()),
+                    Action::SetResearchTab(study.map_or(ResearchTab::Overview, ResearchStudy::tab)),
+                ];
+                if let Some(study) = study {
+                    actions.push(Action::RunResearchStudy(study));
+                }
+                actions
             }
             Self::Candles {
                 symbol,
@@ -488,6 +501,10 @@ pub const COMPLETIONS: &[&str] = &[
     "overlay full",
     "overlay clean",
     "mtf",
+    "research",
+    "research wf",
+    "research cpcv",
+    "research mc",
     "sql",
     "sql clear",
     "strategies",
@@ -672,6 +689,7 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
         "swap" => Ok(Command::Swap),
         "strategy" => parse_strategy(&args),
         "backtest" => parse_backtest(&args),
+        "research" | "study" => parse_research(&args),
         "candles" => parse_candles(&args),
         "theme" => parse_theme(&args),
         "chart" => parse_chart(&args),
@@ -686,7 +704,7 @@ pub fn parse(input: &str) -> Result<Command, CommandError> {
         "logs" | "log" => Ok(Command::Logs),
         "kill" | "kill-switch" | "halt" => Ok(Command::Kill),
         other => Err(CommandError::new(format!(
-            "unknown command `{other}`; try :help, :workspace, :focus, :strategy, :backtest, :candles, :sql, :mtf, :theme, :chart, :overlay, :layout, :venue, :rail, :telemetry or :logs"
+            "unknown command `{other}`; try :help, :workspace, :focus, :strategy, :backtest, :research, :candles, :sql, :mtf, :theme, :chart, :overlay, :layout, :venue, :rail, :telemetry or :logs"
         ))),
     }
 }
@@ -810,6 +828,26 @@ const MAX_CANDLE_LIMIT: u32 = 250_000;
 
 const CANDLES_USAGE: &str =
     "usage: :candles <symbol> [--tf <tf>] [--limit <bars>] [--provider <venue>]";
+
+/// Parses `:research [wf|cpcv|mc]`.
+fn parse_research(args: &[&str]) -> Result<Command, CommandError> {
+    match args {
+        [] | ["overview"] => Ok(Command::Research(None)),
+        [raw] => match raw.to_ascii_lowercase().as_str() {
+            "wf" | "walk-forward" | "walk_forward" | "walkforward" => {
+                Ok(Command::Research(Some(ResearchStudy::WalkForward)))
+            }
+            "cpcv" => Ok(Command::Research(Some(ResearchStudy::Cpcv))),
+            "mc" | "monte-carlo" | "monte_carlo" | "montecarlo" => {
+                Ok(Command::Research(Some(ResearchStudy::MonteCarlo)))
+            }
+            other => Err(CommandError::new(format!(
+                "unknown research study `{other}`; usage: :research [wf|cpcv|mc]"
+            ))),
+        },
+        _ => Err(CommandError::new("usage: :research [wf|cpcv|mc]")),
+    }
+}
 
 /// Parses `:candles <symbol> [--tf] [--limit] [--provider]`.
 ///
@@ -1110,8 +1148,8 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::{Command, parse};
-    use crate::action::Action;
-    use crate::state::Workspace;
+    use crate::action::{Action, ResearchStudy};
+    use crate::state::{ResearchTab, Workspace};
 
     #[test]
     fn navigation_verbs_parse() {
@@ -1183,6 +1221,40 @@ mod tests {
         assert_eq!(symbol, "BTC/USD");
         assert_eq!(timeframe, ap_core::enums::Timeframe::H1);
         assert_eq!(start.to_string(), "2024-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn research_commands_select_tabs_and_optional_studies() {
+        assert_eq!(parse(":research").unwrap(), Command::Research(None));
+        assert_eq!(
+            parse(":study cpcv").unwrap(),
+            Command::Research(Some(ResearchStudy::Cpcv))
+        );
+        assert_eq!(
+            parse("research monte-carlo").unwrap(),
+            Command::Research(Some(ResearchStudy::MonteCarlo))
+        );
+        assert_eq!(
+            parse(":research wf").unwrap(),
+            Command::Research(Some(ResearchStudy::WalkForward))
+        );
+        assert!(parse(":research nope").is_err());
+        assert!(parse(":research wf cpcv").is_err());
+
+        let now = "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let actions = parse(":research cpcv").unwrap().into_actions(now).unwrap();
+        assert!(matches!(
+            actions.first(),
+            Some(Action::SelectWorkspace(Workspace::Research))
+        ));
+        assert!(matches!(
+            actions.get(2),
+            Some(Action::SetResearchTab(ResearchTab::Cpcv))
+        ));
+        assert!(matches!(
+            actions.get(3),
+            Some(Action::RunResearchStudy(ResearchStudy::Cpcv))
+        ));
     }
 
     #[test]

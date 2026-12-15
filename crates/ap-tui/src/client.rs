@@ -16,7 +16,11 @@ use ap_api::{
     ParameterKind, SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategyParameter,
     StrategySummary,
 };
-use ap_backtest::{Annualization, BacktestResult, run_historical_backtest_with};
+use ap_backtest::{
+    Annualization, BacktestRequest, BacktestResult, CpcvConfig, CpcvResult, MonteCarloResult,
+    StudyRequest, WalkForwardResult, run_block_bootstrap_monte_carlo, run_cpcv_validation_with,
+    run_historical_backtest_with, run_walk_forward_validation_with,
+};
 use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::types::Candle;
@@ -57,6 +61,48 @@ impl InProcessClient {
     #[must_use]
     pub const fn history(&self) -> &HistoryStore {
         &self.history
+    }
+
+    /// Loads, validates, and selects the closed candles of one backtest window.
+    fn backtest_window(
+        &self,
+        request: &BacktestRunRequest,
+    ) -> Result<(Vec<Candle>, ProviderId, Annualization), ApiError> {
+        let spec = &request.request;
+        validate_window(&spec.symbol, request.start, request.end)?;
+
+        let mut query = HistoryQuery::new(&spec.symbol, spec.timeframe, request.start, request.end)
+            .with_limit(MAX_BACKTEST_CANDLES.saturating_add(1));
+        if let Some(venue) = request.venue {
+            query = query.with_venue(venue);
+        }
+
+        let bars = self
+            .history
+            .query(&query)
+            .map_err(|error| ApiError::history(error.to_string()))?;
+        if bars.len() > MAX_BACKTEST_CANDLES {
+            return Err(ApiError::too_many_candles(MAX_BACKTEST_CANDLES));
+        }
+        let Some((provider, bars)) = select_venue(bars, request.end) else {
+            return Err(ApiError::no_data(&spec.symbol, spec.timeframe));
+        };
+        let candles: Vec<Candle> = bars.iter().map(bar_to_candle).collect();
+        let annualization = annualization_of(&spec.symbol, spec.timeframe, provider);
+        Ok((candles, provider, annualization))
+    }
+}
+
+/// The offline study request shared by all research studies: same instrument,
+/// strategy, capital, fees, and slippage as the backtest that was just run.
+fn study_request(spec: &BacktestRequest) -> StudyRequest {
+    StudyRequest {
+        symbol: spec.symbol.clone(),
+        timeframe: spec.timeframe,
+        strategy_id: spec.strategy_id,
+        initial_capital: spec.initial_capital,
+        fee_bps: spec.fee_bps,
+        slippage_bps: spec.slippage_bps,
     }
 }
 
@@ -112,36 +158,61 @@ impl ApiClient for InProcessClient {
     }
 
     fn run_backtest(&self, request: &BacktestRunRequest) -> Result<BacktestResult, ApiError> {
-        let spec = &request.request;
-        validate_window(&spec.symbol, request.start, request.end)?;
-
-        let mut query = HistoryQuery::new(&spec.symbol, spec.timeframe, request.start, request.end)
-            .with_limit(MAX_BACKTEST_CANDLES.saturating_add(1));
-        if let Some(venue) = request.venue {
-            query = query.with_venue(venue);
-        }
-
-        let bars = self
-            .history
-            .query(&query)
-            .map_err(|error| ApiError::history(error.to_string()))?;
-        if bars.len() > MAX_BACKTEST_CANDLES {
-            return Err(ApiError::too_many_candles(MAX_BACKTEST_CANDLES));
-        }
-        let Some((provider, bars)) = select_venue(bars, request.end) else {
-            return Err(ApiError::no_data(&spec.symbol, spec.timeframe));
-        };
-        let candles: Vec<Candle> = bars.iter().map(bar_to_candle).collect();
-
-        let annualization = annualization_of(&spec.symbol, spec.timeframe, provider);
+        let (candles, provider, annualization) = self.backtest_window(request)?;
         run_historical_backtest_with(
-            spec,
+            &request.request,
             &candles,
             provider,
             request.generated_at,
             &annualization,
         )
         .map_err(|error| ApiError::backtest(error.to_string()))
+    }
+
+    fn walk_forward(&self, request: &BacktestRunRequest) -> Result<WalkForwardResult, ApiError> {
+        let (candles, provider, annualization) = self.backtest_window(request)?;
+        let study = study_request(&request.request);
+        run_walk_forward_validation_with(
+            &study,
+            &candles,
+            provider,
+            request.generated_at,
+            &annualization,
+        )
+        .map_err(|error| ApiError::backtest(error.to_string()))
+    }
+
+    fn cpcv(&self, request: &BacktestRunRequest) -> Result<CpcvResult, ApiError> {
+        let (candles, provider, annualization) = self.backtest_window(request)?;
+        let study = study_request(&request.request);
+        run_cpcv_validation_with(
+            &study,
+            &candles,
+            provider,
+            request.generated_at,
+            &CpcvConfig::default(),
+            &annualization,
+        )
+        .map_err(|error| ApiError::invalid_request("cpcv", error.to_string()))
+    }
+
+    fn monte_carlo(
+        &self,
+        request: &BacktestRunRequest,
+        iterations: usize,
+        block_size: usize,
+    ) -> Result<MonteCarloResult, ApiError> {
+        let (candles, provider, annualization) = self.backtest_window(request)?;
+        let backtest = run_historical_backtest_with(
+            &request.request,
+            &candles,
+            provider,
+            request.generated_at,
+            &annualization,
+        )
+        .map_err(|error| ApiError::backtest(error.to_string()))?;
+        run_block_bootstrap_monte_carlo(&backtest, iterations, block_size)
+            .map_err(|error| ApiError::invalid_request("monte_carlo", error.to_string()))
     }
 
     fn sql_query(&self, request: &SqlQueryRequest) -> Result<SqlQueryResponse, ApiError> {

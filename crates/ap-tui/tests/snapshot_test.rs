@@ -15,25 +15,30 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 
+use std::path::PathBuf;
+
 use ap_api::{
     BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse, StrategyDetail,
     StrategySummary,
 };
 use ap_backtest::{
-    BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, EquityPoint,
+    BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, CpcvResult, EquityPoint,
+    WalkForwardResult,
 };
 use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
 use ap_core::money::{Price, Qty};
 use ap_core::types::Candle;
 use ap_strategy::StrategyId;
+use ap_testkit::GoldenFixtures;
 use ap_tui::{
     Action, AppState, ColorCapability, Effect, FeedHealth, FeedProvider, PaneId, RequestKind,
-    ResolveOptions, ResolvedTheme, Theme, ThemeName, ToastSeverity, UtcClock, Viewport, Workspace,
-    draw_frame, reduce, render_with_theme, resolve as resolve_theme,
+    ResearchResult, ResearchStudy, ResolveOptions, ResolvedTheme, Theme, ThemeName, ToastSeverity,
+    UtcClock, Viewport, Workspace, draw_frame, reduce, render_with_theme, resolve as resolve_theme,
 };
 use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use serde::Deserialize;
 
 mod common;
 
@@ -244,6 +249,35 @@ fn loaded_state(workspace: Workspace) -> AppState {
     state
 }
 
+/// The `output` envelope of one frozen research fixture.
+#[derive(Deserialize)]
+struct GoldenResearch<T> {
+    output: T,
+}
+
+/// Loads the frozen `output` document of one research fixture.
+fn golden_research<T: for<'de> Deserialize<'de>>(file: &str) -> T {
+    let relative = PathBuf::from(format!("research/{file}"));
+    let fixture: GoldenResearch<T> = GoldenFixtures::new()
+        .read_typed(&relative)
+        .unwrap_or_else(|error| panic!("{}: {error}", relative.display()));
+    fixture.output
+}
+
+/// A loaded Research workspace with one golden study result installed.
+fn research_study_state(study: ResearchStudy, result: ResearchResult) -> AppState {
+    let mut state = loaded_state(Workspace::Research);
+    let _ = reduce(&mut state, Action::SetResearchTab(study.tab()));
+    let _ = reduce(
+        &mut state,
+        Action::ResearchFinished {
+            study,
+            result: Box::new(result),
+        },
+    );
+    state
+}
+
 /// A state whose status bar, feed chips, clock, and toast stack are all full.
 fn fully_featured_state() -> AppState {
     let mut state = loaded_state(Workspace::Research);
@@ -328,6 +362,37 @@ fn research_loaded_renders_at_both_reference_sizes() {
         let state = loaded_state(Workspace::Research);
         assert_frame_snapshot(
             &format!("research_loaded_{width}x{height}"),
+            &state,
+            width,
+            height,
+        );
+    }
+}
+
+#[test]
+fn research_walk_forward_renders_at_both_reference_sizes() {
+    let result: WalkForwardResult = golden_research("btc_1h__walk_forward.json");
+    let state = research_study_state(
+        ResearchStudy::WalkForward,
+        ResearchResult::WalkForward(Box::new(result)),
+    );
+    for (width, height) in SIZES {
+        assert_frame_snapshot(
+            &format!("research_walk_forward_{width}x{height}"),
+            &state,
+            width,
+            height,
+        );
+    }
+}
+
+#[test]
+fn research_cpcv_renders_at_both_reference_sizes() {
+    let result: CpcvResult = golden_research("btc_1h__cpcv.json");
+    let state = research_study_state(ResearchStudy::Cpcv, ResearchResult::Cpcv(Box::new(result)));
+    for (width, height) in SIZES {
+        assert_frame_snapshot(
+            &format!("research_cpcv_{width}x{height}"),
             &state,
             width,
             height,

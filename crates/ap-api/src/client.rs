@@ -1,6 +1,6 @@
 //! The client-facing trait every transport implements.
 
-use ap_backtest::BacktestResult;
+use ap_backtest::{BacktestResult, CpcvResult, MonteCarloResult, WalkForwardResult};
 use ap_strategy::StrategyId;
 
 use crate::error::ApiError;
@@ -92,6 +92,64 @@ pub trait ApiClient {
         Err(ApiError::invalid_request(
             "sql",
             "SQL queries are not supported by this endpoint",
+        ))
+    }
+
+    /// Runs a rolling walk-forward study over the same window as a backtest.
+    ///
+    /// Endpoints that do not expose research studies inherit the default
+    /// `invalid_request` rejection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::InvalidRequest`] when the strategy cannot be
+    /// optimized or the window is too short, [`ApiError::History`] when the
+    /// store fails, and [`ApiError::Backtest`] for simulator failures.
+    fn walk_forward(&self, _request: &BacktestRunRequest) -> Result<WalkForwardResult, ApiError> {
+        Err(ApiError::invalid_request(
+            "research.walk_forward",
+            "walk-forward studies are not supported by this endpoint",
+        ))
+    }
+
+    /// Runs a combinatorial purged cross-validation study over the same window
+    /// as a backtest.
+    ///
+    /// Endpoints that do not expose research studies inherit the default
+    /// `invalid_request` rejection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::InvalidRequest`] when the strategy cannot be
+    /// optimized or the window is too short, [`ApiError::History`] when the
+    /// store fails, and [`ApiError::Backtest`] for simulator failures.
+    fn cpcv(&self, _request: &BacktestRunRequest) -> Result<CpcvResult, ApiError> {
+        Err(ApiError::invalid_request(
+            "research.cpcv",
+            "CPCV studies are not supported by this endpoint",
+        ))
+    }
+
+    /// Runs a seeded circular block-bootstrap Monte Carlo study over one
+    /// backtest's trade returns.
+    ///
+    /// Endpoints that do not expose research studies inherit the default
+    /// `invalid_request` rejection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::InvalidRequest`] for zero iterations or an invalid
+    /// block size, [`ApiError::NoData`] when there are fewer than two trades,
+    /// and the usual history/backtest errors.
+    fn monte_carlo(
+        &self,
+        _request: &BacktestRunRequest,
+        _iterations: usize,
+        _block_size: usize,
+    ) -> Result<MonteCarloResult, ApiError> {
+        Err(ApiError::invalid_request(
+            "research.monte_carlo",
+            "Monte Carlo studies are not supported by this endpoint",
         ))
     }
 }

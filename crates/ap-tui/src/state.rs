@@ -21,10 +21,10 @@ use std::time::Duration;
 
 use crate::widgets::strategy_table::{Accuracy, StrategyView};
 use ap_api::{
-    CandlesResponse, DaemonSnapshot, HealthResponse, HealthStatus, SqlQueryResponse,
-    StrategyDetail, StrategySummary,
+    BacktestRunRequest, CandlesResponse, DaemonSnapshot, HealthResponse, HealthStatus,
+    SqlQueryResponse, StrategyDetail, StrategySummary,
 };
-use ap_backtest::BacktestResult;
+use ap_backtest::{BacktestResult, CpcvResult, MonteCarloResult, WalkForwardResult};
 use ap_core::Price;
 use ap_core::enums::{AssetClass, OperationalMode, ProviderId, Timeframe};
 use ap_core::instruments::InstrumentRegistry;
@@ -34,7 +34,7 @@ use ap_strategy::IndicatorSnapshot;
 use jiff::Timestamp;
 use ratatui::layout::{Position, Rect};
 
-use crate::action::{IndicatorOutput, RequestKind};
+use crate::action::{IndicatorOutput, RequestKind, ResearchResult, ResearchStudy};
 use crate::chrome::{
     ChromeState, HEADER_CLOCK_MIN, MarketClockReading, PULSE_BOOK_LEVELS, PULSE_SPARK_POINTS,
     Pulse, RailCounts, RailMode, TelemetryMode, price_as_f64,
@@ -985,6 +985,52 @@ impl LiveMarketState {
     }
 }
 
+/// The views available inside the Research Report pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ResearchTab {
+    /// Backtest report plus study headlines.
+    #[default]
+    Overview,
+    /// Rolling walk-forward analysis.
+    WalkForward,
+    /// Combinatorial purged cross-validation analysis.
+    Cpcv,
+    /// Seeded block-bootstrap Monte Carlo analysis.
+    MonteCarlo,
+}
+
+impl ResearchTab {
+    /// Every tab in cycling order.
+    pub const ALL: [Self; 4] = [
+        Self::Overview,
+        Self::WalkForward,
+        Self::Cpcv,
+        Self::MonteCarlo,
+    ];
+
+    /// Short label shown in the pane's tab strip.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::WalkForward => "Walk-Forward",
+            Self::Cpcv => "CPCV",
+            Self::MonteCarlo => "MC",
+        }
+    }
+
+    /// The next tab, wrapping after the last one.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Overview => Self::WalkForward,
+            Self::WalkForward => Self::Cpcv,
+            Self::Cpcv => Self::MonteCarlo,
+            Self::MonteCarlo => Self::Overview,
+        }
+    }
+}
+
 /// Everything the TUI has loaded from its data endpoint.
 ///
 /// The fields are plain owned values: the reducer stores a response here and
@@ -1024,6 +1070,16 @@ pub struct DataState {
     pub strategy_view: StrategyView,
     /// Most recently completed backtest report.
     pub backtest: Option<BacktestResult>,
+    /// Active Research Report tab. Studies open on their own tab when loaded.
+    pub research_tab: ResearchTab,
+    /// The request of the last backtest started, replayed verbatim by studies.
+    pub last_backtest_request: Option<BacktestRunRequest>,
+    /// Most recent walk-forward result, cleared when a new backtest starts.
+    pub walk_forward: Option<WalkForwardResult>,
+    /// Most recent CPCV result, cleared when a new backtest starts.
+    pub cpcv: Option<CpcvResult>,
+    /// Most recent Monte Carlo result, cleared when a new backtest starts.
+    pub monte_carlo: Option<MonteCarloResult>,
     /// Most recent `DuckDB` `:sql` query table.
     pub sql_result: Option<SqlResultState>,
     /// Synchronized 2×2 multi-timeframe Markets chart state.
@@ -2403,6 +2459,52 @@ impl AppState {
     pub(crate) fn store_backtest(&mut self, mut result: BacktestResult) {
         result.symbol = sanitize(&result.symbol);
         self.data.backtest = Some(result);
+        self.data.last_error = None;
+        self.dirty = true;
+    }
+
+    /// Records the request of a freshly started backtest and drops stale
+    /// research studies: their results describe the previous window and
+    /// strategy, so keeping them on screen would mislead the operator.
+    pub(crate) fn start_backtest(&mut self, request: BacktestRunRequest) {
+        self.data.last_backtest_request = Some(request);
+        self.data.walk_forward = None;
+        self.data.cpcv = None;
+        self.data.monte_carlo = None;
+        self.data.research_tab = ResearchTab::Overview;
+        self.dirty = true;
+    }
+
+    /// Selects one Research Report tab.
+    pub(crate) fn set_research_tab(&mut self, tab: ResearchTab) {
+        if self.data.research_tab != tab {
+            self.data.research_tab = tab;
+            self.dirty = true;
+        }
+    }
+
+    /// Advances the Research Report tab, wrapping back to Overview.
+    pub(crate) fn cycle_research_tab(&mut self) {
+        let next = self.data.research_tab.next();
+        self.set_research_tab(next);
+    }
+
+    /// Installs one completed research study. A result whose kind does not
+    /// match `study` is ignored rather than stored on the wrong tab.
+    pub(crate) fn store_research_result(&mut self, study: ResearchStudy, result: ResearchResult) {
+        match (study, result) {
+            (ResearchStudy::WalkForward, ResearchResult::WalkForward(value)) => {
+                self.data.walk_forward = Some(*value);
+            }
+            (ResearchStudy::Cpcv, ResearchResult::Cpcv(value)) => {
+                self.data.cpcv = Some(*value);
+            }
+            (ResearchStudy::MonteCarlo, ResearchResult::MonteCarlo(value)) => {
+                self.data.monte_carlo = Some(*value);
+            }
+            _ => return,
+        }
+        self.data.research_tab = study.tab();
         self.data.last_error = None;
         self.dirty = true;
     }

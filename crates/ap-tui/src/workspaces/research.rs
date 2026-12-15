@@ -22,7 +22,10 @@
 
 use std::fmt::Write as _;
 
-use ap_backtest::BacktestResult;
+use ap_backtest::{
+    BacktestResult, CpcvResult, GridParameters, MonteCarloResult, WalkForwardResult,
+    WalkForwardVerdict,
+};
 use ap_core::enums::{ProviderId, Timeframe};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -32,7 +35,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::state::{AppState, DataState, PaneState};
+use crate::state::{AppState, DataState, PaneState, ResearchTab};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::chart;
 use crate::widgets::gauge::render_density_gauge;
@@ -71,7 +74,7 @@ pub fn render_pane_content(
     let lines = match pane.title {
         "Backtest" => backtest_lines(state, area, theme),
         "Strategy Lab" => strategy_lab_lines(state, theme),
-        "Report" => report_lines(state, area, theme),
+        "Report" => report_lines(state, area, pane.scroll, theme),
         _ => return,
     };
     let width = usize::from(area.width);
@@ -462,15 +465,658 @@ fn strategy_lab_lines(state: &AppState, theme: &ResolvedTheme) -> Vec<Line<'stat
     lines
 }
 
-/// The Report pane: `DuckDB` SQL table when queried, or backtest report / empty state.
-fn report_lines(state: &AppState, area: Rect, theme: &ResolvedTheme) -> Vec<Line<'static>> {
-    if let Some(sql) = &state.data().sql_result {
-        return sql_report_lines(sql, state.data().backtest.is_some(), area, theme);
+/// The Report pane: `DuckDB` SQL table when queried, the backtest report in
+/// Overview, or one research study tab.
+///
+/// The tab strip only appears once a research tab is active or a study is
+/// loaded, so the plain backtest report and empty-state snapshots stay
+/// untouched when nothing was run.
+fn report_lines(
+    state: &AppState,
+    area: Rect,
+    scroll: u16,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let data = state.data();
+    if let Some(sql) = &data.sql_result {
+        return sql_report_lines(sql, data.backtest.is_some(), area, theme);
     }
-    match &state.data().backtest {
-        Some(result) => report_loaded(result, area, theme),
-        None => report_empty(theme),
+
+    let has_study =
+        data.walk_forward.is_some() || data.cpcv.is_some() || data.monte_carlo.is_some();
+    if data.research_tab == ResearchTab::Overview && !has_study {
+        return match &data.backtest {
+            Some(result) => report_loaded(result, data, area, theme),
+            None => report_empty(theme),
+        };
     }
+
+    let mut lines = vec![research_tab_strip(data.research_tab, theme), blank()];
+    match data.research_tab {
+        ResearchTab::Overview => {
+            match &data.backtest {
+                Some(result) => lines.extend(report_loaded(result, data, area, theme)),
+                None => lines.extend(report_empty(theme)),
+            }
+            if let Some(study) = &data.walk_forward {
+                lines.push(field(
+                    "Walk-forward",
+                    format!(
+                        "{} · {:+.2}% combined OOS",
+                        verdict_label(study.verdict),
+                        study.combined_oos_return_pct
+                    ),
+                    theme,
+                ));
+            }
+            if let Some(study) = &data.cpcv {
+                lines.push(field(
+                    "CPCV",
+                    format!(
+                        "PBO {:.3} · DSR {:.3} · {:+.2}% OOS",
+                        study.pbo, study.dsr, study.combined_oos_return_pct
+                    ),
+                    theme,
+                ));
+            }
+            if let Some(study) = &data.monte_carlo {
+                lines.push(field(
+                    "Monte Carlo",
+                    format!(
+                        "P50 {} · loss probability {:.1}%",
+                        format_money(study.median_equity),
+                        study.prob_loss_pct
+                    ),
+                    theme,
+                ));
+            }
+        }
+        ResearchTab::WalkForward => {
+            lines.extend(walk_forward_view(data.walk_forward.as_ref(), theme));
+        }
+        ResearchTab::Cpcv => lines.extend(cpcv_view(
+            data.cpcv.as_ref(),
+            usize::from(scroll).saturating_sub(2),
+            usize::from(area.height),
+            theme,
+        )),
+        ResearchTab::MonteCarlo => {
+            lines.extend(monte_carlo_view(data.monte_carlo.as_ref(), theme));
+        }
+    }
+    lines.push(blank());
+    lines.push(Line::from(Span::styled(
+        "F6 cycles tabs · :research wf|cpcv|mc runs a study over the last backtest",
+        theme.style(ColorRole::Muted),
+    )));
+    lines
+}
+
+/// One line naming every research tab, with the active one highlighted.
+fn research_tab_strip(active: ResearchTab, theme: &ResolvedTheme) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (index, tab) in ResearchTab::ALL.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" · ", theme.style(ColorRole::Muted)));
+        }
+        let style = if *tab == active {
+            theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD)
+        } else {
+            theme.style(ColorRole::Muted)
+        };
+        spans.push(Span::styled(tab.label(), style));
+    }
+    Line::from(spans)
+}
+
+/// The empty view of a research tab whose study has not been run yet.
+fn unrun_study_view(
+    heading_text: &str,
+    study_label: &str,
+    command: &str,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    vec![
+        Line::from(vec![
+            Span::styled(
+                heading_text.to_owned(),
+                theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" · not run", theme.style(ColorRole::Muted)),
+        ]),
+        blank(),
+        Line::from(Span::styled(
+            format!("No {study_label} study yet."),
+            theme.style(ColorRole::Muted),
+        )),
+        Line::from(vec![
+            Span::styled("Run :backtest first, then ", theme.style(ColorRole::Fg)),
+            Span::styled(command.to_owned(), theme.style(ColorRole::Accent)),
+            Span::styled(".", theme.style(ColorRole::Fg)),
+        ]),
+        Line::from(Span::styled(
+            "The study replays the last backtest request over the same bars.",
+            theme.style(ColorRole::Muted),
+        )),
+    ]
+}
+
+/// The `Walk-Forward` tab: verdict, OOS/IS decay, and per-window stats.
+#[allow(clippy::too_many_lines)]
+fn walk_forward_view(
+    result: Option<&WalkForwardResult>,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let Some(result) = result else {
+        return unrun_study_view("WALK-FORWARD", "walk-forward", ":research wf", theme);
+    };
+
+    let verdict_role = match result.verdict {
+        WalkForwardVerdict::Robust => ColorRole::Up,
+        WalkForwardVerdict::OverfitWarning => ColorRole::Danger,
+        _ => ColorRole::Warn,
+    };
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "WALK-FORWARD",
+                theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" · ", theme.style(ColorRole::Muted)),
+            Span::styled(
+                verdict_label(result.verdict),
+                theme.style(verdict_role).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(Span::styled(
+            format!(
+                "{} · {} · {} · {} windows",
+                result.symbol,
+                timeframe_label(result.timeframe),
+                result.strategy_id.as_str(),
+                result.windows.len()
+            ),
+            theme.style(ColorRole::Muted),
+        )),
+        blank(),
+        metric_row(
+            "Combined OOS",
+            format!("{:+.2}%", result.combined_oos_return_pct),
+            sign_role(result.combined_oos_return_pct),
+            theme,
+        ),
+        Line::from(vec![
+            Span::styled("Avg OOS/IS Sharpe  ", theme.style(ColorRole::Muted)),
+            Span::styled(
+                format!(
+                    "{:.2} / {:.2}",
+                    result.avg_out_of_sample_sharpe, result.avg_in_sample_sharpe
+                ),
+                theme.style(ColorRole::Fg),
+            ),
+        ]),
+        metric_row(
+            "OOS efficiency",
+            format!("{:.2}", result.oos_efficiency_ratio),
+            sign_role(result.oos_efficiency_ratio),
+            theme,
+        ),
+        blank(),
+        section("OOS equity (compounded windows)", theme),
+        oos_equity_line(
+            &result.windows,
+            |window| window.out_of_sample_return_pct,
+            theme,
+        ),
+        blank(),
+        section("Decay (in-sample vs out-of-sample)", theme),
+    ];
+
+    append_walk_forward_decay(&mut lines, result, theme);
+    lines.push(blank());
+    lines.push(section("Per-window stats", theme));
+    lines.push(Line::styled(
+        format!(
+            "{:<5} {:>8} {:>8} {:>10} {:>7} {:>6}  RISK/ATR",
+            "WIN", "IS RET", "OOS RET", "OOS SHARPE", "OOS DD", "TRADES"
+        ),
+        theme.surface_alt_style().add_modifier(Modifier::BOLD),
+    ));
+    for window in &result.windows {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "W{:02}   {:>+8.2}% {:>+8.2}% {:>10.2} {:>6.2}% {:>6}  {}",
+                window.window_index,
+                window.in_sample_return_pct,
+                window.out_of_sample_return_pct,
+                window.out_of_sample_sharpe,
+                window.oos_max_drawdown_pct,
+                window.oos_trades,
+                params_label(&window.selected_params)
+            ),
+            theme.style(ColorRole::Fg),
+        )));
+    }
+    lines
+}
+
+/// A label/value row with a colour role on the value.
+fn metric_row(
+    label_text: &str,
+    value: String,
+    role: ColorRole,
+    theme: &ResolvedTheme,
+) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            format!("{label_text:<FIELD_WIDTH$} "),
+            theme.style(ColorRole::Muted),
+        ),
+        Span::styled(value, theme.style(role)),
+    ])
+}
+
+/// A compact compounded-equity row: `index 100.00 →` the final index.
+fn oos_equity_line<T>(
+    items: &[T],
+    return_pct: impl Fn(&T) -> f64,
+    theme: &ResolvedTheme,
+) -> Line<'static> {
+    let mut index = 100.0_f64;
+    for item in items {
+        index *= 1.0 + return_pct(item) / 100.0;
+    }
+    Line::from(Span::styled(
+        format!("index 100.00 → {index:.2}"),
+        theme.style(ColorRole::Fg),
+    ))
+}
+
+/// Paired in-sample (full block) and out-of-sample (faded block) decay bars.
+#[allow(clippy::items_after_statements)]
+fn append_walk_forward_decay(
+    lines: &mut Vec<Line<'static>>,
+    result: &WalkForwardResult,
+    theme: &ResolvedTheme,
+) {
+    let max_abs = result
+        .windows
+        .iter()
+        .map(|window| {
+            window
+                .in_sample_return_pct
+                .abs()
+                .max(window.out_of_sample_return_pct.abs())
+        })
+        .fold(0.0_f64, f64::max);
+    const BAR_WIDTH: usize = 14;
+    for window in &result.windows {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(
+                    "W{:02}  IS {:+.2}% ",
+                    window.window_index, window.in_sample_return_pct
+                ),
+                theme.style(ColorRole::Muted),
+            ),
+            Span::styled(
+                block_bar(window.in_sample_return_pct, max_abs, BAR_WIDTH, '█'),
+                theme.style(ColorRole::Up),
+            ),
+            Span::styled(
+                format!("  OOS {:+.2}% ", window.out_of_sample_return_pct),
+                theme.style(ColorRole::Muted),
+            ),
+            Span::styled(
+                block_bar(window.out_of_sample_return_pct, max_abs, BAR_WIDTH, '░'),
+                theme.style(ColorRole::Down),
+            ),
+        ]));
+    }
+}
+
+/// The `CPCV` tab: PBO/PSR/DSR, compounded OOS path, fold histogram, fold stats.
+#[allow(clippy::too_many_lines, clippy::items_after_statements)]
+fn cpcv_view(
+    result: Option<&CpcvResult>,
+    scroll: usize,
+    viewport_height: usize,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let Some(result) = result else {
+        return unrun_study_view("CPCV", "CPCV", ":research cpcv", theme);
+    };
+
+    let min_trl = result
+        .min_track_record_length
+        .map_or_else(|| "n/a".to_owned(), |bars| format!("{bars:.0}"));
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "CPCV",
+                theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" · {} folds", result.folds.len()),
+                theme.style(ColorRole::Up).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(Span::styled(
+            format!(
+                "{} · {} · {} · groups {} · test {} · purge {} · embargo {} · trials {}",
+                result.symbol,
+                timeframe_label(result.timeframe),
+                result.strategy_id.as_str(),
+                result.config.groups,
+                result.config.test_groups,
+                result.config.purge_bars,
+                result.config.embargo_bars,
+                result.trial_count
+            ),
+            theme.style(ColorRole::Muted),
+        )),
+        blank(),
+        Line::from(Span::styled(
+            format!(
+                "PBO {:.3} · PSR {:.3} · DSR {:.3} · MinTRL {min_trl} bars",
+                result.pbo, result.psr, result.dsr
+            ),
+            theme.style(ColorRole::Fg),
+        )),
+        Line::from(vec![
+            Span::styled("Combined OOS  ", theme.style(ColorRole::Muted)),
+            Span::styled(
+                format!("{:+.2}%", result.combined_oos_return_pct),
+                theme.style(sign_role(result.combined_oos_return_pct)),
+            ),
+            Span::styled(" · Avg OOS/IS Sharpe  ", theme.style(ColorRole::Muted)),
+            Span::styled(
+                format!(
+                    "{:.2} / {:.2}",
+                    result.avg_out_of_sample_sharpe, result.avg_in_sample_sharpe
+                ),
+                theme.style(ColorRole::Fg),
+            ),
+        ]),
+        blank(),
+        section("OOS equity (compounded folds)", theme),
+        oos_equity_line(&result.folds, |fold| fold.out_of_sample_return_pct, theme),
+        blank(),
+        section("OOS decay (in-sample vs out-of-sample Sharpe)", theme),
+    ];
+
+    let max_sharpe = result
+        .avg_in_sample_sharpe
+        .abs()
+        .max(result.avg_out_of_sample_sharpe.abs())
+        .max(0.05);
+    const SHARPE_BAR_WIDTH: usize = 14;
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("IS Sharpe {:.2} ", result.avg_in_sample_sharpe),
+            theme.style(ColorRole::Muted),
+        ),
+        Span::styled(
+            block_bar(
+                result.avg_in_sample_sharpe,
+                max_sharpe,
+                SHARPE_BAR_WIDTH,
+                '█',
+            ),
+            theme.style(ColorRole::Up),
+        ),
+        Span::styled(
+            format!("  OOS Sharpe {:.2} ", result.avg_out_of_sample_sharpe),
+            theme.style(ColorRole::Muted),
+        ),
+        Span::styled(
+            block_bar(
+                result.avg_out_of_sample_sharpe,
+                max_sharpe,
+                SHARPE_BAR_WIDTH,
+                '░',
+            ),
+            theme.style(ColorRole::Down),
+        ),
+    ]));
+    lines.push(blank());
+    lines.push(section("OOS fold return histogram", theme));
+    append_fold_histogram(&mut lines, result, theme);
+    lines.push(blank());
+    lines.push(section("Per-fold stats", theme));
+    lines.push(Line::styled(
+        format!(
+            "{:<5} {:<8} {:>9} {:>9} {:>10} {:>7} {:>6}  RISK/ATR",
+            "FOLD", "GROUPS", "IS SHARPE", "OOS RET", "OOS SHARPE", "OOS DD", "TRADES"
+        ),
+        theme.surface_alt_style().add_modifier(Modifier::BOLD),
+    ));
+    // Only format the fold rows inside the visible window; blank lines keep
+    // the line numbering so Report scrolling still reaches every fold.
+    let table_start = lines.len();
+    let total_folds = result.folds.len();
+    let first = scroll.saturating_sub(table_start).min(total_folds);
+    let last = scroll
+        .saturating_add(viewport_height)
+        .saturating_sub(table_start)
+        .min(total_folds)
+        .max(first);
+    lines.resize(lines.len() + first, Line::default());
+    for fold in result.folds.iter().take(last).skip(first) {
+        let groups = fold
+            .test_groups
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        lines.push(Line::from(Span::styled(
+            format!(
+                "{:<5} {:<8} {:>9.2} {:>+9.2}% {:>10.2} {:>6.2}% {:>6}  {}",
+                format!("F{:02}", fold.path_index),
+                groups,
+                fold.in_sample_sharpe,
+                fold.out_of_sample_return_pct,
+                fold.out_of_sample_sharpe,
+                fold.out_of_sample_max_drawdown_pct,
+                fold.out_of_sample_trades,
+                params_label(&fold.selected_params)
+            ),
+            theme.style(ColorRole::Fg),
+        )));
+    }
+    lines.resize(lines.len() + (total_folds - last), Line::default());
+    lines
+}
+
+/// A seven-bin histogram of out-of-sample fold returns.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::items_after_statements
+)]
+fn append_fold_histogram(
+    lines: &mut Vec<Line<'static>>,
+    result: &CpcvResult,
+    theme: &ResolvedTheme,
+) {
+    if result.folds.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No folds to bin.",
+            theme.style(ColorRole::Muted),
+        )));
+        return;
+    }
+    const BINS: usize = 7;
+    const BAR_MAX: usize = 24;
+    let values: Vec<f64> = result
+        .folds
+        .iter()
+        .map(|fold| fold.out_of_sample_return_pct)
+        .collect();
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = max - min;
+    let mut counts = [0_usize; BINS];
+    for value in &values {
+        let bin = if span <= f64::EPSILON {
+            BINS / 2
+        } else {
+            (((value - min) / span) * (BINS as f64 - 1e-9)) as usize
+        }
+        .min(BINS - 1);
+        counts[bin] += 1;
+    }
+    let peak = counts.iter().copied().max().unwrap_or(0).max(1);
+    for (index, count) in counts.iter().enumerate() {
+        let lo = min + span * index as f64 / BINS as f64;
+        let hi = min + span * (index + 1) as f64 / BINS as f64;
+        let length = if *count == 0 {
+            0
+        } else {
+            ((*count as f64 / peak as f64) * BAR_MAX as f64).round() as usize
+        }
+        .max(usize::from(*count > 0));
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{lo:>+7.2}%…{hi:>+7.2}%  "),
+                theme.style(ColorRole::Muted),
+            ),
+            Span::styled("█".repeat(length), theme.style(ColorRole::Accent)),
+            Span::styled(format!(" {count}"), theme.style(ColorRole::Fg)),
+        ]));
+    }
+}
+
+/// The `Monte Carlo` tab: quantile fan, risk summary, and methodology.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::items_after_statements
+)]
+fn monte_carlo_view(
+    result: Option<&MonteCarloResult>,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let Some(result) = result else {
+        return unrun_study_view("MONTE CARLO", "Monte Carlo", ":research mc", theme);
+    };
+
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "MONTE CARLO",
+                theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    " · {} paths · block {}",
+                    result.iterations, result.block_size
+                ),
+                theme.style(ColorRole::Up).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(Span::styled(
+            format!(
+                "initial capital {} · seeded circular block-bootstrap",
+                format_money(result.initial_capital)
+            ),
+            theme.style(ColorRole::Muted),
+        )),
+        blank(),
+        section("Monte Carlo fan", theme),
+    ];
+
+    const FAN_WIDTH: usize = 32;
+    let span = (result.p95_equity - result.p05_equity).max(f64::EPSILON);
+    let quantiles = [
+        ("P05", result.p05_equity),
+        ("P25", result.p25_equity),
+        ("P50", result.median_equity),
+        ("P75", result.p75_equity),
+        ("P95", result.p95_equity),
+    ];
+    for (label, equity) in quantiles {
+        let position = (((equity - result.p05_equity) / span) * FAN_WIDTH as f64).round() as usize;
+        let position = position.min(FAN_WIDTH);
+        let value_style = if label == "P50" {
+            theme.bright_style().add_modifier(Modifier::BOLD)
+        } else {
+            theme.style(ColorRole::Fg)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label}  "), theme.style(ColorRole::Muted)),
+            Span::styled(format!("{:>12}  ", format_money(equity)), value_style),
+            Span::styled("█".repeat(position), theme.style(ColorRole::Up)),
+            Span::styled(
+                "░".repeat(FAN_WIDTH - position),
+                theme.style(ColorRole::Muted),
+            ),
+        ]));
+    }
+    lines.push(blank());
+    lines.push(Line::from(vec![
+        Span::styled("Prob loss ", theme.style(ColorRole::Muted)),
+        Span::styled(
+            format!("{:.1}%", result.prob_loss_pct),
+            theme.style(ColorRole::Down).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" · P95 max DD ", theme.style(ColorRole::Muted)),
+        Span::styled(
+            format!("{:.2}%", result.p95_max_drawdown_pct),
+            theme.style(ColorRole::Down).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" · initial capital ", theme.style(ColorRole::Muted)),
+        Span::styled(
+            format_money(result.initial_capital),
+            theme.style(ColorRole::Fg),
+        ),
+    ]));
+    lines.push(blank());
+    lines.push(Line::from(Span::styled(
+        result.methodology.clone(),
+        theme.style(ColorRole::Muted),
+    )));
+    lines
+}
+
+/// A filled block bar sized against `max_abs`.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn block_bar(value: f64, max_abs: f64, width: usize, glyph: char) -> String {
+    if width == 0 || max_abs <= 0.0 || !value.is_finite() {
+        return String::new();
+    }
+    let length = ((value.abs() / max_abs) * width as f64).round() as usize;
+    let length = if value.abs() > 0.0 {
+        length.clamp(1, width)
+    } else {
+        0
+    };
+    glyph.to_string().repeat(length)
+}
+
+/// A human label for a walk-forward verdict.
+const fn verdict_label(verdict: WalkForwardVerdict) -> &'static str {
+    match verdict {
+        WalkForwardVerdict::Robust => "ROBUST",
+        WalkForwardVerdict::Moderate => "MODERATE",
+        WalkForwardVerdict::OverfitWarning => "OVERFIT WARNING",
+        _ => "UNKNOWN",
+    }
+}
+
+/// The frozen risk/ATR pair of a study split.
+fn params_label(params: &GridParameters) -> String {
+    format!(
+        "{:.2}/{:.1}x",
+        params.risk_per_trade_pct, params.stop_loss_atr_mult
+    )
 }
 
 /// Renders the interactive `DuckDB` `:sql` console table inside Research Report.
@@ -629,7 +1275,13 @@ fn report_empty(theme: &ResolvedTheme) -> Vec<Line<'static>> {
 }
 
 /// The Report pane for a loaded [`BacktestResult`].
-fn report_loaded(result: &BacktestResult, area: Rect, theme: &ResolvedTheme) -> Vec<Line<'static>> {
+#[allow(clippy::too_many_lines)]
+fn report_loaded(
+    result: &BacktestResult,
+    data: &DataState,
+    area: Rect,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
     let width = usize::from(area.width);
     let height = usize::from(area.height);
     let mut lines = vec![
@@ -691,7 +1343,39 @@ fn report_loaded(result: &BacktestResult, area: Rect, theme: &ResolvedTheme) -> 
         ),
     ]));
     lines.push(field("Optimizer", "not run", theme));
-    lines.push(field("Walk-forward", "not run", theme));
+    match &data.walk_forward {
+        Some(study) => lines.push(field(
+            "Walk-forward",
+            format!(
+                "{} · {:+.2}% OOS",
+                verdict_label(study.verdict),
+                study.combined_oos_return_pct
+            ),
+            theme,
+        )),
+        None => lines.push(field("Walk-forward", "not run", theme)),
+    }
+    if let Some(study) = &data.cpcv {
+        lines.push(field(
+            "CPCV",
+            format!(
+                "PBO {:.3} · DSR {:.3} · {:+.2}% OOS",
+                study.pbo, study.dsr, study.combined_oos_return_pct
+            ),
+            theme,
+        ));
+    }
+    if let Some(study) = &data.monte_carlo {
+        lines.push(field(
+            "Monte Carlo",
+            format!(
+                "P50 {} · loss probability {:.1}%",
+                format_money(study.median_equity),
+                study.prob_loss_pct
+            ),
+            theme,
+        ));
+    }
 
     if !result.trades.is_empty() && height >= 34 && width >= 64 {
         append_recent_trades(&mut lines, &result.trades, theme);

@@ -31,7 +31,7 @@ use jiff::Timestamp;
 use tokio::sync::{mpsc, watch};
 
 use crate::TuiError;
-use crate::action::{Action, RequestKind};
+use crate::action::{Action, RequestKind, ResearchResult, ResearchStudy};
 use crate::app::TerminalSession;
 use crate::daemon::spawn_daemon_watch;
 use crate::keymap::Keymap;
@@ -317,6 +317,30 @@ pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action>
             Ok(result) => Action::BacktestFinished(Box::new(result)),
             Err(error) => request_failed(RequestKind::Backtest, &error),
         }),
+        Effect::Research { study, request } => {
+            let outcome = match *study {
+                ResearchStudy::WalkForward => client
+                    .walk_forward(request)
+                    .map(|result| ResearchResult::WalkForward(Box::new(result))),
+                ResearchStudy::Cpcv => client
+                    .cpcv(request)
+                    .map(|result| ResearchResult::Cpcv(Box::new(result))),
+                ResearchStudy::MonteCarlo => client
+                    .monte_carlo(
+                        request,
+                        ap_backtest::DEFAULT_MONTE_CARLO_ITERATIONS,
+                        ap_backtest::DEFAULT_MONTE_CARLO_BLOCK_SIZE,
+                    )
+                    .map(|result| ResearchResult::MonteCarlo(Box::new(result))),
+            };
+            Some(match outcome {
+                Ok(result) => Action::ResearchFinished {
+                    study: *study,
+                    result: Box::new(result),
+                },
+                Err(error) => request_failed(RequestKind::Research, &error),
+            })
+        }
         Effect::SaveTheme(theme) => Some(match saved_theme::default_saved_theme_path() {
             Some(path) => match saved_theme::write_saved_theme(&path, *theme) {
                 Ok(()) => Action::ThemeSaved(path.display().to_string()),

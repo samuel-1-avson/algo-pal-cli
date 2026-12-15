@@ -1,0 +1,28 @@
+---
+source: crates/ap-tui/tests/snapshot_test.rs
+expression: terminal.backend()
+---
+" ◈ QUANT//OS   PAPER  │ Research │ ●◐◌○◌ │ api 0.1.0 online  14:32:07 UTC [KILL]"
+"╭───╮┏ ◈ Backtest ━━━━━━━━━━━━━━┓╭ Report ─────────────────────────── [REPORT] ╮"
+"│▌R │┃Backtest runner           ┃│Overview · Walk-Forward · CPCV · MC          │"
+"│ M │┃Status        complete    ┃│                                             │"
+"│ E │┃Strategy   EMA 20/50 Tren…┃│CPCV · 15 folds                              │"
+"│ I │┃Symbol     BTC/USD        ┃│BTC/USD · 1h · ema_crossover · groups 6 · te…│"
+"│ G │┃Timeframe  1h             ┃│                                             │"
+"│   │┃Venue      kraken         ┃│PBO 0.000 · PSR 0.844 · DSR 0.654 · MinTRL 5…│"
+"│   │┃Fills      next bar open  ┃│Combined OOS  +9.75% · Avg OOS/IS Sharpe  -1…│"
+"│   │┃Fees       4 bps · slip 3…┃│                                             │"
+"│   │┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛│OOS equity (compounded folds)                │"
+"│   │╭ Strategy Lab ────────────╮│index 100.00 → 151.54                        │"
+"│   ││YAML strategy editor      ││                                             │"
+"│   ││ema_crossover · EMA 20/50…││OOS decay (in-sample vs out-of-sample Sharpe)│"
+"│   ││TREND · fast EMA crosses …││IS Sharpe -0.11 █  OOS Sharpe -1.19 ░░░░░░░░…│"
+"│   ││                          ││                                             │"
+"│   ││Entry rules               ││OOS fold return histogram                    │"
+"│   ││· fast EMA crosses above …││  -8.80%…  -4.00%  ████████████████████████ 6│"
+"│   ││Exit rules                ││  -4.00%…  +0.79%  ████████████████ 4        │"
+"│^K ││· fast EMA crosses below …││  +0.79%…  +5.59%   0                        │"
+"│^J ││Assumptions               ││  +5.59%… +10.38%   0                        │"
+"│ » ││· fills at the next bar o…││ +10.38%… +15.17%   0                        │"
+"╰───╯╰──────────────────────────╯╰─────────────────────────────────────────────╯"
+" quant@os:~$  :  cmd  ^K  palette  z  zoom  s  swap  F1  help  ^O  Exec Log (0) "

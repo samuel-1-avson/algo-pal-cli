@@ -77,6 +77,14 @@ fn workspace_letters_are_case_insensitive() {
 }
 
 #[test]
+fn f6_cycles_research_report_tabs() {
+    assert_eq!(
+        action_for_key(press(KeyCode::F(6))),
+        Some(Action::CycleResearchTab)
+    );
+}
+
+#[test]
 fn release_events_and_unknown_keys_are_ignored() {
     let release = KeyEvent {
         kind: KeyEventKind::Release,

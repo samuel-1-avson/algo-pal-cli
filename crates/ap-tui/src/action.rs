@@ -17,7 +17,7 @@ use ap_api::{
     BacktestRunRequest, CandlesQuery, CandlesResponse, DaemonSnapshot, HealthResponse,
     SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategySummary,
 };
-use ap_backtest::BacktestResult;
+use ap_backtest::{BacktestResult, CpcvResult, MonteCarloResult, WalkForwardResult};
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_data::MarketEvent;
 use std::time::Duration;
@@ -29,7 +29,7 @@ use crate::chrome::{RailCounts, RailMode, TelemetryMode};
 use crate::daemon::WatchedLedger;
 use crate::layout::Direction;
 use crate::preset::{LayoutPreset, LayoutProfile};
-use crate::state::{ChartStyle, OverlayPreset, PaneId, Workspace};
+use crate::state::{ChartStyle, OverlayPreset, PaneId, ResearchTab, Workspace};
 use crate::theme::ThemeName;
 use crate::widgets::chart::ChartScale;
 use crate::widgets::clock::MarketVenue;
@@ -56,6 +56,8 @@ pub enum RequestKind {
     MtfCandles,
     /// [`ap_api::ApiClient::run_backtest`].
     Backtest,
+    /// One offline research study (`walk_forward`, `cpcv`, `monte_carlo`).
+    Research,
     /// [`ap_api::ApiClient::sql_query`].
     Sql,
 }
@@ -71,9 +73,77 @@ impl RequestKind {
             Self::Candles => "candles",
             Self::MtfCandles => "mtf",
             Self::Backtest => "backtest",
+            Self::Research => "research",
             Self::Sql => "sql",
         }
     }
+}
+
+/// One offline research study runnable over the last backtest request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResearchStudy {
+    /// Rolling in-sample/out-of-sample walk-forward analysis.
+    WalkForward,
+    /// Combinatorial purged cross-validation.
+    Cpcv,
+    /// Seeded block-bootstrap Monte Carlo over trade returns.
+    MonteCarlo,
+}
+
+impl ResearchStudy {
+    /// Every study in tab order.
+    pub const ALL: [Self; 3] = [Self::WalkForward, Self::Cpcv, Self::MonteCarlo];
+
+    /// The short `:research` argument and guidance spelling.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::WalkForward => "wf",
+            Self::Cpcv => "cpcv",
+            Self::MonteCarlo => "mc",
+        }
+    }
+
+    /// Full display label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WalkForward => "Walk-Forward",
+            Self::Cpcv => "CPCV",
+            Self::MonteCarlo => "Monte Carlo",
+        }
+    }
+
+    /// The Research Report tab that shows this study.
+    #[must_use]
+    pub const fn tab(self) -> ResearchTab {
+        match self {
+            Self::WalkForward => ResearchTab::WalkForward,
+            Self::Cpcv => ResearchTab::Cpcv,
+            Self::MonteCarlo => ResearchTab::MonteCarlo,
+        }
+    }
+
+    /// The command that runs this study after a backtest.
+    #[must_use]
+    pub const fn command(self) -> &'static str {
+        match self {
+            Self::WalkForward => "research wf",
+            Self::Cpcv => "research cpcv",
+            Self::MonteCarlo => "research mc",
+        }
+    }
+}
+
+/// One completed research study, tagged with its kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResearchResult {
+    /// Result of [`ResearchStudy::WalkForward`].
+    WalkForward(Box<WalkForwardResult>),
+    /// Result of [`ResearchStudy::Cpcv`].
+    Cpcv(Box<CpcvResult>),
+    /// Result of [`ResearchStudy::MonteCarlo`].
+    MonteCarlo(Box<MonteCarloResult>),
 }
 
 /// Everything one off-thread indicator computation produced.
@@ -284,6 +354,12 @@ pub enum Action {
     },
     /// Replay a strategy over stored candles.
     RunBacktest(Box<BacktestRunRequest>),
+    /// Run one offline research study over the last backtest request.
+    RunResearchStudy(ResearchStudy),
+    /// Cycle the Research Report tab (`F6`).
+    CycleResearchTab,
+    /// Select one Research Report tab.
+    SetResearchTab(ResearchTab),
     /// A health probe succeeded.
     HealthLoaded(Box<HealthResponse>),
     /// The strategy listing arrived.
@@ -307,6 +383,13 @@ pub enum Action {
     },
     /// A backtest report arrived.
     BacktestFinished(Box<BacktestResult>),
+    /// One offline research study arrived.
+    ResearchFinished {
+        /// Which study produced `result`.
+        study: ResearchStudy,
+        /// Completed study payload.
+        result: Box<ResearchResult>,
+    },
     /// One API call failed.
     RequestFailed {
         /// Which call failed.
