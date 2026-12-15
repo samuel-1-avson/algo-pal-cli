@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "kill.status",
+  "params": {
+    "book": "MANUAL"
+  },
+  "auth": "fixture-proof"
+}

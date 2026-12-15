@@ -220,19 +220,7 @@ impl KrakenRest {
             message: format!("{shape} response body could not be read"),
         })?;
 
-        let envelope: Envelope =
-            serde_json::from_str(&body).map_err(|error| DataError::Protocol {
-                message: format!("{shape} payload: {error}"),
-            })?;
-
-        if !envelope.error.is_empty() {
-            return Err(DataError::Venue {
-                venue: ProviderId::Kraken,
-                message: format!("{shape}: {}", summarize_errors(&envelope.error)),
-            });
-        }
-
-        Ok(envelope.result)
+        decode_envelope(&body, shape)
     }
 }
 
@@ -471,6 +459,22 @@ fn sanitize_snippet(raw: &str) -> String {
         return format!("{collapsed}…");
     }
     collapsed
+}
+
+/// Decodes Kraken's `{error, result}` envelope, refusing a non-empty `error`.
+fn decode_envelope(body: &str, shape: &'static str) -> Result<Value, DataError> {
+    let envelope: Envelope = serde_json::from_str(body).map_err(|error| DataError::Protocol {
+        message: format!("{shape} payload: {error}"),
+    })?;
+
+    if !envelope.error.is_empty() {
+        return Err(DataError::Venue {
+            venue: ProviderId::Kraken,
+            message: format!("{shape}: {}", summarize_errors(&envelope.error)),
+        });
+    }
+
+    Ok(envelope.result)
 }
 
 /// Joins a Kraken `error` array into one bounded, sanitized line.
@@ -780,5 +784,144 @@ mod tests {
 
         // Anything not shaped like a row is left to the row parser to reject.
         assert!(!row_is_unpriced(&json!("last")));
+    }
+}
+
+/// Fuzz-only entrypoints for the Kraken REST body decoders.
+///
+/// Compiled only with the off-by-default `fuzz-parsers` feature. Each function
+/// decodes one raw response body exactly as the production adapter does after
+/// `get_json` returns, using the fixed `BTC/USD` pair mapping and a fixed
+/// received-at timestamp so fuzzing is deterministic and needs no network.
+#[cfg(feature = "fuzz-parsers")]
+pub(crate) mod fuzz {
+    use ap_core::enums::{ProviderId, Timeframe};
+    use jiff::Timestamp;
+    use serde::Deserialize;
+
+    use super::{
+        BookSnapshot, DataError, WireDepth, WireTicker, decode_envelope, kraken_pair_for_symbol,
+        parse_depth_side, parse_ohlc_row, row_is_unpriced, single_pair_result, ticker_price,
+        ticker_qty, venue_time_from_seconds,
+    };
+
+    /// Deterministic received-at stamp in Unix milliseconds.
+    const FIXED_NOW_MS: i64 = 1_796_511_400_000;
+
+    /// The internal symbol every wrapper requests.
+    const SYMBOL: &str = "BTC/USD";
+    /// Book depth requested by the wrapper.
+    const DEPTH: usize = 10;
+
+    /// Fixed instant used for `received_at`.
+    fn fixed_now() -> Result<Timestamp, DataError> {
+        Timestamp::from_millisecond(FIXED_NOW_MS).map_err(|error| DataError::Protocol {
+            message: format!("fuzz fixed clock: {error}"),
+        })
+    }
+
+    /// Decodes a `Ticker` response body, mirroring [`super::KrakenRest::ticker`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] on malformed JSON, a missing pair key,
+    /// wrong field shapes, or unparseable prices/quantities; [`DataError::Venue`]
+    /// when the envelope carries a non-empty `error` array.
+    pub fn parse_ticker_body(body: &str) -> Result<(), DataError> {
+        let pair = kraken_pair_for_symbol(SYMBOL)?;
+        let result = decode_envelope(body, "Ticker")?;
+        let wire_value = single_pair_result(&result, pair, "Ticker")?;
+        let wire = WireTicker::deserialize(wire_value).map_err(|error| DataError::Protocol {
+            message: format!("Ticker payload: {error}"),
+        })?;
+
+        let _ = ticker_price(&wire.a, "a")?;
+        let _ = ticker_qty(&wire.a, "a")?;
+        let _ = ticker_price(&wire.b, "b")?;
+        let _ = ticker_qty(&wire.b, "b")?;
+        let _ = ticker_price(&wire.c, "c")?;
+        Ok(())
+    }
+
+    /// Decodes a `Depth` response body into a validated book snapshot,
+    /// mirroring the decode-and-check half of [`super::KrakenRest::snapshot_book`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] on malformed JSON, a missing pair key,
+    /// bad levels or timestamps, an empty side, or a crossed book;
+    /// [`DataError::Venue`] for a non-empty `error` array.
+    pub fn parse_depth_body(body: &str) -> Result<(), DataError> {
+        let pair = kraken_pair_for_symbol(SYMBOL)?;
+        let result = decode_envelope(body, "Depth")?;
+        let wire_value = single_pair_result(&result, pair, "Depth")?;
+        let wire = WireDepth::deserialize(wire_value).map_err(|error| DataError::Protocol {
+            message: format!("Depth payload: {error}"),
+        })?;
+
+        let (bids, bid_seconds) = parse_depth_side(&wire.bids, "bid")?;
+        let (asks, ask_seconds) = parse_depth_side(&wire.asks, "ask")?;
+
+        let venue_time = bid_seconds
+            .into_iter()
+            .chain(ask_seconds)
+            .max()
+            .map(|seconds| venue_time_from_seconds(seconds, "Depth level timestamp"))
+            .transpose()?;
+
+        let mut book = BookSnapshot::new(
+            SYMBOL,
+            ProviderId::Kraken,
+            bids,
+            asks,
+            venue_time,
+            fixed_now()?,
+            None,
+        );
+
+        if book.bids.is_empty() || book.asks.is_empty() {
+            return Err(DataError::Protocol {
+                message: format!(
+                    "Depth {SYMBOL} has an empty side; an empty book is not a flat quote"
+                ),
+            });
+        }
+        if let (Some(bid), Some(ask)) = (book.best_bid(), book.best_ask())
+            && bid >= ask
+        {
+            return Err(DataError::Protocol {
+                message: format!("Depth {SYMBOL} is crossed: best bid {bid} >= best ask {ask}"),
+            });
+        }
+
+        book.bids.truncate(DEPTH);
+        book.asks.truncate(DEPTH);
+        Ok(())
+    }
+
+    /// Decodes an `OHLC` response body, mirroring the per-row parsing in
+    /// [`super::KrakenRest::backfill`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] on malformed JSON, a missing pair key,
+    /// a non-array series, or a bad row; [`DataError::Venue`] for a non-empty
+    /// `error` array.
+    pub fn parse_ohlc_body(body: &str) -> Result<(), DataError> {
+        let pair = kraken_pair_for_symbol(SYMBOL)?;
+        let result = decode_envelope(body, "OHLC")?;
+        let series = single_pair_result(&result, pair, "OHLC")?;
+        let rows = series.as_array().ok_or_else(|| DataError::Protocol {
+            message: "OHLC series is not an array".to_owned(),
+        })?;
+
+        let received_at = fixed_now()?;
+        for row in rows {
+            if row_is_unpriced(row) {
+                continue;
+            }
+            let _bar = parse_ohlc_row(row, SYMBOL, Timeframe::H1, received_at)?;
+        }
+        Ok(())
     }
 }

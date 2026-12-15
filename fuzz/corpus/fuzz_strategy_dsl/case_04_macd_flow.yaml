@@ -1,0 +1,13 @@
+name: macd_flow
+description: "MACD and money flow"
+entry:
+  conditions:
+    - macd_hist > 0
+    - cmf_20 > 0
+exit:
+  conditions:
+    - macd_hist < 0
+risk:
+  risk_per_trade_percent: 1.0
+  stop_loss_atr_multiplier: 2.0
+  leverage: 1

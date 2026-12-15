@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "risk.status",
+  "params": {},
+  "auth": "fixture-proof"
+}

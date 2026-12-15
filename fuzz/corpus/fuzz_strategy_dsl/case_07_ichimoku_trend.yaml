@@ -1,0 +1,14 @@
+name: ichimoku_trend
+description: "Ichimoku trend with VWAP"
+entry:
+  conditions:
+    - ichimoku_bullish
+    - close > vwap
+exit:
+  conditions:
+    - ichimoku_bearish
+risk:
+  risk_per_trade_percent: 0.75
+  stop_loss_atr_multiplier: 2.0
+  trailing_stop_atr_multiplier: 1.8
+  leverage: 1

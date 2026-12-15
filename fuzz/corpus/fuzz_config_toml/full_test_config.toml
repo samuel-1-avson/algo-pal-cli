@@ -1,0 +1,22 @@
+mode = "testnet"
+reporting_currency = "EUR"
+
+[risk]
+max_order_notional_usd = 750
+max_daily_loss_pct = 3.5
+max_gross_leverage = 4.0
+
+[alerts]
+desktop = true
+loss_warning_pct = 60
+
+[ai]
+monthly_budget_usd = 0
+
+[mcp]
+stdio = false
+
+[[mcp.clients]]
+name = "hermes"
+tier = "T1"
+expires = "2027-03-01"

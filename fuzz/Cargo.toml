@@ -1,0 +1,70 @@
+[package]
+name = "algopal-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ap-data = { path = "../crates/ap-data", features = ["fuzz-parsers"] }
+ap-api = { path = "../crates/ap-api", features = ["fuzz-parsers"] }
+ap-config = { path = "../crates/ap-config" }
+ap-strategy = { path = "../crates/ap-strategy" }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "fuzz_hyperliquid"
+path = "fuzz_targets/fuzz_hyperliquid.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_kraken"
+path = "fuzz_targets/fuzz_kraken.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_coinbase"
+path = "fuzz_targets/fuzz_coinbase.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_yahoo"
+path = "fuzz_targets/fuzz_yahoo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_config_toml"
+path = "fuzz_targets/fuzz_config_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_strategy_dsl"
+path = "fuzz_targets/fuzz_strategy_dsl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ipc_jsonrpc"
+path = "fuzz_targets/fuzz_ipc_jsonrpc.rs"
+test = false
+doc = false
+bench = false

@@ -10,6 +10,9 @@ description = "Venue data adapters, normalization, bar building, quality, and hi
 [features]
 default = []
 unofficial-sources = []
+# Enables fuzz-only parser entrypoints (`ap_data::fuzz_parsers`) and the Yahoo
+# adapter they wrap. Enabled only by the workspace-excluded `fuzz/` crate.
+fuzz-parsers = ["unofficial-sources"]
 
 [dependencies]
 ap-core = { path = "../ap-core" }

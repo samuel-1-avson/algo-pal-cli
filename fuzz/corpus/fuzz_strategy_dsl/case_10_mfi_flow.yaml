@@ -1,0 +1,14 @@
+name: mfi_flow
+description: "MFI flow with VWAP"
+entry:
+  conditions:
+    - mfi_14 < 30
+    - close > vwap
+exit:
+  conditions:
+    - mfi_14 > 70
+risk:
+  risk_per_trade_percent: 1.0
+  stop_loss_atr_multiplier: 3.0
+  cooldown_bars: 2
+  leverage: 1

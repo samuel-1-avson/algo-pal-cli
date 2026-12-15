@@ -607,3 +607,48 @@ mod tests {
         assert!(!capabilities.candles);
     }
 }
+
+/// Fuzz-only entrypoint for the Coinbase WebSocket frame parser.
+///
+/// Compiled only with the off-by-default `fuzz-parsers` feature. The wrapper
+/// calls the private [`parse_frame`] with the fixed `BTC-USD`/`AMP-USD` product
+/// map and a fixed simulated clock, so no socket or wall clock is touched.
+#[cfg(feature = "fuzz-parsers")]
+pub(crate) mod fuzz {
+    use std::collections::HashMap;
+
+    use ap_core::clock::SimClock;
+    use jiff::Timestamp;
+
+    use super::parse_frame;
+    use crate::source::DataError;
+
+    /// Deterministic clock stamp in Unix milliseconds.
+    const FIXED_NOW_MS: i64 = 1_796_511_400_000;
+
+    /// Fixed product-to-symbol map, mirroring the unit-test product set.
+    fn products() -> HashMap<String, String> {
+        let mut products = HashMap::new();
+        products.insert("BTC-USD".to_owned(), "BTC/USD".to_owned());
+        products.insert("AMP-USD".to_owned(), "AMP/USD".to_owned());
+        products
+    }
+
+    /// Parses one raw WebSocket text frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] for malformed JSON or decimals, and
+    /// [`DataError::Venue`] for a venue `error` frame, exactly as the adapter
+    /// does on the live socket.
+    pub fn parse_ws_frame(text: &str) -> Result<(), DataError> {
+        let now =
+            Timestamp::from_millisecond(FIXED_NOW_MS).map_err(|error| DataError::Protocol {
+                message: format!("fuzz fixed clock: {error}"),
+            })?;
+        let clock = SimClock::fixed(now);
+        let products = products();
+        let _event = parse_frame(text, &products, &clock)?;
+        Ok(())
+    }
+}

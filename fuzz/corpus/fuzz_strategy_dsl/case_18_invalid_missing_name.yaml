@@ -1,0 +1,12 @@
+name: 
+description: "No name"
+entry:
+  conditions:
+    - supertrend_up
+exit:
+  conditions:
+    - supertrend_down
+risk:
+  risk_per_trade_percent: 1.0
+  stop_loss_atr_multiplier: 2.0
+  leverage: 1

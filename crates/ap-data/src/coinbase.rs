@@ -807,3 +807,41 @@ mod tests {
         assert!(parse_candles("[] []").is_err());
     }
 }
+
+/// Fuzz-only entrypoints for the Coinbase Exchange candle body parser.
+///
+/// Compiled only with the off-by-default `fuzz-parsers` feature. The wrapper
+/// runs the exact private [`parse_candles`] scanner and converts every row via
+/// [`WireCandle::into_bar`] with a fixed symbol, timeframe, and received-at
+/// timestamp, so no network or clock is involved.
+#[cfg(feature = "fuzz-parsers")]
+pub(crate) mod fuzz {
+    use ap_core::enums::Timeframe;
+    use jiff::Timestamp;
+
+    use super::{DataError, parse_candles};
+
+    /// Deterministic received-at stamp in Unix milliseconds.
+    const FIXED_NOW_MS: i64 = 1_796_511_400_000;
+
+    /// The internal symbol the wrapper assigns to every parsed row.
+    const SYMBOL: &str = "BTC/USD";
+
+    /// Parses a Coinbase candles response body into bars.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] for any scanner or row conversion error,
+    /// exactly as the production `candles` method does.
+    pub fn parse_candles_body(body: &str) -> Result<(), DataError> {
+        let received_at =
+            Timestamp::from_millisecond(FIXED_NOW_MS).map_err(|error| DataError::Protocol {
+                message: format!("fuzz fixed clock: {error}"),
+            })?;
+        let rows = parse_candles(body)?;
+        for row in rows {
+            let _bar = row.into_bar(SYMBOL, Timeframe::H1, received_at)?;
+        }
+        Ok(())
+    }
+}

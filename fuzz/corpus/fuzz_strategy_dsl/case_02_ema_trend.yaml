@@ -1,0 +1,13 @@
+name: ema_trend
+description: "EMA trend with ADX filter"
+entry:
+  conditions:
+    - ema_20 > ema_50
+    - adx_14 > 20
+exit:
+  conditions:
+    - ema_20 < ema_50
+risk:
+  risk_per_trade_percent: 1.0
+  stop_loss_atr_multiplier: 2.0
+  leverage: 1

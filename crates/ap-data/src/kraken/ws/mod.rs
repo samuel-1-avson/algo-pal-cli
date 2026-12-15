@@ -88,3 +88,67 @@ pub use messages::{
 };
 pub use parser::{WsMessageParser, book_checksum};
 pub use transport::KrakenWs;
+
+/// Fuzz-only entrypoint for the Kraken WebSocket v2 frame parser.
+///
+/// Compiled only with the off-by-default `fuzz-parsers` feature. The wrapper
+/// subscribes to `BTC/USD` on the default `ticker` + `book` + `trade` channels
+/// and feeds one frame (`text` without newlines) or a sequence of
+/// newline-separated frames through a single parser instance, so a recorded
+/// book snapshot plus update chain exercises the checksum/state path.
+#[cfg(feature = "fuzz-parsers")]
+pub(crate) mod fuzz {
+    use std::sync::Arc;
+
+    use ap_core::Clock;
+    use ap_core::clock::SimClock;
+    use jiff::Timestamp;
+
+    use super::{WsChannels, WsMessageParser};
+    use crate::source::DataError;
+
+    /// Deterministic parser clock in Unix milliseconds.
+    const FIXED_NOW_MS: i64 = 1_796_511_400_000;
+
+    /// The single symbol the wrapper subscribes to.
+    const SYMBOL: &str = "BTC/USD";
+
+    /// Builds a fresh parser over the default channels and clock.
+    fn parser(clock: Arc<dyn Clock>) -> Result<WsMessageParser, DataError> {
+        let symbols = [SYMBOL.to_owned()];
+        WsMessageParser::new(&symbols, &WsChannels::defaults(), clock)
+    }
+
+    /// Parses one frame or a newline-separated frame sequence.
+    ///
+    /// A single frame propagates its parse error so error construction is part
+    /// of the fuzzed surface. A multi-frame input is fed sequentially through
+    /// one parser; a bad line is skipped so later lines still exercise state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] for a malformed single frame, as
+    /// produced by [`WsMessageParser::parse`].
+    pub fn parse_ws_frames(text: &str) -> Result<usize, DataError> {
+        let now =
+            Timestamp::from_millisecond(FIXED_NOW_MS).map_err(|error| DataError::Protocol {
+                message: format!("fuzz fixed clock: {error}"),
+            })?;
+        let clock: Arc<dyn Clock> = Arc::new(SimClock::fixed(now));
+
+        if !text.contains('\n') {
+            let mut parser = parser(clock)?;
+            let outcome = parser.parse(text)?;
+            return Ok(outcome.events.len() + outcome.resubscribe.len());
+        }
+
+        let mut parser = parser(clock)?;
+        let mut count = 0usize;
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            if let Ok(outcome) = parser.parse(line) {
+                count += outcome.events.len() + outcome.resubscribe.len();
+            }
+        }
+        Ok(count)
+    }
+}

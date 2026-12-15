@@ -1,0 +1,31 @@
+# config.toml (excerpt)
+mode = "paper"                       # paper | testnet  (live requires a build with the `live` feature)
+timezone = "UTC"                     # trading-day boundary for risk
+reporting_currency = "USD"           # USD | EUR | GBP | GHS
+
+[risk]
+max_order_notional_usd = 5000
+max_daily_loss_pct = 2.0
+max_drawdown_pct = 10.0
+max_gross_leverage = 2.0
+
+[alerts]                        # what the daemon tells its owner (D-109)
+desktop = true                  # also as a desktop notification
+loss_warning_pct = 80           # percent of a loss limit
+
+[ai]
+default_provider = "anthropic"
+monthly_budget_usd = 25
+[ai.providers.anthropic]
+key = "keyring:anthropic"
+[ai.providers.ollama]
+base_url = "http://127.0.0.1:11434"
+
+[mcp]
+stdio = true
+http = { enabled = false, bind = "127.0.0.1:7878" }
+
+[[mcp.clients]]
+name = "hermes"
+tier = "T1"
+expires = "2027-03-01"

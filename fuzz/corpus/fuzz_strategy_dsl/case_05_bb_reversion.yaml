@@ -1,0 +1,14 @@
+name: bb_reversion
+description: "Bollinger mean reversion"
+entry:
+  conditions:
+    - close < bb_lower
+    - rsi_14 < 35
+exit:
+  conditions:
+    - close > ema_20
+risk:
+  risk_per_trade_percent: 1.5
+  stop_loss_atr_multiplier: 2.5
+  take_profit_rr: 2.0
+  leverage: 1

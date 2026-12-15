@@ -1,0 +1,13 @@
+name: leverage_clamp
+description: "Parser clamps leverage above 1x"
+entry:
+  conditions:
+    - supertrend_up
+    - macd_hist > 0
+exit:
+  conditions:
+    - supertrend_down
+risk:
+  risk_per_trade_percent: 3.5
+  stop_loss_atr_multiplier: 6.0
+  leverage: 3

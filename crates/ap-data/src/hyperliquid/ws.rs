@@ -1589,3 +1589,69 @@ fn non_negative_qty(raw: &str, field: &'static str) -> Result<Qty, DataError> {
     }
     Ok(qty)
 }
+
+/// Fuzz-only entrypoint for the Hyperliquid WebSocket frame parser.
+///
+/// Compiled only with the off-by-default `fuzz-parsers` feature. The wrapper
+/// subscribes to `BTC/USD` on `allMids`, `trades`, `l2Book`, and the `1h`
+/// candle channel, and feeds one frame (`text` without newlines) or a sequence
+/// of newline-separated frames through a single parser instance so stateful
+/// candle and book paths are exercised deterministically.
+#[cfg(feature = "fuzz-parsers")]
+pub(crate) mod fuzz {
+    use std::sync::Arc;
+
+    use ap_core::Clock;
+    use ap_core::clock::SimClock;
+    use ap_core::enums::Timeframe;
+    use jiff::Timestamp;
+
+    use super::{WsChannels, WsMessageParser};
+    use crate::source::DataError;
+
+    /// Deterministic parser clock in Unix milliseconds.
+    const FIXED_NOW_MS: i64 = 1_796_511_400_000;
+
+    /// The single symbol the wrapper subscribes to.
+    const SYMBOL: &str = "BTC/USD";
+
+    /// Builds a fresh parser over the fixed channel set and clock.
+    fn parser(clock: Arc<dyn Clock>) -> Result<WsMessageParser, DataError> {
+        let symbols = [SYMBOL.to_owned()];
+        let channels = WsChannels::defaults().with_candle(Timeframe::H1);
+        WsMessageParser::new(&symbols, &channels, clock)
+    }
+
+    /// Parses one frame or a newline-separated frame sequence.
+    ///
+    /// A single frame propagates its parse error so error construction is part
+    /// of the fuzzed surface. A multi-frame input is fed sequentially through
+    /// one parser; a bad line is skipped so later lines still exercise state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] or [`DataError::Venue`] for a malformed
+    /// single frame, as produced by [`WsMessageParser::parse`].
+    pub fn parse_ws_frames(text: &str) -> Result<usize, DataError> {
+        let now =
+            Timestamp::from_millisecond(FIXED_NOW_MS).map_err(|error| DataError::Protocol {
+                message: format!("fuzz fixed clock: {error}"),
+            })?;
+        let clock: Arc<dyn Clock> = Arc::new(SimClock::fixed(now));
+
+        if !text.contains('\n') {
+            let parser = parser(clock)?;
+            let events = parser.parse(text)?;
+            return Ok(events.len());
+        }
+
+        let parser = parser(clock)?;
+        let mut count = 0usize;
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            if let Ok(events) = parser.parse(line) {
+                count += events.len();
+            }
+        }
+        Ok(count)
+    }
+}

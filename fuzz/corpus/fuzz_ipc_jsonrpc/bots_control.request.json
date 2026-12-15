@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "bots.control",
+  "params": {
+    "id": "bot-0001",
+    "control": "pause"
+  },
+  "auth": "fixture-proof"
+}

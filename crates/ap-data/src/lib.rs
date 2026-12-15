@@ -36,6 +36,10 @@ pub mod types;
 #[cfg(feature = "unofficial-sources")]
 pub mod yahoo;
 
+/// Fuzz-only parser entrypoints behind the off-by-default `fuzz-parsers` feature.
+#[cfg(feature = "fuzz-parsers")]
+pub mod fuzz_parsers;
+
 pub use bar_builder::{BarBuilder, BarBuilderConfig, build_bars};
 pub use coinbase::{COINBASE_EXCHANGE, COINBASE_PRODUCTS, CoinbaseRest, MAX_COINBASE_PAGES};
 pub use failover::{ChainMember, FailoverPolicy, FailoverSource, FailoverState, SwitchReason};

@@ -1510,3 +1510,62 @@ mod tests {
         );
     }
 }
+
+/// Fuzz-only entrypoint for the Yahoo Finance chart JSON decoder.
+///
+/// Compiled only with the off-by-default `fuzz-parsers` feature (which also
+/// enables `unofficial-sources`). A raw chart body is decoded through the same
+/// envelope unwrap and [`parse_chart`] path as the live `normalize` step,
+/// resolving the instrument from the echoed `meta.symbol` and using a fixed
+/// clock far enough in the future that fixture bars are closed.
+#[cfg(feature = "fuzz-parsers")]
+pub(crate) mod fuzz {
+    use ap_core::enums::Timeframe;
+    use jiff::Timestamp;
+
+    use super::{ChartEnvelope, YAHOO_INSTRUMENTS, parse_chart, session_filter, unwrap_chart};
+    use crate::source::DataError;
+
+    /// Deterministic "now" in Unix milliseconds (2033-05-18), after all
+    /// recorded fixture stamps.
+    const FIXED_NOW_MS: i64 = 2_000_000_000_000;
+
+    /// Parses a Yahoo chart response body into session-filtered 1h bars.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] on invalid JSON, a malformed chart
+    /// result, a missing or unmapped `meta.symbol`, or a bad/HLC row, and
+    /// [`DataError::Venue`] when the chart carries an API error.
+    pub fn parse_chart_body(body: &str) -> Result<(), DataError> {
+        let envelope: ChartEnvelope =
+            serde_json::from_str(body).map_err(|error| DataError::Protocol {
+                message: format!("chart payload: {error}"),
+            })?;
+        let result = unwrap_chart(envelope)?;
+        let meta_symbol = result
+            .meta
+            .symbol
+            .as_deref()
+            .ok_or_else(|| DataError::Protocol {
+                message: "chart meta.symbol is missing".to_owned(),
+            })?;
+        let Some(instrument) = YAHOO_INSTRUMENTS
+            .iter()
+            .find(|instrument| instrument.accepts_meta_symbol(meta_symbol))
+        else {
+            return Err(DataError::Protocol {
+                message: format!(
+                    "chart meta.symbol {meta_symbol:?} is not in the Yahoo symbol map"
+                ),
+            });
+        };
+        let now =
+            Timestamp::from_millisecond(FIXED_NOW_MS).map_err(|error| DataError::Protocol {
+                message: format!("fuzz fixed clock: {error}"),
+            })?;
+        let mut bars = parse_chart(&result, instrument, Timeframe::H1, now)?;
+        session_filter(&mut bars, instrument.session);
+        Ok(())
+    }
+}

@@ -226,22 +226,7 @@ impl HyperliquidRest {
         let request = json!({ "type": "metaAndAssetCtxs" });
         let (meta, contexts): WireMetaAndAssetContexts =
             self.post_info(&request, "metaAndAssetCtxs").await?;
-
-        if meta.universe.len() != contexts.len() {
-            return Err(DataError::Protocol {
-                message: format!(
-                    "metaAndAssetCtxs universe has {} assets but {} contexts; refusing to pair by index",
-                    meta.universe.len(),
-                    contexts.len()
-                ),
-            });
-        }
-
-        meta.universe
-            .into_iter()
-            .zip(contexts)
-            .map(|(asset, context)| AssetContext::from_wire(asset.name, context))
-            .collect()
+        pair_meta_and_asset_contexts(meta, contexts)
     }
 
     /// Fetches one coin's context, failing closed when the venue does not list it.
@@ -391,58 +376,87 @@ impl MarketDataSource for HyperliquidRest {
 
         let payload = json!({ "type": "l2Book", "coin": coin });
         let wire: WireBook = self.post_info(&payload, "l2Book").await?;
-
-        if wire.coin != coin {
-            return Err(DataError::Protocol {
-                message: format!(
-                    "l2Book returned coin {:?} for a {coin:?} request",
-                    wire.coin
-                ),
-            });
-        }
-        let venue_time = venue_instant(wire.time, "l2Book.time")?;
-        let received_at = self.clock.now();
-
-        let [bid_levels, ask_levels] = wire.levels;
-        let bids = bid_levels
-            .into_iter()
-            .map(|level| level.into_book_level("bid"))
-            .collect::<Result<Vec<_>, _>>()?;
-        let asks = ask_levels
-            .into_iter()
-            .map(|level| level.into_book_level("ask"))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        if bids.is_empty() || asks.is_empty() {
-            return Err(DataError::Protocol {
-                message: format!(
-                    "l2Book {coin} has an empty side; an empty book is not a flat quote"
-                ),
-            });
-        }
-
-        let mut book = BookSnapshot::new(
-            symbol,
-            ProviderId::Hyperliquid,
-            bids,
-            asks,
-            Some(venue_time),
-            received_at,
-            None,
-        );
-
-        if let (Some(bid), Some(ask)) = (book.best_bid(), book.best_ask())
-            && bid >= ask
-        {
-            return Err(DataError::Protocol {
-                message: format!("l2Book {coin} is crossed: best bid {bid} >= best ask {ask}"),
-            });
-        }
-
-        book.bids.truncate(depth);
-        book.asks.truncate(depth);
-        Ok(book)
+        decode_l2_book(wire, symbol, coin, depth, self.clock.now())
     }
+}
+
+/// Pairs the positional `meta.universe[]` and `ctxs[]` arrays by index.
+fn pair_meta_and_asset_contexts(
+    meta: WireMeta,
+    contexts: Vec<WireAssetContext>,
+) -> Result<Vec<AssetContext>, DataError> {
+    if meta.universe.len() != contexts.len() {
+        return Err(DataError::Protocol {
+            message: format!(
+                "metaAndAssetCtxs universe has {} assets but {} contexts; refusing to pair by index",
+                meta.universe.len(),
+                contexts.len()
+            ),
+        });
+    }
+
+    meta.universe
+        .into_iter()
+        .zip(contexts)
+        .map(|(asset, context)| AssetContext::from_wire(asset.name, context))
+        .collect()
+}
+
+/// Turns a decoded `l2Book` payload into a validated, truncated snapshot.
+fn decode_l2_book(
+    wire: WireBook,
+    symbol: &str,
+    coin: &str,
+    depth: usize,
+    received_at: Timestamp,
+) -> Result<BookSnapshot, DataError> {
+    if wire.coin != coin {
+        return Err(DataError::Protocol {
+            message: format!(
+                "l2Book returned coin {:?} for a {coin:?} request",
+                wire.coin
+            ),
+        });
+    }
+    let venue_time = venue_instant(wire.time, "l2Book.time")?;
+
+    let [bid_levels, ask_levels] = wire.levels;
+    let bids = bid_levels
+        .into_iter()
+        .map(|level| level.into_book_level("bid"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let asks = ask_levels
+        .into_iter()
+        .map(|level| level.into_book_level("ask"))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if bids.is_empty() || asks.is_empty() {
+        return Err(DataError::Protocol {
+            message: format!("l2Book {coin} has an empty side; an empty book is not a flat quote"),
+        });
+    }
+
+    let mut book = BookSnapshot::new(
+        symbol,
+        ProviderId::Hyperliquid,
+        bids,
+        asks,
+        Some(venue_time),
+        received_at,
+        None,
+    );
+
+    if let (Some(bid), Some(ask)) = (book.best_bid(), book.best_ask())
+        && bid >= ask
+    {
+        return Err(DataError::Protocol {
+            message: format!("l2Book {coin} is crossed: best bid {bid} >= best ask {ask}"),
+        });
+    }
+
+    book.bids.truncate(depth);
+    book.asks.truncate(depth);
+    Ok(book)
 }
 
 /// Market-data interval string for a [`Timeframe`].
@@ -758,5 +772,97 @@ impl WireLevel {
             });
         }
         Ok(BookLevel::with_orders(price, qty, self.n))
+    }
+}
+
+/// Fuzz-only entrypoints for the Hyperliquid REST body decoders.
+///
+/// Compiled only with the off-by-default `fuzz-parsers` feature. Each function
+/// decodes one raw response body exactly as the production adapter would after
+/// `post_info` returns, using fixed request constants and a fixed received-at
+/// timestamp so fuzzing is deterministic and needs no network or clock.
+#[cfg(feature = "fuzz-parsers")]
+pub(crate) mod fuzz {
+    use ap_core::enums::Timeframe;
+    use jiff::Timestamp;
+
+    use super::{
+        DataError, WireBook, WireCandle, WireMetaAndAssetContexts, decode_l2_book,
+        pair_meta_and_asset_contexts,
+    };
+
+    /// Deterministic received-at stamp: 2026-12-11T08:09:02Z in Unix ms.
+    const FIXED_NOW_MS: i64 = 1_796_511_400_000;
+
+    /// The internal symbol and venue coin the fixed wrappers request.
+    const SYMBOL: &str = "BTC/USD";
+    /// The Hyperliquid coin name for [`SYMBOL`].
+    const COIN: &str = "BTC";
+    /// Book depth requested by the wrapper.
+    const DEPTH: usize = 10;
+
+    /// Fixed instant used for `received_at`; fails only if the constant is out
+    /// of `jiff::Timestamp` range, which is impossible for the value above.
+    fn fixed_now() -> Result<Timestamp, DataError> {
+        Timestamp::from_millisecond(FIXED_NOW_MS).map_err(|error| DataError::Protocol {
+            message: format!("fuzz fixed clock: {error}"),
+        })
+    }
+
+    /// Decodes a `metaAndAssetCtxs` response body and pairs each asset with its
+    /// positional context, mirroring [`super::HyperliquidRest::meta_and_asset_ctxs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] on invalid JSON, mismatched array
+    /// lengths, or an unparseable numeric field.
+    pub fn parse_meta_and_asset_ctxs_body(body: &str) -> Result<(), DataError> {
+        let (meta, contexts): WireMetaAndAssetContexts =
+            serde_json::from_str(body).map_err(|error| DataError::Protocol {
+                message: format!("metaAndAssetCtxs payload: {error}"),
+            })?;
+        let _contexts = pair_meta_and_asset_contexts(meta, contexts)?;
+        Ok(())
+    }
+
+    /// Decodes a `candleSnapshot` response body into bars, mirroring the
+    /// per-candle validation in [`super::HyperliquidRest::backfill`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] on invalid JSON, a row for another
+    /// coin/interval, or an unparseable or non-positive numeric field.
+    pub fn parse_candles_body(body: &str) -> Result<(), DataError> {
+        let received_at = fixed_now()?;
+        let candles: Vec<WireCandle> =
+            serde_json::from_str(body).map_err(|error| DataError::Protocol {
+                message: format!("candleSnapshot payload: {error}"),
+            })?;
+        for candle in candles {
+            if candle.s != COIN || candle.i != "1h" {
+                return Err(DataError::Protocol {
+                    message: format!(
+                        "candleSnapshot returned {} {} for a {COIN} 1h request",
+                        candle.s, candle.i
+                    ),
+                });
+            }
+            let _bar = candle.into_bar(SYMBOL.to_owned(), Timeframe::H1, received_at)?;
+        }
+        Ok(())
+    }
+
+    /// Decodes an `l2Book` response body into a validated book snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataError::Protocol`] on invalid JSON, wrong coin, bad venue
+    /// time, empty/crossed book, or an unparseable level.
+    pub fn parse_l2_book_body(body: &str) -> Result<(), DataError> {
+        let wire: WireBook = serde_json::from_str(body).map_err(|error| DataError::Protocol {
+            message: format!("l2Book payload: {error}"),
+        })?;
+        let _book = decode_l2_book(wire, SYMBOL, COIN, DEPTH, fixed_now()?)?;
+        Ok(())
     }
 }
