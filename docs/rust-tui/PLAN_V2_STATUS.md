@@ -7,13 +7,13 @@
 
 | Field | Value |
 | --- | --- |
-| **Active branch** | `phase-5/engine-oms-risk` (tracked by `origin/phase-5/engine-oms-risk`, pushed through `64a359a`; docs commit follows) |
-| **Baseline commit** | `64a359a` (`O-04` TUI robustness on `1d22cfb` `V-04` IPC contract freeze on `9ae7045` `V-03` fuzz targets on `6cf1ed7` `V-02` pinned workflows on `8bd5f45` `V-01` preflight on `1120d1b` `O-01a` installer/packaging on `633fc95` `V-02a` licenses/metadata on `6c5ab04` `O-01` docs on `55137b5` `T-00a` slices 2–8) |
-| **Active package / slice** | `V-03` (`9ae7045`) and `O-04` (`64a359a`) **DONE + COMMITTED**; `V-04` (`1d22cfb`) **IN PROGRESS** — strict IPC v1 schema and golden fixtures landed, pre-D-111 versionless fallback kept with deprecation warning until after Run 4 / `T-04` (`B-76`); `V-02` (`6cf1ed7`) workflows pinned but hosted 3-OS run **BLOCKED** on GitHub Actions billing (DEC-01); next safe package: `P-00a` OS keyring secrets + IPC token rotation CLI |
+| **Active branch** | `phase-5/engine-oms-risk` (tracked by `origin/phase-5/engine-oms-risk`, pushed through `8f51c6b`; docs commit follows) |
+| **Baseline commit** | `8f51c6b` (`P-00a` on `64a359a` `O-04` TUI robustness, on `1d22cfb` `V-04` IPC contract freeze, on `9ae7045` `V-03` fuzz targets, on `6cf1ed7` `V-02` pinned workflows, on `8bd5f45` `V-01` preflight, on `1120d1b` `O-01a` installer/packaging, on `633fc95` `V-02a` licenses/metadata, on `6c5ab04` `O-01` docs, on `55137b5` `T-00a` slices 2–8) |
+| **Active package / slice** | `P-00a` (`8f51c6b`) **DONE + COMMITTED**; next safe package: `P-00b` DuckDB schema migrations (`B-02`). `V-04` (`1d22cfb`) strict IPC v1 schema and golden fixtures landed, pre-D-111 versionless fallback kept with deprecation warning until after Run 4 / `T-04` (`B-76`); `V-02` (`6cf1ed7`) workflows pinned but hosted 3-OS run **BLOCKED** on GitHub Actions billing (DEC-01) |
 | **Active Run 4 Guardrail** | **DO NOT TOUCH** `C:\Users\samue\.algopal\soak-e07c` (pid 19480, scheduled task `Algo Pal daemon check (7-day run)`, `bin\algopal-20261214.exe`). Ends **`2026-12-21T03:30Z`**. Read-only inspection only. |
-| **Next doc IDs** | Decision: **`D-130`** · Backlog: **`B-77`** (`B-73` closed by `O-04`; `B-76` tracks post-Run-4 removal of the pre-D-111 IPC fallback) |
-| **Last known full gate** | `2026-12-15 01:01Z` PowerShell `preflight.ps1 --stamp` (dirty tree at `5cf3a61` carrying `V-03`/`V-04`/`O-04`, now committed `9ae7045`/`1d22cfb`/`64a359a`): **overall PASS** in 35m54s — fmt 7.8s, clippy 85.4s, nextest 595.5s (**2,371 passed, 10 skipped**), parity 31s (6/6), doctests 43.8s, deny 16.4s, audit 9.0s, coverage 1,362.5s (**88.66% line**); stamp at `target/preflight-stamp.json` |
-| **Build target & cleanup** | `CARGO_TARGET_DIR` = `C:/Users/samue/.algopal-audit-20261213/target` plus `llvm-cov-target` coverage build; `C:` free ~38 GB after the 2026-12-15 PDB cleanup (above 15 GB floor) · Cleanup: `bash scripts/dev/plan-gate.sh cleanup --dry-run` |
+| **Next doc IDs** | Decision: **`D-131`** · Backlog: **`B-78`** (`B-73` closed by `O-04`; `B-76` tracks post-Run-4 removal of the pre-D-111 IPC fallback; `B-77` tracks real macOS/Linux keyring smoke once CI/hosts exist) |
+| **Last known full gate** | `2026-12-15` `bash scripts/dev/plan-gate.sh full --no-cleanup` on `8f51c6b`: **FULL GATE PASSED** — fmt exit 0 (3s), clippy exit 0 (10s), nextest **2,385 passed, 10 skipped** (80s), parity **6/6** (5s), doctests exit 0 (20s), deny exit 0 (15s), audit exit 0 (9s); `C:` free ~61 GB |
+| **Build target & cleanup** | `CARGO_TARGET_DIR` = `C:/Users/samue/.algopal-audit-20261213/target` plus `llvm-cov-target` coverage build; `C:` free ~61 GB after the 2026-12-15 PDB cleanup (above 15 GB floor) · Cleanup: `bash scripts/dev/plan-gate.sh cleanup --dry-run` |
 | **Owner-approved operating protocol (2026-12-14, `D-120`)** | Lead commits each finished gated slice locally without a per-commit ask; approved commits are pushed to `origin/phase-5/engine-oms-risk` as we go; merge, tags/releases, branch ops, deletes, history rewrites and stopping live services still need a fresh yes (one action each). Cleanup `--apply` freely; `--prune-pdbs` only when C: free < 15 GB. Up to 5 parallel subagents on disjoint crates; one full gate per integrated wave; branch stays `phase-5/engine-oms-risk`; `T-01` closeout pre-approved at `2026-12-21T03:30Z` (never before). |
 
 ### Gate Progress Summary (45 Core + 2 Optional = 47 Packages)
@@ -25,7 +25,7 @@
 | **G3 — Research Depth** | `R-01a..R-04` (+ opt `R-05`) | 0 | 0 | 5 (+1 opt) | Queued after `T-01` |
 | **G4 — Onboarding & Ops** | `O-01..O-05` (6 pkgs) | 3 (`O-01` `6c5ab04`, `O-01a` `1120d1b`, `O-04` `64a359a`) | 0 | 3 | `O-02` needs `T-01`; `O-03` needs `T-03`+`T-07a`; `O-05` needs `O-02`+`V-05` |
 | **G5 — Audited MCP** | `M-01..M-07` (+ opt `M-08`) | 0 | 0 | 7 (+1 opt) | Queued after `V-04` + `T-04` |
-| **G6 — Plugins & Hosts** | `P-00a..P-05` (6 pkgs) | 0 | 0 | 6 | Queued after `V-01` / `M-05` |
+| **G6 — Plugins & Hosts** | `P-00a..P-05` (6 pkgs) | 1 (`P-00a` `8f51c6b`) | 0 | 5 | `P-00a` done; `P-01` next in WS6 |
 | **G7 — Venue Realism** | `N-01..N-04` (4 pkgs) | 0 | 0 | 4 | Queued after `T-03`, `T-07a`, `P-00a` |
 
 ---
@@ -111,7 +111,7 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 ### WS6 — Plugins & Agent Hosts (Gate G6)
 | Status | ID | Package | Deps | Run 4 Constraint | Commit(s) | Notes |
 | :---: | --- | --- | --- | --- | --- | --- |
-| `[ ]` | `P-00a` | OS keyring secrets + IPC token rotation CLI | `V-01` | **SAFE NOW** (after `V-01`) | — | — |
+| `[x]` | `P-00a` | OS keyring creds + IPC token rotation CLI | `V-01` | **SAFE NOW** (after `V-01`) | `8f51c6b` | DONE 2026-12-15 (D-130); `algopal creds`/`secrets`, `daemon rotate-auth`, real Windows keyring smoke PASS |
 | `[ ]` | `P-01` | Sandboxed Extism WASM plugin host | `M-05`, `P-00a` | — | — | — |
 | `[ ]` | `P-02` | Six plugin kinds (indicator, strategy, risk, feed, exporter, alert) | `P-01` | — | — | — |
 | `[ ]` | `P-03` | Plugin CLI & signed local/remote registry | `P-01` | — | — | — |
@@ -200,6 +200,16 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 - **Not tested:** hosted GitHub Actions runs (owner billing lock DEC-01); Linux/macOS builds; fuzzing beyond 100,000 runs/target locally (nightly workflow covers scheduled longer runs); pre-D-111 versionless IPC fallback removal (deferred until after Run 4 / `T-04`, `B-76`); Run 4 untouched (read-only guardrail respected).
 - **Commit:** `9ae7045` (`V-03`), `1d22cfb` (`V-04` partial), `64a359a` (`O-04`); docs commit follows.
 - **Next exact step:** `P-00a` (OS keyring secrets + IPC token rotation CLI); then after `2026-12-21T03:30Z`, close Run 4 (`T-01`) and remove the pre-D-111 fallback in `V-04` (`B-76`).
+
+### Entry 006 — 2026-12-15 (`P-00a` OS keyring creds + IPC token rotation CLI)
+- **Status:** DONE + COMMITTED (`8f51c6b`); full gate PASS; docs commit follows.
+- **RED / failure proof:** the behavioural tests were authored alongside the feature, so no clean initial RED capture was recorded. Gates then failed for the right reasons during integration: clippy flagged `ap-api` `type_complexity`, `ap-cli` panic/unneeded conversion and moved error argument; `cargo deny` rejected the newly added `keyring` v1 graph on unmaintained `zbus_names`/`zvariant` advisories. Each was fixed at root cause and re-run green.
+- **Changes:** `crates/ap-config/src/secrets.rs` (+ `secrets/tests.rs`, 7 tests): `SecretStore` with OS keyring backend, `ALGOPAL_SECRET_<UPPER_NAME>` fallback when the keyring is unavailable or has no entry, validated `SecretName`, atomic validated index through `jiff` temp files, env reload so `set`/env precedence behaves consistently; direct `keyring-core` + `windows-native-keyring-store` / `apple-native-keyring-store` providers, Linux via `secret-tool` (Secret Service), unsupported OS returns unavailable. `crates/ap-api/src/ipc.rs`: key sets keep current + previous keys under one lock with bounded grace; atomic rewrite of both token files and request trigger file; JSON security events `security.auth_rotated` / `security.auth_rotation_failed` with no token material; 2 rotation tests. `crates/ap-cli`: `algopal secrets` with visible alias `creds` (`set`/`get`/`delete`/`list`), no-echo terminal prompt or non-echoed stdin for `set`, value printed only by `get`, `daemon rotate-auth`, 4 command tests + 2 integration/e2e tests. `docs/rust-tui/PROGRESS.md` `D-130`, `B-77`.
+- **Verification:** cross-target `cargo check -p ap-config --target x86_64-unknown-linux-gnu` and `--target x86_64-apple-darwin` PASS; targeted credential/rotation tests PASS; real `algopal.exe` on isolated scratch dirs: `printf` stdin `secrets set p00a-smoke-<pid>` stored in Windows Credential Manager, `secrets list` showed only the name, `creds get` matched (no value echoed by set/list/delete), `secrets delete` removed it and a later `get` exited missing; full `bash scripts/dev/plan-gate.sh full --no-cleanup` on `8f51c6b`: **FULL GATE PASSED** — fmt 3s, clippy 10s, nextest **2,385 passed, 10 skipped** (80s), parity **6/6** (5s), doctests 20s, deny 15s, audit 9s.
+- **Cleanup:** `libduckdb-sys` artifacts preserved (`--no-cleanup`); C: free ~61 GB. Deleted the smoke entry from Windows Credential Manager.
+- **Not tested:** real macOS Keychain and Linux Secret Service runtime smoke (cross-target compilation only; tracked as `B-77` because hosted Actions are blocked by `DEC-01`); locked/unavailable keyring on Windows live host (hermetic fallback tests use in-memory unavailable backend). Run 4 untouched.
+- **Commit:** `8f51c6b` (`feat(ap-config): add OS keyring credentials and IPC token rotation [P-00a]`); docs commit follows.
+- **Next exact step:** `P-00b` DuckDB schema migrations (`B-02`).
 
 <!-- APPEND NEW ENTRIES BELOW USING THIS FORMAT:
 ### Entry NNN — YYYY-MM-DD (<Task ID> / <Slice>)
