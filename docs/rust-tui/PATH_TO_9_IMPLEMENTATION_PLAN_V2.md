@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Proposed v2 — supersedes `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN.md` (v1) |
 | Date | 2026-12-14 |
-| Baseline commit | `8f51c6b` on `phase-5/engine-oms-risk` (`P-00a` OS keyring creds + IPC token rotation CLI on `64a359a` `O-04` TUI robustness, on `1d22cfb` `V-04` IPC contract freeze partial, on `9ae7045` `V-03` fuzz targets; 8/45 core packages complete; full `plan-gate.sh full` PASS 2,385 passed, 10 skipped, parity 6/6; decisions `D-126`–`D-130` recorded; last preflight coverage 88.66% line) |
+| Baseline commit | `8f51c6b` on `phase-5/engine-oms-risk` (`P-00a` OS keyring creds + IPC token rotation CLI on `64a359a` `O-04` TUI robustness, on `1d22cfb` `V-04` IPC contract freeze partial, on `9ae7045` `V-03` fuzz targets; 8/45 core packages complete; full `plan-gate.sh full` PASS 2,385 passed, 10 skipped, parity 6/6; decisions `D-126`–`D-131` recorded; last preflight coverage 88.66% line) |
 | Current verified score | **6.2 / 10** overall (**6.9 / 10** core engine excluding unstarted Phase 6–8 crates; replaces v1's stale 7.6/10 — see §3) |
 | Target score | **9.0+ / 10** (earned by code + 3-OS CI + 8 weeks external field evidence) |
 | Execution model | 1 solo lead engineer + up to 2 concurrent AI coding agent sessions (3 tracks: A, B, C) |
@@ -37,7 +37,7 @@ Every package, tool, plugin, and operational runbook in this plan obeys all eigh
 | --- | --- |
 | **Baseline / Active Branch** | `8f51c6b` on `phase-5/engine-oms-risk` (tracks origin; owner decisions `D-119`–`D-130`) |
 | **Completed Packages / Slices** | `8 / 45` core packages complete (`T-00a` `55137b5`, `O-01` `6c5ab04`, `V-01` `8bd5f45`, `V-02a` `633fc95`, `O-01a` `1120d1b`, `V-03` `9ae7045`, `O-04` `64a359a`, `P-00a` `8f51c6b`; `V-04` partial `1d22cfb`) |
-| **Currently Active** | `P-00a` **DONE + COMMITTED** (`8f51c6b`); next safe package `P-00b` (DuckDB schema migrations, `B-02`). `V-04` partial (strict IPC v1 contract frozen; pre-D-111 fallback removal deferred until after Run 4 / `T-04`, `B-76`); `V-02` workflows pinned, hosted runners wait for owner's GitHub billing fix (`DEC-01`) |
+| **Currently Active** | `P-00a` **DONE + COMMITTED** (`8f51c6b`, docs `8c4c977`) — **the last Run-4-safe package; no SAFE NOW package remains.** Every pending package waits on `T-01` at `2026-12-21T03:30Z` (pre-approved per `D-120`/`D-131`) or an unbuilt dependency. `V-04` partial (strict IPC v1 contract frozen; pre-D-111 fallback removal deferred until after Run 4 / `T-04`, `B-76`); `V-02` workflows pinned, hosted runners wait for owner's GitHub billing fix (`DEC-01`) |
 | **Remaining** | 37 core packages (+ 2 optional: `R-05`, `M-08`), including partial `V-02` and `V-04` (35 not started); `T-01` waits for `2026-12-21T03:30Z` |
 | **Hard Freeze Until `2026-12-21T03:30Z`** | Run 4 (`C:\Users\samue\.algopal\soak-e07c`, pid 19480) — read-only; no daemon restart or Schema v3 (`T-04`) until Run 4 closes |
 
