@@ -145,6 +145,8 @@ pub enum Command {
     Bots(BotsArgs),
     /// Show and change risk limits.
     Risk(RiskArgs),
+    /// Move paper cash and start a fresh paper epoch.
+    Paper(PaperArgs),
     /// Engage the kill switch.
     Kill(KillArgs),
     /// Record the price marks that paper orders are valued and confirmed at.
@@ -880,9 +882,59 @@ pub struct RiskShowArgs {
 /// Arguments of `risk set`.
 #[derive(Debug, Args)]
 pub struct RiskSetArgs {
+    /// Event store to write; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
     /// Assignments such as `max_daily_loss_pct=2.0`.
     #[arg(required = true, value_name = "KEY=VALUE")]
     pub assignments: Vec<String>,
+}
+
+/// `algopal paper <action>`: move paper cash or start a fresh paper epoch.
+#[derive(Debug, Args)]
+pub struct PaperArgs {
+    /// Paper account action to run.
+    #[command(subcommand)]
+    pub command: PaperCommand,
+}
+
+/// Paper account actions.
+#[derive(Debug, Subcommand)]
+pub enum PaperCommand {
+    /// Credit paper cash to a book (default: the manual book).
+    Deposit(PaperCashArgs),
+    /// Debit paper cash from a book (default: the manual book).
+    Withdraw(PaperCashArgs),
+    /// Start a new paper epoch with fresh starting cash; history is kept.
+    Reset(PaperResetArgs),
+}
+
+/// Arguments of `paper deposit` and `paper withdraw`.
+#[derive(Debug, Args)]
+pub struct PaperCashArgs {
+    /// Cash amount in the account's reporting currency, for example `500`.
+    #[arg(allow_hyphen_values = true, value_name = "AMOUNT")]
+    pub amount: String,
+    /// Book to credit or debit: `manual` (the default) or `bot:<ulid>`.
+    #[arg(long, value_name = "BOOK", default_value = "manual")]
+    pub book: String,
+    /// Event store to write; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
+/// Arguments of `paper reset`.
+#[derive(Debug, Args)]
+pub struct PaperResetArgs {
+    /// Starting cash for the new epoch; defaults to the configured opening cash.
+    #[arg(long, allow_hyphen_values = true, value_name = "AMOUNT")]
+    pub amount: Option<String>,
+    /// Event store to write; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+    /// Confirm discarding the current epoch's positions and orders.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 /// `algopal kill <action>`.
@@ -1296,7 +1348,7 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 31] = [
+    const NOUNS: [&str; 32] = [
         "tui",
         "live",
         "sql",
@@ -1317,6 +1369,7 @@ mod tests {
         "fills",
         "bots",
         "risk",
+        "paper",
         "kill",
         "ask",
         "agent",
@@ -1522,6 +1575,16 @@ mod tests {
             &["bots", "logs", "01J0BOT", "--follow"],
             &["risk", "show"],
             &["risk", "set", "max_daily_loss_pct=2.0"],
+            &[
+                "risk",
+                "set",
+                "--store",
+                "ledger.sqlite",
+                "max_open_positions=4",
+            ],
+            &["paper", "deposit", "500"],
+            &["paper", "withdraw", "100.25", "--book", "manual"],
+            &["paper", "reset", "--yes", "--amount", "25000"],
             &["kill", "status"],
             &["kill", "halt"],
             &[

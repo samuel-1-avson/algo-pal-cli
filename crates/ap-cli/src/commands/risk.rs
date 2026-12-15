@@ -74,7 +74,7 @@ pub async fn run(args: &RiskArgs, out: &mut Output) -> Result<Dispatched, CliErr
 /// nothing. CLI callers are operator-tier (`Access::CommandLine` maps to
 /// `Tier::Operator`), matching the service's operator-only rule.
 fn set(args: &RiskSetArgs, out: &mut Output) -> Result<Dispatched, CliError> {
-    let context = LedgerContext::resolve(None)?;
+    let context = LedgerContext::resolve(args.store.as_deref())?;
     let mut service = open_service(&context, None)?;
     let mut policy = service
         .effective_policy()

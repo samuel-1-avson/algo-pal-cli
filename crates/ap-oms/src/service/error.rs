@@ -183,6 +183,13 @@ pub enum OmsError {
         reason: &'static str,
     },
 
+    /// A cash movement or reset amount is not one the ledger accepts.
+    #[error("invalid amount: {reason}")]
+    InvalidAmount {
+        /// Why the amount is refused.
+        reason: String,
+    },
+
     /// An order or intent transition was refused.
     #[error("state machine: {source}")]
     Transition {

@@ -560,6 +560,103 @@ fn risk_set_changes_limits_in_the_ledger() {
     assert_eq!(after, seq, "invalid policy was appended");
 }
 
+/// `paper deposit|withdraw|reset` move only paper cash, refuse overdrafts and
+/// non-positive amounts without appending, and reset starts a new epoch while
+/// keeping earlier history.
+#[test]
+fn paper_deposit_withdraw_and_reset_keep_history() {
+    let sandbox = Sandbox::new("paper-cash");
+    seed_market(&sandbox.store);
+    let store = sandbox.store_arg();
+
+    let (deposit, value) = sandbox.json(&["paper", "deposit", "500", "--store", store]);
+    assert!(deposit.status.success(), "stderr: {:?}", deposit.stderr);
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["data"]["amount"], "500");
+    assert_eq!(value["data"]["cash"], "100500");
+    let after_deposit_seq = value["data"]["seq"].as_u64().unwrap();
+
+    let (withdraw, value) = sandbox.json(&["paper", "withdraw", "100.25", "--store", store]);
+    assert!(withdraw.status.success(), "stderr: {:?}", withdraw.stderr);
+    assert_eq!(value["data"]["cash"], "100399.75");
+    let after_withdraw_seq = value["data"]["seq"].as_u64().unwrap();
+    assert_eq!(after_withdraw_seq, after_deposit_seq + 1);
+
+    for (command, amount) in [
+        ("deposit", "0"),
+        ("deposit", "-5"),
+        ("deposit", "abc"),
+        ("withdraw", "0"),
+        ("withdraw", "-1"),
+        ("withdraw", "1000000"),
+    ] {
+        let (refused, _) = sandbox.json(&["paper", command, amount, "--store", store]);
+        assert!(
+            !refused.status.success(),
+            "{command} {amount} unexpectedly succeeded"
+        );
+        assert_eq!(
+            EventStore::open(&sandbox.store)
+                .unwrap()
+                .head()
+                .unwrap()
+                .seq,
+            after_withdraw_seq,
+            "{command} {amount} appended an event"
+        );
+    }
+
+    // Reset without --yes changes nothing.
+    let (refused, _) = sandbox.json(&["paper", "reset", "--store", store]);
+    assert!(!refused.status.success());
+    assert_eq!(
+        EventStore::open(&sandbox.store)
+            .unwrap()
+            .head()
+            .unwrap()
+            .seq,
+        after_withdraw_seq
+    );
+
+    let (reset, value) = sandbox.json(&[
+        "paper", "reset", "--yes", "--amount", "25000", "--store", store,
+    ]);
+    assert!(reset.status.success(), "stderr: {:?}", reset.stderr);
+    assert_eq!(value["data"]["epoch"], "2");
+    assert_eq!(value["data"]["startingCash"], "25000");
+    assert_eq!(value["data"]["cash"], "25000");
+    let reset_seq = value["data"]["seq"].as_u64().unwrap();
+    assert!(reset_seq > after_withdraw_seq);
+
+    // History is kept: both earlier cash events are still readable.
+    let log = EventStore::open(&sandbox.store).unwrap();
+    let kinds: Vec<_> = (1..=reset_seq)
+        .filter_map(|seq| log.get(seq).unwrap())
+        .map(|row| row.entry.event.kind())
+        .collect();
+    assert!(kinds.contains(&"CASH_DEPOSITED"));
+    assert!(kinds.contains(&"CASH_WITHDRAWN"));
+    assert_eq!(kinds.last(), Some(&"PAPER_ACCOUNT_RESET"));
+
+    let (show, shown) = sandbox.json(&["risk", "show", "--store", store]);
+    assert!(show.status.success(), "stderr: {:?}", show.stderr);
+    assert_eq!(shown["data"]["valuation"]["cash"], "25000");
+    assert_eq!(shown["data"]["day"]["startOfDayEquity"], "25000");
+
+    let (orders, listed) = sandbox.json(&["orders", "--all", "--store", store]);
+    assert!(orders.status.success(), "stderr: {:?}", orders.stderr);
+    assert_eq!(listed["data"]["total"], 0);
+    let (positions, listed) = sandbox.json(&["positions", "--store", store]);
+    assert!(positions.status.success(), "stderr: {:?}", positions.stderr);
+    assert_eq!(listed["data"]["total"], 0);
+
+    // A second reset advances the epoch again and uses the default cash.
+    let (reset, value) = sandbox.json(&["paper", "reset", "--yes", "--store", store]);
+    assert!(reset.status.success(), "stderr: {:?}", reset.stderr);
+    assert_eq!(value["data"]["epoch"], "3");
+    assert_eq!(value["data"]["startingCash"], "100000");
+}
+
 /// D: an affordable preview is approved with an intent id; one far beyond the
 /// capital is blocked with reasons and exit 2.
 #[test]

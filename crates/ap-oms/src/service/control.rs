@@ -2,8 +2,8 @@
 
 use ap_core::OrderId;
 use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
-use ap_core::ledger::{BookId, KillSwitchLevel, LedgerEvent};
-use ap_core::money::Qty;
+use ap_core::ledger::{BookId, Epoch, KillSwitchLevel, LedgerEvent};
+use ap_core::money::{Money, Qty};
 use ap_core::types::RiskPolicy;
 
 use jiff::{SignedDuration, Timestamp};
@@ -59,6 +59,169 @@ impl OmsService {
             now,
         )
         .map(drop)
+    }
+
+    /// Credits paper cash to `book`, returning the appended `seq`.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::ActorNotAllowed`] for non-operator actors,
+    /// [`OmsError::InvalidAmount`] for zero, negative, or foreign-currency
+    /// cash, and [`OmsError::AccountNotOpen`] when the account is not open.
+    pub fn deposit_cash(
+        &mut self,
+        actor: Actor,
+        book: BookId,
+        amount: Money,
+        now: Timestamp,
+    ) -> Result<u64, OmsError> {
+        Self::check_cash_actor(actor, book, "deposit paper cash")?;
+        let account = self.account_state()?;
+        if amount.currency() != account.currency {
+            return Err(OmsError::InvalidAmount {
+                reason: format!(
+                    "cash is in {}, the account reports in {}",
+                    amount.currency(),
+                    account.currency
+                ),
+            });
+        }
+        if amount.amount() <= 0.into() {
+            return Err(OmsError::InvalidAmount {
+                reason: "cash amount must be positive".to_owned(),
+            });
+        }
+        self.append(
+            actor,
+            book,
+            LedgerEvent::CashDeposited { book, amount },
+            truncate(now),
+        )
+    }
+
+    /// Debits paper cash from `book`, returning the appended `seq`.
+    ///
+    /// Refuses to take more cash than the book holds: a withdrawal is an
+    /// operator cash movement, not a way to borrow against the account.
+    ///
+    /// # Errors
+    ///
+    /// As [`deposit_cash`](Self::deposit_cash), plus
+    /// [`OmsError::InvalidAmount`] when the book has less cash than requested.
+    pub fn withdraw_cash(
+        &mut self,
+        actor: Actor,
+        book: BookId,
+        amount: Money,
+        now: Timestamp,
+    ) -> Result<u64, OmsError> {
+        Self::check_cash_actor(actor, book, "withdraw paper cash")?;
+        let account = self.account_state()?;
+        if amount.currency() != account.currency {
+            return Err(OmsError::InvalidAmount {
+                reason: format!(
+                    "cash is in {}, the account reports in {}",
+                    amount.currency(),
+                    account.currency
+                ),
+            });
+        }
+        if amount.amount() <= 0.into() {
+            return Err(OmsError::InvalidAmount {
+                reason: "cash amount must be positive".to_owned(),
+            });
+        }
+        let cash = account
+            .ledger
+            .books
+            .get(&book)
+            .map_or(0.into(), |state| state.cash);
+        if amount.amount() > cash {
+            return Err(OmsError::InvalidAmount {
+                reason: format!(
+                    "book {book} holds ${cash}; cannot withdraw ${}",
+                    amount.amount()
+                ),
+            });
+        }
+        self.append(
+            actor,
+            book,
+            LedgerEvent::CashWithdrawn { book, amount },
+            truncate(now),
+        )
+    }
+
+    /// Starts a fresh paper epoch with `starting_cash` in the manual book.
+    ///
+    /// Earlier events stay in the log (M5). Open orders in the previous epoch
+    /// make the reset fail: cancel them first.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::ActorNotAllowed`], [`OmsError::InvalidAmount`], or any
+    /// lifecycle error the projection raises for open orders.
+    pub fn reset_paper_account(
+        &mut self,
+        actor: Actor,
+        starting_cash: Money,
+        now: Timestamp,
+    ) -> Result<Epoch, OmsError> {
+        Self::check_cash_actor(actor, BookId::Manual, "reset the paper account")?;
+        let account = self.account_state()?;
+        if account
+            .ledger
+            .orders
+            .values()
+            .any(|order| order.phase.is_open())
+        {
+            return Err(OmsError::InvalidAmount {
+                reason: "cancel open orders before resetting the paper account".to_owned(),
+            });
+        }
+        if starting_cash.currency() != account.currency {
+            return Err(OmsError::InvalidAmount {
+                reason: format!(
+                    "cash is in {}, the account reports in {}",
+                    starting_cash.currency(),
+                    account.currency
+                ),
+            });
+        }
+        if starting_cash.amount() <= 0.into() {
+            return Err(OmsError::InvalidAmount {
+                reason: "starting cash must be positive".to_owned(),
+            });
+        }
+        let epoch = account
+            .epoch
+            .next()
+            .map_err(|_| OmsError::Overflow { what: "epoch" })?;
+        let mut entry = self.prepare(
+            actor,
+            BookId::Manual,
+            LedgerEvent::PaperAccountReset {
+                epoch,
+                starting_cash,
+            },
+            None,
+            truncate(now),
+        )?;
+        entry.epoch = epoch;
+        self.commit(&entry)?;
+        Ok(epoch)
+    }
+
+    fn check_cash_actor(actor: Actor, book: BookId, what: &'static str) -> Result<(), OmsError> {
+        if matches!(actor, Actor::Operator | Actor::System) {
+            return Ok(());
+        }
+        Err(OmsError::actor_not_allowed(
+            actor,
+            book,
+            what,
+            "paper cash controls are operator/system only",
+        ))
     }
 
     /// Sets the effective kill switch and performs the level's obligations.

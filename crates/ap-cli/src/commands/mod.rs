@@ -58,6 +58,7 @@ mod ledger;
 mod live_history;
 mod mark;
 mod order;
+mod paper;
 mod quote;
 mod risk;
 mod scan;
@@ -243,6 +244,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Orders(args)) => account::orders(args, out),
         Some(Command::Fills(args)) => account::fills(args, out),
         Some(Command::Risk(args)) => risk::run(args, out).await,
+        Some(Command::Paper(args)) => paper::run(args, out),
         Some(Command::Kill(args)) => kill::run(args, out),
         Some(Command::Mark(args)) => mark::run(args, out),
         Some(Command::Audit(args)) => audit::run(args, out),
@@ -299,6 +301,7 @@ const fn phase_of(command: &Command) -> u8 {
         | Command::Fills(_)
         | Command::Bots(_)
         | Command::Risk(_)
+        | Command::Paper(_)
         | Command::Kill(_)
         | Command::Mark(_)
         | Command::Audit(_) => phase::ENGINE,
