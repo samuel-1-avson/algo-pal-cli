@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Proposed v2 — supersedes `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN.md` (v1) |
 | Date | 2026-12-14 |
-| Baseline commit | `6cf1ed7` on `phase-5/engine-oms-risk` (`V-01`, `V-02a`, `O-01a` done `8bd5f45`/`633fc95`/`1120d1b`; `V-02` pinned workflows `6cf1ed7` awaiting owner billing unlock; 5/45 core packages complete; full preflight PASS 2,346 passed, 10 skipped, parity 6/6, 88.66% line coverage; owner decisions `D-122`–`D-125` recorded) |
+| Baseline commit | `64a359a` on `phase-5/engine-oms-risk` (`V-03` fuzz targets `9ae7045`, `V-04` IPC contract freeze partial `1d22cfb`, `O-04` TUI robustness `64a359a`; 6/45 core packages complete; full preflight PASS 2,371 passed, 10 skipped, parity 6/6, 88.66% line coverage; decisions `D-126`–`D-129` recorded) |
 | Current verified score | **6.2 / 10** overall (**6.9 / 10** core engine excluding unstarted Phase 6–8 crates; replaces v1's stale 7.6/10 — see §3) |
 | Target score | **9.0+ / 10** (earned by code + 3-OS CI + 8 weeks external field evidence) |
 | Execution model | 1 solo lead engineer + up to 2 concurrent AI coding agent sessions (3 tracks: A, B, C) |
@@ -35,10 +35,10 @@ Every package, tool, plugin, and operational runbook in this plan obeys all eigh
 
 | Metric | Current Value |
 | --- | --- |
-| **Baseline / Active Branch** | `6c5ab04` on `phase-5/engine-oms-risk` (tracks origin; owner decisions `D-119`–`D-121`) |
-| **Completed Packages / Slices** | `2 / 45` core packages complete (`T-00a` slices 0–8 committed `55137b5`; `O-01` README + PRIVACY committed `6c5ab04`) |
-| **Currently Active** | `V-01` (hash-stamped preflight), then parallel wave: `V-02a` (licenses + `AP-025`), `V-02` (pinned 3-OS CI; hosted runners wait for the owner's GitHub billing fix), `V-03` (fuzz targets), `O-01a` (installer + manifests), `O-04` (TUI snapshots + empty state), `P-00a` (OS keyring) |
-| **Remaining** | 43 core packages (+ 2 optional: `R-05`, `M-08`); `T-01` waits for `2026-12-21T03:30Z` |
+| **Baseline / Active Branch** | `64a359a` on `phase-5/engine-oms-risk` (tracks origin; owner decisions `D-119`–`D-129`) |
+| **Completed Packages / Slices** | `6 / 45` core packages complete (`T-00a` `55137b5`, `O-01` `6c5ab04`, `V-01` `8bd5f45`, `V-02a` `633fc95`, `O-01a` `1120d1b`, `V-03` `9ae7045`, `O-04` `64a359a`; `V-04` partial `1d22cfb`) |
+| **Currently Active** | `V-04` partial (strict IPC v1 contract frozen; pre-D-111 fallback removal deferred until after Run 4 / `T-04`, `B-76`); `V-02` workflows pinned, hosted runners wait for owner's GitHub billing fix (`DEC-01`); next safe package `P-00a` (OS keyring secrets + IPC token rotation CLI) |
+| **Remaining** | 39 core packages (+ 2 optional: `R-05`, `M-08`), including partial `V-04`; `T-01` waits for `2026-12-21T03:30Z` |
 | **Hard Freeze Until `2026-12-21T03:30Z`** | Run 4 (`C:\Users\samue\.algopal\soak-e07c`, pid 19480) — read-only; no daemon restart or Schema v3 (`T-04`) until Run 4 closes |
 
 ---
