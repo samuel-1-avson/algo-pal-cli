@@ -7,7 +7,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Active branch** | `phase-5/engine-oms-risk` (tracked by `origin/phase-5/engine-oms-risk`, pushed through `8c4c977`; status correction commit follows) |
+| **Active branch** | `phase-5/engine-oms-risk` (tracked by `origin/phase-5/engine-oms-risk`, pushed through `2775439`; doc-only commits pushed as they land) |
 | **Baseline commit** | `8f51c6b` (`P-00a` on `64a359a` `O-04` TUI robustness, on `1d22cfb` `V-04` IPC contract freeze, on `9ae7045` `V-03` fuzz targets, on `6cf1ed7` `V-02` pinned workflows, on `8bd5f45` `V-01` preflight, on `1120d1b` `O-01a` installer/packaging, on `633fc95` `V-02a` licenses/metadata, on `6c5ab04` `O-01` docs, on `55137b5` `T-00a` slices 2–8) |
 | **Active package / slice** | `P-00a` (`8f51c6b`; docs `8c4c977`) **DONE + COMMITTED** — the last Run-4-safe package. **No SAFE NOW package remains:** every pending package is gated behind `T-01` (Run 4 closeout at `2026-12-21T03:30Z`, pre-approved per `D-120`/`D-131`) or an unbuilt dependency. `V-04` (`1d22cfb`) strict IPC v1 schema and golden fixtures landed, pre-D-111 versionless fallback kept with deprecation warning until after Run 4 / `T-04` (`B-76`); `V-02` (`6cf1ed7`) workflows pinned but hosted 3-OS run **BLOCKED** on GitHub Actions billing (DEC-01) |
 | **Active Run 4 Guardrail** | **DO NOT TOUCH** `C:\Users\samue\.algopal\soak-e07c` (pid 19480, scheduled task `Algo Pal daemon check (7-day run)`, `bin\algopal-20261214.exe`). Ends **`2026-12-21T03:30Z`**. Read-only inspection only. |
@@ -208,7 +208,7 @@ Legend: `[ ]` Pending · `[~]` In Progress · `[x]` Done · `[!]` Blocked · `SA
 - **Verification:** cross-target `cargo check -p ap-config --target x86_64-unknown-linux-gnu` and `--target x86_64-apple-darwin` PASS; targeted credential/rotation tests PASS; real `algopal.exe` on isolated scratch dirs: `printf` stdin `secrets set p00a-smoke-<pid>` stored in Windows Credential Manager, `secrets list` showed only the name, `creds get` matched (no value echoed by set/list/delete), `secrets delete` removed it and a later `get` exited missing; full `bash scripts/dev/plan-gate.sh full --no-cleanup` on `8f51c6b`: **FULL GATE PASSED** — fmt 3s, clippy 10s, nextest **2,385 passed, 10 skipped** (80s), parity **6/6** (5s), doctests 20s, deny 15s, audit 9s.
 - **Cleanup:** `libduckdb-sys` artifacts preserved (`--no-cleanup`); C: free ~61 GB. Deleted the smoke entry from Windows Credential Manager.
 - **Not tested:** real macOS Keychain and Linux Secret Service runtime smoke (cross-target compilation only; tracked as `B-77` because hosted Actions are blocked by `DEC-01`); locked/unavailable keyring on Windows live host (hermetic fallback tests use in-memory unavailable backend). Run 4 untouched.
-- **Commit:** `8f51c6b` (`feat(ap-config): add OS keyring credentials and IPC token rotation [P-00a]`); docs `8c4c977`; status correction follows.
+- **Commit:** `8f51c6b` (`feat(ap-config): add OS keyring credentials and IPC token rotation [P-00a]`); docs `8c4c977`; status correction `2775439`.
 - **Next exact step:** none before `2026-12-21T03:30Z`; at Run 4 closeout start `T-01` (pre-approved per `D-120`; never before the deadline) and read `PLAN_V2_STATUS.md` §1–§3 before any edit.
 
 <!-- APPEND NEW ENTRIES BELOW USING THIS FORMAT:
