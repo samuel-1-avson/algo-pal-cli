@@ -477,6 +477,89 @@ fn c_risk_show_seeded_account() {
     assert_eq!(value["data"]["policySource"], "config");
 }
 
+/// `risk set` writes one `RISK_POLICY_SET`, keeps untouched limits, and is
+/// visible to both `risk show` and the OMS's effective policy. Invalid or
+/// unsettable assignments append nothing.
+#[test]
+fn risk_set_changes_limits_in_the_ledger() {
+    let sandbox = Sandbox::new("risk-set");
+    seed_market(&sandbox.store);
+
+    let (set, value) = sandbox.json(&[
+        "risk",
+        "set",
+        "max_daily_loss_pct=1.25",
+        "max-open-positions=4",
+        "allow_shorting=true",
+    ]);
+    assert!(set.status.success(), "stderr: {:?}", set.stderr);
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["data"]["policy"]["maxDailyLossPct"], 1.25);
+    assert_eq!(value["data"]["policy"]["maxOpenPositions"], 4);
+    assert_eq!(value["data"]["policy"]["allowShorting"], true);
+    assert_eq!(value["data"]["policy"]["maxOrderNotionalUsd"], "5000");
+    assert_eq!(value["data"]["policySource"], "ledger");
+    let seq = value["data"]["seq"].as_u64().unwrap();
+
+    let (show, shown) = sandbox.json(&["risk", "show", "--store", sandbox.store_arg()]);
+    assert!(show.status.success(), "stderr: {:?}", show.stderr);
+    assert_eq!(shown["data"]["policySource"], "ledger");
+    assert_eq!(shown["data"]["policy"]["maxDailyLossPct"], 1.25);
+    assert_eq!(shown["data"]["policy"]["maxOpenPositions"], 4);
+    assert_eq!(shown["data"]["policy"]["maxOrderNotionalUsd"], "5000");
+
+    // One newest event carries the policy and the operator actor.
+    let store = EventStore::open(&sandbox.store).unwrap();
+    assert_eq!(store.head().unwrap().seq, seq);
+    let newest = store.get(seq).unwrap().expect("newest event");
+    assert!(
+        matches!(newest.entry.event, LedgerEvent::RiskPolicySet { .. }),
+        "{:?}",
+        newest.entry.event
+    );
+
+    // Refused assignments never reach the ledger.
+    for assignment in [
+        "max_daily_loss_pct=101",
+        "live_trading_locked=false",
+        "not_a_limit=1",
+        "max_open_positions",
+        "max_open_positions=abc",
+    ] {
+        let before = EventStore::open(&sandbox.store)
+            .unwrap()
+            .head()
+            .unwrap()
+            .seq;
+        let (refused, error) = sandbox.json(&["risk", "set", assignment]);
+        assert!(
+            !refused.status.success(),
+            "{assignment} unexpectedly succeeded"
+        );
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "{assignment}: {:?}",
+            refused.stderr
+        );
+        assert_eq!(error["status"], "error");
+        let after = EventStore::open(&sandbox.store)
+            .unwrap()
+            .head()
+            .unwrap()
+            .seq;
+        assert_eq!(after, before, "{assignment} appended an event");
+    }
+    let (refused, _) = sandbox.json(&["risk", "set", "max_order_notional_usd=-1"]);
+    assert!(!refused.status.success());
+    let after = EventStore::open(&sandbox.store)
+        .unwrap()
+        .head()
+        .unwrap()
+        .seq;
+    assert_eq!(after, seq, "invalid policy was appended");
+}
+
 /// D: an affordable preview is approved with an intent id; one far beyond the
 /// capital is blocked with reasons and exit 2.
 #[test]

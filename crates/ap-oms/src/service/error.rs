@@ -174,6 +174,15 @@ pub enum OmsError {
         reason: String,
     },
 
+    /// A risk policy would disable or break a limit the evaluator needs.
+    #[error("invalid risk policy: {reason}")]
+    InvalidPolicy {
+        /// The offending [`ap_core::types::RiskPolicy`] field.
+        field: &'static str,
+        /// Why the value is refused.
+        reason: &'static str,
+    },
+
     /// An order or intent transition was refused.
     #[error("state machine: {source}")]
     Transition {

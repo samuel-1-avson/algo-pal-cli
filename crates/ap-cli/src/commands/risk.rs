@@ -39,14 +39,17 @@ use ap_risk::day_roll::{self, DayRoll};
 use ap_store::projection::{AccountState, AccountValuation, DayState, OrderPhase, Projection};
 use ap_store::{EventStore, RestorePath};
 
-use crate::cli::{RiskArgs, RiskCommand, RiskShowArgs};
+use rust_decimal::Decimal;
+
+use crate::cli::{RiskArgs, RiskCommand, RiskSetArgs, RiskShowArgs};
 use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
 use super::Dispatched;
 use super::kill::level_name;
 use super::ledger::{
-    LedgerContext, now_ms, oms_failure, path_text, projection_error, registry_specs, store_error,
+    LedgerContext, cli_actor, now_ms, oms_failure, open_service, path_text, projection_error,
+    registry_specs, store_error,
 };
 
 /// Run a `risk` subcommand.
@@ -58,8 +61,162 @@ use super::ledger::{
 pub async fn run(args: &RiskArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     match &args.command {
         RiskCommand::Show(args) => show(args, out).await,
-        // Changing limits writes `RISK_POLICY_SET`; not part of P5-T15.
-        RiskCommand::Set(_) => Ok(Dispatched::stub(super::phase::ENGINE)),
+        RiskCommand::Set(args) => set(args, out),
+    }
+}
+
+/// `risk set`: validate assignments, append one `RISK_POLICY_SET`, and report
+/// the policy now in force.
+///
+/// The current effective policy is the starting point, so setting one limit
+/// leaves every other limit unchanged. Values are parsed and the whole policy
+/// is validated before anything is written; a refused assignment appends
+/// nothing. CLI callers are operator-tier (`Access::CommandLine` maps to
+/// `Tier::Operator`), matching the service's operator-only rule.
+fn set(args: &RiskSetArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let context = LedgerContext::resolve(None)?;
+    let mut service = open_service(&context, None)?;
+    let mut policy = service
+        .effective_policy()
+        .map_err(|error| oms_failure(error).0)?;
+    let changed = apply_assignments(&mut policy, &args.assignments)?;
+    if let Err(error) = policy.validate() {
+        return Err(CliError::validation(
+            error.field(),
+            format!("{} ({})", error.reason(), error.field()),
+        ));
+    }
+    if let Err(error) = service.set_risk_policy(cli_actor(), policy.clone(), now_ms()) {
+        let (error, exit) = oms_failure(error);
+        return Ok(Dispatched::failure(error, exit));
+    }
+    let seq = service.store().head().map_err(store_error)?.seq;
+    out.text(&format!(
+        "risk policy updated in {} (seq {seq})",
+        path_text(&context.store_path)
+    ))?;
+    for key in &changed {
+        out.text(&format!("  {key}"))?;
+    }
+    Ok(Dispatched::done(serde_json::json!({
+        "store": path_text(&context.store_path),
+        "seq": seq,
+        "changed": changed,
+        "policy": policy,
+        "policySource": "ledger",
+    })))
+}
+
+/// Applies `key=value` assignments to `policy`, returning the canonical names
+/// of the fields that were set.
+fn apply_assignments(
+    policy: &mut RiskPolicy,
+    assignments: &[String],
+) -> Result<Vec<String>, CliError> {
+    let mut changed = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        let Some((raw_key, raw_value)) = assignment.split_once('=') else {
+            return Err(CliError::validation(
+                "assignment",
+                format!("expected KEY=VALUE, got {assignment:?}"),
+            ));
+        };
+        let key = raw_key.trim().replace('-', "_");
+        let value = raw_value.trim();
+        if key.is_empty() || value.is_empty() {
+            return Err(CliError::validation(
+                "assignment",
+                format!("expected KEY=VALUE, got {assignment:?}"),
+            ));
+        }
+        match key.as_str() {
+            "max_order_notional_usd" => {
+                policy.max_order_notional_usd = value.parse::<Decimal>().map_err(|_| {
+                    CliError::validation(&key, format!("expected a decimal amount, got {value:?}"))
+                })?;
+            }
+            "max_position_concentration_pct" => {
+                policy.max_position_concentration_pct = parse_float(&key, value)?;
+            }
+            "max_daily_loss_pct" => policy.max_daily_loss_pct = parse_float(&key, value)?,
+            "max_account_drawdown_pct" => {
+                policy.max_account_drawdown_pct = parse_float(&key, value)?;
+            }
+            "max_leverage" => policy.max_leverage = parse_float(&key, value)?,
+            "max_spread_bps" => policy.max_spread_bps = parse_float(&key, value)?,
+            "max_gross_leverage" => policy.max_gross_leverage = parse_float(&key, value)?,
+            "max_net_leverage" => policy.max_net_leverage = parse_float(&key, value)?,
+            "max_data_age_seconds" => {
+                policy.max_data_age_seconds = parse_u32(&key, value)?;
+            }
+            "max_open_positions" => policy.max_open_positions = parse_u32(&key, value)?,
+            "blackout_minutes_before_after" => {
+                policy.blackout_minutes_before_after = parse_u32(&key, value)?;
+            }
+            "kill_switch_active" => policy.kill_switch_active = parse_bool(&key, value)?,
+            "freeze_new_positions" => policy.freeze_new_positions = parse_bool(&key, value)?,
+            "reduce_only_mode" => policy.reduce_only_mode = parse_bool(&key, value)?,
+            "blackout_window_enabled" => {
+                policy.blackout_window_enabled = parse_bool(&key, value)?;
+            }
+            "allow_shorting" => policy.allow_shorting = parse_bool(&key, value)?,
+            "trading_day_time_zone" => value.clone_into(&mut policy.trading_day_time_zone),
+            "live_trading_locked" => {
+                return Err(CliError::validation(
+                    &key,
+                    "the live-trading lock is not operator-settable; it must stay true",
+                ));
+            }
+            "kill_switch_level" => {
+                return Err(CliError::validation(
+                    &key,
+                    "use `algopal kill halt|flatten|off` to change the kill switch",
+                ));
+            }
+            other => {
+                return Err(CliError::validation(
+                    other,
+                    "unknown risk limit; use a RiskPolicy field name such as max_daily_loss_pct or max_open_positions",
+                ));
+            }
+        }
+        if !changed.iter().any(|name| name == &key) {
+            changed.push(key);
+        }
+    }
+    Ok(changed)
+}
+
+fn parse_float(key: &str, value: &str) -> Result<f64, CliError> {
+    let parsed = value.parse::<f64>().map_err(|_| {
+        CliError::validation(key, format!("expected a finite number, got {value:?}"))
+    })?;
+    if !parsed.is_finite() {
+        return Err(CliError::validation(
+            key,
+            format!("expected a finite number, got {value:?}"),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn parse_u32(key: &str, value: &str) -> Result<u32, CliError> {
+    value.parse::<u32>().map_err(|_| {
+        CliError::validation(
+            key,
+            format!("expected a non-negative whole number, got {value:?}"),
+        )
+    })
+}
+
+fn parse_bool(key: &str, value: &str) -> Result<bool, CliError> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(CliError::validation(
+            key,
+            format!("expected `true` or `false`, got {value:?}"),
+        )),
     }
 }
 

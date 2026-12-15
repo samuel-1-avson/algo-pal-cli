@@ -4,6 +4,7 @@ use ap_core::OrderId;
 use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
 use ap_core::ledger::{BookId, KillSwitchLevel, LedgerEvent};
 use ap_core::money::Qty;
+use ap_core::types::RiskPolicy;
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -19,6 +20,47 @@ const FLATTEN_AGAIN_MS: i64 = 5_000;
 pub const MAX_REASON_CHARS: usize = 500;
 
 impl OmsService {
+    /// Replaces the account risk policy in the ledger.
+    ///
+    /// The policy is validated first, so an unenforceable limit is refused
+    /// before anything is appended. It is account-level state: only the
+    /// operator or system may set it, and the change is recorded as
+    /// `RISK_POLICY_SET` with the calling actor.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::ActorNotAllowed`] for any other actor, and
+    /// [`OmsError::InvalidPolicy`] for a limit the evaluator cannot enforce.
+    pub fn set_risk_policy(
+        &mut self,
+        actor: Actor,
+        policy: RiskPolicy,
+        now: Timestamp,
+    ) -> Result<(), OmsError> {
+        let now = truncate(now);
+        if !matches!(actor, Actor::Operator | Actor::System) {
+            return Err(OmsError::actor_not_allowed(
+                actor,
+                BookId::Manual,
+                "set the risk policy",
+                "account-level events are operator/system only",
+            ));
+        }
+        policy.validate().map_err(|error| OmsError::InvalidPolicy {
+            field: error.field(),
+            reason: error.reason(),
+        })?;
+        self.append(
+            actor,
+            BookId::Manual,
+            LedgerEvent::RiskPolicySet {
+                policy: Box::new(policy),
+            },
+            now,
+        )
+        .map(drop)
+    }
+
     /// Sets the effective kill switch and performs the level's obligations.
     ///
     /// `HALT_NEW` and `FLATTEN` refuse new risk while an order that can only
