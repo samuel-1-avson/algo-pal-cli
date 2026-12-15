@@ -28,8 +28,8 @@ use ap_core::money::{Price, Qty};
 use ap_core::types::{MarketQuote, RiskPolicy};
 use ap_core::{AccountId, IntentId, OrderId};
 use ap_oms::{
-    ConfirmOutcome, L2Book, Level, OmsConfig, OmsService, PaperVenue, PreviewRequest, QuoteError,
-    QuoteSource, TradePrint,
+    ConfirmOutcome, L2Book, Level, OmsConfig, OmsError, OmsService, PaperVenue, PreviewRequest,
+    QuoteError, QuoteSource, SubmitRequest, TradePrint, TrailingStop,
 };
 use ap_store::EventStore;
 use ap_store::projection::{InstrumentSpec, OrderPhase};
@@ -209,16 +209,21 @@ impl Setup {
     /// Opens a service on the same store with a fresh in-memory venue, exactly
     /// as a restarted daemon does.
     fn open(&self) -> OmsService {
+        self.open_with_venue(PaperVenue::default())
+            .expect("open service")
+    }
+
+    /// Opens a service with a caller-built venue, for drift tests.
+    fn open_with_venue(&self, venue: PaperVenue) -> Result<OmsService, OmsError> {
         OmsService::open(
             self.db.open(),
             self.specs.clone(),
             self.registry.clone(),
             self.policy.clone(),
-            PaperVenue::default(),
+            venue,
             self.quotes.clone(),
             OmsConfig::new(self.account, "UTC", None),
         )
-        .expect("open service")
     }
 }
 
@@ -294,6 +299,22 @@ fn gtd_request(
 
 fn manual() -> BookId {
     BookId::Manual
+}
+
+fn trailing_request(
+    book_id: BookId,
+    symbol: &str,
+    side: OrderSide,
+    qty_text: &str,
+    distance_bps: u32,
+    client: &str,
+) -> PreviewRequest {
+    PreviewRequest {
+        order_type: OrderType::StopLoss,
+        stop_price: None,
+        trailing: Some(TrailingStop { distance_bps }),
+        ..market_request(book_id, symbol, side, qty_text, client)
+    }
 }
 
 /// Confirms `intent` and returns the order id.
@@ -440,7 +461,7 @@ fn c_reopening_writes_no_ledger_events() {
 }
 
 #[test]
-fn d_a_live_gtd_order_is_reported_and_open_succeeds() {
+fn d_a_live_gtd_order_restores_with_its_original_expiry() {
     let setup = Setup::new("gtd");
     let mut service = setup.open();
     let intent = service
@@ -466,19 +487,173 @@ fn d_a_live_gtd_order_is_reported_and_open_succeeds() {
     assert_eq!(order_phase(&service, order_id), OrderPhase::Submitted);
     drop(service);
 
-    // The reopened service must not fail and must report the order, not guess
-    // an expiry and silently turn it into a GTC order.
-    let reopened = setup.open();
+    // The expiry was persisted on ORDER_SUBMITTED, so the order comes back
+    // with the operator's real expiry rather than being skipped or made GTC.
+    let mut reopened = setup.open();
     let summary = reopened.rehydrated();
     assert!(
-        !summary.restored.contains(&order_id),
-        "a GTD order was re-registered: {summary:?}"
+        summary.restored.contains(&order_id),
+        "a GTD order was not re-registered: {summary:?}"
     );
-    assert_eq!(summary.skipped.len(), 1, "{summary:?}");
-    let skip = summary.skipped.first().expect("skip entry");
-    assert_eq!(skip.order_id, order_id);
-    assert!(skip.reason.contains("GTD"), "{skip:?}");
-    assert!(skip.reason.contains("expiry"), "{skip:?}");
+    assert!(summary.skipped.is_empty(), "{summary:?}");
+    reopened.pump(ts(150)).expect("accept after restart");
+    assert_eq!(order_phase(&reopened, order_id), OrderPhase::Accepted);
+
+    // It stays live before its expiry and expires after it.
+    reopened.pump(ts(1_000)).expect("pump before expiry");
+    assert_eq!(order_phase(&reopened, order_id), OrderPhase::Accepted);
+    reopened.pump(ts(3_600_100)).expect("pump past expiry");
+    assert_eq!(order_phase(&reopened, order_id), OrderPhase::Expired);
+}
+
+#[test]
+fn f_a_live_trailing_stop_restores_its_distance_and_keeps_trailing() {
+    let setup = Setup::new("trailing");
+    let mut service = setup.open();
+    let intent = service
+        .preview(
+            Actor::Operator,
+            trailing_request(
+                manual(),
+                BTC,
+                OrderSide::Sell,
+                "0.1",
+                500,
+                "rehydrate-trailing",
+            ),
+            ts(0),
+        )
+        .expect("preview");
+    assert!(
+        intent.risk_evaluation.approved,
+        "{:?}",
+        intent.risk_evaluation
+    );
+    let order_id = confirmed_order(&mut service, Actor::Operator, intent.id, ts(0));
+    assert_eq!(order_phase(&service, order_id), OrderPhase::Submitted);
+    drop(service);
+
+    let mut reopened = setup.open();
+    let summary = reopened.rehydrated();
+    assert!(
+        summary.restored.contains(&order_id),
+        "a trailing stop was not re-registered: {summary:?}"
+    );
+    assert!(summary.skipped.is_empty(), "{summary:?}");
+    reopened.pump(ts(150)).expect("accept after restart");
+    assert_eq!(order_phase(&reopened, order_id), OrderPhase::Accepted);
+
+    // The first print sets the 60,000 extreme (trigger 57,000); a fall to
+    // 56,000 triggers the restored trailing stop.
+    reopened
+        .on_trade(&TradePrint {
+            symbol: BTC.to_owned(),
+            price: price("60000"),
+            qty: qty("1"),
+            at: ts(200),
+        })
+        .expect("first print");
+    reopened.pump(ts(250)).expect("pump first print");
+    assert_eq!(order_phase(&reopened, order_id), OrderPhase::Accepted);
+    reopened
+        .on_trade(&TradePrint {
+            symbol: BTC.to_owned(),
+            price: price("56000"),
+            qty: qty("1"),
+            at: ts(300),
+        })
+        .expect("trigger print");
+    reopened.pump(ts(350)).expect("fill after trigger");
+    assert_eq!(order_phase(&reopened, order_id), OrderPhase::Filled);
+}
+
+#[test]
+fn g_an_open_venue_order_missing_from_the_ledger_refuses_to_open() {
+    let setup = Setup::new("ghost");
+    let mut venue = PaperVenue::default();
+    venue
+        .on_book(book(BTC, 59_999, 60_000, ts(0)))
+        .expect("book");
+    let ghost = OrderId::from_parts(9_999, 7).expect("order id");
+    venue
+        .restore(
+            SubmitRequest {
+                client_order_id: "ghost".to_owned(),
+                book: manual(),
+                symbol: BTC.to_owned(),
+                side: OrderSide::Buy,
+                order_type: OrderType::Limit,
+                qty: qty("0.1"),
+                limit_price: Some(price("59000")),
+                stop_price: None,
+                trailing: None,
+                time_in_force: TimeInForce::Gtc,
+                expires_at: None,
+                reduce_only: false,
+            },
+            ghost,
+            ts(50),
+        )
+        .expect("restore ghost");
+
+    let error = setup
+        .open_with_venue(venue)
+        .expect_err("drift must refuse the open");
+    match error {
+        OmsError::Unreconciled { drift } => {
+            assert_eq!(drift.len(), 1, "{drift:?}");
+            assert_eq!(drift[0].order_id, ghost);
+            assert!(drift[0].detail.contains("no submission"), "{drift:?}");
+        }
+        other => panic!("expected Unreconciled, got {other:?}"),
+    }
+}
+
+#[test]
+fn h_a_venue_order_that_disagrees_with_the_ledger_refuses_to_open() {
+    let setup = Setup::new("mismatch");
+    let mut service = setup.open();
+    let order_id = resting_limit(&mut service, "rehydrate-mismatch");
+    drop(service);
+
+    let mut venue = PaperVenue::default();
+    venue
+        .on_book(book(BTC, 59_999, 60_000, ts(50)))
+        .expect("book");
+    venue
+        .restore(
+            SubmitRequest {
+                client_order_id: "rehydrate-mismatch".to_owned(),
+                book: manual(),
+                symbol: BTC.to_owned(),
+                side: OrderSide::Buy,
+                order_type: OrderType::Limit,
+                qty: qty("0.2"),
+                limit_price: Some(price("59000")),
+                stop_price: None,
+                trailing: None,
+                time_in_force: TimeInForce::Gtc,
+                expires_at: None,
+                reduce_only: false,
+            },
+            order_id,
+            ts(60),
+        )
+        .expect("restore mismatched order");
+
+    let error = setup
+        .open_with_venue(venue)
+        .expect_err("a quantity mismatch must refuse the open");
+    match error {
+        OmsError::Unreconciled { drift } => {
+            let entry = drift
+                .iter()
+                .find(|entry| entry.order_id == order_id)
+                .expect("drift for the mismatched order");
+            assert!(entry.detail.contains("remaining quantity"), "{drift:?}");
+        }
+        other => panic!("expected Unreconciled, got {other:?}"),
+    }
 }
 
 #[test]

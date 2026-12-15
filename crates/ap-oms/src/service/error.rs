@@ -44,6 +44,27 @@ impl fmt::Display for FailedStep {
     }
 }
 
+/// One disagreement between the venue and the ledger at startup (T-03).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drift {
+    /// The order whose state disagrees.
+    pub order_id: OrderId,
+    /// What the two sides say differently.
+    pub detail: String,
+}
+
+impl fmt::Display for Drift {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "order {}: {}", self.order_id, self.detail)
+    }
+}
+
+/// The text of [`OmsError::Unreconciled`].
+fn describe_drift(drift: &[Drift]) -> String {
+    let details: Vec<String> = drift.iter().map(ToString::to_string).collect();
+    format!("{} drifted order(s): {}", drift.len(), details.join("; "))
+}
+
 /// The text of [`OmsError::Incomplete`].
 fn describe_incomplete(submitted: &[OrderId], failures: &[FailedStep]) -> String {
     let failed: Vec<String> = failures.iter().map(ToString::to_string).collect();
@@ -247,6 +268,14 @@ pub enum OmsError {
     MissingExpiry {
         /// The intent whose expiry is unknown.
         intent: IntentId,
+    },
+
+    /// The venue and the ledger disagree at startup, so the service refuses to
+    /// open (T-03).
+    #[error("venue and ledger are unreconciled: {}", describe_drift(.drift))]
+    Unreconciled {
+        /// Every mismatch found.
+        drift: Vec<Drift>,
     },
 
     /// The venue refused an operation.

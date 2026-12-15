@@ -19,10 +19,12 @@
 )]
 
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
 use ap_core::instruments::InstrumentRegistry;
@@ -68,8 +70,9 @@ impl Sandbox {
         }
     }
 
-    /// Run the binary with every inherited `ALGOPAL_*` variable removed.
-    fn run(&self, args: &[&str]) -> Output {
+    /// A command for the binary with every inherited `ALGOPAL_*` variable
+    /// removed and the sandbox directories set.
+    fn command(&self, args: &[&str]) -> Command {
         let inherited: Vec<OsString> = std::env::vars_os()
             .map(|(key, _)| key)
             .filter(|key| key.to_string_lossy().starts_with("ALGOPAL_"))
@@ -85,7 +88,12 @@ impl Sandbox {
             .env("ALGOPAL_CACHE_DIR", self.root.join("cache"))
             .env("ALGOPAL_LOG_DIR", self.root.join("logs"));
         command.args(args);
-        command.output().unwrap()
+        command
+    }
+
+    /// Run the binary with every inherited `ALGOPAL_*` variable removed.
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     /// Run with `--json` first and parse the one envelope.
@@ -349,6 +357,55 @@ fn a_empty_store_verify_tail_and_risk_show() {
     let risk_text = String::from_utf8_lossy(&risk.stderr);
     assert!(risk_text.contains("is not open"), "{risk_text}");
     assert!(!risk_text.contains("panicked"), "{risk_text}");
+}
+
+/// B-70: `audit tail --follow | head` closes the reader after one line and
+/// the follower exits cleanly instead of failing on the closed pipe.
+#[test]
+fn a_following_tail_exits_cleanly_when_the_reader_closes_the_pipe() {
+    let sandbox = Sandbox::new("follow-closed-pipe");
+    seed_market(&sandbox.store);
+    let mut child: Child = sandbox
+        .command(&["audit", "tail", "--follow", "--store", sandbox.store_arg()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let stdout = child.stdout.take().expect("piped stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut first = String::new();
+    reader.read_line(&mut first).unwrap();
+    assert!(first.contains("ACCOUNT_OPENED"), "{first}");
+    drop(reader);
+
+    // A new event reaches the follower after its reader left, so the write is
+    // where the closed pipe is noticed — the same way `| head` ends it.
+    let at = now_ms();
+    let mut store = EventStore::open(&sandbox.store).unwrap();
+    store
+        .append(&entry(
+            at,
+            LedgerEvent::MarkUpdated {
+                symbol: "BTC/USD".to_owned(),
+                mark: price("60001"),
+                observed_at: at,
+            },
+        ))
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(0), "follow must exit cleanly");
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("audit tail --follow did not exit after its reader closed");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// B: a seeded store verifies the right head and tails exactly the last two

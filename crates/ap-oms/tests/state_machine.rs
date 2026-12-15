@@ -1150,6 +1150,8 @@ fn base_order(intent_id: IntentId, order_id: OrderId) -> Order {
         stop_loss_price: None,
         twap_slices: None,
         twap_slices_done: None,
+        trailing_distance_bps: None,
+        gtd_expires_at: None,
         fill_price: None,
         fee_usd: Decimal::ZERO,
         slippage_usd: Decimal::ZERO,

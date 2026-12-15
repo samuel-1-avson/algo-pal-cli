@@ -49,6 +49,8 @@ impl OmsService {
     /// outcome in [`rehydrated`](Self::rehydrated). The step writes no ledger
     /// events — the log already records these orders — and a venue refusal
     /// never fails the open; it is reported in the summary instead (REM-T04a).
+    /// After rehydration the venue is reconciled against the ledger and the
+    /// open is refused with [`OmsError::Unreconciled`] on any drift (T-03).
     ///
     /// # Errors
     ///
@@ -61,7 +63,9 @@ impl OmsService {
     ///   policy fails [`RiskPolicy::validate`];
     /// - [`OmsError::Transition`] when the stored client-order-id index
     ///   conflicts;
-    /// - [`OmsError::Overflow`] when a counter or an instant is out of range.
+    /// - [`OmsError::Overflow`] when a counter or an instant is out of range;
+    /// - [`OmsError::Unreconciled`] when the venue and the ledger disagree
+    ///   after rehydration.
     pub fn open(
         store: EventStore,
         specs: Vec<InstrumentSpec>,
@@ -138,6 +142,32 @@ impl OmsService {
                 what: "identifier counter",
             })?;
         service.rehydrated = service.rehydrate()?;
+        let restored = service.rehydrated.restored.len();
+        let cancelled_skipped = service.rehydrated.skipped.len();
+        match service.reconcile() {
+            Ok(()) => {
+                tracing::info!(
+                    restored,
+                    cancelled_skipped,
+                    drift_count = 0_usize,
+                    "oms.reconciled"
+                );
+            }
+            Err(error) => {
+                let drift_count = match &error {
+                    OmsError::Unreconciled { drift } => drift.len(),
+                    _ => 0,
+                };
+                tracing::error!(
+                    restored,
+                    cancelled_skipped,
+                    drift_count,
+                    %error,
+                    "oms.reconciled"
+                );
+                return Err(error);
+            }
+        }
         Ok(service)
     }
 

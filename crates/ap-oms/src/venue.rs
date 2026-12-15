@@ -274,6 +274,8 @@ pub struct OpenOrder {
     /// The highest (sell) or lowest (buy) print seen since a trailing stop was
     /// armed; `None` for a fixed stop and for every non-stop order.
     pub trailing_extreme: Option<Price>,
+    /// The trailing distance of a trailing stop, `None` for every other order.
+    pub trailing_distance_bps: Option<u32>,
     /// When a `GTD` order expires; `None` for every other time in force.
     pub expires_at: Option<Timestamp>,
     /// The time in force the order rests under.

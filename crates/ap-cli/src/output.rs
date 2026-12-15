@@ -325,4 +325,33 @@ mod tests {
 
         assert!(text.is_empty());
     }
+
+    #[derive(Debug)]
+    struct ClosedPipe;
+
+    impl Write for ClosedPipe {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "closed pipe",
+            ))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_broken_pipe_marks_the_output_closed_without_failing_the_write() {
+        let mut out = Output::new(false, Box::new(ClosedPipe));
+        assert!(!out.is_closed());
+
+        out.text("event one").unwrap();
+
+        assert!(
+            out.is_closed(),
+            "a follow loop must see that its reader left"
+        );
+    }
 }

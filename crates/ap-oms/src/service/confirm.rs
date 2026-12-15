@@ -201,6 +201,8 @@ impl OmsService {
             stop_loss_price: intent.stop_loss_price,
             twap_slices: intent.twap_slices,
             twap_slices_done: None,
+            trailing_distance_bps: trailing.map(|stop| stop.distance_bps),
+            gtd_expires_at: expires_at,
             fill_price: None,
             fee_usd: Decimal::ZERO,
             slippage_usd: Decimal::ZERO,

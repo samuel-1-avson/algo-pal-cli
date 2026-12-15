@@ -24,18 +24,13 @@
 //! orders, and a failed re-registration leaves the order exactly as the log
 //! recorded it. The operator reads the outcome from [`Rehydrated`].
 //!
-//! # What cannot be recovered
+//! # Persisted order terms
 //!
-//! - `trailing` is always `None`: a trailing distance is not persisted in the
-//!   ledger. A stop that recorded a trigger price is restored as a fixed stop
-//!   at that price — it still fires, it just does not trail further, which is
-//!   the safe direction. A trailing stop that recorded no trigger (its price
-//!   was derived from the tape) cannot be rebuilt and is skipped with the
-//!   venue's reason.
-//! - `expires_at` is always `None`: a GTD expiry is not persisted either, and
-//!   guessing one could leave an order alive past the operator's intent. A
-//!   still-live GTD order is therefore skipped with a clear reason instead of
-//!   being silently turned into GTC.
+//! `ORDER_SUBMITTED` stores a trailing stop's distance and a `GTD` order's
+//! expiry (T-03), so both come back with their recorded terms. A trailing stop
+//! resumes from the first print after the restart (its prior extreme is not
+//! persisted). A GTD order from an older log written before the expiry was
+//! persisted cannot be rebuilt without guessing and is skipped with a reason.
 
 use std::collections::BTreeMap;
 
@@ -52,7 +47,7 @@ use jiff::Timestamp;
 use super::OmsService;
 use super::commit::truncate;
 use super::error::OmsError;
-use crate::venue::{ExecutionVenue, SubmitRequest};
+use crate::venue::{ExecutionVenue, SubmitRequest, TrailingStop};
 
 /// How many log rows [`OmsService::rehydrate`] reads per page.
 const PAGE: usize = 1024;
@@ -75,17 +70,17 @@ pub struct SkippedOrder {
 /// the venue again and reports the outcome here.
 ///
 /// Rehydration never writes to the log. A failed re-registration appends
-/// nothing — the order stays exactly as the log recorded it — and opening the
-/// service never fails because of one; the failure is reported in
-/// [`skipped`](Self::skipped) for the operator instead.
+/// nothing — the order stays exactly as the log recorded it — and the refusal
+/// is reported in [`skipped`](Self::skipped). Opening then still reconciles the
+/// venue against the ledger and refuses with `Unreconciled` on real drift.
 ///
-/// # Limits
+/// # Persisted terms
 ///
-/// - A trailing stop is restored as a fixed stop only when the order recorded
-///   a trigger price; the trailing distance itself is not persisted, so a stop
-///   whose trigger was derived from the tape is skipped (see the module docs).
-/// - A `GTD` order is always skipped: its expiry is not persisted, and guessing
-///   one would keep the order alive past the operator's intent.
+/// A trailing stop's distance and a `GTD` order's expiry are persisted on
+/// `ORDER_SUBMITTED` (T-03), so both restore with their recorded terms. A
+/// trailing stop starts its extreme from the first print after the restart; a
+/// `GTD` order from a legacy log with no persisted expiry is still skipped
+/// rather than guessed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rehydrated {
     /// The orders the venue took back, in id order.
@@ -177,7 +172,7 @@ impl OmsService {
     ///
     /// The first submission wins: a repeated id is the same order, so later
     /// entries must not overwrite the terms the projection was built from.
-    fn submitted_orders(&self) -> Result<BTreeMap<OrderId, Order>, OmsError> {
+    pub(super) fn submitted_orders(&self) -> Result<BTreeMap<OrderId, Order>, OmsError> {
         let mut orders = BTreeMap::new();
         let mut from = 1_u64;
         loop {
@@ -230,16 +225,19 @@ fn was_resting(state: &OrderState, request: &SubmitRequest) -> bool {
 ///
 /// # Errors
 ///
-/// A human-readable reason when the order cannot be rebuilt safely: a GTD
-/// expiry that the ledger does not persist, an already-complete remainder, and
+/// A human-readable reason when the order cannot be rebuilt safely: a legacy
+/// GTD order with no persisted expiry, an already-complete remainder, and
 /// nothing else.
 fn submit_request(book: BookId, order: &Order, filled: Qty) -> Result<SubmitRequest, String> {
     let time_in_force = order.time_in_force.unwrap_or(TimeInForce::Gtc);
-    if time_in_force == TimeInForce::Gtd {
-        return Err(
-            "GTD orders are not re-registered: the ledger does not persist the expiry".to_owned(),
-        );
-    }
+    let expires_at = if time_in_force == TimeInForce::Gtd {
+        Some(order.gtd_expires_at.ok_or_else(|| {
+            "GTD orders written before the ledger persisted their expiry cannot be re-registered"
+                .to_owned()
+        })?)
+    } else {
+        None
+    };
     let remaining = order
         .qty
         .checked_sub(filled)
@@ -262,9 +260,11 @@ fn submit_request(book: BookId, order: &Order, filled: Qty) -> Result<SubmitRequ
             _ => None,
         },
         stop_price: order.stop_price,
-        trailing: None,
+        trailing: order
+            .trailing_distance_bps
+            .map(|distance_bps| TrailingStop { distance_bps }),
         time_in_force,
-        expires_at: None,
+        expires_at,
         reduce_only: order.reduce_only,
     })
 }

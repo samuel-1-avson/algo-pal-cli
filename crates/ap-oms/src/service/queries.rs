@@ -40,6 +40,16 @@ impl OmsService {
         &self.store
     }
 
+    /// Drops a live order from the paper venue without telling the ledger.
+    ///
+    /// Test support for recovery paths where the venue loses an order after
+    /// startup reconciliation. Returns whether the venue held the order.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn forget_venue_order_for_test(&mut self, order_id: OrderId) -> bool {
+        self.venue.forget_live_order(order_id)
+    }
+
     /// An order of the current epoch as it was submitted, with the terms the
     /// projection does not keep (its type, its limit price and so on).
     #[must_use]

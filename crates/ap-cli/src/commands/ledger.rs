@@ -226,7 +226,8 @@ pub fn oms_failure(error: OmsError) -> (CliError, u8) {
     let exit = match &error {
         OmsError::KillSwitch { .. }
         | OmsError::FlattenRejected { .. }
-        | OmsError::Incomplete { .. } => EXIT_BLOCKED,
+        | OmsError::Incomplete { .. }
+        | OmsError::Unreconciled { .. } => EXIT_BLOCKED,
         OmsError::Expired { .. }
         | OmsError::UnknownIntent { .. }
         | OmsError::UnknownOrder { .. }

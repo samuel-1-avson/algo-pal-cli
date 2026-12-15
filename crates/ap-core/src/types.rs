@@ -625,6 +625,20 @@ pub struct Order {
     /// TWAP slices executed so far.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twap_slices_done: Option<u32>,
+    /// Trailing distance of a trailing stop, in basis points of the extreme
+    /// print. Persisted on `ORDER_SUBMITTED` so a restarted service can resume
+    /// trailing instead of skipping the order (T-03).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_distance_bps: Option<u32>,
+    /// Good-till-date expiry of a `GTD` order, in Unix milliseconds. Persisted
+    /// so a restarted service restores the order with its real expiry rather
+    /// than guessing or skipping it (T-03).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "jiff::fmt::serde::timestamp::millisecond::optional"
+    )]
+    pub gtd_expires_at: Option<Timestamp>,
     /// Average fill price, or `None` before the first fill.
     pub fill_price: Option<Price>,
     /// Fees paid in USD.
@@ -1526,6 +1540,8 @@ mod tests {
             stop_loss_price: None,
             twap_slices: None,
             twap_slices_done: None,
+            trailing_distance_bps: None,
+            gtd_expires_at: None,
             fill_price: None,
             fee_usd: dec("1.2"),
             slippage_usd: dec("0.9"),

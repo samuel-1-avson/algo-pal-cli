@@ -73,13 +73,14 @@ mod maintenance;
 mod open;
 mod preview;
 mod queries;
+mod reconcile;
 mod rehydrate;
 mod risk_bridge;
 mod types;
 mod validation;
 
 pub use self::control::MAX_REASON_CHARS;
-pub use self::error::FailedStep;
+pub use self::error::{Drift, FailedStep};
 pub use self::maintenance::MARK_REFRESH_MS;
 pub use self::rehydrate::{Rehydrated, SkippedOrder};
 pub use self::types::{ConfirmOutcome, DEFAULT_STARTING_CASH_USD, OmsConfig, PreviewRequest};

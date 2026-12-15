@@ -394,7 +394,7 @@ fn gtd(side: OrderSide, size: &str, at: &str, client: &str) -> PreviewRequest {
     }
 }
 
-/// A long position plus one open order that the next process's venue forgets.
+/// A long position plus one open order, ready for the caller to forget at the venue.
 fn desk_with_a_forgotten_order(tag: &str) -> (Desk, OrderId) {
     let desk = Desk::new(tag, roomy());
     let mut service = desk.open();
@@ -415,6 +415,7 @@ fn desk_with_a_forgotten_order(tag: &str) -> (Desk, OrderId) {
 fn flatten_closes_the_position_when_the_venue_has_forgotten_an_order() {
     let (desk, forgotten) = desk_with_a_forgotten_order("forgotten");
     let mut service = desk.open();
+    assert!(service.forget_venue_order_for_test(forgotten));
     let closes = service
         .set_kill_switch(Actor::Operator, Some(KillSwitchLevel::Flatten), ts(1_000))
         .expect("flatten must not stop at the forgotten order");
@@ -428,6 +429,7 @@ fn flatten_closes_the_position_when_the_venue_has_forgotten_an_order() {
 fn cancel_settles_an_order_the_venue_has_forgotten() {
     let (desk, forgotten) = desk_with_a_forgotten_order("cancel-forgotten");
     let mut service = desk.open();
+    assert!(service.forget_venue_order_for_test(forgotten));
     service
         .cancel(Actor::Operator, forgotten, ts(1_000))
         .expect("the operator can always clear an open order");

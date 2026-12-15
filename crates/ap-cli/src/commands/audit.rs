@@ -160,7 +160,10 @@ fn tail(args: &AuditTailArgs, out: &mut Output) -> Result<Dispatched, CliError> 
     }
 
     if args.follow {
-        return follow(&event_store, out, limit, last_seq);
+        if out.is_closed() {
+            return Ok(follow_closed(&path, last_seq));
+        }
+        return follow(&event_store, out, limit, last_seq, &path);
     }
 
     Ok(Dispatched::done(json!({
@@ -171,17 +174,22 @@ fn tail(args: &AuditTailArgs, out: &mut Output) -> Result<Dispatched, CliError> 
     })))
 }
 
-/// Poll the store for new events and print them until the process is stopped.
+/// Poll the store for new events and print them until the reader goes away.
 ///
-/// A follow loop is a terminal affordance, not a dispatcher: it never returns,
-/// so `Ctrl-C` ends it. `limit` bounds each poll, not the total.
+/// A follow loop ends cleanly when its reader closes the pipe (B-70), as
+/// `algopal audit tail --follow | head` does, and on `Ctrl-C`. `limit` bounds
+/// each poll, not the total.
 fn follow(
     store: &EventStore,
     out: &mut Output,
     limit: usize,
     mut last_seq: u64,
+    path: &Path,
 ) -> Result<Dispatched, CliError> {
     loop {
+        if out.is_closed() {
+            return Ok(follow_closed(path, last_seq));
+        }
         std::thread::sleep(std::time::Duration::from_millis(500));
         let batch = store.tail(limit).map_err(store_error)?;
         let mut last = last_seq;
@@ -190,9 +198,23 @@ fn follow(
                 print_event(out, event)?;
                 last = event.seq;
             }
+            if out.is_closed() {
+                return Ok(follow_closed(path, last));
+            }
         }
         last_seq = last;
     }
+}
+
+/// Payload returned when a follow ends because its reader closed the pipe.
+fn follow_closed(path: &Path, last_seq: u64) -> Dispatched {
+    Dispatched::done(json!({
+        "store": path_text(path),
+        "present": true,
+        "follow": true,
+        "closed": true,
+        "lastSeq": last_seq,
+    }))
 }
 
 /// Print one human-readable event on one line.

@@ -209,6 +209,18 @@ impl PaperVenue {
         self.book.apply_book(book, received_at)
     }
 
+    /// Drops a live order from the venue without telling the ledger.
+    ///
+    /// Test support for recovery paths where a venue loses an order after
+    /// startup reconciliation. Returns whether the order was live.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn forget_live_order(&mut self, order_id: OrderId) -> bool {
+        let pending = self.pending.remove(&order_id).is_some();
+        let open = self.open.remove(&order_id).is_some();
+        pending || open
+    }
+
     /// Replaces what the venue believes each book holds, by book and symbol.
     ///
     /// Only reduce-only orders read it: they fill up to the position and no
@@ -1100,6 +1112,7 @@ impl ExecutionVenue for PaperVenue {
                 limit_price: order.request.limit_price,
                 stop_price: order.stop.and_then(|stop| stop.trigger),
                 trailing_extreme: order.stop.and_then(|stop| stop.extreme),
+                trailing_distance_bps: order.request.trailing.map(|stop| stop.distance_bps),
                 expires_at: order.request.expires_at,
                 time_in_force: order.request.time_in_force,
                 accepted_at: order.accepted_at,
