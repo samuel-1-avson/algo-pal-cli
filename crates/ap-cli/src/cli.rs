@@ -161,7 +161,8 @@ pub enum Command {
     Audit(AuditArgs),
     /// Show, edit, and validate configuration.
     Config(ConfigArgs),
-    /// Read, write, and list keyring secrets.
+    /// Read, write, and list OS keyring credentials (`creds` also works).
+    #[command(visible_alias = "creds")]
     Secrets(SecretsArgs),
     /// Report build and environment health.
     Doctor,
@@ -221,6 +222,8 @@ pub enum DaemonCommand {
     Stop(DaemonStoreArgs),
     /// Report daemon health.
     Status(DaemonStoreArgs),
+    /// Rotate every IPC client key; current callers drain during a grace period.
+    RotateAuth(DaemonStoreArgs),
     /// Print or follow the daemon log.
     Logs(DaemonLogsArgs),
     /// Notify when the daemon should be running and is not.
@@ -1149,11 +1152,13 @@ pub struct SecretsArgs {
     pub command: SecretsCommand,
 }
 
-/// Keyring actions. Values are never printed.
+/// Keyring actions. `get` is the only action that prints a value.
 #[derive(Debug, Subcommand)]
 pub enum SecretsCommand {
-    /// Store a secret in the OS keyring.
+    /// Store a secret in the OS keyring (reads the value from the terminal or stdin).
     Set(SecretNameArgs),
+    /// Print a secret from the OS keyring or the environment fallback.
+    Get(SecretNameArgs),
     /// Delete a secret from the OS keyring.
     Delete(SecretNameArgs),
     /// List secret names (never values).
@@ -1533,8 +1538,10 @@ mod tests {
             &["config", "edit"],
             &["config", "validate"],
             &["secrets", "set", "anthropic"],
+            &["secrets", "get", "anthropic"],
             &["secrets", "delete", "anthropic"],
             &["secrets", "list"],
+            &["daemon", "rotate-auth"],
             &["tui", "--live", "--mtf", "-s", "BTC", "-p", "scalping"],
             &["ui", "--theme", "cyber"],
             &["live", "BTC", "ETH", "--venue", "kraken"],

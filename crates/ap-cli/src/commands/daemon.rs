@@ -146,6 +146,7 @@ pub async fn run(args: &DaemonArgs, out: &mut Output) -> Result<Dispatched, CliE
     match &args.command {
         DaemonCommand::Run(args) => serve_store(args, out).await,
         DaemonCommand::Status(args) => status(args, out),
+        DaemonCommand::RotateAuth(args) => rotate_auth(args, out).await,
         DaemonCommand::Stop(args) => stop(args, out),
         DaemonCommand::Start(args) => daemon_start::start(args, out).await,
         DaemonCommand::Logs(args) => daemon_logs::logs(args, out),
@@ -1562,6 +1563,33 @@ fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         ))?;
     }
     Ok(Dispatched::done(health))
+}
+
+/// Rotate the IPC keys of the daemon owning `args`. The daemon swaps the token
+/// files atomically and keeps accepting the previous keys for a grace period so
+/// live callers drain instead of failing mid-request.
+async fn rotate_auth(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let context = LedgerContext::resolve(args.store.as_deref())?;
+    let endpoint = endpoint_for(&context);
+    if !ipc::is_live(&endpoint) {
+        return Ok(Dispatched::failure(
+            CliError::new(
+                ErrorKind::Config,
+                format!("no daemon owns {}", path_text(&context.store_path)),
+            ),
+            EXIT_STATE,
+        ));
+    }
+    ipc::request_rotation(&endpoint).await.map_err(transport)?;
+    out.text(&format!(
+        "daemon auth keys rotated on {}; previous callers drain for {}s",
+        endpoint.as_str(),
+        ipc::AUTH_ROTATION_GRACE.as_secs()
+    ))?;
+    Ok(Dispatched::done(json!({
+        "rotated": true,
+        "graceSeconds": ipc::AUTH_ROTATION_GRACE.as_secs(),
+    })))
 }
 
 /// Ask a live daemon to exit, and report the process that will.

@@ -275,6 +275,58 @@ fn expect_exit(output: &Output, code: i32, what: &str) -> Value {
 }
 
 #[test]
+fn daemon_rotate_auth_replaces_both_token_files_and_keeps_serving() {
+    use ap_api::ipc::{Client, Endpoint};
+
+    let sandbox = Sandbox::new("rotate-auth");
+    let store = sandbox.store_arg();
+    let mut daemon = sandbox.start_daemon();
+    let endpoint = Endpoint::for_store(&sandbox.store);
+    let old_cli = std::fs::read(endpoint.token_path_for(Client::CommandLine)).unwrap();
+    let old_app = std::fs::read(endpoint.token_path_for(Client::App)).unwrap();
+
+    let (rotated_output, rotated) = sandbox.json(&["daemon", "rotate-auth", "--store", store]);
+    expect_exit(&rotated_output, 0, "daemon rotate-auth");
+    assert_eq!(rotated["data"]["rotated"], true, "{rotated}");
+    assert!(
+        rotated["data"]["graceSeconds"].as_u64().unwrap() > 0,
+        "{rotated}"
+    );
+
+    let new_cli = std::fs::read(endpoint.token_path_for(Client::CommandLine)).unwrap();
+    let new_app = std::fs::read(endpoint.token_path_for(Client::App)).unwrap();
+    assert_ne!(old_cli, new_cli, "the command key must change");
+    assert_ne!(old_app, new_app, "the app key must change");
+    assert!(!new_cli.is_empty() && !new_app.is_empty());
+
+    // The CLI reads the new key on its next connection, and the daemon still serves.
+    let (status_output, status) = sandbox.json(&["daemon", "status", "--store", store]);
+    expect_exit(&status_output, 0, "daemon status after rotation");
+    assert_eq!(status["status"], "ok", "{status}");
+    let rotation_log = sandbox.daemon_log();
+    assert!(
+        rotation_log.contains("\"event\":\"security.auth_rotated\""),
+        "rotation must emit security.auth_rotated: {rotation_log}"
+    );
+
+    let (stop_output, _) = sandbox.json(&["daemon", "stop", "--store", store]);
+    expect_exit(&stop_output, 0, "daemon stop");
+    assert!(
+        daemon.wait_for_exit(STOP_TIMEOUT),
+        "daemon did not stop after rotation; log:\n{}",
+        sandbox.daemon_log()
+    );
+    let final_log = sandbox.daemon_log();
+    for raw in [&old_cli, &new_cli, &old_app, &new_app] {
+        let rendered = String::from_utf8_lossy(raw);
+        assert!(
+            !final_log.contains(rendered.as_ref()),
+            "the daemon log must never contain a token"
+        );
+    }
+}
+
+#[test]
 fn the_full_cli_lifecycle_holds_on_a_fresh_store() {
     let sandbox = Sandbox::new("lifecycle");
     let store = sandbox.store_arg();

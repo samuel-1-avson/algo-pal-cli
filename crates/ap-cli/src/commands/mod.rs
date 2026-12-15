@@ -61,6 +61,7 @@ mod order;
 mod quote;
 mod risk;
 mod scan;
+mod secrets;
 mod sql;
 mod strategy;
 mod tape;
@@ -246,6 +247,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Mark(args)) => mark::run(args, out),
         Some(Command::Audit(args)) => audit::run(args, out),
         Some(Command::Config(args)) => config::run(args, out).map(Dispatched::from),
+        Some(Command::Secrets(args)) => secrets::run(args, out),
         Some(Command::Completions(args)) => completions::run(args, out).map(Dispatched::from),
         Some(Command::Doctor) => doctor::run(out).map(Dispatched::from),
         Some(other) => Ok(Dispatched::stub(phase_of(other))),

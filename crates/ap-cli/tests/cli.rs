@@ -26,8 +26,8 @@ fn temp_root(name: &str) -> PathBuf {
     root
 }
 
-/// Run `algopal` with a hermetic environment rooted at `root`.
-fn algopal(root: &Path, args: &[&str]) -> Output {
+/// Run `algopal` with a hermetic environment rooted at `root`, plus `extra`.
+fn algopal_with_env(root: &Path, args: &[&str], extra: &[(&str, &str)]) -> Output {
     let inherited: Vec<OsString> = std::env::vars_os()
         .map(|(key, _)| key)
         .filter(|key| key.to_string_lossy().starts_with("ALGOPAL_"))
@@ -41,10 +41,16 @@ fn algopal(root: &Path, args: &[&str]) -> Output {
         .env("ALGOPAL_CONFIG_DIR", root.join("config"))
         .env("ALGOPAL_DATA_DIR", root.join("data"))
         .env("ALGOPAL_CACHE_DIR", root.join("cache"))
-        .env("ALGOPAL_LOG_DIR", root.join("logs"))
-        .args(args);
+        .env("ALGOPAL_LOG_DIR", root.join("logs"));
+    for (key, value) in extra {
+        command.env(key, value);
+    }
+    command.args(args).output().unwrap()
+}
 
-    command.output().unwrap()
+/// Run `algopal` with a hermetic environment rooted at `root`.
+fn algopal(root: &Path, args: &[&str]) -> Output {
+    algopal_with_env(root, args, &[])
 }
 
 /// Parse stdout as a single JSON object, failing with the raw text otherwise.
@@ -198,16 +204,45 @@ fn order_confirm_without_a_known_intent_fails_closed() {
 }
 
 #[test]
-fn secrets_commands_never_echo_a_value_and_exit_unavailable() {
+fn secrets_get_reads_the_environment_fallback_without_listing_values() {
     let root = temp_root("secrets");
+    let value = format!("{}-sample", "value");
 
-    let output = algopal(&root, &["secrets", "set", "anthropic"]);
-    assert_eq!(output.status.code(), Some(69));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "secrets set is available in Phase 6."
+    let output = algopal_with_env(
+        &root,
+        &["secrets", "get", "anthropic"],
+        &[("ALGOPAL_SECRET_ANTHROPIC", value.as_str())],
     );
-    assert!(output.stderr.is_empty(), "stderr: {:?}", output.stderr);
+    assert!(output.status.success(), "exit: {:?}", output.status);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), value);
+
+    let aliased = algopal_with_env(
+        &root,
+        &["creds", "get", "anthropic"],
+        &[("ALGOPAL_SECRET_ANTHROPIC", value.as_str())],
+    );
+    assert!(aliased.status.success(), "exit: {:?}", aliased.status);
+    assert_eq!(String::from_utf8_lossy(&aliased.stdout).trim(), value);
+
+    let listed = algopal_with_env(
+        &root,
+        &["secrets", "list"],
+        &[("ALGOPAL_SECRET_ANTHROPIC", value.as_str())],
+    );
+    assert!(listed.status.success(), "exit: {:?}", listed.status);
+    let text = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(text.trim(), "anthropic");
+    assert!(!text.contains(&value), "list must never print values");
+
+    let invalid = algopal(&root, &["secrets", "set", "Bad Name"]);
+    assert!(!invalid.status.success());
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&invalid.stdout),
+        String::from_utf8_lossy(&invalid.stderr)
+    );
+    assert!(combined.contains("invalid secret name"), "{combined}");
+    assert!(!combined.contains(&value), "errors must never echo values");
 }
 
 #[test]

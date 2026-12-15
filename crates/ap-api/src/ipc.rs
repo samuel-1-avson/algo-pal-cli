@@ -86,9 +86,9 @@
 //! the claim before the daemon writes anything.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -361,6 +361,18 @@ impl Endpoint {
         }
     }
 
+    /// The file whose existence asks a running daemon to rotate its keys.
+    #[must_use]
+    pub fn rotate_request_path(&self) -> PathBuf {
+        let shared = self.token_path();
+        let mut name = shared.file_name().map_or_else(
+            || std::ffi::OsString::from("token"),
+            std::ffi::OsStr::to_os_string,
+        );
+        name.push(".rotate");
+        shared.with_file_name(name)
+    }
+
     /// The key file of one kind of client.
     ///
     /// The command line's is [`Endpoint::token_path`], the file every client
@@ -447,24 +459,57 @@ impl std::fmt::Debug for Proof {
     }
 }
 
-/// One key per kind of client (AP-023).
+/// How long a rotated-away key is still accepted so live callers can drain.
+pub const AUTH_ROTATION_GRACE: Duration = Duration::from_secs(30);
+
+/// How often a running daemon checks for a rotation request.
+const ROTATION_POLL: Duration = Duration::from_millis(50);
+
+type ProofSet = Arc<[(Client, Proof)]>;
+type PreviousKeys = (ProofSet, Instant);
+
+/// The current and previous key sets a listener accepts.
+///
+/// `previous` carries the instant after which the old keys are refused. Both
+/// sets are kept under one lock, so identifying a caller cannot see a half
+/// swapped pair.
+#[derive(Debug)]
+struct KeyState {
+    current: ProofSet,
+    previous: Option<PreviousKeys>,
+}
+
+/// One key per kind of client (AP-023), with bounded rotation (P-00a).
 #[derive(Debug, Clone)]
-struct Keys(Arc<[(Client, Proof)]>);
+struct Keys(Arc<RwLock<KeyState>>);
 
 impl Keys {
     fn generate() -> Self {
-        Self(
-            Client::ALL
-                .iter()
-                .map(|client| (*client, Proof::generate()))
-                .collect(),
-        )
+        Self(Arc::new(RwLock::new(KeyState {
+            current: Self::fresh(),
+            previous: None,
+        })))
+    }
+
+    fn fresh() -> ProofSet {
+        Client::ALL
+            .iter()
+            .map(|client| (*client, Proof::generate()))
+            .collect()
     }
 
     /// Writes every key to its file, before the endpoint can be connected.
     fn publish(&self, endpoint: &Endpoint) -> Result<Vec<ProofFile>, IpcError> {
         cleanup_stale_tokens(endpoint)?;
-        self.0
+        let current = self
+            .0
+            .read()
+            .map_err(|_| IpcError::Io {
+                message: "the auth key lock is poisoned".to_owned(),
+            })?
+            .current
+            .clone();
+        current
             .iter()
             .map(|(client, proof)| {
                 ProofFile::create(&endpoint.token_path_for(*client), *client, proof.expose())
@@ -472,16 +517,148 @@ impl Keys {
             .collect()
     }
 
-    /// The client whose key `presented` is. Every key is compared in full, so
-    /// the time taken does not tell which one came close.
-    fn identify(&self, presented: &str) -> Option<Client> {
-        let mut found = None;
-        for (client, proof) in self.0.iter() {
-            if proof_matches(presented, proof.expose()) && found.is_none() {
-                found = Some(*client);
-            }
+    /// Replaces every key file atomically and keeps the old set for the grace
+    /// period. Files are all written before the in-memory swap, so a failed
+    /// write leaves the listener accepting the old keys and the next rotation
+    /// can retry.
+    fn rotate(&self, endpoint: &Endpoint) -> Result<(), IpcError> {
+        let fresh = Self::fresh();
+        for (client, proof) in fresh.iter() {
+            write_token(&endpoint.token_path_for(*client), proof.expose())?;
         }
-        found
+        let mut state = self.0.write().map_err(|_| IpcError::Io {
+            message: "the auth key lock is poisoned".to_owned(),
+        })?;
+        let old = std::mem::replace(&mut state.current, fresh);
+        state.previous = Some((old, Instant::now() + AUTH_ROTATION_GRACE));
+        Ok(())
+    }
+
+    /// Drops the previous key set once its grace period has passed.
+    fn expire_previous(&self) {
+        let Ok(mut state) = self.0.write() else {
+            return;
+        };
+        if state
+            .previous
+            .as_ref()
+            .is_some_and(|(_, deadline)| Instant::now() >= *deadline)
+        {
+            state.previous = None;
+        }
+    }
+
+    /// The client whose key `presented` is. Every key is compared in full, so
+    /// the time taken does not tell which one came close. A previous key is
+    /// accepted only until its rotation grace period ends.
+    fn identify(&self, presented: &str) -> Option<Client> {
+        let state = self.0.read().ok()?;
+        if let Some(client) = identify_in(&state.current, presented) {
+            return Some(client);
+        }
+        let (previous, deadline) = state.previous.as_ref()?;
+        if Instant::now() >= *deadline {
+            return None;
+        }
+        identify_in(previous, presented)
+    }
+}
+
+/// Finds `presented` in one immutable key set, comparing every entry in full.
+fn identify_in(keys: &[(Client, Proof)], presented: &str) -> Option<Client> {
+    let mut found = None;
+    for (client, proof) in keys {
+        if proof_matches(presented, proof.expose()) && found.is_none() {
+            found = Some(*client);
+        }
+    }
+    found
+}
+
+/// Asks the daemon serving `endpoint` to rotate its keys and waits until both
+/// token files carry a fresh value.
+///
+/// The request is only a marker file, so no secret crosses the wire. The daemon
+/// replaces the token files atomically and accepts the previous keys for
+/// [`AUTH_ROTATION_GRACE`], letting calls already in flight finish before they
+/// are refused.
+///
+/// # Errors
+///
+/// [`IpcError::Io`] when the request cannot be published or the daemon does not
+/// rotate before the client gives up.
+pub async fn request_rotation(endpoint: &Endpoint) -> Result<(), IpcError> {
+    let before: Vec<Option<Vec<u8>>> = Client::ALL
+        .iter()
+        .map(|client| std::fs::read(endpoint.token_path_for(*client)).ok())
+        .collect();
+    if before.iter().all(Option::is_none) {
+        return Err(IpcError::NotRunning {
+            endpoint: endpoint.as_str().to_owned(),
+        });
+    }
+    let marker = endpoint.rotate_request_path();
+    write_token(&marker, "rotate")?;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rotated = Client::ALL.iter().enumerate().all(|(index, client)| {
+            std::fs::read(endpoint.token_path_for(*client))
+                .ok()
+                .filter(|bytes| !bytes.is_empty())
+                .is_some_and(|bytes| before[index].as_deref() != Some(bytes.as_slice()))
+        });
+        if rotated && !marker.exists() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let _ = std::fs::remove_file(&marker);
+            return Err(IpcError::Io {
+                message: format!(
+                    "the daemon serving {} did not rotate its keys in time",
+                    endpoint.as_str()
+                ),
+            });
+        }
+        tokio::time::sleep(ROTATION_POLL).await;
+    }
+}
+
+/// Watches for the rotation marker while a listener serves and applies a
+/// rotation when it appears. Runs until aborted with the listener.
+async fn watch_auth_rotation(endpoint: Endpoint, keys: Keys) {
+    let marker = endpoint.rotate_request_path();
+    loop {
+        tokio::time::sleep(ROTATION_POLL).await;
+        if marker.exists() {
+            match keys.rotate(&endpoint) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&marker);
+                    eprintln!(
+                        "{}",
+                        json!({
+                            "level": "INFO",
+                            "event": "security.auth_rotated",
+                            "path": endpoint.as_str(),
+                        })
+                    );
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_file(&marker);
+                    eprintln!(
+                        "{}",
+                        json!({
+                            "level": "ERROR",
+                            "event": "security.auth_rotation_failed",
+                            "path": endpoint.as_str(),
+                            "error": error.to_string(),
+                        })
+                    );
+                }
+            }
+        } else {
+            keys.expire_previous();
+        }
     }
 }
 
@@ -840,6 +1017,7 @@ pub struct Listener {
     next: tokio::net::windows::named_pipe::NamedPipeServer,
     #[cfg(windows)]
     name: String,
+    endpoint: Endpoint,
     keys: Keys,
     /// Held only so their `Drop` removes the key files with the listener.
     #[expect(dead_code, reason = "held for its Drop side effect")]
@@ -893,6 +1071,7 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
     Ok(Listener {
         socket,
         path,
+        endpoint: endpoint.clone(),
         keys,
         guards,
         limits: Limits::default(),
@@ -932,6 +1111,7 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
     Ok(Listener {
         next,
         name,
+        endpoint: endpoint.clone(),
         keys,
         guards,
         limits: Limits::default(),
@@ -958,14 +1138,23 @@ impl Listener {
             })?
             .uid();
         let active = Arc::new(AtomicUsize::new(0));
-        loop {
-            let (stream, _) = self.socket.accept().await?;
-            if !stream.peer_cred().is_ok_and(|cred| cred.uid() == owner) {
-                // Another user reached the socket: drop the connection now.
-                continue;
+        let watcher = tokio::spawn(watch_auth_rotation(
+            self.endpoint.clone(),
+            self.keys.clone(),
+        ));
+        let outcome = async {
+            loop {
+                let (stream, _) = self.socket.accept().await?;
+                if !stream.peer_cred().is_ok_and(|cred| cred.uid() == owner) {
+                    // Another user reached the socket: drop the connection now.
+                    continue;
+                }
+                spawn_connection(stream, &handler, &self.keys, self.limits, &active);
             }
-            spawn_connection(stream, &handler, &self.keys, self.limits, &active);
         }
+        .await;
+        watcher.abort();
+        outcome
     }
 }
 
@@ -991,16 +1180,25 @@ impl Listener {
 
         let mut server = self.next;
         let active = Arc::new(AtomicUsize::new(0));
-        loop {
-            server.connect().await?;
-            let connected = server;
-            // Create the next instance before handing this one off, so a client
-            // never finds the name without a free instance.
-            server = ServerOptions::new()
-                .reject_remote_clients(true)
-                .create(&self.name)?;
-            spawn_connection(connected, &handler, &self.keys, self.limits, &active);
+        let watcher = tokio::spawn(watch_auth_rotation(
+            self.endpoint.clone(),
+            self.keys.clone(),
+        ));
+        let outcome = async {
+            loop {
+                server.connect().await?;
+                let connected = server;
+                // Create the next instance before handing this one off, so a client
+                // never finds the name without a free instance.
+                server = ServerOptions::new()
+                    .reject_remote_clients(true)
+                    .create(&self.name)?;
+                spawn_connection(connected, &handler, &self.keys, self.limits, &active);
+            }
         }
+        .await;
+        watcher.abort();
+        outcome
     }
 }
 
@@ -1630,7 +1828,10 @@ fn error_reply(id: &Value, error: &RpcError) -> Value {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use super::{Endpoint, IpcError, Line, parse_response, read_line, request_frame, write_token};
+    use super::{
+        Client, Endpoint, Handler, IpcError, Keys, Line, RpcError, bind, call, call_with_token,
+        parse_response, read_line, request_frame, request_rotation, write_token,
+    };
 
     #[test]
     fn one_store_has_one_endpoint_however_it_is_spelled() {
@@ -1837,6 +2038,121 @@ mod tests {
         assert_eq!(record["expected"], "1.0");
         assert_eq!(record["deprecated"], true);
         assert_eq!(record["method"], "echo");
+    }
+
+    struct HealthHandler;
+
+    impl Handler for HealthHandler {
+        fn handle(
+            &self,
+            _caller: Client,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> Result<serde_json::Value, RpcError> {
+            Ok(serde_json::json!({ "ok": true }))
+        }
+    }
+
+    fn rotation_endpoint(tag: &str) -> (std::path::PathBuf, Endpoint) {
+        let dir =
+            std::env::temp_dir().join(format!("algopal-rotate-auth-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let endpoint = Endpoint::for_store(&dir.join("ledger.sqlite"));
+        (dir, endpoint)
+    }
+
+    #[test]
+    fn rotate_auth_accepts_the_old_key_only_during_the_grace_period() {
+        use std::time::{Duration, Instant};
+
+        let (dir, endpoint) = rotation_endpoint("grace");
+        let keys = Keys::generate();
+        let guards = keys.publish(&endpoint).expect("publish keys");
+        let old_cli = std::fs::read_to_string(endpoint.token_path_for(Client::CommandLine))
+            .expect("read old cli key");
+        let old_app = std::fs::read_to_string(endpoint.token_path_for(Client::App))
+            .expect("read old app key");
+
+        keys.rotate(&endpoint).expect("rotate keys");
+        let new_cli = std::fs::read_to_string(endpoint.token_path_for(Client::CommandLine))
+            .expect("read new cli key");
+        let new_app = std::fs::read_to_string(endpoint.token_path_for(Client::App))
+            .expect("read new app key");
+
+        assert_ne!(old_cli, new_cli, "the cli key must change");
+        assert_ne!(old_app, new_app, "the app key must change");
+        assert_eq!(keys.identify(&new_cli), Some(Client::CommandLine));
+        assert_eq!(keys.identify(&new_app), Some(Client::App));
+        assert_eq!(keys.identify(&old_cli), Some(Client::CommandLine));
+        assert_eq!(keys.identify(&old_app), Some(Client::App));
+
+        {
+            let mut state = keys.0.write().expect("keys lock");
+            let (previous, _) = state.previous.take().expect("previous keys");
+            state.previous = Some((
+                previous,
+                Instant::now()
+                    .checked_sub(Duration::from_secs(1))
+                    .expect("one second in the past"),
+            ));
+        }
+        keys.expire_previous();
+        assert_eq!(keys.identify(&old_cli), None);
+        assert!(!dir.join(".ledger.sqlite.token.tmp").exists());
+        drop(guards);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn rotate_auth_request_replaces_files_atomically_and_old_connections_drain() {
+        use std::sync::Arc;
+
+        let (dir, endpoint) = rotation_endpoint("request");
+        let listener = bind(&endpoint).expect("bind endpoint");
+        let server = tokio::spawn(listener.run(Arc::new(HealthHandler)));
+        let old_cli = std::fs::read_to_string(endpoint.token_path_for(Client::CommandLine))
+            .expect("read old cli key");
+        let old_path = dir.join("old-cli.token");
+        write_token(&old_path, &old_cli).expect("write old key fixture");
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            request_rotation(&endpoint),
+        )
+        .await
+        .expect("rotation completes before the deadline")
+        .expect("request rotation");
+        assert!(
+            !endpoint.rotate_request_path().exists(),
+            "the request marker is removed once handled"
+        );
+        assert_ne!(
+            std::fs::read_to_string(endpoint.token_path_for(Client::CommandLine))
+                .expect("read new key"),
+            old_cli
+        );
+        assert_eq!(
+            call(&endpoint, "system.health", serde_json::json!({}))
+                .await
+                .expect("new key works"),
+            serde_json::json!({ "ok": true })
+        );
+        assert_eq!(
+            call_with_token(
+                &endpoint,
+                &old_path,
+                "system.health",
+                &serde_json::json!({})
+            )
+            .await
+            .expect("old key still drains inside the grace period"),
+            serde_json::json!({ "ok": true })
+        );
+
+        server.abort();
+        let _ = server.await;
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
