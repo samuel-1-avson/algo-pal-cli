@@ -20,8 +20,8 @@ mod timezone;
 
 pub use config::{
     AiConfig, AiProviderConfig, AlertsConfig, AppConfig, BarSource, ConfigError, ConfigOverrides,
-    Currency, DataConfig, McpClientConfig, McpConfig, McpHttpConfig, Mode, RiskConfig, load,
-    load_from, load_from_with_overrides, load_with_overrides,
+    Currency, DataConfig, McpClientConfig, McpConfig, McpHttpConfig, Mode, RiskConfig,
+    SqlLimitsConfig, load, load_from, load_from_with_overrides, load_with_overrides,
 };
 pub use paths::{AppPaths, PathError};
 pub use policy::{to_policy, to_policy_for};

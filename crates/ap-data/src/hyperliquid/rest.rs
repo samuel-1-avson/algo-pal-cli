@@ -45,6 +45,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
+use crate::pacing::{Pacer, RatePolicy};
 use crate::source::{DataError, MarketDataSource, validate_depth};
 use crate::types::{
     BackfillRequest, Bar, BookLevel, BookSnapshot, Capabilities, Capability, MarketEvent,
@@ -121,17 +122,27 @@ pub struct AssetContext {
     pub day_ntl_vlm: Option<Money>,
 }
 
+/// Public request pacing for Hyperliquid's per-IP weight budget.
+///
+/// Hyperliquid allows 1200 weight per minute per IP and a `POST /info` request
+/// weighs 20: 60 requests per minute sustained. Six burst requests cover a
+/// first burst (book, candles, meta) and the bucket then releases one request
+/// per second. A `429` response is retried under the shared pacing policy.
+pub const RATE_POLICY: RatePolicy = RatePolicy::new(6, Duration::from_secs(1));
+
 /// Hyperliquid `POST /info` market-data adapter.
 ///
 /// The adapter is a thin, stateless transport over the public info endpoint: it
 /// owns a [`Client`] with a 10 s timeout and a [`Clock`] used for `received_at`
 /// and the closed-bar decision. The clock is injectable so tests are
-/// deterministic; production uses [`WallClock`].
+/// deterministic; production uses [`WallClock`]. A [`Pacer`] holds the token
+/// bucket and the HTTP 429 retry policy shared by every request.
 #[derive(Debug)]
 pub struct HyperliquidRest {
     base_url: String,
     client: Client,
     clock: Arc<dyn Clock>,
+    pacer: Pacer,
 }
 
 impl HyperliquidRest {
@@ -170,6 +181,7 @@ impl HyperliquidRest {
             base_url: base_url.trim_end_matches('/').to_owned(),
             client: build_client()?,
             clock: Arc::new(WallClock),
+            pacer: Pacer::new("hyperliquid", RATE_POLICY),
         })
     }
 
@@ -178,6 +190,19 @@ impl HyperliquidRest {
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Replaces the request pacing and HTTP 429 retry policy.
+    #[must_use]
+    pub fn with_rate_policy(mut self, policy: RatePolicy) -> Self {
+        self.pacer = Pacer::new("hyperliquid", policy);
+        self
+    }
+
+    /// The request pacing and HTTP 429 retry policy in force.
+    #[must_use]
+    pub const fn rate_policy(&self) -> RatePolicy {
+        self.pacer.policy()
     }
 
     /// The configured base URL, without a trailing slash.
@@ -254,11 +279,10 @@ impl HyperliquidRest {
     where
         T: DeserializeOwned,
     {
+        let url = self.info_url();
         let response = self
-            .client
-            .post(self.info_url())
-            .json(request)
-            .send()
+            .pacer
+            .send(|| self.client.post(&url).json(request))
             .await
             .map_err(|error| transport_error(&error))?;
 

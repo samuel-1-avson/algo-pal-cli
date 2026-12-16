@@ -260,6 +260,36 @@ pub struct DataConfig {
     /// Defaults to [`BarSource::Trades`] so bot bars match venue candles built
     /// from trade prints; set `"mid"` to roll back to legacy mid-quote folding.
     pub bar_source: BarSource,
+    /// Resource limits for the read-only `DuckDB` SQL console (`T-07a`).
+    pub sql: SqlLimitsConfig,
+}
+
+/// Resource limits for the read-only `DuckDB` SQL console (`[data.sql]`).
+///
+/// These are rollback and tuning knobs for the caps `HistoryStore::query_sql`
+/// applies before caller SQL runs: `max_memory_mb` becomes `DuckDB`'s
+/// `memory_limit`, `threads` its worker pool size, and `timeout_ms` the point
+/// at which a running query is interrupted. The configuration is locked before
+/// caller SQL executes, so SQL itself can never change them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SqlLimitsConfig {
+    /// `DuckDB` `memory_limit` in MiB (16 to 65536; default 512).
+    pub max_memory_mb: u32,
+    /// `DuckDB` worker threads (1 to 64; default 2).
+    pub threads: u16,
+    /// Per-query time budget in milliseconds (100 to 600000; default 10000).
+    pub timeout_ms: u64,
+}
+
+impl Default for SqlLimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_memory_mb: 512,
+            threads: 2,
+            timeout_ms: 10_000,
+        }
+    }
 }
 
 /// Which live market-data events construct bot bars (`T-05` / `B-65`).
@@ -320,6 +350,7 @@ impl Default for DataConfig {
             history: vec![ProviderId::Kraken, ProviderId::Hyperliquid],
             symbols: BTreeMap::new(),
             bar_source: BarSource::Trades,
+            sql: SqlLimitsConfig::default(),
         }
     }
 }

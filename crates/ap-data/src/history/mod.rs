@@ -111,6 +111,45 @@ pub const DEFAULT_SQL_MAX_ROWS: usize = 200;
 /// Hard upper bound on row count returned by [`HistoryStore::query_sql`].
 pub const MAX_SQL_ROWS: usize = 2_000;
 
+/// Default `DuckDB` memory cap (`memory_limit`) for [`HistoryStore::query_sql`], in MiB.
+pub const DEFAULT_SQL_MAX_MEMORY_MB: u32 = 512;
+
+/// Default `DuckDB` worker thread cap (`threads`) for [`HistoryStore::query_sql`].
+pub const DEFAULT_SQL_THREADS: u16 = 2;
+
+/// Default per-query time budget for [`HistoryStore::query_sql`], in milliseconds.
+pub const DEFAULT_SQL_TIMEOUT_MS: u64 = 10_000;
+
+/// Resource caps applied to every [`HistoryStore::query_sql`] connection.
+///
+/// The limits are set before any history data is bound and before the
+/// connection is sealed (`lock_configuration = true`), so caller SQL can
+/// neither raise them nor change them. A query that runs past `timeout_ms` is
+/// interrupted and returns [`HistoryError::SqlTimeout`]; an allocation past
+/// `max_memory_mb` fails with a `DuckDB` out-of-memory error. Spill space
+/// (`max_temp_directory_size`) is bounded to four times `max_memory_mb`, so a
+/// hostile query cannot fill the disk after it is pushed out of RAM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqlLimits {
+    /// Maximum memory in MiB (`SET memory_limit = '<n>MB'`). Spill space is
+    /// bounded to four times this value (`max_temp_directory_size`).
+    pub max_memory_mb: u32,
+    /// Worker threads (`SET threads = <n>`).
+    pub threads: u16,
+    /// Time budget in milliseconds before the query is interrupted.
+    pub timeout_ms: u64,
+}
+
+impl Default for SqlLimits {
+    fn default() -> Self {
+        Self {
+            max_memory_mb: DEFAULT_SQL_MAX_MEMORY_MB,
+            threads: DEFAULT_SQL_THREADS,
+            timeout_ms: DEFAULT_SQL_TIMEOUT_MS,
+        }
+    }
+}
+
 /// Tabular output of a read-only SQL query over [`HistoryStore`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,6 +216,12 @@ pub enum HistoryError {
     Sql {
         /// Sanitized description of the `DuckDB` failure.
         message: String,
+    },
+    /// `DuckDB` interrupted a query that exceeded its time budget.
+    #[error("history SQL query exceeded the {timeout_ms} ms time limit and was interrupted")]
+    SqlTimeout {
+        /// Time budget that was exceeded, in milliseconds.
+        timeout_ms: u64,
     },
     /// The query is not one the store can serve.
     #[error("invalid history query: {field}: {reason}")]
@@ -327,18 +372,39 @@ impl HistoryQuery {
 
 /// A partitioned Parquet store for closed bars.
 ///
-/// Cloning is cheap: the store is only a root path and all state lives on disk.
+/// Cloning is cheap: the store is a root path plus the SQL console's resource
+/// caps, and all other state lives on disk.
 #[derive(Debug, Clone)]
 pub struct HistoryStore {
     /// Directory that holds the hive partitions.
     root: PathBuf,
+    /// Resource caps applied to every [`HistoryStore::query_sql`] connection.
+    sql_limits: SqlLimits,
 }
 
 impl HistoryStore {
     /// Creates a store rooted at `root` without touching the filesystem.
+    ///
+    /// The SQL console starts with the default [`SqlLimits`].
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            sql_limits: SqlLimits::default(),
+        }
+    }
+
+    /// Replaces the SQL console's resource caps (see [`SqlLimits`]).
+    #[must_use]
+    pub fn with_sql_limits(mut self, limits: SqlLimits) -> Self {
+        self.sql_limits = limits;
+        self
+    }
+
+    /// The SQL console's resource caps.
+    #[must_use]
+    pub const fn sql_limits(&self) -> SqlLimits {
+        self.sql_limits
     }
 
     /// The store root.

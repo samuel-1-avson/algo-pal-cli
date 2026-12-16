@@ -22,6 +22,8 @@
 //! - `data.*` provider chains name at least one provider and no provider
 //!   twice, globally and in every per-symbol override. An unknown provider
 //!   name is rejected at parse time, because [`ProviderId`] is an enum.
+//! - `data.sql` caps stay inside the range the SQL console can honour: memory
+//!   between 16 and 65536 MiB, 1 to 64 threads, and a 100 ms to 600 s budget.
 
 use std::net::SocketAddr;
 
@@ -201,6 +203,33 @@ fn check_data(data: &DataConfig) -> Result<(), ValidationError> {
             check_chain(&format!("data.symbols.{symbol}.history"), chain)?;
         }
     }
+    check_sql_limits(&data.sql)
+}
+
+/// The SQL console's caps must stay inside the range the runtime can honour.
+///
+/// A zero value would disable a safeguard (`DuckDB` reads `threads = 0` as
+/// "every core", and a zero budget would interrupt every query), so each field
+/// has an explicit floor and ceiling.
+fn check_sql_limits(sql: &crate::config::SqlLimitsConfig) -> Result<(), ValidationError> {
+    if !(16..=65_536).contains(&sql.max_memory_mb) {
+        return Err(ValidationError::new(
+            "data.sql.max_memory_mb",
+            "must be between 16 and 65536 MiB",
+        ));
+    }
+    if !(1..=64).contains(&sql.threads) {
+        return Err(ValidationError::new(
+            "data.sql.threads",
+            "must be between 1 and 64",
+        ));
+    }
+    if !(100..=600_000).contains(&sql.timeout_ms) {
+        return Err(ValidationError::new(
+            "data.sql.timeout_ms",
+            "must be between 100 and 600000 milliseconds",
+        ));
+    }
     Ok(())
 }
 
@@ -282,7 +311,7 @@ fn check_mcp(mcp: &McpConfig) -> Result<(), ValidationError> {
 mod tests {
     use crate::config::{
         AiProviderConfig, AppConfig, Currency, DataConfig, McpHttpConfig, Mode, RiskConfig,
-        SymbolProviders,
+        SqlLimitsConfig, SymbolProviders,
     };
 
     use super::validate;
@@ -595,6 +624,75 @@ mod tests {
             },
         );
 
+        validate(&config).unwrap();
+    }
+
+    #[test]
+    fn rejects_out_of_range_sql_limits() {
+        let base = AppConfig::default();
+        for (sql, field) in [
+            (
+                SqlLimitsConfig {
+                    max_memory_mb: 15,
+                    ..base.data.sql
+                },
+                "data.sql.max_memory_mb",
+            ),
+            (
+                SqlLimitsConfig {
+                    max_memory_mb: 65_537,
+                    ..base.data.sql
+                },
+                "data.sql.max_memory_mb",
+            ),
+            (
+                SqlLimitsConfig {
+                    threads: 0,
+                    ..base.data.sql
+                },
+                "data.sql.threads",
+            ),
+            (
+                SqlLimitsConfig {
+                    threads: 65,
+                    ..base.data.sql
+                },
+                "data.sql.threads",
+            ),
+            (
+                SqlLimitsConfig {
+                    timeout_ms: 99,
+                    ..base.data.sql
+                },
+                "data.sql.timeout_ms",
+            ),
+            (
+                SqlLimitsConfig {
+                    timeout_ms: 600_001,
+                    ..base.data.sql
+                },
+                "data.sql.timeout_ms",
+            ),
+        ] {
+            let config = AppConfig {
+                data: DataConfig {
+                    sql,
+                    ..base.data.clone()
+                },
+                ..base.clone()
+            };
+            assert_field(&config, field);
+        }
+    }
+
+    #[test]
+    fn accepts_tightened_sql_limits() {
+        let mut config = AppConfig::default();
+        config.data.sql = SqlLimitsConfig {
+            max_memory_mb: 16,
+            threads: 1,
+            timeout_ms: 100,
+        };
         validate(&config).unwrap();
     }
 }

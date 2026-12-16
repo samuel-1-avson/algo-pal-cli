@@ -25,6 +25,7 @@ pub mod history;
 pub mod hyperliquid;
 pub mod kraken;
 pub mod macro_calendar;
+pub mod pacing;
 pub mod quality;
 pub mod session;
 pub mod source;
@@ -46,9 +47,10 @@ pub use failover::{ChainMember, FailoverPolicy, FailoverSource, FailoverState, S
 pub use families::{FamilyError, InstrumentFamily, family_for, resolve_chain_family};
 pub use fx::{FxCache, FxClient, FxProvider, FxRate, FxSnapshot, FxStatus, convert};
 pub use history::{
-    BarSource, CompactionOptions, CompactionReport, DEFAULT_COMPACT_MIN_AGE, DEFAULT_SQL_MAX_ROWS,
-    HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, MAX_SQL_ROWS, SqlTable,
-    StoredOpen, backfill_paged, validate_read_only_sql,
+    BarSource, CompactionOptions, CompactionReport, DEFAULT_COMPACT_MIN_AGE,
+    DEFAULT_SQL_MAX_MEMORY_MB, DEFAULT_SQL_MAX_ROWS, DEFAULT_SQL_THREADS, DEFAULT_SQL_TIMEOUT_MS,
+    HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, MAX_SQL_ROWS, SqlLimits,
+    SqlTable, StoredOpen, backfill_paged, validate_read_only_sql,
 };
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use kraken::{KRAKEN_PUBLIC, KrakenRest};
@@ -57,6 +59,7 @@ pub use macro_calendar::{
     MacroSource, OVERRIDES_SCHEMA_VERSION, blackout_windows, import_ics_file, import_ics_str,
     load_overrides_file, load_overrides_str,
 };
+pub use pacing::RatePolicy;
 pub use quality::{QualityConfig, QualityConfigError, QualityMonitor};
 pub use session::{
     ClosureKind, DataExpectation, EarlyClose, SessionCalendar, SessionCalendarError, SessionId,

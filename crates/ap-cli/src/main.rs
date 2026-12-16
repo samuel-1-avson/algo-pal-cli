@@ -343,7 +343,10 @@ fn launch_tui(
     if startup.live.as_ref().is_some_and(|live| live.universe) {
         spawn_universe_warm(history_root.clone());
     }
-    let client = Arc::new(InProcessClient::new(history_root));
+    let client = Arc::new(InProcessClient::with_store(
+        ap_data::HistoryStore::new(history_root)
+            .with_sql_limits(commands::configured_sql_limits_or_default()),
+    ));
     run_with_startup(client, Keymap::default(), LoopOptions::default(), startup)?;
     Ok(ExitCode::SUCCESS)
 }

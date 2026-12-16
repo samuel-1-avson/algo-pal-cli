@@ -59,6 +59,7 @@ use reqwest::{Client, Response};
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
 
+use crate::pacing::{Pacer, RatePolicy};
 use crate::source::{DataError, MarketDataSource};
 use crate::types::{BackfillRequest, Bar, Capabilities, Capability, MarketEvent};
 
@@ -90,6 +91,14 @@ pub const MAX_COINBASE_PAGES: u64 = 2_000;
 /// 150 ms keeps the pager at roughly 6–7 requests per second.
 pub const MIN_PAGE_DELAY: Duration = Duration::from_millis(150);
 
+/// Request pacing for Coinbase Exchange's public 10 requests per second budget.
+///
+/// A burst of ten requests covers a first burst and the bucket then releases
+/// one request per 100 ms; candle pages already sleep [`MIN_PAGE_DELAY`], so
+/// the bucket mostly matters for concurrent callers. A `429` response is
+/// retried under the shared pacing policy.
+pub const COINBASE_RATE_POLICY: RatePolicy = RatePolicy::new(10, Duration::from_millis(100));
+
 /// Per-request timeout. Every external call needs one (rust-engineering §4).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -111,14 +120,16 @@ const ROW_FIELDS: usize = 6;
 /// Coinbase Exchange public-candle adapter.
 ///
 /// The adapter owns a [`Client`] with a 10 s timeout and an injected [`Clock`]
-/// used for `received_at` and the closed-bar decision. It holds no credentials
-/// and no mutable state; the page delay is the only tunable.
+/// used for `received_at` and the closed-bar decision. It holds no credentials;
+/// the page delay and the [`Pacer`] (token bucket plus HTTP 429 retry policy)
+/// are the only tunables.
 #[derive(Debug)]
 pub struct CoinbaseRest {
     base_url: String,
     client: Client,
     clock: Arc<dyn Clock>,
     page_delay: Duration,
+    pacer: Pacer,
 }
 
 impl CoinbaseRest {
@@ -148,6 +159,7 @@ impl CoinbaseRest {
             client: build_client()?,
             clock: Arc::new(WallClock),
             page_delay: MIN_PAGE_DELAY,
+            pacer: Pacer::new("coinbase", COINBASE_RATE_POLICY),
         })
     }
 
@@ -156,6 +168,19 @@ impl CoinbaseRest {
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Replaces the request pacing and HTTP 429 retry policy.
+    #[must_use]
+    pub fn with_rate_policy(mut self, policy: RatePolicy) -> Self {
+        self.pacer = Pacer::new("coinbase", policy);
+        self
+    }
+
+    /// The request pacing and HTTP 429 retry policy in force.
+    #[must_use]
+    pub const fn rate_policy(&self) -> RatePolicy {
+        self.pacer.policy()
     }
 
     /// Replaces the delay between page requests, clamped to [`MIN_PAGE_DELAY`].
@@ -292,15 +317,15 @@ impl CoinbaseRest {
     ) -> Result<Vec<WireCandle>, DataError> {
         let start = page_instant(start_ms)?;
         let end = page_instant(end_ms)?;
+        let url = self.candles_url(product);
+        let query = [
+            ("granularity", granularity.to_string()),
+            ("start", start.to_string()),
+            ("end", end.to_string()),
+        ];
         let response = self
-            .client
-            .get(self.candles_url(product))
-            .query(&[
-                ("granularity", granularity.to_string()),
-                ("start", start.to_string()),
-                ("end", end.to_string()),
-            ])
-            .send()
+            .pacer
+            .send(|| self.client.get(&url).query(&query))
             .await
             .map_err(|error| transport_error(&error))?;
 

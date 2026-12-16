@@ -57,6 +57,7 @@
 //! ```
 
 pub mod audit;
+pub mod backup;
 pub mod canonical;
 pub mod error;
 pub mod export;
@@ -68,6 +69,7 @@ pub mod schema;
 pub mod snapshot;
 
 pub use audit::{BreakReason, ChainBreak, VerifyReport};
+pub use backup::BackupError;
 pub use canonical::to_canonical_json;
 pub use error::StoreError;
 pub use log::{

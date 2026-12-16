@@ -155,6 +155,8 @@ pub enum Command {
     Db(DbArgs),
     /// Manage the event-store schema (explicit migration with backup).
     Store(StoreArgs),
+    /// Back up and restore the ledger, config, and bot registry.
+    Backup(BackupArgs),
     /// Engage the kill switch.
     Kill(KillArgs),
     /// Record the price marks that paper orders are valued and confirmed at.
@@ -1271,6 +1273,48 @@ pub struct StoreMigrateArgs {
     pub backup: Option<PathBuf>,
 }
 
+/// `algopal backup <action>`.
+#[derive(Debug, Args)]
+pub struct BackupArgs {
+    /// Backup action to run.
+    #[command(subcommand)]
+    pub command: BackupCommand,
+}
+
+/// Backup actions.
+#[derive(Debug, Subcommand)]
+pub enum BackupCommand {
+    /// Snapshot the ledger, config, and bot registry into a checksummed directory.
+    Create(BackupCreateArgs),
+    /// Verify a backup and restore it, then verify the restored ledger's hash chain.
+    Restore(BackupRestoreArgs),
+}
+
+/// Options of `backup create`.
+#[derive(Debug, Args)]
+pub struct BackupCreateArgs {
+    /// Ledger file to back up (defaults to the configured data directory).
+    #[arg(long)]
+    pub store: Option<PathBuf>,
+    /// Empty (or fresh) directory that receives the backup.
+    #[arg(long)]
+    pub out: PathBuf,
+}
+
+/// Options of `backup restore`.
+#[derive(Debug, Args)]
+pub struct BackupRestoreArgs {
+    /// Backup directory produced by `backup create`.
+    #[arg(long)]
+    pub from: PathBuf,
+    /// Destination directory for the restored files (defaults to the platform config and data directories).
+    #[arg(long)]
+    pub to: Option<PathBuf>,
+    /// Replace files that already exist at the destination.
+    #[arg(long)]
+    pub force: bool,
+}
+
 /// `algopal audit <action>`.
 #[derive(Debug, Args)]
 pub struct AuditArgs {
@@ -1475,7 +1519,7 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 36] = [
+    const NOUNS: [&str; 37] = [
         "tui",
         "live",
         "sql",
@@ -1512,6 +1556,7 @@ mod tests {
         "ledger",
         "db",
         "store",
+        "backup",
     ];
 
     fn parse(args: &[&str]) -> Cli {
@@ -1748,6 +1793,25 @@ mod tests {
             &["audit", "verify"],
             &["audit", "verify", "--store", "ledger.sqlite"],
             &["audit", "export", "--out", "audit.json"],
+            &["backup", "create", "--out", "backups/2026-12-16"],
+            &[
+                "backup",
+                "create",
+                "--store",
+                "ledger.sqlite",
+                "--out",
+                "backups/b1",
+            ],
+            &[
+                "backup",
+                "restore",
+                "--from",
+                "backups/2026-12-16",
+                "--to",
+                "restored",
+                "--force",
+            ],
+            &["backup", "restore", "--from", "backups/2026-12-16"],
             &["config", "path"],
             &["config", "edit"],
             &["config", "validate"],

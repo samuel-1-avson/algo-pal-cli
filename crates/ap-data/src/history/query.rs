@@ -7,7 +7,10 @@
 //! `lock_configuration = true`), and only then runs the caller's statement,
 //! wrapped in `SELECT * FROM (...) LIMIT n + 1` so truncation is visible.
 
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use ap_core::enums::ProviderId;
 use duckdb::Connection;
@@ -21,8 +24,8 @@ use super::schema::{
     timeframe_wire, validate_read_only_sql, venue_wire,
 };
 use super::{
-    DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_SQL_ROWS, SqlTable,
-    StoredOpen,
+    DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_SQL_ROWS, SqlLimits,
+    SqlTable, StoredOpen,
 };
 
 /// A resolved read: the Parquet glob plus every SQL parameter.
@@ -256,11 +259,21 @@ impl HistoryStore {
     /// access is disabled and the configuration is locked, so caller SQL can
     /// never read another local file or list the filesystem.
     ///
+    /// The connection is also resource-capped before any history data is bound
+    /// (see [`SqlLimits`]): `memory_limit` is set from `max_memory_mb`, the
+    /// worker pool from `threads`, and a timer interrupts the caller's query
+    /// after `timeout_ms`. The caps are set before `lock_configuration = true`,
+    /// so caller SQL cannot raise them. The timer covers the caller's statement
+    /// only; the local data materialization the sandbox needs is not counted
+    /// against it.
+    ///
     /// # Errors
     ///
     /// Returns [`HistoryError::InvalidQuery`] if `sql` is empty, contains multiple
     /// statements, or attempts a non-read-only operation; [`HistoryError::InvalidPath`]
-    /// if the store root is invalid; and [`HistoryError::Sql`] if `DuckDB` fails.
+    /// if the store root is invalid; [`HistoryError::SqlTimeout`] when the query
+    /// runs past its time budget and is interrupted; and [`HistoryError::Sql`] if
+    /// `DuckDB` fails for another reason (including an out-of-memory failure).
     pub fn query_sql(&self, sql: &str, max_rows: usize) -> Result<SqlTable, HistoryError> {
         let normalized = validate_read_only_sql(sql)?;
         let effective_limit = if max_rows == 0 {
@@ -270,13 +283,15 @@ impl HistoryStore {
         };
         let started = Instant::now();
         let glob = self.glob_pattern()?;
+        let limits = self.sql_limits;
 
         let connection = Connection::open_in_memory()?;
+        apply_sql_caps(&connection, &limits)?;
         connection.execute_batch(&history_setup_sql(glob.as_deref()))?;
 
         // The history parts are materialized above, so the rest of the
         // connection can be sealed: no file systems, no globbing, and no
-        // configuration changes that could re-open either.
+        // configuration changes that could re-open either or raise the caps.
         connection
             .execute_batch("SET enable_external_access = false; SET lock_configuration = true;")?;
 
@@ -284,36 +299,33 @@ impl HistoryStore {
             "SELECT * FROM ({normalized}) AS _ap_query LIMIT {}",
             effective_limit.saturating_add(1)
         );
-        let mut statement = connection.prepare(&wrapped)?;
-        let mut result_rows = statement.query([])?;
+        let watchdog = InterruptAfter::start(&connection, limits.timeout_ms)?;
+        let outcome = execute_wrapped(&connection, &wrapped, effective_limit);
+        let interrupted = watchdog.stop();
 
-        let columns: Vec<String> = result_rows
-            .as_ref()
-            .map(|stmt| {
-                let count = stmt.column_count();
-                (0..count)
-                    .map(|idx| {
-                        stmt.column_name(idx)
-                            .map_or_else(|_| format!("col_{idx}"), Clone::clone)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut rows = Vec::new();
-        let mut truncated = false;
-
-        while let Some(row) = result_rows.next()? {
-            if rows.len() >= effective_limit {
-                truncated = true;
-                break;
+        let WrappedQuery {
+            columns,
+            rows,
+            truncated,
+        } = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                if interrupted && is_interrupt_error(&error) {
+                    let elapsed_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    tracing::warn!(
+                        event = "data.duckdb_query_timeout",
+                        timeout_ms = limits.timeout_ms,
+                        elapsed_ms,
+                        "data.duckdb_query_timeout"
+                    );
+                    return Err(HistoryError::SqlTimeout {
+                        timeout_ms: limits.timeout_ms,
+                    });
+                }
+                return Err(error);
             }
-            let mut formatted = Vec::with_capacity(columns.len());
-            for idx in 0..columns.len() {
-                let value = row.get_ref(idx)?;
-                formatted.push(format_value_ref(value));
-            }
-            rows.push(formatted);
-        }
+        };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok(SqlTable {
@@ -322,6 +334,138 @@ impl HistoryStore {
             truncated,
             elapsed_ms,
         })
+    }
+}
+
+/// Applies the resource caps before any history data is bound to the connection.
+fn apply_sql_caps(connection: &Connection, limits: &SqlLimits) -> Result<(), HistoryError> {
+    // Spilling to `temp_directory` is allowed, but bounded to four times the
+    // memory cap so a hostile aggregate cannot refill the disk after it is
+    // pushed out of RAM.
+    let temp_cap_mb = u64::from(limits.max_memory_mb).saturating_mul(4);
+    connection.execute_batch(&format!(
+        "SET memory_limit = '{}MB'; SET threads = {}; SET max_temp_directory_size = '{}MB';",
+        limits.max_memory_mb, limits.threads, temp_cap_mb
+    ))?;
+    Ok(())
+}
+
+/// The formatted result of running the wrapped caller query.
+struct WrappedQuery {
+    /// Column names of the caller statement, in select order.
+    columns: Vec<String>,
+    /// Rows rendered as strings, capped at the effective limit.
+    rows: Vec<Vec<String>>,
+    /// Whether the effective limit trimmed at least one more row.
+    truncated: bool,
+}
+
+/// Whether `error` is `DuckDB`'s interruption error from our timeout watchdog.
+///
+/// The watchdog sets its flag right before calling `interrupt()`, so the flag
+/// alone can race with a query that failed for another reason at the same
+/// instant. Requiring the interruption wording keeps a real error (such as an
+/// out-of-memory failure) from being reported as a timeout.
+fn is_interrupt_error(error: &HistoryError) -> bool {
+    matches!(
+        error,
+        HistoryError::Sql { message } if message.to_ascii_lowercase().contains("interrupt")
+    )
+}
+
+/// Runs `wrapped`, formatting every row and reporting truncation.
+fn execute_wrapped(
+    connection: &Connection,
+    wrapped: &str,
+    effective_limit: usize,
+) -> Result<WrappedQuery, HistoryError> {
+    let mut statement = connection.prepare(wrapped)?;
+    let mut result_rows = statement.query([])?;
+
+    let columns: Vec<String> = result_rows
+        .as_ref()
+        .map(|stmt| {
+            let count = stmt.column_count();
+            (0..count)
+                .map(|idx| {
+                    stmt.column_name(idx)
+                        .map_or_else(|_| format!("col_{idx}"), Clone::clone)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    let mut truncated = false;
+
+    while let Some(row) = result_rows.next()? {
+        if rows.len() >= effective_limit {
+            truncated = true;
+            break;
+        }
+        let mut formatted = Vec::with_capacity(columns.len());
+        for idx in 0..columns.len() {
+            let value = row.get_ref(idx)?;
+            formatted.push(format_value_ref(value));
+        }
+        rows.push(formatted);
+    }
+    Ok(WrappedQuery {
+        columns,
+        rows,
+        truncated,
+    })
+}
+
+/// Interrupts a `DuckDB` connection when the query budget runs out.
+///
+/// `DuckDB`'s interrupt handle is thread-safe, so a named timer thread sleeps
+/// for the budget and calls `interrupt()` only if the query has not already
+/// finished. Dropping the cancel sender wakes the timer thread immediately, so
+/// a fast query does not wait out the budget on shutdown.
+struct InterruptAfter {
+    /// Dropped by [`InterruptAfter::stop`] to wake the timer thread.
+    cancel: Option<mpsc::Sender<()>>,
+    /// The timer thread; joined by [`InterruptAfter::stop`].
+    timer: Option<std::thread::JoinHandle<()>>,
+    /// Set by the timer thread right before it interrupts the connection.
+    fired: Arc<AtomicBool>,
+}
+
+impl InterruptAfter {
+    /// Starts the timer thread for `connection` with a `timeout_ms` budget.
+    fn start(connection: &Connection, timeout_ms: u64) -> Result<Self, HistoryError> {
+        let interrupt = connection.interrupt_handle();
+        let fired = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fired);
+        let (cancel, receiver) = mpsc::channel::<()>();
+        let timer = std::thread::Builder::new()
+            .name("ap-duckdb-timeout".to_owned())
+            .spawn(move || {
+                if matches!(
+                    receiver.recv_timeout(Duration::from_millis(timeout_ms)),
+                    Err(RecvTimeoutError::Timeout)
+                ) {
+                    flag.store(true, Ordering::SeqCst);
+                    interrupt.interrupt();
+                }
+            })
+            .map_err(|error| HistoryError::Sql {
+                message: format!("could not start the SQL timeout timer: {error}"),
+            })?;
+        Ok(Self {
+            cancel: Some(cancel),
+            timer: Some(timer),
+            fired,
+        })
+    }
+
+    /// Stops the timer and reports whether it interrupted the query.
+    fn stop(mut self) -> bool {
+        self.cancel.take();
+        if let Some(timer) = self.timer.take() {
+            let _ = timer.join();
+        }
+        self.fired.load(Ordering::SeqCst)
     }
 }
 
@@ -694,6 +838,116 @@ mod sql_tests {
             .expect("bars query on a fresh sandboxed connection");
         assert_eq!(second.rows, vec![vec!["95250".to_owned()]]);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duckdb_caps_default_limits_are_512_mb_two_threads_and_ten_seconds() {
+        let dir = temp_root("caps-defaults");
+        let store = HistoryStore::new(&dir);
+        let limits = store.sql_limits();
+        assert_eq!(limits, SqlLimits::default());
+        assert_eq!(limits.max_memory_mb, 512);
+        assert_eq!(limits.threads, 2);
+        assert_eq!(limits.timeout_ms, 10_000);
+
+        // The caps are in force on the connection caller SQL runs on, and the
+        // configuration is still locked afterwards.
+        let settings = store
+            .query_sql(
+                "SELECT current_setting('threads') AS threads, \
+                 current_setting('memory_limit') AS memory, \
+                 current_setting('max_temp_directory_size') AS temp_limit, \
+                 current_setting('lock_configuration') AS locked",
+                1,
+            )
+            .expect("caps settings are queryable");
+        assert_eq!(settings.rows.len(), 1);
+        assert_eq!(
+            settings.rows[0][0], "2",
+            "DuckDB threads must be capped to 2"
+        );
+        assert!(
+            settings.rows[0][1].contains("MiB") || settings.rows[0][1].contains("MB"),
+            "memory_limit must be a bounded size, got {:?}",
+            settings.rows[0][1]
+        );
+        // 512 MiB of RAM allows 2 GiB of spill, not DuckDB's 100 GiB default.
+        assert!(
+            settings.rows[0][2].contains("GiB") && !settings.rows[0][2].contains("100"),
+            "max_temp_directory_size must be bounded to four times the memory cap, got {:?}",
+            settings.rows[0][2]
+        );
+        assert_eq!(settings.rows[0][3], "true", "configuration stays locked");
+
+        // Custom limits are honoured by the builder.
+        let tuned = HistoryStore::new(&dir).with_sql_limits(SqlLimits {
+            max_memory_mb: 256,
+            threads: 1,
+            timeout_ms: 2_500,
+        });
+        assert_eq!(tuned.sql_limits().max_memory_mb, 256);
+        assert_eq!(tuned.sql_limits().threads, 1);
+        assert_eq!(tuned.sql_limits().timeout_ms, 2_500);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duckdb_caps_interrupt_hostile_cross_join_at_the_timeout() {
+        let dir = temp_root("caps-timeout");
+        let store = HistoryStore::new(&dir).with_sql_limits(SqlLimits {
+            timeout_ms: 150,
+            ..SqlLimits::default()
+        });
+
+        let started = Instant::now();
+        let error = store
+            .query_sql(
+                "SELECT COUNT(*) AS n FROM range(1000000) a, range(1000000) b \
+                 WHERE hash(a.range, b.range) % 7 = 3",
+                10,
+            )
+            .expect_err("a hostile cross join must be interrupted");
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(error, HistoryError::SqlTimeout { timeout_ms: 150 }),
+            "expected the typed timeout, got {error:?}"
+        );
+        assert!(error.to_string().contains("150 ms"));
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the interrupt timer must stop a runaway query quickly, took {elapsed:?}"
+        );
+
+        // A timeout does not poison the store: normal queries still work.
+        let table = store
+            .query_sql("SELECT 1 AS one", 1)
+            .expect("a normal query after a timeout");
+        assert_eq!(table.rows, vec![vec!["1".to_owned()]]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duckdb_caps_enforce_the_memory_limit_on_large_allocations() {
+        let dir = temp_root("caps-memory");
+        let store = HistoryStore::new(&dir).with_sql_limits(SqlLimits {
+            max_memory_mb: 16,
+            ..SqlLimits::default()
+        });
+
+        // A high-cardinality hash aggregate needs far more than 16 MiB for its
+        // hash table; `DuckDB` must refuse to allocate past the cap.
+        let error = store
+            .query_sql(
+                "SELECT COUNT(DISTINCT hash(i)::VARCHAR) AS n FROM range(1500000) t(i)",
+                1,
+            )
+            .expect_err("a high-cardinality aggregate must exceed a 16 MiB memory limit");
+        let text = error.to_string().to_ascii_lowercase();
+        assert!(
+            text.contains("out of memory"),
+            "expected an out-of-memory failure, got: {text}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

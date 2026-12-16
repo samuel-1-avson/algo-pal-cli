@@ -43,6 +43,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
+use crate::pacing::{Pacer, RatePolicy};
 use crate::source::{DataError, MarketDataSource, validate_depth};
 use crate::symbols::{KrakenPair, kraken_pair_for_symbol};
 use crate::types::{
@@ -89,17 +90,27 @@ const MAX_ERROR_SNIPPET_CHARS: usize = 200;
 /// Cap on how many entries of a Kraken `error` array are reported.
 const MAX_VENUE_ERRORS: usize = 4;
 
+/// Public request pacing for Kraken Spot's call counter.
+///
+/// Kraken decays its public call counter at roughly one call per second, so
+/// six burst requests cover a first burst of quote/book/candle work and the
+/// bucket then releases one request per second. A `429` response is retried
+/// under the shared pacing policy.
+pub const KRAKEN_RATE_POLICY: RatePolicy = RatePolicy::new(6, Duration::from_secs(1));
+
 /// Kraken `/0/public` market-data adapter.
 ///
 /// The adapter is a thin, stateless transport over the public REST API: it owns
 /// a [`Client`] with a 10 s timeout and a [`Clock`] used for `received_at` and
 /// the closed-bar decision. The clock is injectable so tests are deterministic;
-/// production uses [`WallClock`].
+/// production uses [`WallClock`]. A [`Pacer`] holds the token bucket and the
+/// HTTP 429 retry policy shared by every request.
 #[derive(Debug)]
 pub struct KrakenRest {
     base_url: String,
     client: Client,
     clock: Arc<dyn Clock>,
+    pacer: Pacer,
 }
 
 impl KrakenRest {
@@ -127,6 +138,7 @@ impl KrakenRest {
             base_url: base_url.trim_end_matches('/').to_owned(),
             client: build_client()?,
             clock: Arc::new(WallClock),
+            pacer: Pacer::new("kraken", KRAKEN_RATE_POLICY),
         })
     }
 
@@ -135,6 +147,19 @@ impl KrakenRest {
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Replaces the request pacing and HTTP 429 retry policy.
+    #[must_use]
+    pub fn with_rate_policy(mut self, policy: RatePolicy) -> Self {
+        self.pacer = Pacer::new("kraken", policy);
+        self
+    }
+
+    /// The request pacing and HTTP 429 retry policy in force.
+    #[must_use]
+    pub const fn rate_policy(&self) -> RatePolicy {
+        self.pacer.policy()
     }
 
     /// The configured base URL, without a trailing slash.
@@ -197,11 +222,10 @@ impl KrakenRest {
         query: &[(&str, String)],
         shape: &'static str,
     ) -> Result<Value, DataError> {
+        let url = format!("{}{path}", self.base_url);
         let response = self
-            .client
-            .get(format!("{}{path}", self.base_url))
-            .query(query)
-            .send()
+            .pacer
+            .send(|| self.client.get(&url).query(query))
             .await
             .map_err(|error| transport_error(path, &error))?;
 

@@ -33,6 +33,7 @@
 mod account;
 mod audit;
 mod backtest;
+mod backup;
 mod book;
 mod bots;
 mod calendar;
@@ -72,6 +73,7 @@ mod windows;
 
 pub use ledger::resolve_store_path;
 pub use live_history::{WARM_BARS, backfill_live_chart, warm_is_fresh, warm_universe};
+pub use sql::configured_sql_limits_or_default;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -251,6 +253,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Ledger(args)) => governance::run_ledger(args, out),
         Some(Command::Db(args)) => governance::run_db(args, out),
         Some(Command::Store(args)) => governance::run_store(args, out),
+        Some(Command::Backup(args)) => backup::run(args, out),
         Some(Command::Kill(args)) => kill::run(args, out),
         Some(Command::Mark(args)) => mark::run(args, out),
         Some(Command::Audit(args)) => audit::run(args, out),
@@ -312,6 +315,7 @@ const fn phase_of(command: &Command) -> u8 {
         | Command::Ledger(_)
         | Command::Db(_)
         | Command::Store(_)
+        | Command::Backup(_)
         | Command::Kill(_)
         | Command::Mark(_)
         | Command::Audit(_) => phase::ENGINE,
