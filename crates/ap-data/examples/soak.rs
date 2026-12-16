@@ -1,7 +1,8 @@
 //! 24-hour market-data soak harness (`algopal.soak.v2`).
 //!
 //! This example subscribes the production `HyperliquidWs` adapter to the
-//! public `allMids`, `trades`, and `l2Book` channels for BTC and ETH, counts
+//! default public channels (`fastAssetCtxs`, `trades`, and `l2Book` since
+//! `B-07`; `allMids` before it) for BTC and ETH, counts
 //! normalized events for a configured duration (24 hours by default), and
 //! writes a JSON summary. It uses no credentials and places no orders.
 //!
@@ -521,7 +522,10 @@ impl Soak {
             "durationSecondsRequested": requested,
             "durationSecondsActual": elapsed,
             "symbols": SYMBOLS,
-            "channels": ["allMids", "trades", "l2Book"],
+            "channels": WsChannels::defaults()
+                .iter()
+                .map(|channel| channel.as_str())
+                .collect::<Vec<_>>(),
             "transport": {
                 "mode": if relay { "relay" } else { "direct" },
                 "venue": HYPERLIQUID_WS_MAINNET,

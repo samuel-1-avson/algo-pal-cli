@@ -118,8 +118,8 @@ impl Capabilities {
 /// One top-of-book quote update.
 ///
 /// Produced from ticker streams (`Kraken` WS v2 `ticker`) and from mid-price
-/// channels (`Hyperliquid` `allMids`). Sides the venue does not publish stay
-/// `None`; an empty book is not a price of zero.
+/// channels (`Hyperliquid` `fastAssetCtxs` and `allMids`). Sides the venue does
+/// not publish stay `None`; an empty book is not a price of zero.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tick {
@@ -148,7 +148,8 @@ pub struct Tick {
     ///
     /// `Kraken` publishes the absolute 24h change, so the open is reconstructed
     /// as `last - change`; Coinbase publishes `open_24h` directly. `None` when
-    /// the stream cannot tell, for example Hyperliquid `allMids`.
+    /// the stream cannot tell, for example Hyperliquid `fastAssetCtxs` and
+    /// `allMids`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_24h: Option<Price>,
     /// Venue event time, in Unix milliseconds, when the venue stamps one.

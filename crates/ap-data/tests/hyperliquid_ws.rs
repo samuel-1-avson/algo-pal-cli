@@ -15,6 +15,7 @@
     clippy::too_many_lines
 )]
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,10 +23,12 @@ use ap_core::enums::{OrderSide, ProviderId, Timeframe};
 use ap_core::{Clock, Price, Qty, SimClock};
 use ap_data::hyperliquid::rest::HyperliquidRest;
 use ap_data::hyperliquid::ws::{
-    Backoff, HYPERLIQUID_WS_MAINNET, HYPERLIQUID_WS_TESTNET, HyperliquidWs, ReconnectPolicy,
-    WsChannel, WsChannels, WsMessageParser,
+    Backoff, HYPERLIQUID_WS_MAINNET, HYPERLIQUID_WS_TESTNET, HyperliquidWs,
+    MAX_FAST_ASSET_CTXS_BYTES, ReconnectPolicy, WsChannel, WsChannels, WsMessageParser,
 };
 use ap_data::{BackfillRequest, Capability, DataError, MarketDataSource, MarketEvent};
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
 use futures::{SinkExt, StreamExt};
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -40,6 +43,13 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Recorded `allMids` message: one envelope, 1435 mids, captured 22:56 UTC.
 const ALL_MIDS_FIXTURE: &str = include_str!("fixtures/hyperliquid_ws/all_mids.json");
+
+/// Recorded first `fastAssetCtxs` push: every coin's mark and mid (2206 coins).
+const FAST_SNAPSHOT_FIXTURE: &str =
+    include_str!("fixtures/hyperliquid_ws/fast_asset_ctxs_snapshot.json");
+
+/// Recorded next `fastAssetCtxs` push: only the 150 coins that changed.
+const FAST_DIFF_FIXTURE: &str = include_str!("fixtures/hyperliquid_ws/fast_asset_ctxs_diff.json");
 
 /// Recorded `trades` message for BTC: 30 prints in one envelope.
 const TRADES_FIXTURE: &str = include_str!("fixtures/hyperliquid_ws/trades_btc.json");
@@ -100,6 +110,39 @@ fn parser_at(symbols: &[&str], channels: &WsChannels, now_ms: i64) -> WsMessageP
 /// A parser requesting BTC/USD only, on the default channels.
 fn btc_parser(now_ms: i64) -> WsMessageParser {
     parser_at(&["BTC/USD"], &WsChannels::defaults(), now_ms)
+}
+
+/// Wraps a JSON body the way the venue sends `fastAssetCtxs`: raw deflate,
+/// then standard padded base64, as the envelope's `data` string.
+fn fast_asset_ctxs_message(body: &[u8]) -> String {
+    json!({ "channel": "fastAssetCtxs", "data": base64_standard(&deflate_raw(body)) }).to_string()
+}
+
+/// Raw deflate (no zlib or gzip header), as the venue compresses the payload.
+fn deflate_raw(body: &[u8]) -> Vec<u8> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(body).expect("deflate into memory");
+    encoder.finish().expect("finish the deflate stream")
+}
+
+/// RFC 4648 base64 with the standard alphabet and `=` padding (test helper).
+fn base64_standard(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().enumerate().fold(0_u32, |acc, (i, byte)| {
+            acc | (u32::from(*byte) << (16 - 8 * i))
+        });
+        for slot in 0..4 {
+            if slot <= chunk.len() {
+                let index = (group >> (18 - 6 * slot)) & 63;
+                out.push(char::from(ALPHABET[index as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 /// The recorded book message with `data.time` replaced, as a full envelope.
@@ -271,6 +314,216 @@ fn all_mids_treats_a_null_mid_as_no_quote_and_a_missing_mids_object_as_protocol(
         .parse(r#"{"channel":"allMids","data":{}}"#)
         .expect_err("a missing mids object is a wire-contract violation");
     assert!(matches!(error, DataError::Protocol { .. }));
+}
+
+#[test]
+fn fast_asset_ctxs_snapshot_yields_one_mid_tick_per_requested_coin() {
+    let channels = WsChannels::empty().with(WsChannel::FastAssetCtxs);
+    let parser = parser_at(&["BTC/USD", "ETH/USD"], &channels, CLOCK_MS);
+    let events = parser
+        .parse(FAST_SNAPSHOT_FIXTURE)
+        .expect("recorded fastAssetCtxs snapshot");
+
+    assert_eq!(events.len(), 2, "one tick per requested coin out of 2206");
+
+    let MarketEvent::Tick(btc) = &events[0] else {
+        panic!("expected a tick, got {:?}", events[0]);
+    };
+    assert_eq!(btc.symbol, "BTC/USD");
+    assert_eq!(btc.venue, ProviderId::Hyperliquid);
+    assert_eq!(
+        btc.last,
+        Some(price("44694.5")),
+        "the mid is published, never the 44701.0 mark"
+    );
+    assert_eq!(btc.bid, None, "fastAssetCtxs carries no bid");
+    assert_eq!(btc.ask, None, "fastAssetCtxs carries no ask");
+    assert_eq!(btc.bid_qty, None);
+    assert_eq!(btc.ask_qty, None);
+    assert_eq!(
+        btc.venue_time, None,
+        "fastAssetCtxs has no venue timestamp; inventing one would be a lie"
+    );
+    assert_eq!(btc.received_at, instant(CLOCK_MS));
+    assert_eq!(btc.sequence, None);
+
+    let MarketEvent::Tick(eth) = &events[1] else {
+        panic!("expected a tick, got {:?}", events[1]);
+    };
+    assert_eq!(eth.symbol, "ETH/USD");
+    assert_eq!(eth.last, Some(price("1403.85")));
+}
+
+#[test]
+fn fast_asset_ctxs_diff_publishes_only_requested_coins_whose_mid_changed() {
+    let parser = parser_at(
+        &["BTC/USD", "ETH/USD", "DOGE/USD"],
+        &WsChannels::defaults(),
+        CLOCK_MS,
+    );
+    let events = parser
+        .parse(FAST_DIFF_FIXTURE)
+        .expect("recorded fastAssetCtxs diff");
+
+    // BTC and ETH did not move in this push, so the venue left them out: no
+    // tick, and certainly no repeat of an old price stamped as new.
+    assert_eq!(events.len(), 1, "only DOGE changed: {events:?}");
+    let MarketEvent::Tick(doge) = &events[0] else {
+        panic!("expected a tick, got {:?}", events[0]);
+    };
+    assert_eq!(doge.symbol, "DOGE/USD");
+    assert_eq!(doge.last, Some(price("0.04447")));
+}
+
+#[test]
+fn fast_asset_ctx_without_a_mid_is_no_quote() {
+    let channels = WsChannels::empty().with(WsChannel::FastAssetCtxs);
+    let parser = parser_at(&["BTC/USD", "ETH/USD"], &channels, CLOCK_MS);
+    let message = fast_asset_ctxs_message(
+        br#"{"BTC":{"markPx":"44700.0"},"ETH":{"markPx":"1403.9","midPx":null}}"#,
+    );
+
+    let events = parser
+        .parse(&message)
+        .expect("a mark-only or null-mid entry is not an error");
+    assert!(
+        events.is_empty(),
+        "a mark is not a mid, and a null mid is no quote: {events:?}"
+    );
+}
+
+#[test]
+fn fast_asset_ctxs_fails_closed_on_malformed_payloads() {
+    let parser = btc_parser(CLOCK_MS);
+    let cases = [
+        (
+            "data is not a string",
+            r#"{"channel":"fastAssetCtxs","data":{"BTC":{"midPx":"1"}}}"#.to_owned(),
+        ),
+        (
+            "data is not base64",
+            r#"{"channel":"fastAssetCtxs","data":"not base64!"}"#.to_owned(),
+        ),
+        (
+            "a byte outside the base64 alphabet",
+            r#"{"channel":"fastAssetCtxs","data":"Zm9!"}"#.to_owned(),
+        ),
+        (
+            "base64 padding before the last group",
+            r#"{"channel":"fastAssetCtxs","data":"Zg==Zm8="}"#.to_owned(),
+        ),
+        (
+            "three base64 padding bytes",
+            r#"{"channel":"fastAssetCtxs","data":"Z==="}"#.to_owned(),
+        ),
+        (
+            "base64 that is not raw deflate",
+            r#"{"channel":"fastAssetCtxs","data":"////"}"#.to_owned(),
+        ),
+        (
+            "deflate that is not a JSON object",
+            fast_asset_ctxs_message(b"[1,2,3]"),
+        ),
+        (
+            "a requested entry that is not an object",
+            fast_asset_ctxs_message(br#"{"BTC":"43150.0"}"#),
+        ),
+        (
+            "a requested mid that is a number",
+            fast_asset_ctxs_message(br#"{"BTC":{"midPx":43150.0}}"#),
+        ),
+        (
+            "a requested mid that is zero",
+            fast_asset_ctxs_message(br#"{"BTC":{"midPx":"0"}}"#),
+        ),
+    ];
+    for (why, message) in cases {
+        let error = parser
+            .parse(&message)
+            .expect_err(&format!("{why} must fail closed"));
+        assert!(
+            matches!(error, DataError::Protocol { .. }),
+            "{why}: {error}"
+        );
+        assert!(
+            error.to_string().contains("fastAssetCtxs"),
+            "{why}: {error}"
+        );
+    }
+
+    // An unrequested coin's value is never parsed, however malformed.
+    let events = parser
+        .parse(&fast_asset_ctxs_message(
+            br#"{"BTC":{"midPx":"43150.0"},"ETH":{"midPx":5},"WEIRD":[]}"#,
+        ))
+        .expect("unrequested values are never parsed");
+    assert_eq!(events.len(), 1);
+}
+
+#[test]
+fn fast_asset_ctxs_decodes_every_base64_tail_shape() {
+    let parser = btc_parser(CLOCK_MS);
+    let mut tails = std::collections::BTreeSet::new();
+    // An unrequested coin with a growing, poorly compressible value walks the
+    // compressed length through all three remainders mod 3: no padding, `=`
+    // and `==`.
+    for extra in 0..48_usize {
+        let filler: String = (0..extra)
+            .map(|i| char::from(b'!' + u8::try_from((i * 37) % 90).expect("below 90")))
+            .collect();
+        let body = json!({ "BTC": { "midPx": "43150.0" }, "PAD": filler }).to_string();
+        tails.insert(deflate_raw(body.as_bytes()).len() % 3);
+
+        let events = parser
+            .parse(&fast_asset_ctxs_message(body.as_bytes()))
+            .expect("a well-formed payload decodes whatever its padding");
+        assert_eq!(events.len(), 1, "extra {extra}");
+        let MarketEvent::Tick(tick) = &events[0] else {
+            panic!("expected a tick, got {:?}", events[0]);
+        };
+        assert_eq!(tick.last, Some(price("43150.0")));
+    }
+    assert_eq!(
+        tails.len(),
+        3,
+        "every padding shape was exercised: {tails:?}"
+    );
+}
+
+#[test]
+fn fast_asset_ctxs_refuses_a_payload_that_inflates_past_the_cap() {
+    let parser = btc_parser(CLOCK_MS);
+    let mut at_cap = br#"{"BTC":{"midPx":"43150.0"}}"#.to_vec();
+    at_cap.resize(MAX_FAST_ASSET_CTXS_BYTES, b' ');
+
+    let events = parser
+        .parse(&fast_asset_ctxs_message(&at_cap))
+        .expect("a payload of exactly the cap is accepted");
+    assert_eq!(events.len(), 1);
+
+    let mut over = at_cap;
+    over.push(b' ');
+    let error = parser
+        .parse(&fast_asset_ctxs_message(&over))
+        .expect_err("one byte past the cap fails closed instead of inflating on");
+    assert!(matches!(error, DataError::Protocol { .. }), "{error}");
+    assert!(error.to_string().contains("fastAssetCtxs"), "{error}");
+}
+
+#[test]
+fn fast_asset_ctxs_replaces_all_mids_in_the_default_channels() {
+    let defaults = WsChannels::defaults();
+    assert!(defaults.contains(WsChannel::FastAssetCtxs));
+    assert!(
+        !defaults.contains(WsChannel::AllMids),
+        "the venue is deprecating allMids (B-07)"
+    );
+    assert_eq!(WsChannel::FastAssetCtxs.as_str(), "fastAssetCtxs");
+    assert!(
+        !WsChannel::FastAssetCtxs.is_per_coin(),
+        "one global subscription"
+    );
+    assert_eq!(WsChannel::FastAssetCtxs.timeframe(), None);
 }
 
 #[test]
@@ -495,7 +748,7 @@ fn ignores_acks_pongs_errors_and_unknown_channels() {
         r#"{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}}"#,
         r#"{"channel":"pong"}"#,
         r#"{"channel":"error","data":"Unknown subscription"}"#,
-        r#"{"channel":"fastAssetCtxs","data":{"BTC":[1,2,3]}}"#,
+        r#"{"channel":"activeAssetCtx","data":{"coin":"BTC","ctx":[1,2,3]}}"#,
         r#"{"channel":"l2","data":{"coin":"BTC"}}"#,
     ] {
         let events = parser
@@ -683,7 +936,7 @@ fn backoff_resets_after_a_session_delivers_data() {
 fn channel_set_is_ordered_deduplicated_and_opt_in_for_candles() {
     let defaults = WsChannels::defaults();
     assert_eq!(defaults.len(), 3);
-    assert!(defaults.contains(WsChannel::AllMids));
+    assert!(defaults.contains(WsChannel::FastAssetCtxs));
     assert!(defaults.contains(WsChannel::Trades));
     assert!(defaults.contains(WsChannel::Book));
     assert!(!defaults.has_candle());
@@ -705,7 +958,7 @@ fn channel_set_is_ordered_deduplicated_and_opt_in_for_candles() {
         "Book is already present"
     );
     assert_eq!(
-        with_candle.without(WsChannel::AllMids).len(),
+        with_candle.without(WsChannel::FastAssetCtxs).len(),
         4,
         "without removes one channel"
     );
@@ -770,11 +1023,69 @@ async fn local_server_asserts_the_subscribe_frames_forwards_a_trade_and_exits_on
     assert_eq!(
         frames,
         vec![
-            r#"{"method":"subscribe","subscription":{"type":"allMids"}}"#.to_owned(),
+            r#"{"method":"subscribe","subscription":{"type":"fastAssetCtxs"}}"#.to_owned(),
             r#"{"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}"#.to_owned(),
             r#"{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}}"#.to_owned(),
         ],
         "the adapter must send the documented payloads byte for byte"
+    );
+}
+
+#[tokio::test]
+async fn local_server_fast_asset_ctxs_subscribes_once_and_forwards_the_mid() {
+    let (listener, url) = local_listener().await;
+    let server = tokio::spawn(async move {
+        let (stream, _) = timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .expect("a client connected within 10 s")
+            .expect("accept");
+        let mut socket = accept_async(stream).await.expect("server handshake");
+        let frames = read_frames(&mut socket, 1).await;
+        socket
+            .send(Message::text(FAST_SNAPSHOT_FIXTURE))
+            .await
+            .expect("send the recorded fastAssetCtxs snapshot");
+        let _ = drain_until_close(&mut socket).await;
+        frames
+    });
+
+    let ws = HyperliquidWs::with_url(url)
+        .with_channels(WsChannels::empty().with(WsChannel::FastAssetCtxs))
+        .with_clock(Arc::new(SimClock::fixed(instant(CLOCK_MS))))
+        .with_ping_interval(Duration::ZERO);
+    let (sink, mut events) = mpsc::channel(8);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        ws.subscribe(
+            &["BTC/USD".to_owned(), "ETH/USD".to_owned()],
+            sink,
+            shutdown_rx,
+        )
+        .await
+    });
+
+    let event = timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("an event arrived within 5 s")
+        .expect("the sink is open");
+    let MarketEvent::Tick(tick) = event else {
+        panic!("expected a tick, got {event:?}");
+    };
+    assert_eq!(tick.symbol, "BTC/USD");
+    assert_eq!(tick.last, Some(price("44694.5")));
+
+    shutdown_tx.send(true).expect("signal shutdown");
+    let result = timeout(Duration::from_secs(5), task)
+        .await
+        .expect("subscribe returned within 5 s")
+        .expect("the subscribe task did not panic");
+    assert!(result.is_ok(), "a shutdown is a clean exit: {result:?}");
+
+    let frames = join_server(server).await;
+    assert_eq!(
+        frames,
+        vec![r#"{"method":"subscribe","subscription":{"type":"fastAssetCtxs"}}"#.to_owned()],
+        "one global subscription however many coins are requested"
     );
 }
 

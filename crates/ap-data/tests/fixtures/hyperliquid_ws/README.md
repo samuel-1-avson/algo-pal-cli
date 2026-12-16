@@ -29,7 +29,8 @@ capture. These files are the wire evidence the P2-T03 parser tests run against.
 Each was acknowledged with a separate
 `{"channel":"subscriptionResponse","data":{...}}` frame, which is not stored
 here: it carries no market data. The adapter sends exactly these four payloads
-(see `subscribe_frames` in `src/hyperliquid/ws.rs`).
+(see `subscribe_frames` in `src/hyperliquid/ws.rs`); since `B-07` its default
+mid feed is `fastAssetCtxs` (below) and `allMids` is an explicit opt-in.
 
 ## `all_mids.json`
 
@@ -83,6 +84,35 @@ here: it carries no market data. The adapter sends exactly these four payloads
   later than the capture instant), which is exactly the case the adapter must
   drop. `tests/hyperliquid_ws.rs` proves it is dropped at `T` and published at
   `t + 1h`.
+
+## `fast_asset_ctxs_snapshot.json` and `fast_asset_ctxs_diff.json` (`B-07`)
+
+- Channel `fastAssetCtxs`, recorded 2026-12-16 around 06:09Z on the same
+  mainnet endpoint, in a separate connection that sent only
+  `{"method":"subscribe","subscription":{"type":"fastAssetCtxs"}}`. The
+  snapshot is the first push after that subscribe; the diff is the very next
+  push. Each file is the frame text exactly as received (Node 24's built-in
+  `WebSocket`, a throwaway script outside the repository).
+- `data` is a **string**: standard padded base64 (RFC 4648) of **raw deflate**
+  (no zlib or gzip header) of a JSON object `{<coin>: {"midPx"?, "markPx"?}}`.
+  Price values are strings. Nothing else appears in the recorded payloads.
+- **Snapshot:** 20,861 compressed bytes inflate to 98,062 (4.7x); **2206
+  coins**, the same mix of perps, spot aliases and builder names as `allMids`.
+  919 entries have no `midPx` (no quotes on that market). `BTC` =
+  `{markPx: 44701.0, midPx: 44694.5}`, `ETH` = `{markPx: 1403.9, midPx:
+  1403.85}`.
+- **Diff:** 1,548 compressed bytes inflate to 4,829; **150 coins**, only those
+  that changed. `BTC` and `ETH` are absent (unchanged); `DOGE` =
+  `{midPx: 0.04447}` (its mark did not move). An absent coin or field means
+  "unchanged", so the adapter publishes nothing for it rather than repeating an
+  old price with a new receipt time.
+- No timestamps, as with `allMids`: `venue_time` stays empty.
+- Only `midPx` becomes a price. `markPx` is the venue's funding and liquidation
+  reference, not a quote, and is not substituted for a missing mid.
+- A 30 s mainnet probe on the same day saw 87 `fastAssetCtxs` pushes against 30
+  `allMids` pushes, which is why the adapter's default mid feed moved to it.
+- `fuzz/corpus/fuzz_hyperliquid/ws_fast_asset_ctxs_diff.json` is a byte-for-byte
+  copy of the diff.
 
 ## Regenerating
 

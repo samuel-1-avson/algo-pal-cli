@@ -21,6 +21,7 @@ async-trait.workspace = true
 backon.workspace = true
 crc32fast.workspace = true
 duckdb.workspace = true
+flate2.workspace = true
 futures.workspace = true
 jiff.workspace = true
 parquet.workspace = true

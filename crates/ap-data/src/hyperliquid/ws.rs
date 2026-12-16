@@ -9,7 +9,8 @@
 //!
 //! | Channel | Adapter output | Notes |
 //! | --- | --- | --- |
-//! | `allMids` | [`Tick`] | Mid price only; `bid`/`ask` stay `None` |
+//! | `allMids` | [`Tick`] | Mid price only; `bid`/`ask` stay `None`; opt-in, being deprecated |
+//! | `fastAssetCtxs` | [`Tick`] | Mid price only, from base64 raw deflate; the default mid feed |
 //! | `trades` | [`Trade`] | One event per print, exact `px`/`sz` |
 //! | `l2Book` | [`BookSnapshot`] | 20 levels per side, a full image per push |
 //! | `candle` | [`Bar`] | The venue's last frame for an interval, once that interval has closed |
@@ -21,11 +22,16 @@
 //!
 //! - Prices and sizes arrive as JSON strings and are parsed into exact
 //!   [`Price`]/[`Qty`] values; money never passes through `f64`.
-//! - `allMids` has no venue timestamp, so its [`Tick`] carries `venue_time:
-//!   None` and only `received_at`; inventing an exchange time would be a lie.
-//! - Only requested coins are parsed. An `allMids` payload carries thousands of
-//!   coins (spot pairs, builder-deployed perps); every one outside the request is
-//!   ignored, including its value.
+//! - `allMids` and `fastAssetCtxs` have no venue timestamp, so their [`Tick`]s
+//!   carry `venue_time: None` and only `received_at`; inventing an exchange
+//!   time would be a lie.
+//! - Only requested coins are parsed. An `allMids` or `fastAssetCtxs` payload
+//!   carries thousands of coins (spot pairs, builder-deployed perps); every one
+//!   outside the request is ignored, including its value.
+//! - `fastAssetCtxs` is inflated under a hard cap
+//!   ([`MAX_FAST_ASSET_CTXS_BYTES`]) so a small compressed frame cannot exhaust
+//!   memory. Only its `midPx` becomes a price: `markPx` is the venue's funding
+//!   and liquidation price, not a quote, so a mark-only entry yields no tick.
 //! - `l2Book` is a snapshot feed, not a delta stream: one message replaces the
 //!   book. The adapter never merges book state across messages or across a
 //!   reconnect. When a REST adapter is injected, a fresh `l2Book` snapshot is
@@ -63,12 +69,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ap_core::enums::{OrderSide, ProviderId, Timeframe};
 use ap_core::{Clock, Price, Qty, WallClock};
 use async_trait::async_trait;
+use flate2::read::DeflateDecoder;
 use futures::stream::Stream;
 use futures::{Sink, SinkExt, StreamExt};
 use jiff::Timestamp;
@@ -103,6 +111,15 @@ pub const HYPERLIQUID_WS_TESTNET: &str = "wss://api.hyperliquid-testnet.xyz/ws";
 /// the best 20 rather than passed through inconsistently.
 pub const WS_BOOK_DEPTH: usize = 20;
 
+/// Largest inflated `fastAssetCtxs` payload, in bytes.
+///
+/// The payload is raw deflate, so a few kilobytes on the wire could inflate to
+/// gigabytes. Full snapshots measured on 2026-12-16 inflated to about 98 KB on
+/// mainnet (2206 coins) and 189 KB on testnet (4399 coins); 4 MiB leaves over
+/// 20x headroom for either universe to grow while bounding memory. A payload
+/// past the cap fails closed instead of inflating on.
+pub const MAX_FAST_ASSET_CTXS_BYTES: usize = 4 * 1024 * 1024;
+
 /// Ping payload. The venue closes a connection that has been silent for 60 s and
 /// answers `{"method":"ping"}` with a `pong` envelope.
 const PING_FRAME: &str = r#"{"method":"ping"}"#;
@@ -120,14 +137,20 @@ const MAX_ERROR_SNIPPET_CHARS: usize = 200;
 /// One Hyperliquid WebSocket subscription.
 ///
 /// The channel name is isolated here so the venue's deprecation of `allMids` in
-/// favour of `fastAssetCtxs` is a one-variant change rather than a rewrite
-/// (P2-venues §1.4).
+/// favour of `fastAssetCtxs` stayed a one-variant change rather than a rewrite
+/// (P2-venues §1.4, `B-07`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum WsChannel {
     /// `allMids`: one mid price per coin, pushed on every block. Normalized to
-    /// [`Tick`] with `bid`/`ask` left `None`.
+    /// [`Tick`] with `bid`/`ask` left `None`. The venue is deprecating it in
+    /// favour of [`WsChannel::FastAssetCtxs`] (`B-07`); it stays available as
+    /// an explicit opt-in.
     AllMids,
+    /// `fastAssetCtxs`: one global subscription that pushes every coin's mid and
+    /// mark as a base64 raw-deflate JSON object (a full snapshot first, then only
+    /// the coins that changed). Normalized to [`Tick`] from `midPx` alone.
+    FastAssetCtxs,
     /// `trades`: executed prints for one coin. Normalized one [`Trade`] per item.
     Trades,
     /// `l2Book`: a full 20-level image per side for one coin. Normalized to
@@ -144,6 +167,7 @@ impl WsChannel {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AllMids => "allMids",
+            Self::FastAssetCtxs => "fastAssetCtxs",
             Self::Trades => "trades",
             Self::Book => "l2Book",
             Self::Candle(_) => "candle",
@@ -152,11 +176,11 @@ impl WsChannel {
 
     /// Whether the subscription is sent once per coin.
     ///
-    /// `allMids` is a single global subscription; every other channel names one
-    /// coin.
+    /// `allMids` and `fastAssetCtxs` are single global subscriptions; every other
+    /// channel names one coin.
     #[must_use]
     pub const fn is_per_coin(self) -> bool {
-        !matches!(self, Self::AllMids)
+        !matches!(self, Self::AllMids | Self::FastAssetCtxs)
     }
 
     /// The candle interval, or `None` for a non-candle channel.
@@ -177,9 +201,9 @@ impl fmt::Display for WsChannel {
 
 /// The set of channels a [`HyperliquidWs`] subscribes to.
 ///
-/// [`WsChannels::defaults`] is `allMids` + `trades` + `l2Book`, which is what the
-/// engine wants for live quotes; a candle channel is opt-in because each one is
-/// an extra subscription and an extra bar stream to deduplicate.
+/// [`WsChannels::defaults`] is `fastAssetCtxs` + `trades` + `l2Book`, which is
+/// what the engine wants for live quotes; a candle channel is opt-in because
+/// each one is an extra subscription and an extra bar stream to deduplicate.
 ///
 /// Insertion order is preserved and the set is duplicate-free, so the subscribe
 /// frames are deterministic — a test can assert the exact sequence.
@@ -197,11 +221,16 @@ impl WsChannels {
         }
     }
 
-    /// `allMids` + `trades` + `l2Book`.
+    /// `fastAssetCtxs` + `trades` + `l2Book`.
+    ///
+    /// `fastAssetCtxs` replaced `allMids` here (`B-07`): the venue is
+    /// deprecating `allMids`, and a 30 s mainnet probe saw `fastAssetCtxs` push
+    /// 87 times against 30 for `allMids`, so mids arrive about three times as
+    /// often.
     #[must_use]
     pub fn defaults() -> Self {
         Self::empty()
-            .with(WsChannel::AllMids)
+            .with(WsChannel::FastAssetCtxs)
             .with(WsChannel::Trades)
             .with(WsChannel::Book)
     }
@@ -958,6 +987,9 @@ fn subscribe_frames(symbols: &[String], channels: &WsChannels) -> Result<Vec<Str
         match channel {
             WsChannel::AllMids => frames
                 .push(r#"{"method":"subscribe","subscription":{"type":"allMids"}}"#.to_owned()),
+            WsChannel::FastAssetCtxs => frames.push(
+                r#"{"method":"subscribe","subscription":{"type":"fastAssetCtxs"}}"#.to_owned(),
+            ),
             WsChannel::Trades | WsChannel::Book => {
                 let kind = channel.as_str();
                 for symbol in symbols {
@@ -1061,6 +1093,69 @@ fn protocol(message: impl Into<String>) -> DataError {
     DataError::Protocol {
         message: message.into(),
     }
+}
+
+/// Decodes standard, padded base64 (RFC 4648 section 4) strictly: a length that
+/// is not a multiple of four, a byte outside the alphabet, or padding anywhere
+/// but the end of the last group is a protocol error.
+fn decode_base64(encoded: &str) -> Result<Vec<u8>, DataError> {
+    let bytes = encoded.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return Err(protocol(format!(
+            "fastAssetCtxs data is not padded base64 (length {})",
+            bytes.len()
+        )));
+    }
+    let (groups, _) = bytes.as_chunks::<4>();
+    let mut decoded = Vec::with_capacity(groups.len() * 3);
+    for (index, group) in groups.iter().enumerate() {
+        let padding = group.iter().rev().take_while(|byte| **byte == b'=').count();
+        if padding > 2 || (padding > 0 && index + 1 != groups.len()) {
+            return Err(protocol("fastAssetCtxs data has misplaced base64 padding"));
+        }
+        let mut bits = 0_u32;
+        for (slot, byte) in group.iter().take(4 - padding).enumerate() {
+            let Some(value) = base64_value(*byte) else {
+                return Err(protocol("fastAssetCtxs data is not base64"));
+            };
+            bits |= u32::from(value) << (18 - 6 * slot);
+        }
+        // `bits` holds the group's 24 bits in its low three bytes.
+        decoded.extend_from_slice(&bits.to_be_bytes()[1..4 - padding]);
+    }
+    Ok(decoded)
+}
+
+/// The 6-bit value of one standard-alphabet base64 character.
+const fn base64_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Inflates a raw-deflate `fastAssetCtxs` payload, refusing to grow past
+/// [`MAX_FAST_ASSET_CTXS_BYTES`] so a tiny frame cannot exhaust memory.
+fn inflate_fast_asset_ctxs(compressed: &[u8]) -> Result<Vec<u8>, DataError> {
+    // Read one byte past the cap so "exactly the cap" and "over it" differ.
+    let limit = u64::try_from(MAX_FAST_ASSET_CTXS_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut body = Vec::new();
+    DeflateDecoder::new(compressed)
+        .take(limit)
+        .read_to_end(&mut body)
+        .map_err(|error| protocol(format!("fastAssetCtxs data is not raw deflate: {error}")))?;
+    if body.len() > MAX_FAST_ASSET_CTXS_BYTES {
+        return Err(protocol(format!(
+            "fastAssetCtxs payload inflates past {MAX_FAST_ASSET_CTXS_BYTES} bytes"
+        )));
+    }
+    Ok(body)
 }
 
 /// Builds a sanitized venue error: one line, bounded, no secrets.
@@ -1211,6 +1306,7 @@ impl WsMessageParser {
 
         match envelope.channel.as_str() {
             "allMids" => self.parse_all_mids(&envelope.data),
+            "fastAssetCtxs" => self.parse_fast_asset_ctxs(&envelope.data),
             "trades" => self.parse_trades(&envelope.data),
             "l2Book" => self.parse_book(&envelope.data),
             "candle" => self.parse_candles(&envelope.data),
@@ -1260,6 +1356,66 @@ impl WsMessageParser {
                 bid_qty: None,
                 ask_qty: None,
                 open_24h: None,
+                venue_time: None,
+                received_at,
+                sequence: None,
+            }));
+        }
+        Ok(events)
+    }
+
+    /// `"<base64 raw deflate>"` -> one [`Tick`] per requested coin whose `midPx`
+    /// is in this push.
+    ///
+    /// The first push carries every coin; later pushes carry only the coins that
+    /// changed, so an absent coin means "unchanged" and yields nothing rather than
+    /// an old price stamped as new. Only `midPx` is published: `markPx` is the
+    /// venue's funding and liquidation price, not a quote, so a mark-only entry
+    /// and a null mid (a market without quotes) both yield nothing. Values for
+    /// unrequested coins are never parsed.
+    fn parse_fast_asset_ctxs(&self, data: &Value) -> Result<Vec<MarketEvent>, DataError> {
+        let Some(encoded) = data.as_str() else {
+            return Err(protocol("fastAssetCtxs data is not a base64 string"));
+        };
+        let body = inflate_fast_asset_ctxs(&decode_base64(encoded)?)?;
+        let contexts = match serde_json::from_slice::<Value>(&body) {
+            Ok(Value::Object(contexts)) => contexts,
+            Ok(_) => return Err(protocol("fastAssetCtxs payload is not a JSON object")),
+            Err(error) => {
+                return Err(protocol(format!(
+                    "fastAssetCtxs payload is not JSON: {error}"
+                )));
+            }
+        };
+        let received_at = self.clock.now();
+        let mut events = Vec::new();
+        for (coin, symbol) in &self.symbol_by_coin {
+            let Some(context) = contexts.get(coin) else {
+                continue;
+            };
+            let Value::Object(fields) = context else {
+                return Err(protocol(format!("fastAssetCtxs {coin} is not an object")));
+            };
+            let raw = match fields.get("midPx") {
+                None | Some(Value::Null) => continue,
+                Some(Value::String(raw)) => raw,
+                Some(_) => {
+                    return Err(protocol(format!(
+                        "fastAssetCtxs {coin} midPx is not a decimal string"
+                    )));
+                }
+            };
+            events.push(MarketEvent::Tick(Tick {
+                symbol: symbol.clone(),
+                venue: ProviderId::Hyperliquid,
+                last: Some(positive_price(raw, "fastAssetCtxs midPx")?),
+                bid: None,
+                ask: None,
+                bid_qty: None,
+                ask_qty: None,
+                open_24h: None,
+                // The push carries no venue timestamp; inventing one would let
+                // the clock-skew guard trust a time the venue never sent.
                 venue_time: None,
                 received_at,
                 sequence: None,
@@ -1593,10 +1749,10 @@ fn non_negative_qty(raw: &str, field: &'static str) -> Result<Qty, DataError> {
 /// Fuzz-only entrypoint for the Hyperliquid WebSocket frame parser.
 ///
 /// Compiled only with the off-by-default `fuzz-parsers` feature. The wrapper
-/// subscribes to `BTC/USD` on `allMids`, `trades`, `l2Book`, and the `1h`
-/// candle channel, and feeds one frame (`text` without newlines) or a sequence
-/// of newline-separated frames through a single parser instance so stateful
-/// candle and book paths are exercised deterministically.
+/// subscribes to `BTC/USD` on the default channels (`fastAssetCtxs`, `trades`,
+/// `l2Book`) and the `1h` candle channel, and feeds one frame (`text` without
+/// newlines) or a sequence of newline-separated frames through a single parser
+/// instance so stateful candle and book paths are exercised deterministically.
 #[cfg(feature = "fuzz-parsers")]
 pub(crate) mod fuzz {
     use std::sync::Arc;

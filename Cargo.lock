@@ -237,6 +237,7 @@ dependencies = [
  "backon",
  "crc32fast",
  "duckdb",
+ "flate2",
  "futures",
  "jiff",
  "parquet",
