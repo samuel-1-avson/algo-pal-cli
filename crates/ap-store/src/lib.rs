@@ -70,7 +70,10 @@ pub mod snapshot;
 pub use audit::{BreakReason, ChainBreak, VerifyReport};
 pub use canonical::to_canonical_json;
 pub use error::StoreError;
-pub use log::{ChainHead, EventStore, GENESIS_HASH, StoredEvent, chain_hash};
+pub use log::{
+    ChainHead, EventStore, GENESIS_HASH, MigrationReport, StoredEvent, backup_database, chain_hash,
+    schema_version,
+};
 pub use maintenance::{RetentionReport, VacuumReport, WalCheckpointReport};
 pub use metrics::{AppendBucket, AppendMetrics, append_metrics};
 pub use projection::{

@@ -128,6 +128,9 @@ pub struct OmsService {
     blackout: Arc<dyn BlackoutSource>,
     /// Account wiring.
     config: OmsConfig,
+    /// The client named on new entries (`cli`, `app`, `engine`, `mcp:<id>`),
+    /// or `None` for direct library callers that do not name one.
+    caller_client: Option<String>,
     /// Per-epoch client-order-id index.
     client_order_ids: ClientOrderIds,
     /// The payload of every intent of the current epoch, by id.

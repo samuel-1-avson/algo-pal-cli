@@ -128,6 +128,7 @@ fn seed(path: &Path) {
             .append(&LedgerEntry {
                 at: Timestamp::from_millisecond(OPEN_MS + offset).unwrap(),
                 actor: Actor::Operator,
+                caller_client: None,
                 account,
                 epoch: Epoch::FIRST,
                 correlation: None,

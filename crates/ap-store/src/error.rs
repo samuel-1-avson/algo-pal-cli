@@ -32,6 +32,18 @@ pub enum StoreError {
         supported: i64,
     },
 
+    /// The file uses an older schema that must be migrated explicitly with
+    /// `algopal store migrate` before this build opens it.
+    #[error(
+        "event-store schema version {found} needs migration to {wanted}; run `algopal store migrate`"
+    )]
+    MigrationRequired {
+        /// The `user_version` found in the file.
+        found: i64,
+        /// The schema version this build writes.
+        wanted: i64,
+    },
+
     /// An entry could not be serialized to JSON.
     #[error("{kind} event for seq {seq} could not be serialized: {source}")]
     Serialize {

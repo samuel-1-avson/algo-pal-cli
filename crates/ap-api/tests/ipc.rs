@@ -650,3 +650,15 @@ async fn a_connection_beyond_the_limit_is_told_the_server_is_busy() {
     assert!(served, "a freed place is served again");
     drop(second);
 }
+
+/// T-04 / B-72: the IPC client names map onto the ledger's `caller_client`.
+#[test]
+fn ipc_clients_name_their_ledger_caller_schema_v3() {
+    use ap_api::access::Client;
+    assert_eq!(Client::CommandLine.as_str(), "cli");
+    assert_eq!(Client::App.as_str(), "app");
+    assert_eq!(Client::ALL.len(), 2);
+    for client in Client::ALL {
+        assert!(matches!(client.as_str(), "cli" | "app"));
+    }
+}

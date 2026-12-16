@@ -36,6 +36,7 @@ fn opened(at: i64, account: AccountId) -> LedgerEntry {
     LedgerEntry {
         at: Timestamp::from_millisecond(at).unwrap(),
         actor: Actor::Operator,
+        caller_client: None,
         account,
         epoch: Epoch::FIRST,
         correlation: None,
@@ -52,6 +53,7 @@ fn deposit(at: i64, account: AccountId) -> LedgerEntry {
     LedgerEntry {
         at: Timestamp::from_millisecond(at).unwrap(),
         actor: Actor::Operator,
+        caller_client: None,
         account,
         epoch: Epoch::FIRST,
         correlation: None,

@@ -10,6 +10,20 @@ use super::OmsService;
 use super::error::OmsError;
 
 impl OmsService {
+    /// Names the client kind recorded on every entry this service writes.
+    ///
+    /// The daemon sets `cli` or `app` from the authenticated IPC key before a
+    /// request, and `engine` for its own loop; a direct CLI opens with `cli`.
+    pub fn set_caller_client(&mut self, caller_client: Option<&str>) {
+        self.caller_client = caller_client.map(str::to_owned);
+    }
+
+    /// The client kind currently recorded on new entries.
+    #[must_use]
+    pub fn caller_client(&self) -> Option<&str> {
+        self.caller_client.as_deref()
+    }
+
     /// Wraps `event` in an entry for the current epoch, truncates `at` and
     /// enforces the actor and book rules.
     pub(super) fn prepare(
@@ -35,6 +49,7 @@ impl OmsService {
         Ok(LedgerEntry {
             at: truncate(at),
             actor,
+            caller_client: self.caller_client.clone(),
             account: self.config.account,
             epoch: account.epoch,
             correlation: correlation_of(&event),

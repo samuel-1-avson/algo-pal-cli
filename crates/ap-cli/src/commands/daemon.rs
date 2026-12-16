@@ -203,6 +203,16 @@ fn endpoint_for(context: &LedgerContext) -> Endpoint {
 
 /// Own the store until the process ends: claim the endpoint, open the ledger,
 /// pump the venue, and serve requests.
+/// Opens the daemon's service with its own writes attributed to `engine`;
+/// authenticated RPC handlers switch the caller per request.
+fn open_daemon_service(
+    context: &LedgerContext,
+) -> Result<(OmsService, Arc<crate::commands::ledger::StoreQuotes>), CliError> {
+    let (mut service, quotes) = open_service_with_quotes(context, None)?;
+    service.set_caller_client(Some("engine"));
+    Ok((service, quotes))
+}
+
 async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.store.as_deref())?;
     ensure_parent(&context.store_path)?;
@@ -217,7 +227,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
             format!("the daemon cannot take its endpoint: {error}"),
         )
     })?;
-    let (mut service, quotes) = open_service_with_quotes(&context, None)?;
+    let (mut service, quotes) = open_daemon_service(&context)?;
     let (engine, bots) = open_engine(&context.store_path, out)?;
     let registry = InstrumentRegistry::load().map_err(|error| {
         CliError::new(ErrorKind::Config, format!("instrument registry: {error}"))
@@ -670,6 +680,7 @@ impl Core {
     fn tick_once(&self, now: Timestamp) {
         let (result, drained) = match self.service.lock() {
             Ok(mut service) => {
+                service.set_caller_client(Some("engine"));
                 let result = service.tick(now).map_err(|error| error.to_string());
                 // Drain so the service's buffer does not grow for the life of the process.
                 let drained = service.drain_events().len();
@@ -836,6 +847,7 @@ impl Core {
         }
         self.observe(symbol, price, Some(qty), at);
         let offered = self.lock_service().and_then(|mut service| {
+            service.set_caller_client(Some("engine"));
             service
                 .on_trade(&TradePrint {
                     symbol: symbol.to_owned(),
@@ -889,6 +901,7 @@ impl Core {
         }
         let mut engine = self.lock_engine()?;
         let mut service = self.lock_service()?;
+        service.set_caller_client(Some("engine"));
         let mut outcomes = 0;
         let mut halted = false;
         for bar in bars {
@@ -965,7 +978,7 @@ impl Core {
     /// also trades: a resting order it reaches fills. With a feed it does not.
     /// The venue's own trades decide there, and a mark typed by hand must not
     /// fill an order at a price nobody traded (AP-004).
-    fn mark_set(&self, params: &Value) -> Result<Value, RpcError> {
+    fn mark_set(&self, params: &Value, caller: &str) -> Result<Value, RpcError> {
         let symbol = super::canonical_symbol(wire_text(params, "symbol")?);
         let price = parse_price(wire_text(params, "price")?)
             .map_err(|error| RpcError::invalid_params(error.to_string()))?;
@@ -973,6 +986,7 @@ impl Core {
         let capture = Capture::default();
         let result = {
             let mut service = self.lock_service()?;
+            service.set_caller_client(Some(caller));
             let mut out = capture.output();
             let result = mark_set_in(&mut service, &self.context, &symbol, price, now, &mut out);
             // Only a written mark reaches the quote source, so a refused write
@@ -1037,10 +1051,11 @@ impl Core {
         Ok(envelope(&capture, result))
     }
 
-    fn order_confirm(&self, params: &Value) -> Result<Value, RpcError> {
+    fn order_confirm(&self, params: &Value, caller: &str) -> Result<Value, RpcError> {
         let intent_id = parse_intent_id(wire_text(params, "intentId")?)
             .map_err(|error| RpcError::invalid_params(error.to_string()))?;
         let mut service = self.lock_service()?;
+        service.set_caller_client(Some(caller));
         let capture = Capture::default();
         let mut out = capture.output();
         let result = confirm_in(&mut service, &self.context, intent_id, &mut out);
@@ -1048,12 +1063,13 @@ impl Core {
     }
 
     /// Cancel one working order.
-    fn order_cancel(&self, params: &Value) -> Result<Value, RpcError> {
+    fn order_cancel(&self, params: &Value, caller: &str) -> Result<Value, RpcError> {
         let request: OrderCancelParams = serde_json::from_value(params.clone())
             .map_err(|error| RpcError::invalid_params(error.to_string()))?;
         let order_id = parse_order_id(&request.order_id)
             .map_err(|error| RpcError::invalid_params(error.to_string()))?;
         let mut service = self.lock_service()?;
+        service.set_caller_client(Some(caller));
         let capture = Capture::default();
         let mut out = capture.output();
         let result = cancel_in(&mut service, &self.context, order_id, &mut out);
@@ -1077,7 +1093,7 @@ impl Core {
     ///
     /// The level is account-wide (D-REM-2): `book` only labels the report, and
     /// the OMS closes every book on `flatten` regardless of it.
-    fn kill_set(&self, params: &Value) -> Result<Value, RpcError> {
+    fn kill_set(&self, params: &Value, caller: &str) -> Result<Value, RpcError> {
         let request: KillSetParams = serde_json::from_value(params.clone())
             .map_err(|error| RpcError::invalid_params(error.to_string()))?;
         let Some(raw_level) = request.level.as_deref() else {
@@ -1094,6 +1110,7 @@ impl Core {
             .map_err(|error| RpcError::invalid_params(error.to_string()))?;
 
         let mut service = self.lock_service()?;
+        service.set_caller_client(Some(caller));
         let capture = Capture::default();
         let mut out = capture.output();
         let result = set_in(&mut service, &self.context, level, &reason, book, &mut out);
@@ -1596,14 +1613,14 @@ impl Handler for Core {
         }
         match method {
             METHOD_SYSTEM_HEALTH => Ok(self.health_json()),
-            METHOD_MARK_SET => self.mark_set(&params),
+            METHOD_MARK_SET => self.mark_set(&params, caller.as_str()),
             METHOD_ORDER_PREVIEW => self.order_preview(&params),
-            METHOD_ORDER_CONFIRM => self.order_confirm(&params),
-            METHOD_ORDER_CANCEL => self.order_cancel(&params),
+            METHOD_ORDER_CONFIRM => self.order_confirm(&params, caller.as_str()),
+            METHOD_ORDER_CANCEL => self.order_cancel(&params, caller.as_str()),
             METHOD_ACCOUNT_POSITIONS => self.account_list(Listing::Positions, &params),
             METHOD_ACCOUNT_ORDERS => self.account_list(Listing::Orders, &params),
             METHOD_ACCOUNT_FILLS => self.account_list(Listing::Fills, &params),
-            METHOD_KILL_SET => self.kill_set(&params),
+            METHOD_KILL_SET => self.kill_set(&params, caller.as_str()),
             METHOD_KILL_STATUS => self.kill_status(&params),
             METHOD_RISK_STATUS => self.risk_status(),
             METHOD_BOTS_CREATE => Ok(self.bots_create(&params)),

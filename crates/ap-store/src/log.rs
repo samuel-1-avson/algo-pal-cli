@@ -5,7 +5,8 @@
 //! Each [`LedgerEntry`] becomes one row of the `events` table. `seq` starts at
 //! 1 and grows by exactly 1 per row. `payload` is the canonical JSON of the
 //! whole entry ([`crate::to_canonical_json`]). The other columns (`ts_ms`,
-//! `kind`, `actor`, `account`, `epoch`, `correlation_id`, `causation_seq`)
+//! `kind`, `actor`, `caller_client`, `account`, `epoch`, `correlation_id`,
+//! `causation_seq`)
 //! are denormalized copies for indexing and queries. `verify` checks them
 //! against the payload.
 //!
@@ -101,6 +102,7 @@ pub(crate) struct Columns {
     ts_ms: i64,
     kind: &'static str,
     actor: String,
+    caller_client: Option<String>,
     account: String,
     epoch: i64,
     correlation_id: Option<String>,
@@ -109,10 +111,11 @@ pub(crate) struct Columns {
 
 impl Columns {
     /// Column names in table order, matching [`Columns::values`].
-    pub(crate) const NAMES: [&'static str; 7] = [
+    pub(crate) const NAMES: [&'static str; 8] = [
         "ts_ms",
         "kind",
         "actor",
+        "caller_client",
         "account",
         "epoch",
         "correlation_id",
@@ -130,6 +133,7 @@ impl Columns {
             ts_ms: entry.at.as_millisecond(),
             kind: entry.event.kind(),
             actor: entry.actor.to_string(),
+            caller_client: entry.caller_client.clone(),
             account: entry.account.to_string(),
             epoch: i64::from(entry.epoch.get()),
             correlation_id: entry.correlation.map(|id| id.to_string()),
@@ -141,11 +145,14 @@ impl Columns {
     }
 
     /// The SQL values in table order, matching [`Columns::NAMES`].
-    pub(crate) fn values(&self) -> [SqlValue; 7] {
+    pub(crate) fn values(&self) -> [SqlValue; 8] {
         [
             SqlValue::Integer(self.ts_ms),
             SqlValue::Text(self.kind.to_owned()),
             SqlValue::Text(self.actor.clone()),
+            self.caller_client
+                .clone()
+                .map_or(SqlValue::Null, SqlValue::Text),
             SqlValue::Text(self.account.clone()),
             SqlValue::Integer(self.epoch),
             self.correlation_id
@@ -170,12 +177,23 @@ pub(crate) fn blob32(value: &SqlValue) -> Option<[u8; 32]> {
 }
 
 const INSERT_SQL: &str = "INSERT INTO events \
-    (seq, ts_ms, kind, actor, account, epoch, correlation_id, causation_seq, payload, prev_hash, hash) \
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+    (seq, ts_ms, kind, actor, caller_client, account, epoch, correlation_id, causation_seq, payload, prev_hash, hash) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
 
 const HEAD_SQL: &str = "SELECT seq, hash FROM events ORDER BY seq DESC LIMIT 1";
 
 const SELECT_EVENT: &str = "SELECT seq, payload, prev_hash, hash FROM events";
+
+/// What [`EventStore::migrate_file`] changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MigrationReport {
+    /// Schema version found before migration.
+    pub from: i64,
+    /// Schema version after migration.
+    pub to: i64,
+    /// Whether the file was rewritten.
+    pub migrated: bool,
+}
 
 /// The append-only, hash-chained event log in one SQLite file.
 ///
@@ -225,10 +243,48 @@ impl EventStore {
         let version = schema::user_version(&conn)?;
         schema::ensure_supported(version)?;
         schema::configure(&conn)?;
-        if version != schema::SCHEMA_VERSION {
+        if version == 0 {
             schema::migrate(&mut conn)?;
         }
         Ok(Self { conn })
+    }
+
+    /// Migrates an existing older store to [`SCHEMA_VERSION`] explicitly.
+    ///
+    /// Opening an older store with [`EventStore::open`] refuses with
+    /// [`StoreError::MigrationRequired`]; this is the only path that rewrites
+    /// it. Back the file up first (`algopal store migrate` does).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnsupportedSchema`] for a newer schema and
+    /// [`StoreError::Sqlite`] when SQLite fails.
+    pub fn migrate_file(path: &Path) -> Result<MigrationReport, StoreError> {
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(schema::BUSY_TIMEOUT)?;
+        let from = schema::user_version(&conn)?;
+        if from == schema::SCHEMA_VERSION {
+            return Ok(MigrationReport {
+                from,
+                to: schema::SCHEMA_VERSION,
+                migrated: false,
+            });
+        }
+        if !(0..=schema::SCHEMA_VERSION).contains(&from) {
+            return Err(StoreError::UnsupportedSchema {
+                found: from,
+                supported: schema::SCHEMA_VERSION,
+            });
+        }
+        if from != 0 {
+            schema::configure(&conn)?;
+        }
+        schema::migrate(&mut conn)?;
+        Ok(MigrationReport {
+            from,
+            to: schema::SCHEMA_VERSION,
+            migrated: true,
+        })
     }
 
     /// Appends one entry and returns it as stored.
@@ -454,6 +510,38 @@ fn read_head(conn: &Connection) -> Result<ChainHead, StoreError> {
     Ok(ChainHead { seq, hash })
 }
 
+/// Reads the SQLite schema version of an existing store file without
+/// migrating it. Opens read-only so a missing file is not created.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Sqlite`] when the file cannot be opened or read.
+pub fn schema_version(path: &Path) -> Result<i64, StoreError> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    schema::user_version(&conn)
+}
+
+/// Writes a consistent standalone copy of `path` to `dest` with SQLite's
+/// `VACUUM INTO`. The destination must not exist.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Sqlite`] when the database cannot be read or the
+/// destination already exists.
+pub fn backup_database(path: &Path, dest: &Path) -> Result<(), StoreError> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(schema::BUSY_TIMEOUT)?;
+    let dest = dest.to_str().ok_or_else(|| StoreError::Corrupt {
+        seq: 0,
+        reason: "backup path is not valid UTF-8".to_owned(),
+    })?;
+    conn.execute("VACUUM INTO ?1", params![dest])?;
+    Ok(())
+}
+
 /// Validates, hashes and inserts one entry after `head`, inside `tx`.
 fn append_one(
     tx: &Transaction<'_>,
@@ -492,6 +580,7 @@ fn append_one(
         ts_ms,
         kind_col,
         actor,
+        caller_client,
         account,
         epoch,
         correlation_id,
@@ -502,6 +591,7 @@ fn append_one(
         ts_ms,
         kind_col,
         actor,
+        caller_client,
         account,
         epoch,
         correlation_id,

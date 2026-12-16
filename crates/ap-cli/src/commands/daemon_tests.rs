@@ -62,7 +62,7 @@ impl Rig {
         let intent = preview["data"]["intentId"].as_str().unwrap().to_owned();
         let confirm = self
             .core
-            .order_confirm(&json!({ "intentId": intent }))
+            .order_confirm(&json!({ "intentId": intent }), "app")
             .unwrap();
         assert_eq!(confirm["outcome"], "done", "{confirm}");
         confirm["data"]["orderId"].as_str().unwrap().to_owned()
@@ -71,10 +71,32 @@ impl Rig {
     fn mark(&self, price: &str) {
         let reply = self
             .core
-            .mark_set(&json!({ "symbol": "BTC/USD", "price": price }))
+            .mark_set(&json!({ "symbol": "BTC/USD", "price": price }), "app")
             .unwrap();
         assert_eq!(reply["outcome"], "done", "{reply}");
     }
+}
+
+#[test]
+fn daemon_rpc_names_the_caller_on_new_entries_schema_v3() {
+    let rig = Rig::new("caller-identity");
+    rig.mark("60000");
+    {
+        let service = rig.core.lock_service().unwrap();
+        let entries = service.store().read_range(1, 100).unwrap();
+        let last = entries.last().unwrap();
+        assert_eq!(last.entry.caller_client.as_deref(), Some("app"), "{last:?}");
+    }
+    let reply = rig
+        .core
+        .mark_set(&json!({ "symbol": "BTC/USD", "price": "60001" }), "cli")
+        .unwrap();
+    assert_eq!(reply["outcome"], "done", "{reply}");
+    let service = rig.core.lock_service().unwrap();
+    let entries = service.store().read_range(1, 200).unwrap();
+    let last = entries.last().unwrap();
+    assert_eq!(last.entry.caller_client.as_deref(), Some("cli"), "{last:?}");
+    assert!(service.store().verify().unwrap().is_intact());
 }
 
 impl Drop for Rig {
@@ -93,7 +115,8 @@ fn open_core(root: &Path, live: bool) -> Core {
         timezone: "UTC".to_owned(),
         snapshot_every: None,
     };
-    let (service, quotes) = open_service_with_quotes(&context, None).unwrap();
+    let (mut service, quotes) = open_service_with_quotes(&context, None).unwrap();
+    service.set_caller_client(Some("engine"));
     let mut out = Output::new(false, Box::new(std::io::sink()));
     let (engine, bots) = open_engine(&store_path, &mut out).unwrap();
     Core::new(Parts {
@@ -350,7 +373,7 @@ fn a_manual_order_in_live_mode_never_locks_the_account() {
 
     let reply = rig
         .core
-        .kill_set(&json!({ "level": "flatten", "reason": "drill" }))
+        .kill_set(&json!({ "level": "flatten", "reason": "drill" }), "app")
         .unwrap();
     assert_eq!(reply["outcome"], "done", "{reply}");
     rig.core.tick_once(later(now_ms(), 600));
@@ -369,7 +392,10 @@ fn the_kill_switch_reports_the_reason_and_the_entry_the_ledger_holds() {
     // the one that holds it. The control characters must not reach a terminal.
     let reply = rig
         .core
-        .kill_set(&json!({ "level": "flatten", "reason": "spread blew\u{1b}[2J out\non BTC" }))
+        .kill_set(
+            &json!({ "level": "flatten", "reason": "spread blew\u{1b}[2J out\non BTC" }),
+            "app",
+        )
         .unwrap();
     assert_eq!(reply["outcome"], "done", "{reply}");
     let status = rig.core.kill_status(&json!({})).unwrap();

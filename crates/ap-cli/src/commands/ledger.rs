@@ -333,7 +333,7 @@ pub fn open_service_with_quotes(
     ));
 
     let policy = context.policy_for(None);
-    let service = OmsService::open(
+    let mut service = OmsService::open(
         EventStore::open(&context.store_path).map_err(store_error)?,
         specs,
         registry,
@@ -348,6 +348,7 @@ pub fn open_service_with_quotes(
         .opened_at(now_ms()),
     )
     .map_err(|error| oms_failure(error).0)?;
+    service.set_caller_client(Some("cli"));
     Ok((service, quotes))
 }
 

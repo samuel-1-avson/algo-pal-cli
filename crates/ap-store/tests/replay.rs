@@ -361,7 +361,7 @@ fn restoring_twice_after_the_log_grew_is_identical() {
 }
 
 #[test]
-fn a_v1_file_migrates_to_v2_without_changing_events() {
+fn a_v1_file_migrates_to_v3_explicitly_schema_v3() {
     let dir = TempDir::new("migrate-v1");
     let head = {
         let mut store = EventStore::open(dir.db()).unwrap();
@@ -377,6 +377,22 @@ fn a_v1_file_migrates_to_v2_without_changing_events() {
             .unwrap();
     }
 
+    // An old file is refused until the explicit migration command runs.
+    let refused = EventStore::open(dir.db()).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::MigrationRequired {
+                found: 1,
+                wanted: 3
+            }
+        ),
+        "{refused:?}"
+    );
+    let migrated = EventStore::migrate_file(&dir.db()).unwrap();
+    assert_eq!((migrated.from, migrated.to), (1, SCHEMA_VERSION));
+    assert!(migrated.migrated);
+
     let store = EventStore::open(dir.db()).unwrap();
     let version: i64 = common::raw(&dir.db())
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -388,4 +404,90 @@ fn a_v1_file_migrates_to_v2_without_changing_events() {
     assert_eq!(report.checked, 9);
     // The table exists again (an empty list, not a "no such table" error).
     assert!(store.snapshot_rows().unwrap().is_empty());
+}
+
+#[test]
+fn v2_store_migrates_from_backup_and_keeps_old_payloads_schema_v3() {
+    let dir = TempDir::new("migrate-v2");
+    let head = {
+        let mut store = EventStore::open(dir.db()).unwrap();
+        let mut entry = common::entry(
+            0,
+            LedgerEvent::OrderCanceled {
+                order_id: ap_core::ids::OrderId::from_parts(2, 2).unwrap(),
+            },
+        );
+        entry.caller_client = None;
+        store.append(&entry).unwrap();
+        let mut named = common::entry(
+            1000,
+            LedgerEvent::OrderCanceled {
+                order_id: ap_core::ids::OrderId::from_parts(3, 3).unwrap(),
+            },
+        );
+        // A genuine pre-v3 row: its payload has no callerClient.
+        named.caller_client = None;
+        store.append(&named).unwrap();
+        store.head().unwrap()
+    };
+    let payloads_before: Vec<String> = {
+        let conn = common::raw(&dir.db());
+        let mut stmt = conn
+            .prepare("SELECT payload FROM events ORDER BY seq")
+            .unwrap();
+        let rows = stmt.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    // Simulate a v2 file: no caller_client column, schema version 2.
+    {
+        let conn = common::raw(&dir.db());
+        conn.execute_batch(
+            "ALTER TABLE events DROP COLUMN caller_client; PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        EventStore::open(dir.db()).unwrap_err(),
+        StoreError::MigrationRequired {
+            found: 2,
+            wanted: 3
+        }
+    ));
+    let backup = dir.path().join("ledger.v2.bak");
+    ap_store::backup_database(&dir.db(), &backup).unwrap();
+    assert!(backup.exists());
+    let report = EventStore::migrate_file(&dir.db()).unwrap();
+    assert_eq!((report.from, report.to), (2, 3));
+    assert!(report.migrated);
+    let store = EventStore::open(dir.db()).unwrap();
+    assert_eq!(store.head().unwrap(), head);
+    let payloads_after: Vec<String> = {
+        let conn = common::raw(&dir.db());
+        let mut stmt = conn
+            .prepare("SELECT payload FROM events ORDER BY seq")
+            .unwrap();
+        let rows = stmt.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(
+        payloads_before, payloads_after,
+        "migration must not rewrite old payloads"
+    );
+    assert!(store.verify().unwrap().is_intact());
+    let mut store = store;
+    let mut fresh = common::entry(
+        2000,
+        LedgerEvent::OrderCanceled {
+            order_id: ap_core::ids::OrderId::from_parts(4, 4).unwrap(),
+        },
+    );
+    fresh.caller_client = Some("app".to_owned());
+    let stored = store.append(&fresh).unwrap();
+    assert_eq!(stored.entry.caller_client.as_deref(), Some("app"));
+    assert!(store.verify().unwrap().is_intact());
+    // Backup is an intact, unmigrated v2 copy that still opens with a v2 reader.
+    let backup_version: i64 = common::raw(&backup)
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(backup_version, 2);
 }

@@ -527,6 +527,10 @@ pub struct LedgerEntry {
     pub at: Timestamp,
     /// Who caused the event.
     pub actor: Actor,
+    /// Which kind of client wrote the event (`cli`, `app`, `engine`,
+    /// `mcp:<id>`). Signed into the hash payload; older entries have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_client: Option<String>,
     /// Account the event belongs to.
     pub account: AccountId,
     /// Account epoch the event belongs to.
@@ -906,6 +910,7 @@ mod tests {
         let entry = LedgerEntry {
             at: ts(5_000),
             actor: format!("BOT:{BOT}").parse().unwrap(),
+            caller_client: None,
             account: AccountId::from_parts(9, 9).unwrap(),
             epoch: Epoch::FIRST,
             correlation: Some(CorrelationId::from_parts(4, 4).unwrap()),
@@ -930,5 +935,31 @@ mod tests {
         let json = serde_json::to_value(&bare).unwrap();
         assert!(json.get("correlation").is_none());
         assert!(json.get("causationSeq").is_none());
+    }
+
+    #[test]
+    fn entry_caller_client_round_trips_schema_v3() {
+        let mut entry = LedgerEntry {
+            at: ts(5_000),
+            actor: Actor::Operator,
+            caller_client: Some("app".to_owned()),
+            account: AccountId::from_parts(9, 9).unwrap(),
+            epoch: Epoch::FIRST,
+            correlation: None,
+            causation_seq: None,
+            event: LedgerEvent::OrderCanceled {
+                order_id: OrderId::from_parts(2, 2).unwrap(),
+            },
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["callerClient"], "app");
+        let back: LedgerEntry = serde_json::from_value(json).unwrap();
+        assert_eq!(back, entry);
+        // A pre-v3 payload without the field still decodes.
+        entry.caller_client = None;
+        let legacy = serde_json::to_value(&entry).unwrap();
+        assert!(legacy.get("callerClient").is_none());
+        let old: LedgerEntry = serde_json::from_value(legacy).unwrap();
+        assert_eq!(old.caller_client, None);
     }
 }

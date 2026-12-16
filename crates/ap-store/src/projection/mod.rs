@@ -1013,6 +1013,7 @@ mod tests {
         let entry = LedgerEntry {
             at: Timestamp::from_millisecond(0).expect("a representable instant"),
             actor: Actor::Operator,
+            caller_client: None,
             account,
             epoch: Epoch::FIRST,
             correlation: None,

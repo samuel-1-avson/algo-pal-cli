@@ -142,6 +142,7 @@ fn entry(at: Timestamp, event: LedgerEvent) -> LedgerEntry {
     LedgerEntry {
         at,
         actor: Actor::Operator,
+        caller_client: None,
         account: account(),
         epoch: Epoch::FIRST,
         correlation: None,
@@ -575,6 +576,14 @@ fn paper_deposit_withdraw_and_reset_keep_history() {
     assert_eq!(value["data"]["amount"], "500");
     assert_eq!(value["data"]["cash"], "100500");
     let after_deposit_seq = value["data"]["seq"].as_u64().unwrap();
+    let stored = EventStore::open(&sandbox.store).unwrap();
+    let entries = stored.read_range(1, 100).unwrap();
+    assert_eq!(
+        entries.last().unwrap().entry.caller_client.as_deref(),
+        Some("cli"),
+        "a CLI write names its client in the chain (schema v3)"
+    );
+    assert!(stored.verify().unwrap().is_intact());
 
     let (withdraw, value) = sandbox.json(&["paper", "withdraw", "100.25", "--store", store]);
     assert!(withdraw.status.success(), "stderr: {:?}", withdraw.stderr);

@@ -763,6 +763,7 @@ fn o_a_reduce_only_flatten_passes_a_bot_budget_that_blocks_new_orders() {
     let budget = LedgerEntry {
         at: ts(100),
         actor: Actor::Operator,
+        caller_client: None,
         account: setup.account,
         epoch: Epoch::FIRST,
         correlation: None,
@@ -1095,6 +1096,7 @@ fn s_e_an_agent_proposal_is_checked_against_the_agents_own_budget() {
     let budget = LedgerEntry {
         at: ts(0),
         actor: Actor::Operator,
+        caller_client: None,
         account: setup.account,
         epoch: Epoch::FIRST,
         correlation: None,
@@ -2456,6 +2458,7 @@ fn append_operator_entry(setup: &Setup, at: Timestamp, event: LedgerEvent) {
     let entry = LedgerEntry {
         at,
         actor: Actor::Operator,
+        caller_client: None,
         account: setup.account,
         epoch: Epoch::FIRST,
         correlation: None,
@@ -2826,4 +2829,30 @@ mod budget_randomized {
             }
         }
     }
+}
+
+#[test]
+fn service_records_the_caller_client_in_the_chain_schema_v3() {
+    let setup = Setup::new("caller-client", &[BTC], permissive());
+    let mut service = setup.open(None);
+    let before = service.store().len().unwrap();
+    service.set_caller_client(Some("app"));
+    assert_eq!(service.caller_client(), Some("app"));
+    service
+        .update_mark(Actor::System, BTC, price("60000"), ts(1_000), ts(1_000))
+        .expect("mark");
+    let entries = events(service.store());
+    assert!(entries.len() > usize::try_from(before).unwrap());
+    for entry in &entries[usize::try_from(before).unwrap()..] {
+        assert_eq!(entry.caller_client.as_deref(), Some("app"), "{entry:?}");
+    }
+    assert!(service.store().verify().unwrap().is_intact());
+
+    service.set_caller_client(Some("mcp:research-agent"));
+    service
+        .update_mark(Actor::System, BTC, price("60001"), ts(2_000), ts(2_000))
+        .expect("mark");
+    let last = events(service.store()).pop().unwrap();
+    assert_eq!(last.caller_client.as_deref(), Some("mcp:research-agent"));
+    assert!(service.store().verify().unwrap().is_intact());
 }

@@ -97,6 +97,7 @@ fn seed(path: &std::path::Path, count: usize) -> EventStore {
         .append(&LedgerEntry {
             at: Timestamp::from_millisecond(OPEN_MS).unwrap(),
             actor: Actor::Operator,
+            caller_client: None,
             account,
             epoch: Epoch::FIRST,
             correlation: None,
@@ -114,6 +115,7 @@ fn seed(path: &std::path::Path, count: usize) -> EventStore {
                 at: Timestamp::from_millisecond(OPEN_MS + i64::try_from(index).unwrap() * 1_000)
                     .unwrap(),
                 actor: Actor::Operator,
+                caller_client: None,
                 account,
                 epoch: Epoch::FIRST,
                 correlation: None,
@@ -181,6 +183,7 @@ fn governance_job_compact_trims_snapshots_checkpoints_wal_and_counts_appends() {
         .append(&LedgerEntry {
             at: Timestamp::from_millisecond(OPEN_MS + 5_000).unwrap(),
             actor: Actor::Operator,
+            caller_client: None,
             account: AccountId::from_parts(9, 9).unwrap(),
             epoch: Epoch::FIRST,
             correlation: None,
@@ -340,4 +343,80 @@ fn governance_job_runs_on_schedule_in_the_daemon_and_emits_metrics() {
     assert_eq!(stopped["ok"], true, "{stopped}");
     let _ = daemon.child.kill();
     let _ = daemon.child.wait();
+}
+
+#[test]
+fn store_migrate_backs_up_v2_then_audit_tail_names_client_schema_v3() {
+    let sandbox = Sandbox::new("migrate-v2");
+    let path = sandbox.store();
+    drop(seed(&path, 3));
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE events DROP COLUMN caller_client; PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    }
+    let store_arg = path.to_string_lossy().into_owned();
+    let (output, value) = sandbox.json(&["store", "migrate", "--store", &store_arg]);
+    assert!(
+        output.status.success(),
+        "{value}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["data"]["from"], 2);
+    assert_eq!(value["data"]["to"], 3);
+    assert_eq!(value["data"]["migrated"], true);
+    let backup = value["data"]["backup"]
+        .as_str()
+        .expect("backup path")
+        .to_owned();
+    assert!(std::path::Path::new(&backup).exists(), "{backup}");
+    let backup_version: i64 = rusqlite::Connection::open(&backup)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(backup_version, 2, "the pre-migration copy is untouched v2");
+    assert_eq!(value["data"]["verifiedEvents"], 3);
+
+    // Re-running reports no change and takes no second backup.
+    let (again, again_value) = sandbox.json(&["store", "migrate", "--store", &store_arg]);
+    assert!(again.status.success(), "{again_value}");
+    assert_eq!(again_value["data"]["migrated"], false);
+    assert!(again_value["data"]["backup"].is_null());
+
+    // A new entry written after migration names the client on the CLI path.
+    let mut store = EventStore::open(&path).unwrap();
+    store
+        .append(&LedgerEntry {
+            at: Timestamp::from_millisecond(OPEN_MS + 9_000).unwrap(),
+            actor: Actor::Operator,
+            caller_client: Some("app".to_owned()),
+            account: AccountId::from_parts(9, 9).unwrap(),
+            epoch: Epoch::FIRST,
+            correlation: None,
+            causation_seq: None,
+            event: LedgerEvent::CashDeposited {
+                book: BookId::Manual,
+                amount: usd("25"),
+            },
+        })
+        .unwrap();
+    drop(store);
+
+    let (tail_out, tail) = sandbox.json(&["audit", "tail", "--store", &store_arg, "-n", "10"]);
+    assert!(tail_out.status.success(), "{tail}");
+    let events = tail["data"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    for event in events {
+        assert!(event.get("actor").is_some(), "actor on every row: {event}");
+        assert!(
+            event.get("client").is_some(),
+            "client on every row: {event}"
+        );
+    }
+    assert_eq!(events[0]["client"], "unknown", "migrated legacy row");
+    assert_eq!(events[3]["client"], "app");
+    assert_eq!(events[3]["entry"]["callerClient"], "app");
 }

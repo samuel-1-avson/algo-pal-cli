@@ -86,6 +86,7 @@ pub fn entry(offset_ms: i64, event: LedgerEvent) -> LedgerEntry {
     LedgerEntry {
         at: ts(offset_ms),
         actor: Actor::Operator,
+        caller_client: None,
         account: account(),
         epoch: Epoch::FIRST,
         correlation: None,
@@ -534,6 +535,7 @@ pub mod kit {
             LedgerEntry {
                 at: ts(self.clock),
                 actor,
+                caller_client: None,
                 account: self.account,
                 epoch: self.epoch,
                 correlation: None,

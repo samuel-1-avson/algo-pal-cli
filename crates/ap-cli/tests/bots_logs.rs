@@ -105,6 +105,7 @@ fn entry(offset_ms: i64, actor: Actor, book: BookId) -> LedgerEntry {
     LedgerEntry {
         at: Timestamp::from_millisecond(OPEN_MS + offset_ms).unwrap(),
         actor,
+        caller_client: None,
         account: AccountId::from_parts(9, 9).unwrap(),
         epoch: Epoch::FIRST,
         correlation: None,

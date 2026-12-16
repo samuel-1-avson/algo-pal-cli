@@ -32,12 +32,12 @@ use crate::canonical::to_canonical_json;
 use crate::error::{StoreError, describe_json_error};
 use crate::log::{ChainHead, Columns, EventStore, GENESIS_HASH, blob32, chain_hash, stored_seq};
 
-/// Column order of [`VERIFY_SQL`]: the denormalized columns sit at 1..=7.
-const VERIFY_SQL: &str = "SELECT seq, ts_ms, kind, actor, account, epoch, correlation_id, \
-    causation_seq, payload, prev_hash, hash FROM events ORDER BY seq ASC";
-const COL_PAYLOAD: usize = 8;
-const COL_PREV_HASH: usize = 9;
-const COL_HASH: usize = 10;
+/// Column order of [`VERIFY_SQL`]: the denormalized columns sit at 1..=8.
+const VERIFY_SQL: &str = "SELECT seq, ts_ms, kind, actor, caller_client, account, epoch, \
+    correlation_id, causation_seq, payload, prev_hash, hash FROM events ORDER BY seq ASC";
+const COL_PAYLOAD: usize = 9;
+const COL_PREV_HASH: usize = 10;
+const COL_HASH: usize = 11;
 
 /// Why a row failed verification.
 #[derive(Debug, Clone, PartialEq, Eq)]

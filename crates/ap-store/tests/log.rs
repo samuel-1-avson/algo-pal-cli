@@ -273,21 +273,30 @@ fn causation_seq_must_point_at_an_earlier_event() {
 }
 
 #[test]
-fn a_new_file_is_stamped_with_the_current_schema_version() {
+fn a_new_file_is_stamped_with_the_current_schema_version_schema_v3() {
     let dir = TempDir::new("user-version");
     drop(EventStore::open(dir.db()).unwrap());
     let version: i64 = raw(&dir.db())
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(version, 3);
+    assert_eq!(SCHEMA_VERSION, 3);
 
-    // Reopening a v2 file leaves it as is.
+    // Reopening a v3 file leaves it as is.
     drop(EventStore::open(dir.db()).unwrap());
     let version: i64 = raw(&dir.db())
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
+    // The caller-client column exists on new files.
+    let has_column: i64 = raw(&dir.db())
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('events') WHERE name = 'caller_client'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(has_column, 1);
 }
 
 #[test]
@@ -303,7 +312,7 @@ fn a_file_with_an_unknown_schema_version_is_rejected() {
             error,
             StoreError::UnsupportedSchema {
                 found: 99,
-                supported: 2
+                supported: 3
             }
         ),
         "{error:?}"
@@ -465,4 +474,60 @@ fn the_event_store_can_move_to_a_writer_thread() {
     });
     let store = handle.join().unwrap();
     assert_eq!(store.len().unwrap(), 9);
+}
+
+#[test]
+fn caller_client_is_signed_into_the_chain_schema_v3() {
+    let plain = TempDir::new("caller-plain");
+    let named = TempDir::new("caller-named");
+    let mut entry = common::entry(
+        0,
+        LedgerEvent::OrderCanceled {
+            order_id: ap_core::ids::OrderId::from_parts(2, 2).unwrap(),
+        },
+    );
+    entry.caller_client = None;
+    let mut plain_store = EventStore::open(plain.db()).unwrap();
+    let plain_stored = plain_store.append(&entry).unwrap();
+    drop(plain_store);
+
+    entry.caller_client = Some("cli".to_owned());
+    let mut named_store = EventStore::open(named.db()).unwrap();
+    let named_stored = named_store.append(&entry).unwrap();
+    assert!(
+        named_stored.hash != plain_stored.hash,
+        "caller_client must be part of the signed payload"
+    );
+    let payload = raw(&named.db())
+        .query_row("SELECT payload FROM events WHERE seq = 1", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap();
+    assert!(payload.contains("\"callerClient\":\"cli\""), "{payload}");
+    let column: Option<String> = raw(&named.db())
+        .query_row(
+            "SELECT caller_client FROM events WHERE seq = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(column.as_deref(), Some("cli"));
+    assert!(named_store.verify().unwrap().is_intact());
+    let back = named_store.read_range(1, 1).unwrap();
+    assert_eq!(back[0].entry.caller_client.as_deref(), Some("cli"));
+}
+
+#[test]
+fn v2_reader_refuses_a_v3_store_with_typed_unsupported_schema_schema_v3() {
+    let error = ap_store::schema::ensure_supported_by(3, 2).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            StoreError::UnsupportedSchema {
+                found: 3,
+                supported: 2
+            }
+        ),
+        "{error:?}"
+    );
 }

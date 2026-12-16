@@ -1,16 +1,16 @@
-//! Schema v2 of the event store, the connection pragmas, and the
+//! Schema v3 of the event store, the connection pragmas, and the
 //! `PRAGMA user_version` migration runner.
 //!
 //! | `user_version` | Action on open |
 //! | --- | --- |
-//! | `0` | a new file: apply schema v1 then v2 in one transaction, then set it to `2` |
-//! | `1` | apply schema v2 (the `snapshots` table) and set it to `2` |
-//! | `2` | open as is |
+//! | `0` | a new file: apply schemas v1, v2 and v3, then set it to `3` |
+//! | `1` or `2` | refuse with [`StoreError::MigrationRequired`]; run `algopal store migrate` |
+//! | `3` | open as is |
 //! | anything else | [`StoreError::UnsupportedSchema`] |
 //!
-//! A file written by this build therefore fails to open in a build that only
-//! knows schema v1, instead of being read as if snapshots did not exist
-//! (D-040 (1)).
+//! A v2 build opening a v3 file fails with [`StoreError::UnsupportedSchema`]
+//! instead of reporting a hash mismatch, and a v3 build refuses an unmigrated
+//! v2 file until the explicit migration runs after its backup (DEC-05).
 
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::error::StoreError;
 
 /// The schema version this build writes and reads.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// How long a connection waits for another handle's lock before failing.
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
@@ -71,20 +71,44 @@ CREATE TABLE snapshots (
 );
 ";
 
+/// Schema v3: the caller client column, signed into each entry's payload
+/// (T-04, B-72). Old rows keep `NULL`; their payloads stay byte-identical.
+const SCHEMA_V3: &str = "ALTER TABLE events ADD COLUMN caller_client TEXT;";
+
 /// Reads `PRAGMA user_version`.
 pub(crate) fn user_version(conn: &Connection) -> Result<i64, StoreError> {
     Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
 }
 
-/// Fails unless `version` is a new file (`0`) or a schema this build can read
-/// (`1` or [`SCHEMA_VERSION`]).
+/// Fails unless `version` is a new file (`0`) or [`SCHEMA_VERSION`]. Older
+/// non-empty schemas require the explicit migration command.
 pub(crate) fn ensure_supported(version: i64) -> Result<(), StoreError> {
-    if (0..=SCHEMA_VERSION).contains(&version) {
+    if version == 0 || version == SCHEMA_VERSION {
+        Ok(())
+    } else if (1..SCHEMA_VERSION).contains(&version) {
+        Err(StoreError::MigrationRequired {
+            found: version,
+            wanted: SCHEMA_VERSION,
+        })
+    } else {
+        ensure_supported_by(version, SCHEMA_VERSION)
+    }
+}
+
+/// Checks a store version against a reader that supports `supported`, as an
+/// older binary does when it opens a file written by a newer build.
+///
+/// # Errors
+///
+/// Returns [`StoreError::UnsupportedSchema`] when `version` is newer than
+/// `supported` or otherwise outside the readable range.
+pub fn ensure_supported_by(version: i64, supported: i64) -> Result<(), StoreError> {
+    if version == 0 || (1..=supported).contains(&version) {
         Ok(())
     } else {
         Err(StoreError::UnsupportedSchema {
             found: version,
-            supported: SCHEMA_VERSION,
+            supported,
         })
     }
 }
@@ -131,19 +155,44 @@ fn expect_int(
 
 /// Applies every schema step the file is missing, in one transaction.
 ///
-/// The version is read again inside a `BEGIN IMMEDIATE` transaction, so two
-/// handles opening the same new file cannot both create the schema. Existing
-/// `events` rows are never rewritten: schema v2 only adds the `snapshots`
-/// table.
+/// Used only by the explicit `algopal store migrate` path (and for a brand-new
+/// empty file). The version is read again inside a `BEGIN IMMEDIATE`
+/// transaction, so two handles cannot both migrate the same file. Existing
+/// `events` rows are never rewritten: v3 only adds the nullable
+/// `caller_client` column; old payloads stay byte-identical.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = user_version(&tx)?;
-    ensure_supported(version)?;
+    if !(0..=SCHEMA_VERSION).contains(&version) {
+        return Err(StoreError::UnsupportedSchema {
+            found: version,
+            supported: SCHEMA_VERSION,
+        });
+    }
     if version == 0 {
         tx.execute_batch(SCHEMA_V1)?;
     }
-    if version < SCHEMA_VERSION {
+    if version < 2 {
         tx.execute_batch(SCHEMA_V2)?;
+    }
+    if version < 3 {
+        let mut statement = tx.prepare("PRAGMA table_info(events)")?;
+        let mut rows = statement.query([])?;
+        let mut has_caller_client = false;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == "caller_client" {
+                has_caller_client = true;
+                break;
+            }
+        }
+        drop(rows);
+        drop(statement);
+        if !has_caller_client {
+            tx.execute_batch(SCHEMA_V3)?;
+        }
+    }
+    if version < SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     tx.commit()?;

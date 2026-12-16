@@ -47,6 +47,7 @@ fn entry(account: AccountId, at: i64, event: LedgerEvent) -> LedgerEntry {
     LedgerEntry {
         at: Timestamp::from_millisecond(at).unwrap(),
         actor: Actor::Operator,
+        caller_client: None,
         account,
         epoch: Epoch::FIRST,
         correlation: None,

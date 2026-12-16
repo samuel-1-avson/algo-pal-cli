@@ -95,6 +95,7 @@ impl OmsService {
             quotes,
             blackout: Arc::new(NoCalendar),
             config,
+            caller_client: None,
             client_order_ids: ClientOrderIds::default(),
             intents: BTreeMap::new(),
             orders: BTreeMap::new(),
@@ -176,6 +177,7 @@ impl OmsService {
         LedgerEntry {
             at: truncate(at),
             actor: Actor::Operator,
+            caller_client: self.caller_client.clone(),
             account: self.config.account,
             epoch: Epoch::FIRST,
             correlation: None,

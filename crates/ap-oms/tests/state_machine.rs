@@ -1064,6 +1064,7 @@ fn entry(at: Timestamp, actor: Actor, event: LedgerEvent) -> LedgerEntry {
     LedgerEntry {
         at,
         actor,
+        caller_client: None,
         account: account(),
         epoch: Epoch::FIRST,
         correlation: None,

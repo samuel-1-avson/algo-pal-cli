@@ -465,6 +465,7 @@ pub(super) fn event_json(event: &StoredEvent) -> Value {
         "at": entry.at.as_millisecond(),
         "kind": entry.event.kind(),
         "actor": entry.actor.to_string(),
+        "client": entry.caller_client.as_deref().unwrap_or("unknown"),
         "account": entry.account.to_string(),
         "book": entry.event.book().map(|book| book.to_string()),
         "epoch": entry.epoch.get(),

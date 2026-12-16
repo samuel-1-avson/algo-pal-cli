@@ -153,6 +153,8 @@ pub enum Command {
     Ledger(LedgerArgs),
     /// Inspect and maintain the SQLite ledger file.
     Db(DbArgs),
+    /// Manage the event-store schema (explicit migration with backup).
+    Store(StoreArgs),
     /// Engage the kill switch.
     Kill(KillArgs),
     /// Record the price marks that paper orders are valued and confirmed at.
@@ -1224,6 +1226,32 @@ pub enum DbCommand {
     Vacuum,
 }
 
+/// `algopal store <action>`.
+#[derive(Debug, Clone, Args)]
+pub struct StoreArgs {
+    /// Store action to run.
+    #[command(subcommand)]
+    pub command: StoreCommand,
+    /// Ledger file (defaults to the configured data directory).
+    #[arg(long, global = true)]
+    pub store: Option<PathBuf>,
+}
+
+/// Event-store schema actions.
+#[derive(Debug, Clone, Subcommand)]
+pub enum StoreCommand {
+    /// Back up an older ledger and migrate its schema to v3.
+    Migrate(StoreMigrateArgs),
+}
+
+/// Options of `store migrate`.
+#[derive(Debug, Clone, Args)]
+pub struct StoreMigrateArgs {
+    /// Destination for the pre-migration backup (defaults beside the store).
+    #[arg(long)]
+    pub backup: Option<PathBuf>,
+}
+
 /// `algopal audit <action>`.
 #[derive(Debug, Args)]
 pub struct AuditArgs {
@@ -1428,7 +1456,7 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 35] = [
+    const NOUNS: [&str; 36] = [
         "tui",
         "live",
         "sql",
@@ -1464,6 +1492,7 @@ mod tests {
         "mark",
         "ledger",
         "db",
+        "store",
     ];
 
     fn parse(args: &[&str]) -> Cli {
