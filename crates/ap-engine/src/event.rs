@@ -28,6 +28,10 @@ pub struct BarClose {
     pub timeframe: Timeframe,
     /// The closed bar.
     pub candle: Candle,
+    /// True when observation began strictly inside this bar's bucket
+    /// (`T-05` / `B-65`), meaning early trades in the bucket were missed.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// What a bot decided on one closed bar.
@@ -109,6 +113,7 @@ mod tests {
                 symbol: "BTC/USD".to_owned(),
                 timeframe: Timeframe::M1,
                 candle: candle(1_767_225_600_000, 10_000)?,
+                partial: false,
             }),
             decision()?,
         ];

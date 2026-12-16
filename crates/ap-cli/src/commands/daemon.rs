@@ -685,8 +685,18 @@ struct Parts {
 }
 
 impl Core {
-    fn new(parts: Parts) -> Self {
+    fn new(mut parts: Parts) -> Self {
         let started_at = now_ms();
+        let bar_source = parts.context.config.data.bar_source;
+        if parts.live {
+            parts.engine.set_started_at(started_at);
+        }
+        tracing::info!(
+            event = "data.bar_source",
+            bar_source = bar_source.as_str(),
+            live = parts.live,
+            "configured live bar source"
+        );
         Self {
             service: Mutex::new(parts.service),
             engine: Mutex::new(parts.engine),
@@ -862,17 +872,17 @@ impl Core {
         }
     }
 
-    /// Folds one venue print into the quote source and the bar builder.
-    ///
-    /// The feed never writes the ledger: a transient quote is not an audited
-    /// event (D-077 names the bus, not the ledger), and a week of prints would
-    /// otherwise fill the chain. The order every other path uses still holds:
-    /// the engine is locked first, then `route_bars` takes the service.
+    /// Folds one venue quote into the in-memory quote source, and only into the
+    /// bar builder when `data.bar_source = "mid"` rollback is enabled (`T-05` /
+    /// `B-65`). In default `"trades"` mode live bot bars are built solely from
+    /// venue trade prints so bar closes match venue candles.
     fn ingest_mark(&self, symbol: &str, price: Price, at: Timestamp) {
         if let Some(instrument) = self.registry.get(symbol) {
             self.quotes.record_mark(instrument, price, at);
         }
-        self.observe_mark(symbol, price, at);
+        if self.context.config.data.bar_source == ap_config::BarSource::Mid {
+            self.observe_mark(symbol, price, at);
+        }
     }
 
     /// Folds one venue trade like [`ingest_mark`](Self::ingest_mark), then offers
@@ -945,6 +955,16 @@ impl Core {
         let mut outcomes = 0;
         let mut halted = false;
         for bar in bars {
+            if bar.partial {
+                tracing::info!(
+                    event = "data.partial_bar_skipped",
+                    symbol = %bar.symbol,
+                    timeframe = timeframe_name(bar.timeframe),
+                    opened = %bar.candle.time,
+                    "first bar after start is partial; skipping mark and bot evaluation"
+                );
+                continue;
+            }
             if ap_engine::closed_late(bar, now) {
                 tracing::warn!(
                     symbol = %bar.symbol,
@@ -999,6 +1019,7 @@ impl Core {
             "endpoint": self.endpoint.as_str(),
             "store": path_text(&self.context.store_path),
             "account": self.context.account.to_string(),
+            "barSource": self.context.config.data.bar_source.as_str(),
             "startedAt": self.started_at.as_millisecond(),
             "pumps": health.pumps,
             "events": health.events,
@@ -1061,7 +1082,9 @@ impl Core {
                 ..
             })
         );
-        if written {
+        if written
+            && (!self.live || self.context.config.data.bar_source == ap_config::BarSource::Mid)
+        {
             // The ledger lock is released: the engine takes it again through
             // the OMS bridge, and it must never be nested under this one.
             self.observe_mark(&symbol, price, now);

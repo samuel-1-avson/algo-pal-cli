@@ -255,6 +255,39 @@ pub struct DataConfig {
     /// Kraken spot or Hyperliquid perp depending on the chain, and the
     /// instrument-family rule refuses a chain that mixes the two.
     pub symbols: BTreeMap<String, SymbolProviders>,
+    /// Which live market-data events construct bot bars (`T-05` / `B-65`).
+    ///
+    /// Defaults to [`BarSource::Trades`] so bot bars match venue candles built
+    /// from trade prints; set `"mid"` to roll back to legacy mid-quote folding.
+    pub bar_source: BarSource,
+}
+
+/// Which live market-data events construct bot bars (`T-05` / `B-65`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarSource {
+    /// Build live bot bars from venue trade prints only (default).
+    #[default]
+    Trades,
+    /// Legacy rollback mode: also fold live mid/mark ticks into forming bars.
+    Mid,
+}
+
+impl BarSource {
+    /// Stable lowercase identifier for logs and JSON status payloads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Trades => "trades",
+            Self::Mid => "mid",
+        }
+    }
+}
+
+impl std::fmt::Display for BarSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl DataConfig {
@@ -286,6 +319,7 @@ impl Default for DataConfig {
             // maps, and Hyperliquid otherwise (D-070).
             history: vec![ProviderId::Kraken, ProviderId::Hyperliquid],
             symbols: BTreeMap::new(),
+            bar_source: BarSource::Trades,
         }
     }
 }

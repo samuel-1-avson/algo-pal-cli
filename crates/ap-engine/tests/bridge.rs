@@ -487,6 +487,7 @@ fn a_running_runner_sees_the_closed_bar_it_trades() {
                 volume: qty("1"),
                 trades: None,
             },
+            partial: false,
         };
         let Some(decision) = runner.on_bar(&bar) else {
             panic!("a running bot decides every bar");
@@ -564,6 +565,7 @@ fn a_closed_bar_marks_its_symbol_before_a_position_needs_valued() {
         symbol: SYMBOL.to_owned(),
         timeframe: Timeframe::M5,
         candle: candle(ts(0), "60005"),
+        partial: false,
     };
     ap_engine::record_bar_mark(&mut oms, &bar, ts(300_001)).expect("record mark");
     let valuation = oms.projection().valuation(&account()).expect("valuation");
@@ -578,6 +580,7 @@ fn a_closed_bar_marks_its_symbol_before_a_position_needs_valued() {
         symbol: SYMBOL.to_owned(),
         timeframe: Timeframe::M5,
         candle: candle(ts(300_000), "60050"),
+        partial: false,
     };
     ap_engine::record_bar_mark(&mut oms, &later, ts(600_001)).expect("record later mark");
     assert!(

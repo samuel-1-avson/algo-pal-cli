@@ -339,6 +339,7 @@ mod tests {
             symbol: "BTC/USD".to_owned(),
             timeframe: Timeframe::M5,
             candle: candle(index)?,
+            partial: false,
         })
     }
 

@@ -363,6 +363,12 @@ impl Engine {
         status
     }
 
+    /// Anchors the bar builder's start time so any mid-bucket startup bar is
+    /// flagged `partial` (`T-05` / `B-65`).
+    pub fn set_started_at(&mut self, started_at: Timestamp) {
+        self.bars.set_started_at(started_at);
+    }
+
     /// Folds a mark into every series on `symbol`; see [`MarkBarBuilder`].
     pub fn observe_mark(&mut self, symbol: &str, price: Price, now: Timestamp) -> Vec<BarClose> {
         self.bars.observe(symbol, price, now)
@@ -482,6 +488,12 @@ impl Engine {
         oms: &mut OmsService,
         now: Timestamp,
     ) -> Vec<BotOutcome> {
+        if bar.partial {
+            // A partial first bar missed early trades in its bucket (T-05 / B-65):
+            // do not evaluate strategies or pollute bot windows; the venue candle
+            // backfill will supply the complete bar once the next bucket opens.
+            return Vec::new();
+        }
         let ids: Vec<BotId> = self
             .bots
             .values()

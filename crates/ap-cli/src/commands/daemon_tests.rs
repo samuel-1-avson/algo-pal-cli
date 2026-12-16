@@ -107,9 +107,13 @@ impl Drop for Rig {
 
 /// Opens a core on `root` the way `serve_store` does, minus the socket.
 fn open_core(root: &Path, live: bool) -> Core {
+    open_core_with_config(root, live, AppConfig::default())
+}
+
+fn open_core_with_config(root: &Path, live: bool, config: AppConfig) -> Core {
     let store_path = root.join("ledger.sqlite");
     let context = LedgerContext {
-        config: AppConfig::default(),
+        config,
         store_path: store_path.clone(),
         account: manual_account().unwrap(),
         timezone: "UTC".to_owned(),
@@ -729,7 +733,7 @@ async fn minute_of_entry(tag: &str, asleep_before: Option<i64>) -> Option<i64> {
         let at = later(start, minute * 60_000 + slept);
         let price = (53_000 + 100 * minute).to_string().parse().unwrap();
         core.ingest_trade("BTC/USD", price, "1".parse().unwrap(), at);
-        if minute == 0 {
+        if core.lock_engine().unwrap().needs_history() {
             assert!(core.fill_windows(&windows).await);
             assert!(!core.lock_engine().unwrap().needs_history());
         }
@@ -776,7 +780,8 @@ async fn a_gap_while_the_daemon_runs_is_loaded_from_the_venue() {
     let start = ap_engine::bars::bucket_start(later(now_ms(), -3 * 3_600_000), 60_000);
     let see = |minute: i64| {
         let at = later(start, minute * 60_000 + 5_000);
-        rig.core.ingest_mark("BTC/USD", price, at);
+        rig.core
+            .ingest_trade("BTC/USD", price, "1".parse().unwrap(), at);
     };
 
     see(0);
@@ -805,7 +810,8 @@ async fn a_past_that_cannot_be_loaded_is_reported_and_asked_for_again() {
 
     let start = now_ms();
     let price: Price = "53000".parse().unwrap();
-    rig.core.ingest_mark("BTC/USD", price, start);
+    rig.core
+        .ingest_trade("BTC/USD", price, "1".parse().unwrap(), start);
     assert!(!rig.core.fill_windows(&windows).await);
     // It stays until the bot has its bars: a good tick does not settle it, and
     // neither does a pass between two bars, when there is nothing to ask for.
@@ -821,7 +827,8 @@ async fn a_past_that_cannot_be_loaded_is_reported_and_asked_for_again() {
 
     let venue = super::super::windows::tests::falling_market().await;
     let windows = super::super::windows::tests::windows(&venue, &rig.root);
-    rig.core.ingest_mark("BTC/USD", price, later(start, 60_000));
+    rig.core
+        .ingest_trade("BTC/USD", price, "1".parse().unwrap(), later(start, 60_000));
     assert!(rig.core.fill_windows(&windows).await);
     assert!(!rig.core.lock_engine().unwrap().needs_history());
     assert!(problem().is_null(), "{}", problem());
@@ -1241,4 +1248,99 @@ fn a_live_feed_that_brings_nothing_is_an_alert() {
 
     feed.mark("BTC/USD", "60000".parse().unwrap(), now_ms());
     assert_eq!(rig.core.look(now_ms()).ended.len(), 1);
+}
+
+#[tokio::test]
+async fn bar_fidelity_live_trades_ignore_noisy_mids_skip_partial_first_bar_and_compare_within_1bp()
+{
+    let rig = Rig::with_feed("bar-fidelity-compare", true);
+    let created = rig.core.bots_create(&json!({
+        "name": "fidelity", "symbol": "BTC/USD", "timeframe": "1m",
+        "strategy": "ema_crossover", "capitalUsd": "5000",
+    }));
+    let id = created["data"]["bot"]["id"].as_str().unwrap();
+    let started = rig
+        .core
+        .bots_control(&json!({ "id": id, "control": "start" }));
+    assert_eq!(started["outcome"], "done", "{started}");
+
+    // Default BarSource::Trades is reported in health.
+    assert_eq!(rig.core.health_json()["barSource"], "trades");
+
+    let venue = wiremock::MockServer::start().await;
+    let start = later(ap_engine::bars::bucket_start(now_ms(), 60_000), 60_000);
+    let minutes: i64 = 120;
+    let run = PaperRun {
+        end: later(start, minutes * 60_000 + 500),
+        rig,
+        venue,
+        start,
+    };
+    run.store_candles("history", minutes, swing);
+    let windows = run.windows("");
+
+    // Anchor live start mid-bucket (+37s into minute 0) so minute 0 is partial.
+    run.rig
+        .core
+        .lock_engine()
+        .unwrap()
+        .set_started_at(later(start, 37_000));
+
+    for minute in 0..minutes {
+        let trade_at = if minute == 0 {
+            later(start, 40_000)
+        } else {
+            later(start, minute * 60_000 + 10_000)
+        };
+        let core = &run.rig.core;
+        let trade_px = swing(minute);
+        core.ingest_trade("BTC/USD", trade_px, "1".parse().unwrap(), trade_at);
+        // Push a noisy mid quote (+25 bps off-market) AFTER the last trade of the
+        // minute: under BarSource::Trades this updates live quotes for
+        // mark-to-market, NOT the forming bar's close.
+        let noisy_mid = Price::try_from(
+            (trade_px.amount() * rust_decimal::Decimal::from(10_025))
+                / rust_decimal::Decimal::from(10_000),
+        )
+        .unwrap();
+        core.ingest_mark("BTC/USD", noisy_mid, later(trade_at, 15_000));
+        if core.lock_engine().unwrap().needs_history() {
+            assert!(core.fill_windows(&windows).await);
+        }
+        for millis in [250, 500, 750] {
+            core.tick_once(later(trade_at, millis));
+        }
+    }
+    run.rig.core.tick_once(run.end);
+    assert_eq!(run.rig.core.health_json()["pumpErrors"], 0);
+
+    let (exit, text, data) = run.compare(&windows).await;
+    assert_eq!(exit, 0, "{text}");
+    let bot = &data["bots"][0];
+    // Partial minute 0 was skipped (not counted in live seen bars) and backfilled
+    // from venue candles before minute 1 closed.
+    assert_eq!(bot["bars"]["seen"], minutes - 1, "{text}");
+    // Close drift against venue candles must be 0.00 bps (<= 1 bp) despite +25 bps mids!
+    assert!(
+        text.contains("closes 0.00 bps from the venue's at the median, 0.00 at most"),
+        "expected <= 1 bp (0.00 bps) close drift despite noisy mids, got:\n{text}"
+    );
+}
+
+#[test]
+fn bar_fidelity_mid_config_flag_restores_legacy_mid_bar_building() {
+    let dir = TempDir::new("bar-fidelity-mid-rollback");
+    let mut cfg = AppConfig::default();
+    cfg.data.bar_source = ap_config::BarSource::Mid;
+    let core = open_core_with_config(&dir.0, true, cfg);
+    assert_eq!(core.health_json()["barSource"], "mid");
+    running_bot(&core);
+
+    let t0 = later(ap_engine::bars::bucket_start(now_ms(), 60_000), 60_000);
+    core.ingest_mark("BTC/USD", "60000".parse().unwrap(), t0);
+    // In Mid rollback mode, a mid quote alone opens a forming bar.
+    assert!(
+        core.lock_engine().unwrap().needs_history(),
+        "mid rollback mode must fold ingest_mark into forming bars"
+    );
 }

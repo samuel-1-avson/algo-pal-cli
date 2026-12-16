@@ -56,10 +56,11 @@ struct Forming {
     close: Price,
     volume: Qty,
     trades: Option<u32>,
+    partial: bool,
 }
 
 impl Forming {
-    fn new(open: Timestamp, price: Price, traded: Option<Qty>) -> Self {
+    fn new(open: Timestamp, price: Price, traded: Option<Qty>, partial: bool) -> Self {
         let mut forming = Self {
             open,
             open_px: price,
@@ -68,6 +69,7 @@ impl Forming {
             close: price,
             volume: Qty::ZERO,
             trades: None,
+            partial,
         };
         forming.observe(price, traded);
         forming
@@ -102,11 +104,12 @@ impl Forming {
                 volume: self.volume,
                 trades: self.trades,
             },
+            partial: self.partial,
         }
     }
 }
 
-/// Builds closed bars from marks, one forming bar per watched series.
+/// Builds closed bars from marks or trades, one forming bar per watched series.
 ///
 /// A series is watched when a bot is created for it and forgotten when the last
 /// bot on it stops, so the builder's memory is one bar per live series.
@@ -114,39 +117,75 @@ impl Forming {
 pub struct MarkBarBuilder {
     forming: BTreeMap<SeriesKey, Option<Forming>>,
     closed: BTreeMap<SeriesKey, u64>,
+    watched_at: BTreeMap<SeriesKey, Timestamp>,
+    started_at: Option<Timestamp>,
 }
 
 impl MarkBarBuilder {
-    /// An empty builder.
+    /// An empty builder with no start-time partial-bar guard (suitable for
+    /// offline replays and deterministic unit tests).
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// A builder anchored at `started_at`: any bar whose bucket opened strictly
+    /// before `started_at` (and ends after `started_at`) is flagged `partial`.
+    #[must_use]
+    pub fn with_started_at(started_at: Timestamp) -> Self {
+        Self {
+            started_at: Some(started_at),
+            ..Self::default()
+        }
+    }
+
+    /// Anchors the builder's live start time so a mid-bucket startup bar is
+    /// flagged `partial` (`T-05` / `B-65`).
+    pub fn set_started_at(&mut self, started_at: Timestamp) {
+        self.started_at = Some(started_at);
+    }
+
     /// Starts (or refreshes) a series.
     pub fn watch(&mut self, symbol: &str, timeframe: Timeframe) {
-        self.forming
-            .entry(SeriesKey {
-                symbol: symbol.to_owned(),
-                timeframe,
-            })
-            .or_insert(None);
-        self.closed
-            .entry(SeriesKey {
-                symbol: symbol.to_owned(),
-                timeframe,
-            })
-            .or_insert(0);
+        let key = SeriesKey {
+            symbol: symbol.to_owned(),
+            timeframe,
+        };
+        self.forming.entry(key.clone()).or_insert(None);
+        self.closed.entry(key).or_insert(0);
+    }
+
+    /// Starts (or refreshes) a series, recording `at` as the time observation
+    /// began if this series was not already watched.
+    pub fn watch_at(&mut self, symbol: &str, timeframe: Timeframe, at: Timestamp) {
+        let key = SeriesKey {
+            symbol: symbol.to_owned(),
+            timeframe,
+        };
+        self.forming.entry(key.clone()).or_insert(None);
+        self.closed.entry(key.clone()).or_insert(0);
+        self.watched_at.entry(key).or_insert(at);
     }
 
     /// Forgets a series and any forming bar on it.
     pub fn unwatch(&mut self, symbol: &str, timeframe: Timeframe) {
-        self.closed
-            .retain(|key, _| !(key.symbol == symbol && key.timeframe == timeframe));
-        self.forming.remove(&SeriesKey {
+        let key = SeriesKey {
             symbol: symbol.to_owned(),
             timeframe,
-        });
+        };
+        self.closed
+            .retain(|k, _| !(k.symbol == symbol && k.timeframe == timeframe));
+        self.watched_at.remove(&key);
+        self.forming.remove(&key);
+    }
+
+    fn is_partial(&self, key: &SeriesKey, bucket: Timestamp, width: i64) -> bool {
+        let Some(start) = self.watched_at.get(key).copied().or(self.started_at) else {
+            return false;
+        };
+        let bucket_ms = bucket.as_millisecond();
+        let start_ms = start.as_millisecond();
+        start_ms > bucket_ms && start_ms < bucket_ms.saturating_add(width)
     }
 
     /// The series currently building, for `engine status`.
@@ -220,14 +259,15 @@ impl MarkBarBuilder {
                 continue;
             };
             let bucket = bucket_start(now, width);
+            let partial = self.is_partial(&key, bucket, width);
             match self.forming.entry(key.clone()) {
                 Entry::Vacant(slot) => {
-                    slot.insert(Some(Forming::new(bucket, price, traded)));
+                    slot.insert(Some(Forming::new(bucket, price, traded, partial)));
                 }
                 Entry::Occupied(mut slot) => {
                     let forming = slot.get_mut();
                     match forming {
-                        None => *forming = Some(Forming::new(bucket, price, traded)),
+                        None => *forming = Some(Forming::new(bucket, price, traded, partial)),
                         Some(open) => {
                             if bucket < open.open {
                                 continue;
@@ -235,7 +275,7 @@ impl MarkBarBuilder {
                             if bucket > open.open {
                                 closed.push(open.finish(&key.symbol, key.timeframe));
                                 *self.closed.entry(key.clone()).or_insert(0) += 1;
-                                *open = Forming::new(bucket, price, traded);
+                                *open = Forming::new(bucket, price, traded, partial);
                             } else {
                                 open.observe(price, traded);
                             }
