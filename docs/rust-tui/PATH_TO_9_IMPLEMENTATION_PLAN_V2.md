@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Proposed v2 — supersedes `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN.md` (v1) |
 | Date | 2026-12-14 |
-| Baseline commit | `phase-5/engine-oms-risk` after `T-05` (`07b8098`, `D-155`–`D-159`; on top of `T-04a` `7b3d2db`, `T-04`, `T-03a`, `T-03`, `T-02`, `R-01a`/`R-02`/`R-01`/`R-03`, `P-00a`, `O-04`, `V-04` partial, `V-03`, `V-02a`, `V-01`); **19/45 core packages complete**; full gate PASS **2,500 passed, 12 skipped**, parity **6/6**; next `T-06` |
+| Baseline commit | `phase-5/engine-oms-risk` after `T-05` (`8ebf685`, `D-155`–`D-159`; on top of `T-04a` `7b3d2db`, `T-04`, `T-03a`, `T-03`, `T-02`, `R-01a`/`R-02`/`R-01`/`R-03`, `P-00a`, `O-04`, `V-04` partial, `V-03`, `V-02a`, `V-01`); **19/45 core packages complete**; full gate PASS **2,500 passed, 12 skipped**, parity **6/6**; next `T-06` |
 | Current verified score | **6.2 / 10** overall (**6.9 / 10** core engine excluding unstarted Phase 6–8 crates; replaces v1's stale 7.6/10 — see §3) |
 | Target score | **9.0+ / 10** (earned by code + 3-OS CI + 8 weeks external field evidence) |
 | Execution model | 1 solo lead engineer + up to 2 concurrent AI coding agent sessions (3 tracks: A, B, C) |
@@ -35,9 +35,9 @@ Every package, tool, plugin, and operational runbook in this plan obeys all eigh
 
 | Metric | Current Value |
 | --- | --- |
-| **Baseline / Active Branch** | `phase-5/engine-oms-risk` (tracked/pushed through `T-05` `D-155`–`D-159` (`07b8098`); `T-04a` `7b3d2db`, `T-04`, `T-03a`, `T-03`/`T-02`, `R-03` `f352501`, Run 5 closeout `012f399`; owner decisions `D-119`–`D-159`) |
-| **Completed Packages / Slices** | `19 / 45` core packages complete (`T-00a` `55137b5`, `T-01` `D-138`, `T-02` `D-139`, `T-03` `D-140`, `T-03a` `D-141`–`D-150`, `T-04` `D-151`–`D-153`, `T-04a` `D-154` `7b3d2db`, `T-05` `D-155`–`D-159` `07b8098`, `O-01` `6c5ab04`, `V-01` `8bd5f45`, `V-02a` `633fc95`, `O-01a` `1120d1b`, `V-03` `9ae7045`, `O-04` `64a359a`, `P-00a` `8f51c6b`, `R-01a` `f12917d`, `R-02` `7a4c4a9`, `R-01` `af29947`, `R-03` `f352501`; `V-04` partial `1d22cfb`) |
-| **Currently Active** | **`T-05` bar fidelity COMPLETE (`D-155`–`D-159`, `07b8098`)** — all 5 slices done (`B-58c`, `B-09`, `B-07`, `B-64`, `B-65`); `T-05` filter 30/30 passed, full gate **2,500 passed / 12 skipped**, parity 6/6. **Next package: `T-06` money-path property tests & invariants.** |
+| **Baseline / Active Branch** | `phase-5/engine-oms-risk` (tracked/pushed through `T-05` `D-155`–`D-159` (`8ebf685`); `T-04a` `7b3d2db`, `T-04`, `T-03a`, `T-03`/`T-02`, `R-03` `f352501`, Run 5 closeout `012f399`; owner decisions `D-119`–`D-159`) |
+| **Completed Packages / Slices** | `19 / 45` core packages complete (`T-00a` `55137b5`, `T-01` `D-138`, `T-02` `D-139`, `T-03` `D-140`, `T-03a` `D-141`–`D-150`, `T-04` `D-151`–`D-153`, `T-04a` `D-154` `7b3d2db`, `T-05` `D-155`–`D-159` `8ebf685`, `O-01` `6c5ab04`, `V-01` `8bd5f45`, `V-02a` `633fc95`, `O-01a` `1120d1b`, `V-03` `9ae7045`, `O-04` `64a359a`, `P-00a` `8f51c6b`, `R-01a` `f12917d`, `R-02` `7a4c4a9`, `R-01` `af29947`, `R-03` `f352501`; `V-04` partial `1d22cfb`) |
+| **Currently Active** | **`T-05` bar fidelity COMPLETE (`D-155`–`D-159`, `8ebf685`)** — all 5 slices done (`B-58c`, `B-09`, `B-07`, `B-64`, `B-65`); `T-05` filter 30/30 passed, full gate **2,500 passed / 12 skipped**, parity 6/6. **Next package: `T-06` money-path property tests & invariants.** |
 | **Remaining** | 26 core packages (+ 2 optional: `R-05`, `M-08`), including partial `V-04`; 7-day soak evidence deferred to `B-79` after implementation |
 | **Run 5 Guardrail** | **Run 5 ENDED 2026-12-15T22:16:56Z by owner directive (`D-138`); no active soak.** `soak-run5-20261215` and `soak-e07c` are archived read-only; supervisor task `Algo Pal soak supervisor (Run 5)` is disabled; daemon/OMS/ledger code freeze is lifted for Plan v2 implementation. Resume a fresh multi-day soak after implementation (`B-79`). |
 
