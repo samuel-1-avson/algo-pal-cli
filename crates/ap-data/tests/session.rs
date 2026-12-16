@@ -914,7 +914,7 @@ fn tokyo_has_no_dst_and_keeps_its_two_sessions() {
 fn xetra_2027_non_trading_days_are_closed() {
     let xetra = calendar(SessionId::XetraEquities);
 
-    assert_eq!(XETRA_HOLIDAYS.len(), 8);
+    assert_eq!(XETRA_HOLIDAYS.len(), 15, "7 in 2026, 8 in 2027");
     for holiday in [
         date(2027, 1, 1),
         date(2027, 3, 26),
@@ -931,6 +931,54 @@ fn xetra_2027_non_trading_days_are_closed() {
     assert!(!xetra.is_holiday(date(2027, 5, 6)));
     assert!(xetra.is_open(berlin(2027, 5, 6, 10, 0)));
     assert!(!xetra.is_open(berlin(2027, 5, 6, 17, 30)));
+}
+
+#[test]
+fn lse_and_xetra_2026_closures_are_verified() {
+    // B-09: LSE recognises the England & Wales bank holidays (gov.uk), and
+    // Deutsche Börse's 2026 trading calendar lists Xetra's non-trading days.
+    let lse = calendar(SessionId::LseEquities);
+    let xetra = calendar(SessionId::XetraEquities);
+
+    for holiday in [
+        date(2026, 1, 1),
+        date(2026, 4, 3),
+        date(2026, 4, 6),
+        date(2026, 5, 4),
+        date(2026, 5, 25),
+        date(2026, 8, 31),
+        date(2026, 12, 25),
+        date(2026, 12, 28),
+    ] {
+        assert!(lse.is_holiday(holiday), "LSE is closed on {holiday}");
+        assert!(!lse.is_open(london(2026, holiday.month(), holiday.day(), 11, 0)));
+    }
+    // 1 May is a working day in London; the bank holiday is the first Monday.
+    assert!(lse.is_open(london(2026, 5, 1, 11, 0)));
+
+    for holiday in [
+        date(2026, 1, 1),
+        date(2026, 4, 3),
+        date(2026, 4, 6),
+        date(2026, 5, 1),
+        date(2026, 12, 24),
+        date(2026, 12, 25),
+        date(2026, 12, 31),
+    ] {
+        assert!(xetra.is_holiday(holiday), "Xetra is closed on {holiday}");
+        assert!(!xetra.is_open(berlin(2026, holiday.month(), holiday.day(), 11, 0)));
+    }
+    // Ascension Day, Whit Monday and Corpus Christi trade in 2026, and so does
+    // 28 December, a London-only closure.
+    for trading in [
+        date(2026, 5, 14),
+        date(2026, 5, 25),
+        date(2026, 6, 4),
+        date(2026, 12, 28),
+    ] {
+        assert!(!xetra.is_holiday(trading), "Xetra trades on {trading}");
+        assert!(xetra.is_open(berlin(2026, trading.month(), trading.day(), 11, 0)));
+    }
 }
 
 #[test]

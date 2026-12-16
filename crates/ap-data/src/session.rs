@@ -44,12 +44,9 @@
 //!
 //! # Known gaps
 //!
-//! - The LSE table below starts at 2026-12-25: the research verified the 2026
-//!   year-end closure and the whole of 2027, but not 2026's spring and summer
-//!   bank holidays. Those dates are absent, so `LSE_EQUITIES` reports a window on
-//!   2026-01-01 and 2026-04-03; treat those as unverified, not as closures.
-//! - The Xetra table covers 2027, the year the exchange publishes; 2026 is not
-//!   included for the same reason.
+//! - The LSE and Xetra tables cover 2026–2027 (verified 2026-12-16 against
+//!   gov.uk, the LSE *Business days* page and Deutsche Börse's 2026 PDF and
+//!   live calendar). Later years must be added before they start.
 //! - `CME_FUTURES`, `COMEX_FUTURES` and `NYMEX_FUTURES` deliberately carry no
 //!   holiday table. CME finalises holiday hours per product about two weeks in
 //!   advance, so freezing them here would encode a guess; the weekly window is
@@ -541,12 +538,19 @@ pub const FED_HOLIDAYS: &[Date] = &[
     Date::constant(2027, 11, 25), // Thanksgiving
 ];
 
-/// London Stock Exchange holidays, as verified by the research.
+/// London Stock Exchange holidays, 2026–2027.
 ///
-/// The table covers the 2026 year-end closure and all of 2027. The 2026 spring
-/// and summer bank holidays were not verified and are deliberately absent; see
-/// the module documentation.
+/// LSE recognises the England & Wales bank holidays (its *Business days* page);
+/// the 2026 dates are the gov.uk England & Wales list, and the year end and
+/// 2027 match the LSE table. 1 May is not a closure in London: the early May
+/// bank holiday is the first Monday.
 pub const LSE_HOLIDAYS: &[Date] = &[
+    Date::constant(2026, 1, 1),
+    Date::constant(2026, 4, 3),
+    Date::constant(2026, 4, 6),
+    Date::constant(2026, 5, 4),
+    Date::constant(2026, 5, 25),
+    Date::constant(2026, 8, 31),
     Date::constant(2026, 12, 25),
     Date::constant(2026, 12, 28),
     Date::constant(2027, 1, 1),
@@ -567,13 +571,22 @@ pub const LSE_EARLY_CLOSES: &[EarlyClose] = &[
     EarlyClose::new(Date::constant(2027, 12, 31), Time::constant(12, 30, 0, 0)),
 ];
 
-/// Xetra non-trading days, 2027.
+/// Xetra non-trading days, 2026–2027.
 ///
-/// The published table starts in 2027, so 2026 is absent rather than guessed.
+/// 2026 is from Deutsche Börse's *Trading calendar 2026* PDF ("with the
+/// exception of 1 January, 3 April, 6 April, 1 May, 24 December, 25 December and
+/// 31 December"); 2027 is from the live trading-calendar page.
 /// Ascension Day, Whit Monday and Corpus Christi are *trading* days at Xetra with
 /// an early end to late trading (20:00 CEST), which is outside the 09:00–17:30
 /// window encoded here, so they need no entry.
 pub const XETRA_HOLIDAYS: &[Date] = &[
+    Date::constant(2026, 1, 1),
+    Date::constant(2026, 4, 3),
+    Date::constant(2026, 4, 6),
+    Date::constant(2026, 5, 1),
+    Date::constant(2026, 12, 24),
+    Date::constant(2026, 12, 25),
+    Date::constant(2026, 12, 31),
     Date::constant(2027, 1, 1),
     Date::constant(2027, 3, 26),
     Date::constant(2027, 3, 29),
