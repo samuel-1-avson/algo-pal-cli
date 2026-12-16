@@ -65,15 +65,10 @@ impl OmsService {
         let start = head
             .checked_add(1)
             .ok_or(OmsError::Overflow { what: "seq" })?;
-        let mut trial = self.projection.clone();
-        for (offset, entry) in entries.iter().enumerate() {
-            let seq = start
-                .checked_add(
-                    u64::try_from(offset).map_err(|_| OmsError::Overflow { what: "batch seq" })?,
-                )
-                .ok_or(OmsError::Overflow { what: "batch seq" })?;
-            trial.apply_entry(seq, entry)?;
-        }
+        // Validate against live state with a key-level undo log instead of
+        // cloning the whole projection (AP-022): append cost must not grow
+        // with the account's accumulated history.
+        self.projection.dry_run_batch(entries)?;
         let stored = self.store.append_after(head, entries)?;
         for (offset, event) in stored.iter().enumerate() {
             let seq = start
@@ -95,17 +90,11 @@ impl OmsService {
         Ok(())
     }
 
-    /// Dry-runs a chain of entries against one clone, so a multi-event
-    /// operation can be validated before its first write.
-    pub(super) fn dry_run_chain(&self, entries: &[LedgerEntry]) -> Result<(), OmsError> {
-        let mut trial = self.projection.clone();
-        let mut seq = trial.last_seq();
-        for entry in entries {
-            seq = seq
-                .checked_add(1)
-                .ok_or(OmsError::Overflow { what: "seq" })?;
-            trial.apply_entry(seq, entry)?;
-        }
+    /// Dry-runs a chain of entries against the live state with rollback, so a
+    /// multi-event operation can be validated before its first write without
+    /// cloning accumulated history (`AP-022`).
+    pub(super) fn dry_run_chain(&mut self, entries: &[LedgerEntry]) -> Result<(), OmsError> {
+        self.projection.dry_run_batch(entries)?;
         Ok(())
     }
 

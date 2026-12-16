@@ -147,6 +147,12 @@ pub enum Command {
     Risk(RiskArgs),
     /// Move paper cash and start a fresh paper epoch.
     Paper(PaperArgs),
+    /// Import data from another application's storage.
+    Import(ImportArgs),
+    /// Run ledger retention and compaction governance.
+    Ledger(LedgerArgs),
+    /// Inspect and maintain the SQLite ledger file.
+    Db(DbArgs),
     /// Engage the kill switch.
     Kill(KillArgs),
     /// Record the price marks that paper orders are valued and confirmed at.
@@ -563,8 +569,8 @@ pub struct StrategyFileArgs {
 /// Arguments naming a strategy.
 #[derive(Debug, Args)]
 pub struct StrategyIdArgs {
-    /// Strategy id.
-    #[arg(value_name = "ID")]
+    /// Strategy id, `draft:<name>`, or path to a YAML file.
+    #[arg(value_name = "STRATEGY")]
     pub id: String,
 }
 
@@ -586,6 +592,30 @@ pub struct StrategyExplainArgs {
     /// Number of most recent bars to report; `0` reports every bar.
     #[arg(long, value_name = "N", default_value_t = 50)]
     pub limit: usize,
+}
+
+/// `algopal import <source>`: bring data in from an older application store.
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    /// Import source to read.
+    #[command(subcommand)]
+    pub command: ImportCommand,
+}
+
+/// Import sources.
+#[derive(Debug, Subcommand)]
+pub enum ImportCommand {
+    /// Import custom strategies and alert rules from a Quant//OS web SQLite DB.
+    #[command(name = "web-sqlite")]
+    WebSqlite(ImportWebSqliteArgs),
+}
+
+/// Arguments of `import web-sqlite`.
+#[derive(Debug, Args)]
+pub struct ImportWebSqliteArgs {
+    /// Path to the old `.quant-os-data/quant-os.sqlite` file (read-only).
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
 }
 
 /// `algopal scan <symbol>`.
@@ -852,6 +882,9 @@ pub struct BotLogsArgs {
     /// Keep streaming new lines instead of printing the current tail.
     #[arg(long)]
     pub follow: bool,
+    /// Most recent log events to print (1 to 1000; default 200).
+    #[arg(long, value_name = "N", default_value_t = 200)]
+    pub limit: usize,
 }
 
 /// `algopal risk <action>`.
@@ -1147,6 +1180,50 @@ pub struct PluginIdArgs {
     pub id: String,
 }
 
+/// `algopal ledger <action>`.
+#[derive(Debug, Clone, Args)]
+pub struct LedgerArgs {
+    /// Ledger action to run.
+    #[command(subcommand)]
+    pub command: LedgerCommand,
+    /// Ledger file (defaults to the configured data directory).
+    #[arg(long, global = true)]
+    pub store: Option<PathBuf>,
+}
+
+/// Ledger governance actions.
+#[derive(Debug, Clone, Subcommand)]
+pub enum LedgerCommand {
+    /// Trim old snapshots (retention) and checkpoint the WAL.
+    Compact(LedgerCompactArgs),
+}
+
+/// Options of `ledger compact`.
+#[derive(Debug, Clone, Args)]
+pub struct LedgerCompactArgs {
+    /// Number of newest snapshots to keep (at least 1).
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..))]
+    pub keep_snapshots: u64,
+}
+
+/// `algopal db <action>`.
+#[derive(Debug, Clone, Args)]
+pub struct DbArgs {
+    /// Database action to run.
+    #[command(subcommand)]
+    pub command: DbCommand,
+    /// Ledger file (defaults to the configured data directory).
+    #[arg(long, global = true)]
+    pub store: Option<PathBuf>,
+}
+
+/// SQLite maintenance actions.
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub enum DbCommand {
+    /// Rebuild the database with VACUUM and checkpoint the WAL.
+    Vacuum,
+}
+
 /// `algopal audit <action>`.
 #[derive(Debug, Args)]
 pub struct AuditArgs {
@@ -1194,6 +1271,9 @@ pub struct AuditExportArgs {
     /// Destination file; stdout when omitted.
     #[arg(long, value_name = "FILE")]
     pub out: Option<PathBuf>,
+    /// Event store to export; defaults to `<data dir>/ledger.sqlite`.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
 }
 
 /// `algopal config <action>`.
@@ -1348,7 +1428,7 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 32] = [
+    const NOUNS: [&str; 35] = [
         "tui",
         "live",
         "sql",
@@ -1370,6 +1450,7 @@ mod tests {
         "bots",
         "risk",
         "paper",
+        "import",
         "kill",
         "ask",
         "agent",
@@ -1381,6 +1462,8 @@ mod tests {
         "doctor",
         "completions",
         "mark",
+        "ledger",
+        "db",
     ];
 
     fn parse(args: &[&str]) -> Cli {
@@ -1585,6 +1668,7 @@ mod tests {
             &["paper", "deposit", "500"],
             &["paper", "withdraw", "100.25", "--book", "manual"],
             &["paper", "reset", "--yes", "--amount", "25000"],
+            &["import", "web-sqlite", "old.sqlite"],
             &["kill", "status"],
             &["kill", "halt"],
             &[

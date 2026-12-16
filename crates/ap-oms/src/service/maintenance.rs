@@ -214,3 +214,81 @@ impl OmsService {
         marked.and(rolled).and(accrued).and(pumped).and(upheld)
     }
 }
+
+/// Scheduled governance entry points (`T-03a`). These are additive wrappers
+/// around the single writer so the daemon can run maintenance while holding
+/// the service lock; none of them bypasses validation or deletes ledger rows.
+impl OmsService {
+    /// Run the same venue-vs-ledger reconciliation as startup, on demand.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the private reconcile: [`OmsError::Unreconciled`] when
+    /// the venue and ledger disagree, or store/projection read failures.
+    pub fn reconcile_now(&self) -> Result<(), OmsError> {
+        self.reconcile()
+    }
+
+    /// Force one snapshot at the current projection head unless the newest
+    /// snapshot already covers it. Returns `None` when there is nothing new to
+    /// snapshot (empty log or already current).
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::Store`] when the snapshot cannot be written.
+    pub fn snapshot_now(&mut self) -> Result<Option<ap_store::SnapshotMeta>, OmsError> {
+        let seq = self.projection.last_seq();
+        if seq == 0 {
+            return Ok(None);
+        }
+        let head = self.store.head()?;
+        if seq != head.seq {
+            return Ok(None);
+        }
+        if self
+            .store
+            .snapshot_rows()?
+            .last()
+            .is_some_and(|meta| meta.seq == seq)
+        {
+            return Ok(None);
+        }
+        let meta = self.store.save_snapshot(&self.projection)?;
+        self.snapshot_error = None;
+        Ok(Some(meta))
+    }
+
+    /// Trim older snapshot rows down to `keep` newest rows.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::Store`] when retention is invalid or SQLite fails.
+    pub fn compact_snapshots(
+        &mut self,
+        keep: usize,
+    ) -> Result<ap_store::RetentionReport, OmsError> {
+        Ok(self.store.compact_retention(keep)?)
+    }
+
+    /// Fold the WAL back into the main database and truncate it.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::Store`] when SQLite refuses the checkpoint.
+    pub fn checkpoint_wal(&self) -> Result<ap_store::WalCheckpointReport, OmsError> {
+        Ok(self.store.checkpoint_wal()?)
+    }
+
+    /// Approximate resident memory of the live projection, in bytes, for the
+    /// `projection.memory_bytes` gauge.
+    #[must_use]
+    pub fn projection_memory_bytes(&self) -> usize {
+        self.projection.memory_estimate_bytes()
+    }
+
+    /// Cumulative append latency histogram for this process.
+    #[must_use]
+    pub fn append_metrics(&self) -> ap_store::AppendMetrics {
+        ap_store::append_metrics()
+    }
+}

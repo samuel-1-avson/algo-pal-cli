@@ -53,6 +53,8 @@ mod desktop;
 mod doctor;
 mod engine;
 mod feed;
+mod governance;
+mod import;
 mod kill;
 mod ledger;
 mod live_history;
@@ -245,6 +247,9 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Fills(args)) => account::fills(args, out),
         Some(Command::Risk(args)) => risk::run(args, out).await,
         Some(Command::Paper(args)) => paper::run(args, out),
+        Some(Command::Import(args)) => import::run(args, out),
+        Some(Command::Ledger(args)) => governance::run_ledger(args, out),
+        Some(Command::Db(args)) => governance::run_db(args, out),
         Some(Command::Kill(args)) => kill::run(args, out),
         Some(Command::Mark(args)) => mark::run(args, out),
         Some(Command::Audit(args)) => audit::run(args, out),
@@ -302,6 +307,9 @@ const fn phase_of(command: &Command) -> u8 {
         | Command::Bots(_)
         | Command::Risk(_)
         | Command::Paper(_)
+        | Command::Import(_)
+        | Command::Ledger(_)
+        | Command::Db(_)
         | Command::Kill(_)
         | Command::Mark(_)
         | Command::Audit(_) => phase::ENGINE,

@@ -92,7 +92,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use ap_core::types::PortfolioState;
-use ap_core::{AccountId, BookId, LedgerEntry};
+use ap_core::{AccountId, BookId, FillId, IntentId, LedgerEntry, OrderId};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +114,74 @@ pub use self::valuation::{AccountValuation, PositionValuation, Valuation};
 /// the entry that records it. A mark from further in the future is rejected
 /// with [`ProjectionError::MarkFromFuture`].
 pub const MARK_MAX_FUTURE_MS: i64 = 60_000;
+
+/// One reversible mutation recorded while dry-running a batch (`AP-022`).
+enum Undo {
+    RemoveAccount(AccountId),
+    RestoreAccount(AccountId, Box<AccountState>),
+    Reset {
+        account: AccountId,
+        epoch: ap_core::ledger::Epoch,
+        ledger: Box<EpochState>,
+    },
+    Book {
+        account: AccountId,
+        book: BookId,
+        old: Option<BookState>,
+    },
+    Flows {
+        account: AccountId,
+        deposits: Decimal,
+        withdrawals: Decimal,
+    },
+    Intent {
+        account: AccountId,
+        id: IntentId,
+        old: Option<IntentState>,
+    },
+    Order {
+        account: AccountId,
+        id: OrderId,
+        old: Option<OrderState>,
+    },
+    Fill {
+        account: AccountId,
+        id: FillId,
+        old: Option<FillState>,
+    },
+    Day {
+        account: AccountId,
+        old: Option<DayState>,
+    },
+    Policy {
+        account: AccountId,
+        old: Option<ap_core::types::RiskPolicy>,
+    },
+    KillSwitch {
+        account: AccountId,
+        old: Option<ap_core::ledger::KillSwitchLevel>,
+    },
+    Budget {
+        account: AccountId,
+        subject: ap_core::ledger::BudgetSubject,
+        old: Option<ap_core::ledger::Budget>,
+    },
+    Mark {
+        account: AccountId,
+        symbol: String,
+        old: Option<MarkState>,
+    },
+    Meta {
+        account: AccountId,
+        last_at: jiff::Timestamp,
+        last_seq: u64,
+    },
+    Peaks {
+        account: AccountId,
+        peak_equity: Option<Decimal>,
+        books: Vec<(BookId, Option<Decimal>)>,
+    },
+}
 
 /// The fold of the event log into account state, for any number of accounts.
 ///
@@ -278,10 +346,429 @@ impl Projection {
         Ok(())
     }
 
+    /// Validates a batch of entries against the live state without keeping
+    /// any mutation: each entry is planned, applied with an undo log, and the
+    /// whole batch is rolled back before returning (`AP-022`).
+    ///
+    /// Unlike cloning the projection, the undo log holds only the previous
+    /// values of the keys the batch touches, so validation stays independent
+    /// of how much history the account has accumulated.
+    ///
+    /// # Errors
+    ///
+    /// The first [`ProjectionError`] the fold produces for the batch.
+    pub fn dry_run_batch(&mut self, entries: &[LedgerEntry]) -> Result<(), ProjectionError> {
+        let start = self.last_seq;
+        let mut undo = Vec::new();
+        let result = self.apply_dry_run_inner(start, entries, &mut undo);
+        for action in undo.into_iter().rev() {
+            self.apply_undo(action);
+        }
+        self.last_seq = start;
+        result
+    }
+
+    fn apply_dry_run_inner(
+        &mut self,
+        start: u64,
+        entries: &[LedgerEntry],
+        undo: &mut Vec<Undo>,
+    ) -> Result<(), ProjectionError> {
+        for (offset, entry) in entries.iter().enumerate() {
+            let offset = u64::try_from(offset).map_err(|_| ProjectionError::Overflow {
+                seq: start,
+                what: "batch seq",
+            })?;
+            let seq = start
+                .checked_add(offset)
+                .and_then(|value| value.checked_add(1))
+                .ok_or(ProjectionError::Overflow {
+                    seq: start,
+                    what: "batch seq",
+                })?;
+            self.apply_entry_recorded(seq, entry, undo)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn apply_entry_recorded(
+        &mut self,
+        seq: u64,
+        entry: &LedgerEntry,
+        undo: &mut Vec<Undo>,
+    ) -> Result<(), ProjectionError> {
+        let expected = self
+            .last_seq
+            .checked_add(1)
+            .ok_or(ProjectionError::Overflow { seq, what: "seq" })?;
+        if seq != expected {
+            return Err(ProjectionError::OutOfOrder { seq, expected });
+        }
+        let changes = fold::plan(seq, entry, &self.specs, &self.accounts)?;
+        for change in changes {
+            match change {
+                Change::OpenAccount(account) => {
+                    let previous = self.accounts.insert(entry.account, *account);
+                    match previous {
+                        Some(state) => {
+                            undo.push(Undo::RestoreAccount(entry.account, Box::new(state)));
+                        }
+                        None => undo.push(Undo::RemoveAccount(entry.account)),
+                    }
+                }
+                Change::Reset { epoch, ledger } => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old_epoch = std::mem::replace(&mut account.epoch, epoch);
+                        let old_ledger = std::mem::replace(&mut account.ledger, *ledger);
+                        undo.push(Undo::Reset {
+                            account: entry.account,
+                            epoch: old_epoch,
+                            ledger: Box::new(old_ledger),
+                        });
+                    }
+                }
+                Change::Book(book, state) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = account.ledger.books.insert(book, *state);
+                        undo.push(Undo::Book {
+                            account: entry.account,
+                            book,
+                            old,
+                        });
+                    }
+                }
+                Change::Flows {
+                    deposits,
+                    withdrawals,
+                } => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old_deposits =
+                            std::mem::replace(&mut account.ledger.deposits, deposits);
+                        let old_withdrawals =
+                            std::mem::replace(&mut account.ledger.withdrawals, withdrawals);
+                        undo.push(Undo::Flows {
+                            account: entry.account,
+                            deposits: old_deposits,
+                            withdrawals: old_withdrawals,
+                        });
+                    }
+                }
+                Change::Intent(id, intent) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = account.ledger.intents.insert(id, *intent);
+                        undo.push(Undo::Intent {
+                            account: entry.account,
+                            id,
+                            old,
+                        });
+                    }
+                }
+                Change::Order(id, order) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = account.ledger.orders.insert(id, *order);
+                        undo.push(Undo::Order {
+                            account: entry.account,
+                            id,
+                            old,
+                        });
+                    }
+                }
+                Change::Fill(id, fill) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = account.ledger.fills.insert(id, *fill);
+                        undo.push(Undo::Fill {
+                            account: entry.account,
+                            id,
+                            old,
+                        });
+                    }
+                }
+                Change::Day(day) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = account.ledger.day.replace(*day);
+                        undo.push(Undo::Day {
+                            account: entry.account,
+                            old,
+                        });
+                    }
+                }
+                Change::Policy(policy) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = account.risk_policy.replace(*policy);
+                        undo.push(Undo::Policy {
+                            account: entry.account,
+                            old,
+                        });
+                    }
+                }
+                Change::KillSwitch(level) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = std::mem::replace(&mut account.kill_switch, level);
+                        undo.push(Undo::KillSwitch {
+                            account: entry.account,
+                            old,
+                        });
+                    }
+                }
+                Change::Budget(subject, budget) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = if let Some(budget) = budget {
+                            account.budgets.insert(subject, budget)
+                        } else {
+                            account.budgets.remove(&subject)
+                        };
+                        undo.push(Undo::Budget {
+                            account: entry.account,
+                            subject,
+                            old,
+                        });
+                    }
+                }
+                Change::Mark(symbol, mark) => {
+                    if let Some(account) = self.accounts.get_mut(&entry.account) {
+                        let old = account.marks.insert(symbol.clone(), mark);
+                        undo.push(Undo::Mark {
+                            account: entry.account,
+                            symbol,
+                            old,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(account) = self.accounts.get_mut(&entry.account) {
+            undo.push(Undo::Meta {
+                account: entry.account,
+                last_at: account.last_at,
+                last_seq: account.last_seq,
+            });
+            account.last_at = entry.at;
+            account.last_seq = seq;
+        }
+        self.last_seq = seq;
+        if let Some(account) = self.accounts.get(&entry.account) {
+            let books = account
+                .ledger
+                .books
+                .iter()
+                .map(|(book, state)| (*book, state.peak_equity))
+                .collect();
+            undo.push(Undo::Peaks {
+                account: entry.account,
+                peak_equity: account.ledger.peak_equity,
+                books,
+            });
+        }
+        self.refresh_peaks(&entry.account);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn apply_undo(&mut self, action: Undo) {
+        match action {
+            Undo::RemoveAccount(account) => {
+                self.accounts.remove(&account);
+            }
+            Undo::RestoreAccount(account, state) => {
+                self.accounts.insert(account, *state);
+            }
+            Undo::Reset {
+                account,
+                epoch,
+                ledger,
+            } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    state.epoch = epoch;
+                    state.ledger = *ledger;
+                }
+            }
+            Undo::Book { account, book, old } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    match old {
+                        Some(book_state) => {
+                            state.ledger.books.insert(book, book_state);
+                        }
+                        None => {
+                            state.ledger.books.remove(&book);
+                        }
+                    }
+                }
+            }
+            Undo::Flows {
+                account,
+                deposits,
+                withdrawals,
+            } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    state.ledger.deposits = deposits;
+                    state.ledger.withdrawals = withdrawals;
+                }
+            }
+            Undo::Intent { account, id, old } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    match old {
+                        Some(intent) => {
+                            state.ledger.intents.insert(id, intent);
+                        }
+                        None => {
+                            state.ledger.intents.remove(&id);
+                        }
+                    }
+                }
+            }
+            Undo::Order { account, id, old } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    match old {
+                        Some(order) => {
+                            state.ledger.orders.insert(id, order);
+                        }
+                        None => {
+                            state.ledger.orders.remove(&id);
+                        }
+                    }
+                }
+            }
+            Undo::Fill { account, id, old } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    match old {
+                        Some(fill) => {
+                            state.ledger.fills.insert(id, fill);
+                        }
+                        None => {
+                            state.ledger.fills.remove(&id);
+                        }
+                    }
+                }
+            }
+            Undo::Day { account, old } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    state.ledger.day = old;
+                }
+            }
+            Undo::Policy { account, old } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    state.risk_policy = old;
+                }
+            }
+            Undo::KillSwitch { account, old } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    state.kill_switch = old;
+                }
+            }
+            Undo::Budget {
+                account,
+                subject,
+                old,
+            } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    if let Some(budget) = old {
+                        state.budgets.insert(subject, budget);
+                    } else {
+                        state.budgets.remove(&subject);
+                    }
+                }
+            }
+            Undo::Mark {
+                account,
+                symbol,
+                old,
+            } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    if let Some(mark) = old {
+                        state.marks.insert(symbol, mark);
+                    } else {
+                        state.marks.remove(&symbol);
+                    }
+                }
+            }
+            Undo::Meta {
+                account,
+                last_at,
+                last_seq,
+            } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    state.last_at = last_at;
+                    state.last_seq = last_seq;
+                }
+            }
+            Undo::Peaks {
+                account,
+                peak_equity,
+                books,
+            } => {
+                if let Some(state) = self.accounts.get_mut(&account) {
+                    state.ledger.peak_equity = peak_equity;
+                    for (book, peak) in books {
+                        if let Some(book_state) = state.ledger.books.get_mut(&book) {
+                            book_state.peak_equity = peak;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// `seq` of the last applied event, or 0 before the first.
     #[must_use]
     pub const fn last_seq(&self) -> u64 {
         self.last_seq
+    }
+
+    /// Approximate resident memory of this projection in bytes.
+    ///
+    /// The estimate is structural: fixed-size container slots (with a small
+    /// per-node overhead for tree nodes) plus dynamic strings in account state.
+    /// It is meant for the `projection.memory_bytes` gauge, not allocator
+    /// accounting, and runs in time proportional to account/book/order counts.
+    #[must_use]
+    pub fn memory_estimate_bytes(&self) -> usize {
+        const NODE_OVERHEAD: usize = 64;
+        let mut total = std::mem::size_of::<Self>();
+        for (symbol, spec) in &self.specs {
+            total =
+                total.saturating_add(std::mem::size_of_val(spec) + symbol.len() + NODE_OVERHEAD);
+        }
+        for account in self.accounts.values() {
+            total = total.saturating_add(
+                std::mem::size_of::<AccountState>() + account.timezone.len() + NODE_OVERHEAD,
+            );
+            total = total.saturating_add(
+                account
+                    .marks
+                    .iter()
+                    .map(|(symbol, mark)| {
+                        symbol.len() + std::mem::size_of_val(mark) + NODE_OVERHEAD
+                    })
+                    .sum::<usize>(),
+            );
+            total = total.saturating_add(
+                account
+                    .budgets
+                    .values()
+                    .map(|budget| std::mem::size_of_val(budget) + NODE_OVERHEAD)
+                    .sum::<usize>(),
+            );
+            let epoch = &account.ledger;
+            total = total.saturating_add(
+                epoch
+                    .books
+                    .values()
+                    .map(|book| std::mem::size_of_val(book) + NODE_OVERHEAD)
+                    .sum::<usize>(),
+            );
+            total = total.saturating_add(
+                epoch.intents.len()
+                    * (std::mem::size_of::<(IntentId, IntentState)>() + NODE_OVERHEAD),
+            );
+            total = total.saturating_add(
+                epoch.orders.len() * (std::mem::size_of::<(OrderId, OrderState)>() + NODE_OVERHEAD),
+            );
+            total = total.saturating_add(
+                epoch.fills.len() * (std::mem::size_of::<(FillId, FillState)>() + NODE_OVERHEAD),
+            );
+        }
+        total
     }
 
     /// One account's state, if it is open.

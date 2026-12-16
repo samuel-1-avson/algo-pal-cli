@@ -115,6 +115,13 @@ pub enum StoreError {
     #[error("snapshot cadence must be at least 1, got 0")]
     InvalidCadence,
 
+    /// Snapshot retention must keep at least one row.
+    #[error("snapshot retention must keep at least 1 row, got {keep}")]
+    InvalidRetention {
+        /// The rejected retention count.
+        keep: usize,
+    },
+
     /// The log is not at the head the writer validated against, so another
     /// writer appended in between (AP-007). Nothing was written.
     #[error(

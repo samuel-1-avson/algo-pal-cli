@@ -9,8 +9,11 @@
 //! strategy name escape the destination directory.
 //!
 //! `explain` replays one built-in over the local history store and prints the
-//! signal for each bar in the requested window. `promote` is a typed Phase 5
-//! stub: strategy lifecycle stages arrive with the engine and event store.
+//! signal for each bar in the requested window. `promote` moves a validated
+//! draft from `<data>/strategies/drafts/<name>.yaml` (or an explicit YAML file)
+//! into the active `<data>/strategies/<name>.yaml` namespace. It is a local
+//! operator command: the daemon exposes no promotion method, and an MCP
+//! `strategy.promote` tool must stay human-approved (M-06).
 //!
 //! Nothing here opens a socket, touches an order path, or reads a secret.
 
@@ -18,6 +21,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use ap_config::AppPaths;
 use ap_core::Clock;
 use ap_core::WallClock;
 use ap_core::enums::{ProviderId, Timeframe};
@@ -38,9 +42,6 @@ use crate::output::{Outcome, Output};
 /// Longest strategy name kept in a scaffold, matching the DSL parser.
 const MAX_NAME_LEN: usize = 48;
 
-/// Phase in which strategy promotion becomes functional.
-const PROMOTION_PHASE: u8 = 5;
-
 /// Run a `strategy` subcommand.
 ///
 /// # Errors
@@ -54,11 +55,7 @@ pub async fn run(args: &StrategyArgs, out: &mut Output) -> Result<Outcome, CliEr
         StrategyCommand::Validate(file) => validate(&file.file, out),
         StrategyCommand::New(new) => create(new, out),
         StrategyCommand::Explain(explain_args) => explain(explain_args, out).await,
-        // Typed stub: the command tree already advertises `promote`, but the
-        // lifecycle model lands with the engine. It performs no I/O.
-        StrategyCommand::Promote(_) => Ok(Outcome::Stub {
-            phase: PROMOTION_PHASE,
-        }),
+        StrategyCommand::Promote(target) => promote(&target.id, out),
     }
 }
 
@@ -179,6 +176,227 @@ fn validate(file: &Path, out: &mut Output) -> Result<Outcome, CliError> {
     Ok(Outcome::Done {
         data: strategy_json(file, &strategy),
     })
+}
+
+/// `strategy promote`: move a validated draft (or an explicit YAML file) into
+/// the active strategy directory.
+///
+/// A draft is named by `draft:<name>` or by its bare name and lives in
+/// `<data>/strategies/drafts/<name>.yaml`. Promoted drafts are removed after the
+/// active copy is installed; an explicit file is copied and left where it is.
+/// Re-promoting content that is already active is an idempotent no-op, while a
+/// different active file with the same name is never overwritten.
+#[allow(clippy::too_many_lines)]
+fn promote(target: &str, out: &mut Output) -> Result<Outcome, CliError> {
+    let paths = AppPaths::discover()?;
+    let active_dir = paths.data_dir.join("strategies");
+    let drafts_dir = active_dir.join("drafts");
+
+    let (source, from_draft) = if let Some(raw_name) = target.strip_prefix("draft:") {
+        let stem = promote_stem(raw_name)?;
+        let source = drafts_dir.join(format!("{stem}.yaml"));
+        if !source.is_file() {
+            return Err(CliError::validation(
+                "strategy",
+                format!("draft {stem:?} not found at {}", source.display()),
+            ));
+        }
+        (source, true)
+    } else {
+        let candidate = Path::new(target);
+        if candidate.is_file() {
+            (candidate.to_path_buf(), false)
+        } else if candidate
+            .extension()
+            .is_none_or(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+        {
+            let draft = draft_file(&drafts_dir, target)?;
+            if draft.is_file() {
+                (draft, true)
+            } else if parse_id(target).is_ok() {
+                return Err(CliError::validation(
+                    "strategy",
+                    format!(
+                        "built-in strategy {target:?} is already active; promote a draft YAML file or draft:<name>"
+                    ),
+                ));
+            } else if active_file(&active_dir, target)?.is_file() {
+                return Err(CliError::validation(
+                    "strategy",
+                    format!(
+                        "strategy {target:?} is already active; promote a draft YAML file or draft:<name>"
+                    ),
+                ));
+            } else {
+                return Err(CliError::validation(
+                    "strategy",
+                    format!(
+                        "{target:?} is not a YAML file, a draft in {}, or a built-in strategy id",
+                        drafts_dir.display()
+                    ),
+                ));
+            }
+        } else {
+            return Err(CliError::validation(
+                "strategy",
+                format!("{target:?} is not a YAML file or a known draft"),
+            ));
+        }
+    };
+
+    let stem = source
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| CliError::validation("strategy", "the YAML file name is not usable"))?;
+    let stem = promote_stem(stem)?;
+    let source_bytes = fs::read(&source).map_err(|error| {
+        CliError::validation(
+            "strategy",
+            format!("could not read {}: {error}", source.display()),
+        )
+    })?;
+    let source_text = std::str::from_utf8(&source_bytes).map_err(|_| {
+        CliError::validation("strategy", format!("{} is not UTF-8", source.display()))
+    })?;
+    let parsed = parse_and_validate_yaml_strategy(source_text);
+    if !parsed.valid {
+        return Err(CliError::validation("strategy", parsed.errors.join("; ")));
+    }
+    let Some(strategy) = parsed.strategy else {
+        return Err(CliError::new(
+            ErrorKind::Config,
+            "the parser reported success without a strategy",
+        ));
+    };
+
+    fs::create_dir_all(&active_dir).map_err(|error| {
+        CliError::new(
+            ErrorKind::Config,
+            format!("cannot create {}: {error}", active_dir.display()),
+        )
+    })?;
+    let destination = active_dir.join(format!("{stem}.yaml"));
+    let installed = install_active(&destination, &source_bytes)?;
+    if from_draft {
+        fs::remove_file(&source).map_err(|error| {
+            CliError::new(
+                ErrorKind::Config,
+                format!(
+                    "activated {} but could not remove draft {}: {error}",
+                    destination.display(),
+                    source.display()
+                ),
+            )
+        })?;
+    }
+
+    let changed = installed == InstallOutcome::Written;
+    if changed {
+        out.text(&format!(
+            "promoted {:?} to active strategy {}",
+            strategy.name,
+            destination.display()
+        ))?;
+    } else {
+        out.text(&format!(
+            "{:?} is already active at {}",
+            strategy.name,
+            destination.display()
+        ))?;
+    }
+
+    Ok(Outcome::Done {
+        data: json!({
+            "name": strategy.name,
+            "strategy": strategy,
+            "from": if from_draft { "draft" } else { "file" },
+            "to": "active",
+            "source": source.display().to_string(),
+            "target": destination.display().to_string(),
+            "changed": changed,
+            "alreadyActive": !changed,
+        }),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallOutcome {
+    Written,
+    AlreadySame,
+}
+
+/// Install active strategy bytes without ever clobbering different content.
+fn install_active(destination: &Path, bytes: &[u8]) -> Result<InstallOutcome, CliError> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+    {
+        Ok(mut file) => {
+            if let Err(error) = file.write_all(bytes) {
+                let _ = fs::remove_file(destination);
+                return Err(CliError::new(
+                    ErrorKind::Config,
+                    format!("cannot write {}: {error}", destination.display()),
+                ));
+            }
+            Ok(InstallOutcome::Written)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = fs::read(destination).map_err(|read_error| {
+                CliError::new(
+                    ErrorKind::Config,
+                    format!("cannot read {}: {read_error}", destination.display()),
+                )
+            })?;
+            if existing == bytes {
+                Ok(InstallOutcome::AlreadySame)
+            } else {
+                Err(CliError::validation(
+                    "target",
+                    format!(
+                        "{} already exists with different content; refusing to overwrite it",
+                        destination.display()
+                    ),
+                ))
+            }
+        }
+        Err(error) => Err(CliError::new(
+            ErrorKind::Config,
+            format!("cannot create {}: {error}", destination.display()),
+        )),
+    }
+}
+
+fn draft_file(drafts_dir: &Path, raw: &str) -> Result<PathBuf, CliError> {
+    let stem = raw.strip_suffix(".yaml").unwrap_or(raw);
+    Ok(drafts_dir.join(format!("{}.yaml", promote_stem(stem)?)))
+}
+
+fn active_file(active_dir: &Path, raw: &str) -> Result<PathBuf, CliError> {
+    let stem = raw.strip_suffix(".yaml").unwrap_or(raw);
+    Ok(active_dir.join(format!("{}.yaml", promote_stem(stem)?)))
+}
+
+/// A strategy file stem that cannot escape its directory.
+fn promote_stem(raw: &str) -> Result<String, CliError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 96 {
+        return Err(CliError::validation(
+            "strategy",
+            "invalid strategy file name",
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|ch| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')))
+    {
+        return Err(CliError::validation(
+            "strategy",
+            format!("{trimmed:?} must use only ASCII letters, digits, '_' or '-'"),
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// `strategy new`: write a valid DSL v1 scaffold without overwriting anything.

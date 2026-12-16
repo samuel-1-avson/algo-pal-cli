@@ -9,6 +9,7 @@
 #![allow(clippy::too_many_lines)]
 
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -889,22 +890,29 @@ fn strategy_explain_reports_signals_over_local_bars() {
 }
 
 #[test]
-fn strategy_promote_is_a_phase_five_stub() {
+fn strategy_promote_refuses_a_builtin_strategy() {
     let root = temp_root("strategy-promote");
+    fs::create_dir_all(&root).unwrap();
 
     let output = run(
         &root,
         &[],
         &["--json", "strategy", "promote", "ema_crossover"],
     );
-    assert_eq!(output.status.code(), Some(69));
+    assert_eq!(output.status.code(), Some(1));
     let value = json_stdout(&output);
 
     assert_eq!(value["schema"], "algopal.cli.v1");
     assert_eq!(value["command"], "strategy promote");
-    assert_eq!(value["status"], "unimplemented");
-    assert_eq!(value["availableIn"], "Phase 5");
+    assert_eq!(value["status"], "error");
     assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["kind"], "validation");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("built-in strategy")
+    );
     assert!(value.get("data").is_none());
 }
 

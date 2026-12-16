@@ -59,7 +59,10 @@
 pub mod audit;
 pub mod canonical;
 pub mod error;
+pub mod export;
 pub mod log;
+pub mod maintenance;
+pub mod metrics;
 pub mod projection;
 pub mod schema;
 pub mod snapshot;
@@ -68,6 +71,8 @@ pub use audit::{BreakReason, ChainBreak, VerifyReport};
 pub use canonical::to_canonical_json;
 pub use error::StoreError;
 pub use log::{ChainHead, EventStore, GENESIS_HASH, StoredEvent, chain_hash};
+pub use maintenance::{RetentionReport, VacuumReport, WalCheckpointReport};
+pub use metrics::{AppendBucket, AppendMetrics, append_metrics};
 pub use projection::{
     AccountState, AccountValuation, InstrumentSpec, MARK_MAX_FUTURE_MS, Projection,
     ProjectionError, SpecError, Valuation, ValuationKind,

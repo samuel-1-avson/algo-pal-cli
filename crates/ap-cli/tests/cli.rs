@@ -54,6 +54,14 @@ fn algopal(root: &Path, args: &[&str]) -> Output {
 }
 
 /// Parse stdout as a single JSON object, failing with the raw text otherwise.
+fn text(output: &Output) -> String {
+    format!(
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
 fn json_stdout(output: &Output) -> Value {
     let text = String::from_utf8_lossy(&output.stdout);
     serde_json::from_str(text.trim())
@@ -160,33 +168,34 @@ fn completions_are_available_as_json_too() {
 }
 
 #[test]
-fn unimplemented_command_reports_the_phase_and_exits_unavailable() {
-    let root = temp_root("unimplemented");
+fn bots_logs_of_a_missing_ledger_succeeds_with_present_false() {
+    let root = temp_root("bot-logs-missing");
 
-    let stub = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-    let output = algopal(&root, &["--json", "bots", "logs", stub]);
-    assert_eq!(output.status.code(), Some(69));
+    let bot = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let output = algopal(&root, &["--json", "bots", "logs", bot]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     let value = json_stdout(&output);
 
     assert_eq!(value["schema"], "algopal.cli.v1");
     assert_eq!(value["command"], "bots logs");
-    assert_eq!(value["status"], "unimplemented");
-    assert_eq!(value["availableIn"], "Phase 5");
-    assert_eq!(value["ok"], false, "a stub must never report success");
-    assert_eq!(value["error"]["kind"], "unimplemented");
-    assert!(value.get("data").is_none());
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["data"]["present"], false);
+    assert_eq!(value["data"]["events"].as_array().unwrap().len(), 0);
 }
 
 #[test]
-fn unimplemented_human_message_names_the_phase_and_exits_unavailable() {
-    let root = temp_root("unimplemented-human");
+fn bots_logs_of_a_missing_ledger_names_the_absent_path() {
+    let root = temp_root("bot-logs-missing-human");
 
     let output = algopal(&root, &["bots", "logs", "01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
-    assert_eq!(output.status.code(), Some(69));
-
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "bots logs is available in Phase 5."
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .starts_with("no ledger at "),
+        "unexpected output: {}",
+        text(&output)
     );
 }
 

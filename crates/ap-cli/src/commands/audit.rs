@@ -17,11 +17,16 @@
 
 use std::path::Path;
 
-use ap_core::LedgerEvent;
+use ap_config::secrets::SecretStore;
+use ap_core::{Clock, LedgerEvent, WallClock};
+use ap_store::export::{
+    AUDIT_SIGNING_KEY_NAME, BundleError, export_audit_bundle, parse_signing_key,
+};
 use ap_store::{ChainHead, EventStore, StoredEvent};
+use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 
-use crate::cli::{AuditArgs, AuditCommand, AuditTailArgs};
+use crate::cli::{AuditArgs, AuditCommand, AuditExportArgs, AuditTailArgs};
 use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
@@ -45,9 +50,117 @@ pub fn run(args: &AuditArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     match &args.command {
         AuditCommand::Verify(args) => verify(args.store.as_deref(), out),
         AuditCommand::Tail(args) => tail(args, out),
-        // `audit export` needs the signing-key decision (P5-T16).
-        AuditCommand::Export(_) => Ok(Dispatched::stub(super::phase::ENGINE)),
+        AuditCommand::Export(args) => export(args, out),
     }
+}
+
+/// Write a signed audit bundle to `--out` or stdout.
+///
+/// The signing key is read from the OS keyring entry `audit_signing_key` (or
+/// `ALGOPAL_SECRET_AUDIT_SIGNING_KEY` when the keyring is unavailable). A
+/// broken chain is refused before any file is written.
+fn export(args: &AuditExportArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let path = resolve_store_path(args.store.as_deref())?;
+    if !path.exists() {
+        return Err(CliError::new(
+            ErrorKind::Config,
+            format!("no ledger at {}; nothing to export", path.display()),
+        ));
+    }
+    let event_store = EventStore::open(&path).map_err(store_error)?;
+    let report = event_store.verify().map_err(store_error)?;
+    if !report.is_intact() {
+        let (seq, reason) = report
+            .first_break
+            .as_ref()
+            .map_or((0, "unknown".to_owned()), |b| (b.seq, b.reason.to_string()));
+        return Ok(Dispatched::failure(
+            CliError::validation(
+                "store",
+                format!(
+                    "the ledger hash chain is broken at seq {seq} ({reason}); refusing to export"
+                ),
+            ),
+            EXIT_BROKEN,
+        ));
+    }
+    let secret_store = SecretStore::default();
+    let key_text = secret_store
+        .get(AUDIT_SIGNING_KEY_NAME)
+        .map_err(|error| CliError::new(ErrorKind::Config, error.to_string()))?
+        .ok_or_else(|| CliError::new(ErrorKind::Config, BundleError::MissingKey.to_string()))?;
+    let key = parse_signing_key(key_text.expose_secret())
+        .map_err(|error| CliError::validation("signingKey", error.to_string()))?;
+    let exported_at_ms = WallClock.now().as_millisecond();
+    let bundle =
+        export_audit_bundle(&event_store, &key, exported_at_ms).map_err(|error| match error {
+            BundleError::ChainBroken { seq, reason } => CliError::validation(
+                "store",
+                format!(
+                    "the ledger hash chain is broken at seq {seq} ({reason}); refusing to export"
+                ),
+            ),
+            other => CliError::new(ErrorKind::Config, other.to_string()),
+        })?;
+    let rendered = serde_json::to_string_pretty(&bundle)
+        .map_err(|error| CliError::new(ErrorKind::Output, error.to_string()))?;
+
+    let out_path = if let Some(destination) = &args.out {
+        if let Some(parent) = destination.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                CliError::new(
+                    ErrorKind::Output,
+                    format!("cannot create {}: {error}", parent.display()),
+                )
+            })?;
+        }
+        let temporary = destination.with_extension("json.tmp");
+        std::fs::write(&temporary, format!("{rendered}\n")).map_err(|error| {
+            CliError::new(
+                ErrorKind::Output,
+                format!("cannot write {}: {error}", temporary.display()),
+            )
+        })?;
+        std::fs::rename(&temporary, destination).map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            CliError::new(
+                ErrorKind::Output,
+                format!("cannot replace {}: {error}", destination.display()),
+            )
+        })?;
+        Some(destination.clone())
+    } else {
+        if out.is_json() {
+            // The envelope carries the complete bundle in `data`.
+        } else {
+            out.text(&rendered)?;
+        }
+        None
+    };
+    if let Some(destination) = &out_path
+        && !out.is_json()
+    {
+        out.text(&format!(
+            "exported {} events to {} ({} signature)",
+            report.checked,
+            destination.display(),
+            bundle["manifest"]["keyId"].as_str().unwrap_or("unknown")
+        ))?;
+    }
+
+    let mut data = bundle;
+    if let Some(object) = data.as_object_mut() {
+        object.insert(
+            "out".to_owned(),
+            out_path
+                .as_ref()
+                .map_or(Value::Null, |destination| json!(path_text(destination))),
+        );
+        object.insert("store".to_owned(), json!(path_text(&path)));
+    }
+    Ok(Dispatched::done(data))
 }
 
 /// Verify the whole hash chain and report the first break.
@@ -218,7 +331,7 @@ fn follow_closed(path: &Path, last_seq: u64) -> Dispatched {
 }
 
 /// Print one human-readable event on one line.
-fn print_event(out: &mut Output, event: &StoredEvent) -> Result<(), CliError> {
+pub(super) fn print_event(out: &mut Output, event: &StoredEvent) -> Result<(), CliError> {
     let entry = &event.entry;
     out.text(&format!(
         "{:>6}  {}  {:<24}  {:<10}  {:<20}  {}",
@@ -345,7 +458,7 @@ fn summary(event: &LedgerEvent) -> String {
 ///
 /// `entry` is the decoded canonical payload verbatim; the other fields are
 /// denormalized for scripts that do not want to walk the entry.
-fn event_json(event: &StoredEvent) -> Value {
+pub(super) fn event_json(event: &StoredEvent) -> Value {
     let entry = &event.entry;
     json!({
         "seq": event.seq,

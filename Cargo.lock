@@ -294,6 +294,7 @@ dependencies = [
  "ap-core",
  "ap-risk",
  "ap-store",
+ "criterion",
  "jiff",
  "proptest",
  "rusqlite",

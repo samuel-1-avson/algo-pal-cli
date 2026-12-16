@@ -66,7 +66,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ap_api::ipc::{self, Client, Endpoint, Handler, IpcError, RpcError};
 use ap_api::{Access, method_access};
@@ -129,6 +129,9 @@ const WINDOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How often the daemon looks for what needs a person.
 const LOOK_INTERVAL: Duration = Duration::from_secs(1);
+/// Delay before the first scheduled governance run, then every 24 hours.
+const GOVERNANCE_FIRST_DELAY: Duration = Duration::from_secs(1);
+const GOVERNANCE_INTERVAL: Duration = Duration::from_hours(24);
 
 /// Wait after bars could not be loaded.
 const WINDOW_RETRY: Duration = Duration::from_secs(30);
@@ -261,6 +264,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
     }));
     tokio::spawn(pump(Arc::clone(&core)));
     tokio::spawn(watch_over(Arc::clone(&core), Arc::clone(&record)));
+    tokio::spawn(governance(Arc::clone(&core)));
 
     // A live feed is optional: without it the daemon prices only what an
     // operator tells it (`mark set`), which is what every pre-E07 test expects.
@@ -457,6 +461,114 @@ async fn watch_over(core: Arc<Core>, record: Arc<Record>) {
         if let (Some(messenger), Some(message)) = (&messenger, message(&news.told, &ledger)) {
             messenger.send(message);
         }
+    }
+}
+
+/// Runs the scheduled governance jobs once shortly after start and then once
+/// every 24 hours: venue reconciliation, snapshot retention/compaction and WAL
+/// checkpointing. Each job logs `governance.job_completed` with its outcome;
+/// the append histogram (`store.append_ms`) and projection memory gauge
+/// (`projection.memory_bytes`) are emitted on every run.
+async fn governance(core: Arc<Core>) {
+    tokio::time::sleep(GOVERNANCE_FIRST_DELAY).await;
+    loop {
+        if core.shutdown.requested() {
+            return;
+        }
+        let worker = Arc::clone(&core);
+        let _ = tokio::task::spawn_blocking(move || run_governance(&worker)).await;
+        if core.shutdown.requested() {
+            return;
+        }
+        tokio::time::sleep(GOVERNANCE_INTERVAL).await;
+    }
+}
+
+/// Execute one cycle of the governance jobs and emit their metrics.
+fn run_governance(core: &Core) {
+    run_governance_job(core, "daily_reconciliation", |core| {
+        let service = core
+            .service
+            .lock()
+            .map_err(|_| "the ledger lock is poisoned".to_owned())?;
+        service.reconcile_now().map_err(|error| error.to_string())?;
+        Ok("venue and ledger reconciled".to_owned())
+    });
+    run_governance_job(core, "retention_compaction", |core| {
+        let mut service = core
+            .service
+            .lock()
+            .map_err(|_| "the ledger lock is poisoned".to_owned())?;
+        let snapshot = service.snapshot_now().map_err(|error| error.to_string())?;
+        let retention = service
+            .compact_snapshots(ap_store::SNAPSHOT_KEEP)
+            .map_err(|error| error.to_string())?;
+        Ok(format!(
+            "snapshot={}, removedSnapshots={}, keptSnapshots={}",
+            snapshot.map_or_else(|| "current".to_owned(), |meta| meta.seq.to_string()),
+            retention.removed,
+            retention.kept
+        ))
+    });
+    run_governance_job(core, "wal_checkpoint", |core| {
+        let service = core
+            .service
+            .lock()
+            .map_err(|_| "the ledger lock is poisoned".to_owned())?;
+        let checkpoint = service
+            .checkpoint_wal()
+            .map_err(|error| error.to_string())?;
+        Ok(format!(
+            "busy={}, checkpointedFrames={}, logFrames={}",
+            checkpoint.busy, checkpoint.checkpointed_frames, checkpoint.log_frames
+        ))
+    });
+    if let Ok(service) = core.service.lock() {
+        let bytes = service.projection_memory_bytes();
+        let seq = service.projection().last_seq();
+        tracing::info!(
+            metric = "projection.memory_bytes",
+            bytes,
+            seq,
+            "projection.memory_bytes"
+        );
+        let metrics = service.append_metrics();
+        let buckets = serde_json::to_string(&metrics.buckets).unwrap_or_default();
+        tracing::info!(
+            metric = "store.append_ms",
+            count = metrics.count,
+            sum_ms = metrics.sum_ms,
+            max_ms = metrics.max_ms,
+            p95_upper_ms = metrics.p95_upper_ms,
+            overflow = metrics.overflow,
+            buckets = %buckets,
+            "store.append_ms"
+        );
+    }
+}
+
+/// Time one governance job and log its completion (or failure) under a stable
+/// event name for log-based monitoring.
+fn run_governance_job<F>(core: &Core, job: &str, work: F)
+where
+    F: FnOnce(&Core) -> Result<String, String>,
+{
+    let started = Instant::now();
+    match work(core) {
+        Ok(detail) => tracing::info!(
+            job,
+            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            outcome = "ok",
+            %detail,
+            "governance.job_completed"
+        ),
+        Err(error) => tracing::warn!(
+            job,
+            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            outcome = "failed",
+            %error,
+            "governance.job_completed"
+        ),
     }
 }
 

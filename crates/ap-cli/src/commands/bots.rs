@@ -10,18 +10,30 @@
 //! `bots compare` is the exception: it only reads, and needs no daemon (see
 //! `super::compare`).
 
+use std::collections::VecDeque;
+use std::path::Path;
+
 use ap_api::{
     BotControlParams, BotCreateParams, BotInfoParams, METHOD_BOTS_CONTROL, METHOD_BOTS_CREATE,
     METHOD_BOTS_INFO, METHOD_BOTS_LIST,
 };
+use ap_core::BookId;
+use ap_core::enums::Actor;
+use ap_core::ids::BotId;
+use ap_store::{EventStore, StoredEvent};
 use serde_json::json;
 
-use crate::cli::{BotsArgs, BotsCommand};
+use crate::cli::{BotLogsArgs, BotsArgs, BotsCommand};
 use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
-use super::ledger::{EXIT_STATE, LedgerContext, path_text};
-use super::{Dispatched, compare, daemon, phase};
+use super::ledger::{EXIT_STATE, LedgerContext, path_text, store_error};
+use super::{Dispatched, audit, compare, daemon};
+
+/// Largest number of bot log events `bots logs` prints or follows in a poll.
+const MAX_BOT_LOGS: usize = 1_000;
+/// Events read per page while scanning the ledger for a bot's history.
+const LOG_SCAN_PAGE: usize = 1_000;
 
 /// The strategy `bots create` uses when `--strategy` is omitted.
 const DEFAULT_STRATEGY: &str = "ema_crossover";
@@ -35,12 +47,7 @@ const DEFAULT_STRATEGY: &str = "ema_crossover";
 pub async fn run(args: &BotsArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
     match &args.command {
-        BotsCommand::Logs(_) => {
-            // A bot's log is the ledger's actor-filtered event stream; that
-            // view is not built yet, and an empty log would read as "nothing
-            // happened" rather than "not implemented".
-            Ok(Dispatched::stub(phase::ENGINE))
-        }
+        BotsCommand::Logs(args) => logs(&context, args, out),
         BotsCommand::Compare(args) => compare::run(&context, args, out).await,
         BotsCommand::List => routed(&context, METHOD_BOTS_LIST, &json!({}), out),
         BotsCommand::Create(args) => {
@@ -77,6 +84,148 @@ pub async fn run(args: &BotsArgs, out: &mut Output) -> Result<Dispatched, CliErr
         }
         BotsCommand::ClearHalt(args) => control(&context, &args.id, "clear_halt", None, out),
     }
+}
+
+/// Print (and optionally follow) one bot's slice of the ledger.
+///
+/// A bot's log is every ledger event it caused or that landed on its book
+/// (`BOT:<id>`), in sequence order. The ledger stays the one source of truth;
+/// this view never creates a second log file.
+fn logs(
+    context: &LedgerContext,
+    args: &BotLogsArgs,
+    out: &mut Output,
+) -> Result<Dispatched, CliError> {
+    if args.limit == 0 {
+        return Err(CliError::validation("limit", "must be at least 1 event"));
+    }
+    let limit = args.limit.min(MAX_BOT_LOGS);
+    let bot: BotId = args
+        .id
+        .parse()
+        .map_err(|error| CliError::validation("id", format!("not a bot id: {error}")))?;
+    let path = &context.store_path;
+    if !path.exists() {
+        out.text(&format!("no ledger at {}", path.display()))?;
+        return Ok(Dispatched::done(json!({
+            "botId": bot.to_string(),
+            "store": path_text(path),
+            "present": false,
+            "limit": limit,
+            "follow": args.follow,
+            "events": [],
+        })));
+    }
+
+    let store = EventStore::open(path).map_err(store_error)?;
+    let mut last_seq = 0;
+    let mut matched = VecDeque::new();
+    scan_bot_logs(&store, bot, limit, &mut matched, &mut last_seq)?;
+    for event in &matched {
+        audit::print_event(out, event)?;
+    }
+    if args.follow {
+        return follow_bot_logs(&store, bot, out, limit, last_seq, path);
+    }
+
+    Ok(Dispatched::done(json!({
+        "botId": bot.to_string(),
+        "store": path_text(path),
+        "present": true,
+        "limit": limit,
+        "follow": false,
+        "events": matched.iter().map(audit::event_json).collect::<Vec<_>>(),
+    })))
+}
+
+/// Read the whole ledger once, keeping the newest `limit` events for `bot`.
+fn scan_bot_logs(
+    store: &EventStore,
+    bot: BotId,
+    limit: usize,
+    matched: &mut VecDeque<StoredEvent>,
+    last_seq: &mut u64,
+) -> Result<(), CliError> {
+    let mut from_seq = 1;
+    loop {
+        let page = store
+            .read_range(from_seq, LOG_SCAN_PAGE)
+            .map_err(store_error)?;
+        if page.is_empty() {
+            break;
+        }
+        let page_len = page.len();
+        for event in page {
+            *last_seq = event.seq;
+            if is_bot_event(&event, bot) {
+                matched.push_back(event);
+                if matched.len() > limit {
+                    matched.pop_front();
+                }
+            }
+        }
+        if page_len < LOG_SCAN_PAGE {
+            break;
+        }
+        from_seq = last_seq.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// Poll for new events belonging to `bot` until the reader closes (B-70).
+fn follow_bot_logs(
+    store: &EventStore,
+    bot: BotId,
+    out: &mut Output,
+    limit: usize,
+    mut last_seq: u64,
+    path: &Path,
+) -> Result<Dispatched, CliError> {
+    loop {
+        if out.is_closed() {
+            return Ok(bot_logs_closed(path, bot, last_seq));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut next = last_seq.saturating_add(1);
+        loop {
+            let page = store
+                .read_range(next, limit.min(LOG_SCAN_PAGE))
+                .map_err(store_error)?;
+            if page.is_empty() {
+                break;
+            }
+            let page_len = page.len();
+            for event in page {
+                last_seq = event.seq;
+                if is_bot_event(&event, bot) {
+                    audit::print_event(out, &event)?;
+                }
+                if out.is_closed() {
+                    return Ok(bot_logs_closed(path, bot, last_seq));
+                }
+            }
+            if page_len < limit.min(LOG_SCAN_PAGE) {
+                break;
+            }
+            next = last_seq.saturating_add(1);
+        }
+    }
+}
+
+fn bot_logs_closed(path: &Path, bot: BotId, last_seq: u64) -> Dispatched {
+    Dispatched::done(json!({
+        "botId": bot.to_string(),
+        "store": path_text(path),
+        "present": true,
+        "follow": true,
+        "closed": true,
+        "lastSeq": last_seq,
+    }))
+}
+
+/// True when the bot caused the event or the event belongs to its book.
+fn is_bot_event(event: &StoredEvent, bot: BotId) -> bool {
+    event.entry.actor == Actor::Bot(bot) || event.entry.event.book() == Some(BookId::Bot(bot))
 }
 
 /// One control request.

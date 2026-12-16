@@ -27,6 +27,7 @@
 //! events survive a process crash or power loss.
 
 use std::path::Path;
+use std::time::Instant;
 
 use ap_core::LedgerEntry;
 use rusqlite::types::Value as SqlValue;
@@ -34,6 +35,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 
 use crate::canonical::to_canonical_json;
 use crate::error::{StoreError, describe_json_error};
+use crate::metrics;
 use crate::schema;
 
 /// The `prev_hash` of the first event: 32 zero bytes.
@@ -246,12 +248,14 @@ impl EventStore {
     ///
     /// Nothing is written when an error is returned.
     pub fn append(&mut self, entry: &LedgerEntry) -> Result<StoredEvent, StoreError> {
+        let started = Instant::now();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let head = read_head(&tx)?;
         let stored = append_one(&tx, head, entry)?;
         tx.commit()?;
+        metrics::record_append(started.elapsed());
         Ok(stored)
     }
 
@@ -302,6 +306,7 @@ impl EventStore {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
+        let started = Instant::now();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -324,6 +329,7 @@ impl EventStore {
             stored.push(event);
         }
         tx.commit()?;
+        metrics::record_append(started.elapsed());
         Ok(stored)
     }
 
@@ -423,6 +429,10 @@ impl EventStore {
     }
 
     /// The underlying connection, for the audit module.
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub(crate) const fn connection(&self) -> &Connection {
         &self.conn
     }

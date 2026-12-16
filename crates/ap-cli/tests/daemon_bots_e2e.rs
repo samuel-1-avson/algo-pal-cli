@@ -379,15 +379,21 @@ fn bots_and_the_engine_are_owned_by_the_daemon() {
     expect_exit(&resume_output, 0, "bots resume after a cleared halt");
     assert_eq!(resumed["data"]["bot"]["state"], "running", "{resumed}");
 
-    // 5. `bots logs` is a stub, and says so.
+    // 5. `bots logs` reads this bot's persisted ledger events while the
+    // daemon is still running.
     let (logs_output, logs) = sandbox.json(&["bots", "logs", &id, "--store", store]);
     assert_eq!(
         logs_output.status.code(),
-        Some(69),
-        "bots logs must refuse as unimplemented until the log view exists:\n{}",
+        Some(0),
+        "bots logs must read the ledger while the daemon runs:\n{}",
         text(&logs_output)
     );
-    assert_eq!(logs["status"], "unimplemented", "{logs}");
+    assert_eq!(logs["status"], "ok", "{logs}");
+    assert_eq!(logs["data"]["present"], true, "{logs}");
+    assert!(
+        logs["data"]["events"].is_array(),
+        "bots logs must return an event array even when the bot has not traded: {logs}"
+    );
 
     daemon.kill();
 }
