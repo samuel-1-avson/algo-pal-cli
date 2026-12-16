@@ -177,9 +177,26 @@ pub enum Command {
     #[command(visible_alias = "creds")]
     Secrets(SecretsArgs),
     /// Report build and environment health.
-    Doctor,
+    Doctor(DoctorArgs),
     /// Print shell completion scripts.
     Completions(CompletionsArgs),
+}
+
+/// `algopal doctor`: system, configuration, ledger, daemon and clock checks.
+#[derive(Debug, Clone, Args)]
+pub struct DoctorArgs {
+    /// Ledger store to inspect (defaults to `<data dir>/ledger.sqlite`).
+    #[arg(long)]
+    pub store: Option<PathBuf>,
+    /// Compare the system clock with a public exchange time endpoint.
+    #[arg(long)]
+    pub online: bool,
+    /// Time endpoint answering JSON with `epoch` (seconds) or `serverTimeMs`.
+    #[arg(long, requires = "online")]
+    pub time_url: Option<String>,
+    /// Remove `.app.token` files left behind by daemons that are not running.
+    #[arg(long)]
+    pub clean_tokens: bool,
 }
 
 /// `algopal engine <action>`.
@@ -1847,6 +1864,7 @@ mod tests {
             &["strat", "list"],
             &["sc", "BTC"],
             &["doctor"],
+            &["doctor", "--online"],
             &["completions", "bash"],
             &["completions", "zsh"],
             &["completions", "fish"],

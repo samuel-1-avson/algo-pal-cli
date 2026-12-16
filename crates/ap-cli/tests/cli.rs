@@ -327,7 +327,7 @@ fn doctor_reports_the_build_and_phase() {
     // Keep in step with `PHASE` in `src/main.rs` (there is no lib target to
     // import it from). D-075: 5 while P5b is in progress.
     assert_eq!(value["data"]["phase"], 5);
-    assert_eq!(value["data"]["diagnostics"]["status"], "stub");
+    assert!(value["data"]["ok"].as_bool().unwrap_or(false));
 }
 
 #[test]

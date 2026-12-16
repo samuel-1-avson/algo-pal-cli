@@ -19,12 +19,26 @@
 //! wait it would imply is replaced by the backoff schedule: failing toward a
 //! conservative retry is preferable to parsing dates in the hot path.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
+
+/// Process-wide count of `429 Too Many Requests` responses seen by every [`Pacer`].
+///
+/// Cumulative for the life of the process and never reset; `algopal doctor` and
+/// `daemon health` report it so operators can see rate limiting before it turns
+/// into a data gap.
+static HTTP_429_RESPONSES: AtomicU64 = AtomicU64::new(0);
+
+/// Number of HTTP 429 responses observed by any [`Pacer`] in this process.
+#[must_use]
+pub fn http_429_count() -> u64 {
+    HTTP_429_RESPONSES.load(Ordering::Relaxed)
+}
 
 /// Retries of a `429` response after the first attempt, unless a policy says otherwise.
 pub const DEFAULT_RETRIES: u32 = 3;
@@ -177,6 +191,9 @@ impl Pacer {
         loop {
             self.acquire().await;
             let response = build().send().await?;
+            if response.status() == StatusCode::TOO_MANY_REQUESTS {
+                HTTP_429_RESPONSES.fetch_add(1, Ordering::Relaxed);
+            }
             if response.status() != StatusCode::TOO_MANY_REQUESTS
                 || retries_done >= self.policy.retries
             {

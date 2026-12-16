@@ -68,6 +68,7 @@ mod scan;
 mod secrets;
 mod sql;
 mod strategy;
+mod sysinfo;
 mod tape;
 mod windows;
 
@@ -260,7 +261,7 @@ pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dis
         Some(Command::Config(args)) => config::run(args, out).map(Dispatched::from),
         Some(Command::Secrets(args)) => secrets::run(args, out),
         Some(Command::Completions(args)) => completions::run(args, out).map(Dispatched::from),
-        Some(Command::Doctor) => doctor::run(out).map(Dispatched::from),
+        Some(Command::Doctor(args)) => doctor::run(args, out).await.map(Dispatched::from),
         Some(other) => Ok(Dispatched::stub(phase_of(other))),
     }
 }
@@ -321,7 +322,7 @@ const fn phase_of(command: &Command) -> u8 {
         | Command::Audit(_) => phase::ENGINE,
         Command::Ask(_) | Command::Agent(_) | Command::Secrets(_) => phase::AI,
         Command::Mcp(_) | Command::Plugin(_) => phase::MCP,
-        Command::Doctor | Command::Completions(_) => crate::PHASE,
+        Command::Doctor(_) | Command::Completions(_) => crate::PHASE,
     }
 }
 

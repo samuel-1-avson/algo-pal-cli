@@ -1065,6 +1065,66 @@ pub fn is_live(endpoint: &Endpoint) -> bool {
     probe(endpoint)
 }
 
+/// App key files in this endpoint's runtime directory whose daemon is not live.
+///
+/// A daemon removes its key files when it shuts down cleanly. A file left
+/// behind for an endpoint nothing listens on is an orphan from a crash or a
+/// killed process; `algopal doctor` lists them so an operator can remove them.
+/// Only paths are returned; file contents are never read.
+#[must_use]
+pub fn orphaned_app_tokens(endpoint: &Endpoint) -> Vec<PathBuf> {
+    app_token_candidates(endpoint)
+        .into_iter()
+        .filter(|(_, candidate)| !is_live(candidate))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Removes every orphaned `.app.token` file in this endpoint's runtime directory.
+///
+/// Each candidate is re-probed immediately before removal, so a daemon that
+/// started after the scan keeps its key. Shared `.token` files are never
+/// touched. Returns how many files were removed.
+#[must_use]
+pub fn remove_orphaned_app_tokens(endpoint: &Endpoint) -> usize {
+    app_token_candidates(endpoint)
+        .into_iter()
+        .filter(|(_, candidate)| !is_live(candidate))
+        .filter(|(path, _)| std::fs::remove_file(path).is_ok())
+        .count()
+}
+
+/// Every `.app.token` file beside this endpoint's key file, with its endpoint.
+fn app_token_candidates(endpoint: &Endpoint) -> Vec<(PathBuf, Endpoint)> {
+    let Some(dir) = endpoint.token_path().parent().map(Path::to_path_buf) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".app.token") else {
+            continue;
+        };
+        #[cfg(windows)]
+        let candidate = Endpoint {
+            raw: format!(r"\\.\pipe\{stem}"),
+        };
+        #[cfg(not(windows))]
+        let candidate = Endpoint {
+            raw: dir.join(stem).to_string_lossy().into_owned(),
+        };
+        candidates.push((entry.path(), candidate));
+    }
+    candidates.sort_by(|left, right| left.0.cmp(&right.0));
+    candidates
+}
+
 #[cfg(unix)]
 fn probe(endpoint: &Endpoint) -> bool {
     std::os::unix::net::UnixStream::connect(endpoint.path()).is_ok()

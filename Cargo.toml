@@ -30,6 +30,7 @@ futures = "0.3"
 insta = "1"
 keyring-core = "1.1.0"
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
+sysinfo = { version = "0.33.1", default-features = false, features = ["system", "disk"] }
 apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
 jiff = { version = "0.2", features = ["serde"] }
 notify-rust = "4.19"

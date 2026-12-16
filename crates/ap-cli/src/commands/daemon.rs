@@ -1022,6 +1022,9 @@ impl Core {
             .map_or(started_at, |at| at.as_millisecond());
         let uptime_ms = (now - started_at).max(0);
         let wal_bytes = store_wal_bytes(&self.context.store_path);
+        let heard = self.heard_at.load(Ordering::Relaxed);
+        let feed_lag_s = self.live.then(|| lag_seconds((now - heard).max(0)));
+        let appends = ap_store::append_metrics();
         json!({
             "schemaVersion": 1,
             "ok": true,
@@ -1035,6 +1038,13 @@ impl Core {
             "uptimeMs": uptime_ms,
             "heartbeatAt": heartbeat_at,
             "walBytes": wal_bytes,
+            "feedLagS": feed_lag_s,
+            "http429Count": ap_data::pacing::http_429_count(),
+            "ledger": {
+                "appendCount": appends.count,
+                "appendP95UpperMs": appends.p95_upper_ms,
+                "appendMaxMs": appends.max_ms,
+            },
             "pumps": health.pumps,
             "events": health.events,
             "lastPumpError": health.last_fault.as_ref().map(|fault| fault.message.as_str()),
@@ -1823,8 +1833,11 @@ fn health(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         "lastPumpError": health["lastPumpError"],
         "lastPumpErrorAt": health["lastPumpErrorAt"],
         "feed": health["feed"],
+        "feedLagS": health["feedLagS"],
         "history": health["history"],
         "barSource": health["barSource"],
+        "http429Count": health["http429Count"],
+        "ledger": health["ledger"],
         "killSwitch": kill_switch,
         "openOrders": open_orders,
         "walBytes": health["walBytes"],
@@ -1840,6 +1853,12 @@ fn health(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         "heartbeat {heartbeat_age_ms} ms ago  kill switch {kill_switch}  open orders {open_orders}  alerts {alert_count}"
     ))?;
     Ok(Dispatched::done(data))
+}
+
+/// Seconds from a non-negative millisecond count.
+#[allow(clippy::cast_precision_loss)]
+fn lag_seconds(millis: i64) -> f64 {
+    (millis as f64 / 1_000.0 * 1_000.0).round() / 1_000.0
 }
 
 /// Size of the SQLite write-ahead log next to a ledger, or zero when none exists.

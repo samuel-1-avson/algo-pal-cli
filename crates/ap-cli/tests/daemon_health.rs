@@ -21,19 +21,22 @@ const BIN: &str = env!("CARGO_BIN_EXE_algopal");
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The exact top-level keys of the `daemon health` data document (sorted).
-const HEALTH_KEYS: [&str; 25] = [
+const HEALTH_KEYS: [&str; 28] = [
     "account",
     "alerts",
     "barSource",
     "endpoint",
     "events",
     "feed",
+    "feedLagS",
     "heartbeatAgeMs",
     "heartbeatAt",
     "history",
+    "http429Count",
     "killSwitch",
     "lastPumpError",
     "lastPumpErrorAt",
+    "ledger",
     "ok",
     "openOrders",
     "pid",
@@ -200,8 +203,13 @@ fn daemon_health_json_golden_schema_heartbeat_and_risk_fields() {
     assert!(data["pumps"].as_u64().unwrap() > 0);
     assert_eq!(data["pumpFailing"], false);
     assert_eq!(data["feed"], Value::Null);
+    assert_eq!(data["feedLagS"], Value::Null);
     assert_eq!(data["history"], Value::Null);
     assert_eq!(data["lastPumpError"], Value::Null);
+    assert_eq!(data["http429Count"], 0);
+    assert!(data["ledger"]["appendCount"].as_u64().is_some(), "{data}");
+    assert!(data["ledger"]["appendP95UpperMs"].is_number(), "{data}");
+    assert!(data["ledger"]["appendMaxMs"].is_number(), "{data}");
 
     // The human view says the same things in words.
     let human = text(&sandbox.run(&["daemon", "health"]));

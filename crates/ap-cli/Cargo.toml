@@ -28,6 +28,7 @@ clap.workspace = true
 clap_complete.workspace = true
 jiff.workspace = true
 notify-rust.workspace = true
+reqwest.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -37,6 +38,7 @@ ulid.workspace = true
 rpassword.workspace = true
 rusqlite.workspace = true
 secrecy.workspace = true
+sysinfo.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 filedescriptor.workspace = true
