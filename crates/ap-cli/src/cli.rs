@@ -180,6 +180,8 @@ pub enum Command {
     Doctor(DoctorArgs),
     /// Manage price alert rules and read triggered events (never places orders).
     Alerts(AlertsArgs),
+    /// Guided offline-first tour: backtest, Reality Check, tearsheet, paper bot and audit.
+    Tour(TourArgs),
     /// Print shell completion scripts.
     Completions(CompletionsArgs),
 }
@@ -1587,6 +1589,26 @@ pub struct SqlArgs {
     pub limit: usize,
 }
 
+/// `algopal tour`: guided offline-first walk through the paper workflow.
+#[derive(Debug, Args)]
+pub struct TourArgs {
+    /// Run every step without pausing for Enter (implied by `--json`).
+    #[arg(long)]
+    pub non_interactive: bool,
+    /// Stay fully offline using the bundled BTC/USD sample dataset.
+    #[arg(long)]
+    pub offline: bool,
+    /// Empty directory for the isolated sandbox; defaults to a new temp dir.
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+    /// Where to write the HTML tearsheet (defaults to `<sandbox>/tearsheet.html`).
+    #[arg(long, value_name = "PATH")]
+    pub tearsheet: Option<PathBuf>,
+    /// Keep the sandbox's transient config, data, cache and logs for inspection.
+    #[arg(long)]
+    pub keep: bool,
+}
+
 /// `algopal completions <shell>`.
 #[derive(Debug, Args)]
 pub struct CompletionsArgs {
@@ -1604,8 +1626,9 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 38] = [
+    const NOUNS: [&str; 39] = [
         "tui",
+        "tour",
         "alerts",
         "live",
         "sql",
@@ -1953,6 +1976,8 @@ mod tests {
             &["completions", "zsh"],
             &["completions", "fish"],
             &["completions", "powershell"],
+            &["tour"],
+            &["tour", "--offline", "--non-interactive", "--json"],
         ];
 
         for args in samples {
