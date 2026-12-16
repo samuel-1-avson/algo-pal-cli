@@ -16,6 +16,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 ap-testkit = { path = "../ap-testkit" }
+proptest.workspace = true
 serde_json.workspace = true
 
 [lints]

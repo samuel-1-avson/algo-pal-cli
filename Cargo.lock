@@ -152,6 +152,7 @@ dependencies = [
  "ap-testkit",
  "criterion",
  "jiff",
+ "proptest",
  "rayon",
  "rust_decimal",
  "serde",
@@ -219,6 +220,7 @@ name = "ap-core"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "proptest",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -317,6 +319,7 @@ dependencies = [
  "ap-core",
  "ap-testkit",
  "jiff",
+ "proptest",
  "rust_decimal",
  "serde",
  "serde_json",
