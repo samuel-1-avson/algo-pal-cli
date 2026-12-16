@@ -22,6 +22,8 @@ tokio.workspace = true
 ap-backtest = { path = "../ap-backtest" }
 ap-store = { path = "../ap-store" }
 ap-testkit = { path = "../ap-testkit" }
+jiff.workspace = true
+ulid.workspace = true
 
 [lints]
 workspace = true

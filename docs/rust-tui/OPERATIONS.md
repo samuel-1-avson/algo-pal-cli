@@ -1,0 +1,291 @@
+# Algo Pal — Operations Guide (`O-03`)
+
+Scope: **paper trading and testnet only.** Live trading stays behind the
+uncompiled `live` Cargo feature and is never enabled by this guide or by the
+daemon. Commands below use the real `algopal` CLI; every example was dry-run
+against an isolated practice sandbox (`ALGOPAL_DATA_DIR` / `ALGOPAL_LOG_DIR`
+pointed at a scratch directory), never against the 7-day soak installation.
+
+Conventions used throughout:
+
+- **JSON contracts are additive.** `algopal doctor --json` and
+  `algopal daemon health --json` return golden documents whose top-level keys
+  are pinned by tests (`crates/ap-cli/tests/doctor.rs`,
+  `crates/ap-cli/tests/daemon_health.rs`). New fields may be added; existing
+  fields are never renamed, retyped, or removed without a decision entry.
+- **Secrets never appear in output, logs, or health documents.** Webhook
+  destinations are stored as references (`env:<VAR>` or `keyring:<name>`), not
+  as URLs, and resolved values are sent only to the allow-listed destination.
+- **Exit codes.** `--json` envelopes keep the CLI convention from
+  `docs/rust-tui/ROADMAP_AND_IMPLEMENTATION_PLAN.md` §CLI: exit `0` when the
+  envelope has `status: "ok"`, exit `2` for an operational failure (including
+  `doctor --json` reporting `ok: false`, or `daemon health --json` when no
+  daemon is running), and exit `1` for a usage error.
+
+---
+
+## 1. Monitoring surface
+
+### 1.1 `algopal doctor --json` (17 keys)
+
+Run this before starting a session, from cron, and from the daily operations
+checklist. It works offline; add `--online` to probe an external time server
+for `clockSkewMs`.
+
+| Key | Type | Meaning / alert threshold |
+| --- | --- | --- |
+| `schemaVersion` | number | `1`. Increment only on a breaking change. |
+| `ok` | boolean | `true` when no check has status `fail`. |
+| `version` | string | `algopal` build version (`CARGO_PKG_VERSION`). |
+| `phase` | number | Build phase (`5` for the current engine/OMS/risk branch). |
+| `config` | object | `{ path, valid, error }` — loaded config file, validation result and message. `valid: false` is a `fail` check. |
+| `store` | object | `{ path, exists, databaseBytes, walBytes, schemaVersion, chainChecked, chainIntact }` — ledger file and audit-chain status. `chainIntact: false` is a `fail` check. |
+| `disk` | object | `{ freeBytes, totalBytes }` for the volume holding the data directory; `null` when the OS probe is unavailable. `fail` below 100 MiB free, `warn` below 1 GiB. |
+| `memory` | object | `{ availableBytes, totalBytes }`; `null` when unavailable. `warn` when available is under 10% of total. |
+| `rssBytes` | number\|null | Resident set size of the doctor process itself, proving the OS probe works. |
+| `clockSkewMs` | number\|null | Local clock minus external HTTP `Date` (when `--online` is passed); `null` when offline or unreachable. `fail` beyond 5,000 ms, `warn` beyond 1,000 ms. |
+| `clockSource` | string | `offline`, `http`, or `system` (or `unavailable` when the probe is missing). |
+| `feedLagS` | number\|null | Daemon's last feed lag in seconds, when the daemon exposes it; else `null`. |
+| `http429Count` | number | Count of 429 retry/pacing events recorded by the daemon since start (0 offline). |
+| `tokens` | object | `{ orphanedCount, orphaned, removed }` — `.app.token` files next to the CLI endpoint with no live daemon. `orphaned` holds at most **8** path strings; `removed` counts files deleted by `--clean-tokens` in this run. File contents are never read. |
+| `envOverrides` | array of strings | `ALGOPAL_*` environment variable **names** that shaped config (never their values, secrets are redacted). |
+| `daemon` | object | `{ running, endpoint, pid, ... }` probe of the live daemon IPC endpoint. |
+| `checks` | array | Ordered checks: `config`, `store`, `disk`, `memory`, `tokens`, `daemon`, `clock`; each is `{ name, status: "ok"|"warn"|"fail", detail }`. |
+
+Human text prints one line per check followed by `everything checked is
+healthy` or `N check(s) failed`. `ok: false` exits `2`.
+
+**Orphaned IPC token cleanup (guarded).** `algopal doctor --clean-tokens`
+deletes only `.app.token` files that no live daemon answers for. Each candidate
+is re-probed immediately before deletion, the JSON listing stays capped at 8
+paths, and a token that belongs to a running daemon is never touched. Only run
+it after confirming `daemon.running` is false or that the listed files are from
+a crashed process.
+
+### 1.2 `algopal daemon health --json` (28 keys)
+
+`algopal daemon health` connects to the running daemon, queries its live
+self-snapshot, `account`, `risk` (`killSwitch`) and `orders`, and merges them
+into one stable document. A missing daemon is an error envelope (exit `2`), not
+a zeroed document.
+
+| Key | Type | Meaning / alert threshold |
+| --- | --- | --- |
+| `schemaVersion` | number | `1`. |
+| `ok` | boolean | `true` when the daemon answers and its heartbeat is fresh. |
+| `version` | string | Daemon build version (must equal `pid` binary version). |
+| `pid` | number | Daemon process id. |
+| `running` | boolean | Always `true` on a successful health read. |
+| `endpoint` | string | IPC endpoint name (contains `algopal`). |
+| `store` | string | Ledger path (`.../ledger.sqlite`). |
+| `account` | object\|null | Live `account` RPC payload (equity, cash, positions, exposure). |
+| `barSource` | string | `trades` (default) or `mid` for live bot bars. |
+| `startedAt` | number | Daemon start, Unix milliseconds. |
+| `uptimeMs` | number | Now minus `startedAt`. |
+| `heartbeatAt` | number | Last tick heartbeat, Unix milliseconds. |
+| `heartbeatAgeMs` | number | Now minus `heartbeatAt`; **stale when > 5,000 ms**. |
+| `walBytes` | number\|null | Size of the SQLite `-wal` file, or `null` if absent. Growth without checkpointing is a disk alert. |
+| `feedLagS` | number\|null | Feed lag in seconds for live sources (`null` without a live feed). Warn above the chosen feed's cadence; runbook R2 covers recovery. |
+| `http429Count` | number | 429 pacing/retry events since start; a rising count means venue throttling is active. |
+| `killSwitch` | string | `off`, `halt`, `flatten`, or `disconnect`. Anything other than `off` requires runbook R1 sign-off. |
+| `openOrders` | number | Count of live (paper) open orders. |
+| `ledger` | object | `{ appendCount, appendP95UpperMs, appendMaxMs }` append latency guard (alert when p95 exceeds the configured budget or grows monotonically). |
+| `pumps` | number | Number of successful background pump ticks. |
+| `events` | number | Events processed / appended in the snapshot interval. |
+| `lastPumpError` | string\|null | Most recent pump error, redacted. |
+| `lastPumpErrorAt` | number\|null | Timestamp of `lastPumpError`. |
+| `pumpErrors` | number | Total pump errors since start. |
+| `pumpFailing` | boolean | `true` when the latest pump is failing continuously. |
+| `feed` | object\|null | Live feed snapshot; `null` when no live feed is configured. |
+| `history` | object\|null | History backfill snapshot; `null` when not applicable. |
+| `alerts` | array | Active daemon operational alerts (`[]` when healthy). |
+
+Human text: `daemon running on ...`, `uptime`, `heartbeat N ms ago`, `kill
+switch off`, `open orders N`, `alerts N`.
+
+### 1.3 Alert thresholds (monitoring checklist)
+
+| Area | Metric / field | Warn | Critical |
+| --- | --- | --- | --- |
+| Liveness | `daemon health` reply / `heartbeatAgeMs` | reply slower than 2 s, or age > 2,000 ms | age > 5,000 ms or no reply (exit `2`) |
+| Memory | `doctor` `memory.availableBytes` / `rssBytes` | available < 20% of total, RSS > 350 MB | available < 10%, RSS > 500 MB |
+| Disk | `doctor` `disk.freeBytes` / `walBytes` growth | free < 1 GiB | free < 100 MiB |
+| Feed | `feedLagS` | above 2× bar cadence | above 5× bar cadence or `feed` error |
+| Venue throttling | `http429Count` | any increase | sustained increase or retries exhausted (`lastPumpError`) |
+| Risk | `killSwitch` / `openOrders` | `halt` set intentionally | kill switch set by ghost/automatic path |
+| Ledger | `ledger.appendP95UpperMs` / `chainIntact` | p95 creeping up | `chainIntact: false`, audit verify exit `2` |
+
+### 1.4 Structured JSON logs
+
+The daemon and CLI emit one JSON object per line when `[logging] json = true`
+(or `ALGOPAL_LOGGING__JSON=true`) and `file_enabled` is on. Each line is
+written by `ap_config::logging::JsonLineFormat` (`crates/ap-config/src/logging.rs`):
+
+```json
+{"timestamp_ms":1765890000123,"level":"INFO","target":"ap_cli::commands::daemon","message":"change requested","fields":{"client":"tui:local","actor":"human","method":"order.place"}}
+```
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `timestamp_ms` | number | Unix epoch milliseconds, stable key name for log pipelines. |
+| `level` | string | `TRACE`, `DEBUG`, `INFO`, `WARN`, or `ERROR`. |
+| `target` | string | Rust module target (`ap_cli::commands::daemon`, `ap_data::pacing`, ...). |
+| `message` | string | Optional human message (present when the event has a `message` field). |
+| `fields` | object | Optional free-form string values attached to the event. IPC change requests carry `actor`, `client`, `method`, and `scope`; data pacing carries `retry`/`attempt` facts. |
+
+Logs are daily-rotated files `<log_dir>/algopal.YYYY-MM-DD.log` (prefix
+`algopal`, suffix `.log`). Every line passes through the redaction pass in
+`logging::redact_text`: values whose keys match `token|secret|key|pass|auth`
+are replaced with `[REDACTED]` before they reach disk or stderr. Operations
+must still avoid printing raw config values; use `doctor --json`'s
+`envOverrides` (names only) to see what environment variables are active.
+
+---
+
+## 2. Runbooks
+
+Each runbook is safe to rehearse in an isolated practice sandbox:
+`ALGOPAL_DATA_DIR=<scratch>/data ALGOPAL_LOG_DIR=<scratch>/logs ALGOPAL_STORE=<scratch>/ledger.sqlite`.
+Never point a rehearsal at `C:\Users\samue\.algopal\soak-e07c`.
+
+### R1 — Kill switch and emergency stop
+
+Use when a strategy, bot, or agent is misbehaving, or exposure limits are
+breached.
+
+1. Set the kill switch on the running daemon (ledger state, not config):
+   - `algopal kill halt --reason "runaway bot"` — blocks every risk-increasing
+     order; existing positions stay, new orders are refused.
+   - `algopal kill flatten --reason "emergency flatten"` — also cancels open
+     orders and closes positions at market (paper only unless the testnet is
+     configured).
+2. Confirm: `algopal daemon health --json` shows `data.killSwitch` as `halt` or
+   `flatten` and `data.openOrders` at `0` after a flatten. The human view prints
+   `kill switch halt` (or `flatten`) and `open orders 0`.
+3. Inspect what happened: `algopal risk status --json` (limits, day PnL, kill
+   source), then `algopal orders list --json` and `algopal audit tail --limit 50 --json`.
+4. Hold the switch until the cause is understood. Clearing is always explicit:
+   `algopal kill off --reason "root cause fixed"`, followed by a fresh
+   `algopal daemon health --json` check showing `killSwitch: "off"`, heartbeat
+   fresh and pump healthy.
+5. Never bypass, disable, or weaken risk limits to "get a fill through". If the
+   switch cannot be set, treat it as a severity-1 incident: stop the daemon
+   (`algopal daemon stop`) and do not restart until `doctor --json` is clean.
+
+### R2 — Broker / feed degradation
+
+Signals: `feedLagS` above its threshold, `http429Count` growing, `feed` errors,
+`pumpFailing: true`, or repeated `lastPumpError`.
+
+1. Read `algopal daemon health --json` and record `feedLagS`, `http429Count`,
+   `pumpErrors`, `lastPumpError` (redacted) and `lastPumpErrorAt`.
+2. Check venue pacing: `http429Count > 0` means the token bucket is retrying
+   with backoff (`ap-data::pacing` honours `Retry-After`). **Do not restart in a
+   tight loop** — each restart resets the bucket and can extend a venue ban.
+   Let backoff drain; if errors persist, move to step 3.
+3. Pause new orders if the feed is stale: `algopal kill halt --reason "feed stale"`
+   (same verification as R1).
+4. Restart the daemon once from a clean state: `algopal daemon stop`, then
+   `algopal daemon status` (confirm stopped), then `algopal daemon start`
+   (or `algopal daemon run` in the foreground to watch logs). Confirm heartbeat
+   fresh, `pumpFailing: false`, `feedLagS` back inside threshold.
+5. Only after the feed is healthy and lag is normal: clear the kill switch per
+   R1 step 4. Record the incident facts (venue, error, retry count) in the
+   session notes; never paste API keys or tokens into incident notes.
+
+### R3 — Data corruption and event-store recovery
+
+Signals: `algopal audit verify` exit `2` (`EXIT_BROKEN`), `doctor --json`
+`store.chainIntact: false`, DuckDB query errors, or a crashed process with a
+missing ledger.
+
+1. Stop writing before touching anything: `algopal daemon stop`; confirm
+   `algopal daemon status` reports not running.
+2. Diagnose read-only:
+   - `algopal doctor --json` — inspect `store.exists`, `store.databaseBytes`,
+     `store.walBytes`, `store.schemaVersion`, and `checks` details.
+   - `algopal audit verify --store <ledger.sqlite>` — exit `0` intact, exit `2`
+     broken chain.
+3. Restore from the most recent verified backup into a **new** directory first
+   (never overwrite the only copy):
+   - `algopal backup create --out <backup-dir>` (when the ledger is still
+     readable, capture evidence before repair),
+   - `algopal backup restore --from <backup-dir> --to <fresh-dir>`
+     (add `--force` only when replacing a ledger whose daemon is stopped; a
+     live daemon's ledger is refused without it).
+   `restore` verifies `BACKUP_SHA256SUMS`, rejects path traversal/duplicates/
+   unknown files, writes through temp files, and re-runs `audit verify` on the
+   restored ledger.
+4. If the restored ledger verifies, point the daemon at it explicitly:
+   `algopal daemon run --store <fresh-dir>/ledger.sqlite`, then verify
+   `algopal daemon health --json` and `algopal doctor --json` (with
+   `ALGOPAL_STORE=<fresh-dir>/ledger.sqlite` for the offline checks).
+5. If the chain is broken in both the live ledger and the latest backup, do
+   **not** continue trading on it: preserve the files, keep the kill switch
+   set, and escalate with the `audit verify` output. Never edit SQLite files or
+   delete WAL files by hand.
+
+### R4 — Alerting and notifications
+
+Signals: daemon care alerts (`daemon health` `alerts` non-empty), risk/health
+warnings, or an expected price/webhook notification that never arrived.
+
+1. Inspect current alerts: `algopal daemon health --json` `data.alerts`, and
+   `algopal alerts events --json` (newest first; includes each event's
+   `webhookStatus`). Operational alerts are logged by the daemon and queued in
+   `alerts.jsonl`; price alert rules and events live under the same data
+   directory.
+2. Manage price alert rules (paper analysis only; no orders are placed):
+   - `algopal alerts list --json`
+   - `algopal alerts add BTC/USD price_above 65000 --severity warn --webhook-ref env:AP_ALERT_WEBHOOK`
+     (conditions: `price_above`, `price_below`, `rsi_above`, `rsi_below`,
+     `drawdown_above`; `--cooldown` seconds clamped to 30–86,400, default 300)
+   - `algopal alerts disable <id>` / `algopal alerts enable <id>` /
+     `algopal alerts remove <id>`
+   - `algopal alerts events --json`
+3. Webhook delivery is **off by default**. Enable it only with
+   `[alerts] webhooks_enabled = true` or `ALGOPAL_ALERTS__WEBHOOKS_ENABLED=true`.
+   The destination is resolved at send time from the rule's secret reference:
+   - `env:<VAR>` reads the environment variable `VAR` (preferred for
+     containers/CI);
+   - `keyring:<name>` reads the OS keyring entry `<name>` via the configured
+     secret store (`ALGOPAL_SECRET_<NAME>` env fallback applies).
+   Rules store only the reference. Never put a URL containing a token in
+   `rules.json`, chat, logs, or `OPERATIONS.md`.
+4. Delivery outcomes appear in each event's `webhookStatus`:
+   `PENDING` (dispatch worker in flight), `SENT_200` (2xx), `HTTP_<code>`,
+   `DELIVERY_FAILED` (timeout/connection, 4 s timeout, **no retries**),
+   `DISABLED`, `SECRET_UNAVAILABLE` (missing env/keyring entry), or
+   `BLOCKED_INVALID_HOST` (destination not allow-listed or not HTTPS).
+   Allowed hosts: `discord.com`, `discordapp.com`, `api.telegram.org`,
+   `hooks.slack.com`; HTTP, credentials in URL, and other ports are refused.
+5. If a webhook secret is missing or leaked: recreate the keyring entry or
+   rotate the environment value, add a replacement rule with the new
+   `--webhook-ref` if the name changed, and remove the old rule. Tokens are
+   never printed by `alerts list`/`events`; if a URL was ever written inline,
+   treat the token as compromised and revoke it at the provider. For
+   device/token authentication issues with the app tier, rotate the app token
+   with `algopal daemon rotate-auth` while the daemon is stopped.
+6. Verify recovery: send a known trigger by adding a rule near the current
+   mark, `algopal mark set <SYMBOL> <PRICE>` in the sandbox (paper only), and
+   confirm a new event appears with the expected `webhookStatus` and
+   `triggerCount` increments once per cooldown window.
+
+---
+
+## 3. Dry-run verification checklist
+
+Run these against an isolated sandbox before relying on the runbooks:
+
+| Runbook | Dry-run check |
+| --- | --- |
+| R1 | `algopal kill halt --reason "drill"` → `algopal daemon health --json` shows `killSwitch == "halt"`; `algopal kill off --reason "drill done"` restores `"off"`. |
+| R2 | `algopal daemon health --json` includes `feedLagS`, `http429Count`, `pumpFailing`, `lastPumpError`, `lastPumpErrorAt`, `ledger.appendP95UpperMs`; stop + start daemon keeps all keys. |
+| R3 | `algopal backup create --out <scratch>/bak`; `algopal backup restore --from <scratch>/bak --to <scratch>/restored`; `algopal audit verify --store <scratch>/restored/ledger.sqlite` exits `0`. |
+| R4 | `algopal alerts add` / `list` / `disable` / `enable` / `remove` / `events` round-trip; `doctor --json` lists `tokens.orphanedCount`; a sandbox daemon price alert fires exactly once per cooldown and records `webhookStatus: "DISABLED"` when webhooks are off. |
+
+Automated regression coverage lives in `crates/ap-cli/tests/doctor.rs`,
+`crates/ap-cli/tests/daemon_health.rs`, `crates/ap-cli/tests/price_alerts.rs`
+(including the mock webhook delivery unit test in
+`crates/ap-cli/src/commands/alerts.rs`), `crates/ap-cli/tests/backup_commands.rs`,
+and `crates/ap-cli/tests/ledger_commands.rs`.

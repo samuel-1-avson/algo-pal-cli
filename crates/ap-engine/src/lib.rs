@@ -27,6 +27,7 @@
 //! - A bot evaluates a bounded window and is blind to anything after its tail
 //!   (D-076).
 
+pub mod alerts;
 pub mod bars;
 pub mod bot;
 pub mod bus;

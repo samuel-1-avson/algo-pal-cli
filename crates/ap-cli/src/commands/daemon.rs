@@ -90,7 +90,7 @@ use ap_engine::{
     BotControl, BotRecord, BotSize, BotSpec, BotState, Engine, EngineStatus, RegistryError,
     RegistryFile,
 };
-use ap_oms::{OmsService, TradePrint};
+use ap_oms::{OmsService, QuoteSource, TradePrint};
 use ap_strategy::StrategyId;
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -632,6 +632,7 @@ pub struct Core {
     started_at: Timestamp,
     health: Mutex<Health>,
     alerts: Mutex<Alerts>,
+    price_alerts: Mutex<super::alerts::AlertHub>,
     /// When the feed last brought anything, Unix milliseconds.
     heard_at: AtomicI64,
     shutdown: Arc<Shutdown>,
@@ -698,6 +699,16 @@ impl Core {
             live = parts.live,
             "configured live bar source"
         );
+        let alerts_directory = parts
+            .context
+            .store_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("alerts");
+        let price_alerts = super::alerts::AlertHub::new(
+            alerts_directory,
+            parts.context.config.alerts.webhooks_enabled,
+        );
         Self {
             service: Mutex::new(parts.service),
             engine: Mutex::new(parts.engine),
@@ -710,6 +721,7 @@ impl Core {
             started_at,
             health: Mutex::new(Health::default()),
             alerts: Mutex::default(),
+            price_alerts: Mutex::new(price_alerts),
             heard_at: AtomicI64::new(started_at.as_millisecond()),
             shutdown: parts.shutdown,
             live: parts.live,
@@ -744,6 +756,30 @@ impl Core {
         let protected = self.protect_positions(now);
         let fault = result.err().or(routed.err()).or(protected.err());
         lock_health(&self.health).tick(drained, fault, now);
+        self.evaluate_price_alerts(now);
+    }
+
+    /// Evaluates persisted price alert rules against current marks and drawdown.
+    fn evaluate_price_alerts(&self, now: Timestamp) {
+        let quote = |symbol: &str| {
+            self.quotes
+                .quote(symbol)
+                .ok()
+                .flatten()
+                .and_then(|quote| quote.price)
+                .map(Price::amount)
+        };
+        let drawdown_pct = self.service.try_lock().ok().and_then(|service| {
+            let account = *service.account();
+            let projection = service.projection();
+            projection
+                .to_portfolio_state(&account)
+                .ok()
+                .map(|portfolio| portfolio.drawdown_pct)
+        });
+        if let Ok(mut hub) = self.price_alerts.lock() {
+            hub.evaluate(now.as_millisecond(), quote, drawdown_pct);
+        }
     }
 
     /// Looks for what needs a person, and returns what is news.
@@ -1012,7 +1048,10 @@ impl Core {
     }
 
     fn health_json(&self) -> Value {
-        let alerts = lock_alerts(&self.alerts).active();
+        let mut alerts = lock_alerts(&self.alerts).active();
+        if let Ok(hub) = self.price_alerts.lock() {
+            alerts.extend(hub.recent_alerts());
+        }
         let health = lock_health(&self.health);
         let now = now_ms().as_millisecond();
         let started_at = self.started_at.as_millisecond();

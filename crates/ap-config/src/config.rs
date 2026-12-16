@@ -121,6 +121,9 @@ pub struct AlertsConfig {
     /// How much of a loss limit may be used up before the first alert, in percent
     /// of that limit. At 100 the first alert says that the limit is reached.
     pub loss_warning_pct: f64,
+    /// Whether price alert rules may POST a trigger to their configured webhook
+    /// secret reference. Off by default: triggered events are still recorded.
+    pub webhooks_enabled: bool,
 }
 
 impl Default for AlertsConfig {
@@ -128,6 +131,7 @@ impl Default for AlertsConfig {
         Self {
             desktop: true,
             loss_warning_pct: 80.0,
+            webhooks_enabled: false,
         }
     }
 }
@@ -696,6 +700,7 @@ mod tests {
         assert_eq!(config.risk.max_gross_leverage, 1.0);
         assert!(config.alerts.desktop);
         assert_eq!(config.alerts.loss_warning_pct, 80.0);
+        assert!(!config.alerts.webhooks_enabled);
         assert_eq!(config.ai.default_provider, "anthropic");
         assert_eq!(config.ai.monthly_budget_usd, 25);
         assert_eq!(

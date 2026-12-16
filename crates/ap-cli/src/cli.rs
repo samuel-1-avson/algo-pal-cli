@@ -178,6 +178,8 @@ pub enum Command {
     Secrets(SecretsArgs),
     /// Report build and environment health.
     Doctor(DoctorArgs),
+    /// Manage price alert rules and read triggered events (never places orders).
+    Alerts(AlertsArgs),
     /// Print shell completion scripts.
     Completions(CompletionsArgs),
 }
@@ -199,7 +201,70 @@ pub struct DoctorArgs {
     pub clean_tokens: bool,
 }
 
-/// `algopal engine <action>`.
+/// `algopal alerts`: price alert rules and triggered events. Never places orders.
+#[derive(Debug, Clone, Args)]
+pub struct AlertsArgs {
+    /// Alert action to run.
+    #[command(subcommand)]
+    pub command: AlertCommand,
+    /// Ledger file whose data directory holds alert rules and events.
+    #[arg(long, global = true)]
+    pub store: Option<PathBuf>,
+}
+
+/// Price alert actions.
+#[derive(Debug, Clone, Subcommand)]
+pub enum AlertCommand {
+    /// List configured alert rules.
+    List,
+    /// Add a price alert rule.
+    Add(AlertsAddArgs),
+    /// Enable a disabled alert rule.
+    Enable(AlertsIdArgs),
+    /// Disable an alert rule without deleting it.
+    Disable(AlertsIdArgs),
+    /// Delete an alert rule (its recorded events stay).
+    Remove(AlertsIdArgs),
+    /// List triggered alert events, newest first.
+    Events(AlertsEventsArgs),
+}
+
+/// Fields of `algopal alerts add`.
+#[derive(Debug, Clone, Args)]
+pub struct AlertsAddArgs {
+    /// Symbol to watch (for example `BTC` or `BTC/USD`).
+    pub symbol: String,
+    /// Condition: `price_above`, `price_below`, `rsi_above`, `rsi_below`, `drawdown_above`.
+    pub condition: String,
+    /// Threshold (price, RSI points, or drawdown percent).
+    pub threshold: String,
+    /// Severity: `info`, `warn`, or `critical`.
+    #[arg(long, default_value = "warn")]
+    pub severity: String,
+    /// Seconds before the rule can trigger again (clamped to 30-86400; default 300).
+    #[arg(long)]
+    pub cooldown: Option<u32>,
+    /// Webhook destination secret reference: `env:NAME` or `keyring:name`.
+    #[arg(long = "webhook-ref")]
+    pub webhook_ref: Option<String>,
+}
+
+/// Fields naming one alert rule.
+#[derive(Debug, Clone, Args)]
+pub struct AlertsIdArgs {
+    /// Alert rule identifier.
+    pub id: String,
+}
+
+/// Fields of `algopal alerts events`.
+#[derive(Debug, Clone, Args)]
+pub struct AlertsEventsArgs {
+    /// Maximum events to return, newest first.
+    #[arg(long, default_value_t = 50)]
+    pub limit: usize,
+}
+
+/// Fields of `algopal engine <action>`.
 #[derive(Debug, Clone, Args)]
 pub struct EngineArgs {
     /// Engine action to run.
@@ -1539,8 +1604,9 @@ mod tests {
 
     /// Every top-level noun in `TARGET_ARCHITECTURE` section 10.2 plus the
     /// Phase 2 `calendar` noun.
-    const NOUNS: [&str; 37] = [
+    const NOUNS: [&str; 38] = [
         "tui",
+        "alerts",
         "live",
         "sql",
         "daemon",
@@ -1865,6 +1931,24 @@ mod tests {
             &["sc", "BTC"],
             &["doctor"],
             &["doctor", "--online"],
+            &["alerts", "list"],
+            &[
+                "alerts",
+                "add",
+                "BTC/USD",
+                "price_above",
+                "65000",
+                "--severity",
+                "warn",
+                "--cooldown",
+                "300",
+                "--webhook-ref",
+                "env:DISCORD_WEBHOOK",
+            ],
+            &["alerts", "enable", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            &["alerts", "disable", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            &["alerts", "remove", "01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            &["alerts", "events", "--limit", "10"],
             &["completions", "bash"],
             &["completions", "zsh"],
             &["completions", "fish"],
