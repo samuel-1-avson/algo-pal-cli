@@ -149,6 +149,7 @@ pub async fn run(args: &DaemonArgs, out: &mut Output) -> Result<Dispatched, CliE
     match &args.command {
         DaemonCommand::Run(args) => serve_store(args, out).await,
         DaemonCommand::Status(args) => status(args, out),
+        DaemonCommand::Health(args) => health(args, out),
         DaemonCommand::RotateAuth(args) => rotate_auth(args, out).await,
         DaemonCommand::Stop(args) => stop(args, out),
         DaemonCommand::Start(args) => daemon_start::start(args, out).await,
@@ -1013,14 +1014,27 @@ impl Core {
     fn health_json(&self) -> Value {
         let alerts = lock_alerts(&self.alerts).active();
         let health = lock_health(&self.health);
+        let now = now_ms().as_millisecond();
+        let started_at = self.started_at.as_millisecond();
+        let heartbeat_at = health
+            .last_tick_at
+            .as_ref()
+            .map_or(started_at, |at| at.as_millisecond());
+        let uptime_ms = (now - started_at).max(0);
+        let wal_bytes = store_wal_bytes(&self.context.store_path);
         json!({
+            "schemaVersion": 1,
             "ok": true,
+            "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
             "endpoint": self.endpoint.as_str(),
             "store": path_text(&self.context.store_path),
             "account": self.context.account.to_string(),
             "barSource": self.context.config.data.bar_source.as_str(),
-            "startedAt": self.started_at.as_millisecond(),
+            "startedAt": started_at,
+            "uptimeMs": uptime_ms,
+            "heartbeatAt": heartbeat_at,
+            "walBytes": wal_bytes,
             "pumps": health.pumps,
             "events": health.events,
             "lastPumpError": health.last_fault.as_ref().map(|fault| fault.message.as_str()),
@@ -1755,6 +1769,97 @@ fn status(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         ))?;
     }
     Ok(Dispatched::done(health))
+}
+
+/// Report daemon health for monitoring.
+///
+/// Composes the daemon's own health reply with the risk state and the resting
+/// order count, so one document answers whether the daemon is alive, how fresh
+/// its pump heartbeat is and what the kill switch is set to. Every field is
+/// read-only; this never changes the ledger or the engine.
+fn health(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliError> {
+    let context = LedgerContext::resolve(args.store.as_deref())?;
+    let endpoint = endpoint_for(&context);
+    if !ipc::is_live(&endpoint) {
+        let ending = Ending::of(&context.store_path).words();
+        let ending = ending.map_or_else(String::new, |words| format!("; {words}"));
+        return Ok(Dispatched::failure(
+            CliError::new(
+                ErrorKind::Config,
+                format!("no daemon owns {}{ending}", path_text(&context.store_path)),
+            ),
+            EXIT_STATE,
+        ));
+    }
+    let health = ipc::call_blocking(&endpoint, "system.health", &json!({})).map_err(transport)?;
+    let risk = ipc::call_blocking(&endpoint, "risk.status", &json!({})).map_err(transport)?;
+    let every = json!({ "all": false });
+    let orders = ipc::call_blocking(&endpoint, "account.orders", &every).map_err(transport)?;
+    let now = now_ms().as_millisecond();
+    let started_at = health["startedAt"].as_i64();
+    let heartbeat_at = health["heartbeatAt"].as_i64().or(started_at);
+    let uptime_ms = started_at.map_or(0, |at| now.saturating_sub(at));
+    let heartbeat_age_ms = heartbeat_at.map_or(0, |at| now.saturating_sub(at));
+    let kill_switch = risk["killSwitch"].as_str().unwrap_or("unknown");
+    let open_orders = orders["data"]["orders"].as_array().map_or(0, Vec::len);
+    let alert_count = health["alerts"].as_array().map_or(0, Vec::len);
+    let data = json!({
+        "schemaVersion": 1,
+        "ok": health["ok"],
+        "running": true,
+        "pid": health["pid"],
+        "endpoint": health["endpoint"],
+        "store": health["store"],
+        "account": health["account"],
+        "version": health["version"],
+        "startedAt": health["startedAt"],
+        "uptimeMs": uptime_ms,
+        "heartbeatAt": heartbeat_at,
+        "heartbeatAgeMs": heartbeat_age_ms,
+        "pumps": health["pumps"],
+        "events": health["events"],
+        "pumpErrors": health["pumpErrors"],
+        "pumpFailing": health["pumpFailing"],
+        "lastPumpError": health["lastPumpError"],
+        "lastPumpErrorAt": health["lastPumpErrorAt"],
+        "feed": health["feed"],
+        "history": health["history"],
+        "barSource": health["barSource"],
+        "killSwitch": kill_switch,
+        "openOrders": open_orders,
+        "walBytes": health["walBytes"],
+        "alerts": health["alerts"],
+    });
+    out.text(&format!(
+        "daemon running on {}  pid {}  uptime {}",
+        endpoint.as_str(),
+        health["pid"],
+        uptime_text(uptime_ms)
+    ))?;
+    out.text(&format!(
+        "heartbeat {heartbeat_age_ms} ms ago  kill switch {kill_switch}  open orders {open_orders}  alerts {alert_count}"
+    ))?;
+    Ok(Dispatched::done(data))
+}
+
+/// Size of the SQLite write-ahead log next to a ledger, or zero when none exists.
+fn store_wal_bytes(store: &Path) -> u64 {
+    let mut wal = store.as_os_str().to_os_string();
+    wal.push("-wal");
+    std::fs::metadata(wal).map_or(0, |meta| meta.len())
+}
+
+/// Compact duration for health lines, such as `42s` or `2m 05s`.
+fn uptime_text(millis: i64) -> String {
+    let seconds = u64::try_from(millis.max(0)).unwrap_or(0) / 1_000;
+    let (hours, minutes, secs) = (seconds / 3_600, (seconds / 60) % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs:02}s")
+    } else {
+        format!("{secs}s")
+    }
 }
 
 /// Rotate the IPC keys of the daemon owning `args`. The daemon swaps the token

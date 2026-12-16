@@ -234,6 +234,9 @@ pub enum DaemonCommand {
     Stop(DaemonStoreArgs),
     /// Report daemon health.
     Status(DaemonStoreArgs),
+    /// Report daemon health for monitoring: uptime, heartbeat age, kill switch
+    /// and open orders in one document.
+    Health(DaemonStoreArgs),
     /// Rotate every IPC client key; current callers drain during a grace period.
     RotateAuth(DaemonStoreArgs),
     /// Print or follow the daemon log.
@@ -1634,6 +1637,7 @@ mod tests {
             &["daemon", "start"],
             &["daemon", "stop"],
             &["daemon", "status"],
+            &["daemon", "health"],
             &["daemon", "logs", "--follow"],
             &["quote", "BTC/USD", "ETH/USD", "SPY"],
             &["quote", "BTC/USD", "--provider", "hyperliquid"],

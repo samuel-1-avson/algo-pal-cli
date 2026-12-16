@@ -40,6 +40,8 @@ pub(super) struct Health {
     /// Which running bots lack bars from before they started or from a gap since,
     /// and why, for as long as they do.
     pub(super) history: Option<String>,
+    /// When the pump last completed a tick, the daemon's own liveness stamp.
+    pub(super) last_tick_at: Option<Timestamp>,
 }
 
 impl Health {
@@ -61,6 +63,7 @@ impl Health {
     /// Records the outcome of one tick: its venue events and its fault, if any.
     pub(super) fn tick(&mut self, events: usize, fault: Option<String>, at: Timestamp) {
         self.pumps = self.pumps.saturating_add(1);
+        self.last_tick_at = Some(at);
         self.events = self
             .events
             .saturating_add(u64::try_from(events).unwrap_or(u64::MAX));
