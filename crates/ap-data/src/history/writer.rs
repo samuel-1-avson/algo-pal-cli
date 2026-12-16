@@ -228,14 +228,14 @@ fn write_partition(directory: &Path, bars: &[&Bar]) -> Result<usize, HistoryErro
 ///
 /// ZSTD with the crate default level keeps parts small while staying lossless;
 /// the exact decimal strings round-trip bit for bit.
-fn writer_properties() -> WriterProperties {
+pub(super) fn writer_properties() -> WriterProperties {
     WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::default()))
         .build()
 }
 
 /// Writes the batch and finalizes the Parquet footer, returning the file.
-fn write_and_close(
+pub(super) fn write_and_close(
     mut writer: ArrowWriter<File>,
     batch: &RecordBatch,
 ) -> Result<File, HistoryError> {
@@ -254,7 +254,7 @@ fn write_and_close(
 /// writers. A part name is reserved only when it is absent, and names include
 /// the process id, so a file at the reserved name can only be a stale leftover
 /// from an interrupted run.
-fn publish_part(temporary: &Path, part: &Path) -> io::Result<()> {
+pub(super) fn publish_part(temporary: &Path, part: &Path) -> io::Result<()> {
     let mut last_error = match fs::rename(temporary, part) {
         Ok(()) => return Ok(()),
         Err(error) => error,

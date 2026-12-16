@@ -339,6 +339,7 @@ fn launch_tui(
         return Ok(ExitCode::SUCCESS);
     }
     let history_root = commands::discover_history_root()?;
+    spawn_history_compact(history_root.clone());
     if startup.live.as_ref().is_some_and(|live| live.universe) {
         spawn_universe_warm(history_root.clone());
     }
@@ -385,6 +386,17 @@ fn spawn_universe_warm(root: std::path::PathBuf) {
                 Err(error) => format!("history warm failed: {error}"),
             };
             let _ = std::fs::write(root.join("warm-universe.log"), format!("{line}\n"));
+        });
+}
+
+/// Compacts completed previous days' Parquet history parts on TUI startup
+/// without blocking rendering or touching active/young parts (`T-05` / `B-64`).
+fn spawn_history_compact(root: std::path::PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("ap-history-compact".to_owned())
+        .spawn(move || {
+            let options = ap_data::CompactionOptions::new(ap_core::Clock::now(&ap_core::WallClock));
+            let _ = ap_data::HistoryStore::new(root).compact(&options);
         });
 }
 

@@ -126,6 +126,7 @@ fn open_core(root: &Path, live: bool) -> Core {
         quotes,
         registry: InstrumentRegistry::load().unwrap(),
         endpoint: endpoint_for(&context),
+        history_root: None,
         context,
         shutdown: Arc::new(Shutdown::default()),
         live,

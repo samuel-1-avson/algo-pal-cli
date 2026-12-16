@@ -6,15 +6,19 @@
 //! [`BACKFILL_PAGE_SPACING`], so a long range never turns into an unpaced burst
 //! of venue calls. Nothing here touches an order, account, or credential path.
 
+use std::time::Duration;
+
 use ap_config::AppPaths;
 use ap_core::enums::AssetClass;
 use ap_core::{Clock, WallClock};
-use ap_data::{BackfillRequest, HistoryError, HistoryStore, UniverseEntry};
+use ap_data::{BackfillRequest, CompactionOptions, HistoryError, HistoryStore, UniverseEntry};
 use serde_json::json;
 use tokio::task::spawn_blocking;
 
 use super::{ProviderSet, backfill_page, canonical_symbol, parse_date, parse_timeframe};
-use crate::cli::{BackfillArgs, DataArgs, DataCommand, ProviderChoice, SymbolsArgs, WarmArgs};
+use crate::cli::{
+    BackfillArgs, CompactArgs, DataArgs, DataCommand, ProviderChoice, SymbolsArgs, WarmArgs,
+};
 use crate::error::{CliError, ErrorKind};
 use crate::output::{Outcome, Output};
 
@@ -27,9 +31,63 @@ use crate::output::{Outcome, Output};
 pub async fn run(args: &DataArgs, out: &mut Output) -> Result<Outcome, CliError> {
     match &args.command {
         DataCommand::Backfill(backfill) => backfill_history(backfill, out).await,
+        DataCommand::Compact(compact) => compact_history(compact, out).await,
         DataCommand::Symbols(symbols) => list_symbols(symbols, out),
         DataCommand::Warm(warm) => warm_history(warm, out).await,
     }
+}
+
+/// Run `data compact`: merge aged Parquet parts into one file per partition per
+/// completed UTC day and optionally prune bars beyond `--retention-days`.
+async fn compact_history(args: &CompactArgs, out: &mut Output) -> Result<Outcome, CliError> {
+    let root = super::discover_history_root()?;
+    let mut options = CompactionOptions::new(WallClock.now())
+        .with_min_age(Duration::from_secs(args.min_age))
+        .with_skip_open_day(!args.include_today)
+        .with_dry_run(args.dry_run);
+    if let Some(days) = args.retention_days {
+        options = options.with_retention_days(days);
+    }
+
+    let store_root = root.clone();
+    let opts = options.clone();
+    let report = spawn_blocking(move || HistoryStore::new(store_root).compact(&opts))
+        .await
+        .map_err(|error| {
+            CliError::new(
+                ErrorKind::Config,
+                format!("history compaction task failed: {error}"),
+            )
+        })?
+        .map_err(|error| history_error(&error))?;
+
+    let prefix = if args.dry_run {
+        "history compact (dry-run)"
+    } else {
+        "history compact"
+    };
+    out.text(&format!(
+        "{prefix}: scanned {} partitions, compacted {}, merged {} -> {} files ({} rows, {} deduplicated, {} pruned)",
+        report.partitions_scanned,
+        report.partitions_compacted,
+        report.files_merged,
+        report.files_written,
+        report.rows_written,
+        report.rows_deduplicated,
+        report.rows_pruned,
+    ))?;
+    out.text(&format!("history root: {}", root.display()))?;
+
+    Ok(Outcome::Done {
+        data: json!({
+            "root": root.to_string_lossy(),
+            "dryRun": args.dry_run,
+            "minAgeSeconds": args.min_age,
+            "includeToday": args.include_today,
+            "retentionDays": args.retention_days,
+            "report": report,
+        }),
+    })
 }
 
 /// Run `data warm`: fill `1m` history for every tape symbol, at venue pace.

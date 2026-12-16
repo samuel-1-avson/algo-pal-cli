@@ -416,10 +416,29 @@ pub struct DataArgs {
 pub enum DataCommand {
     /// Download historical bars into the local history store.
     Backfill(BackfillArgs),
+    /// Compact partitioned Parquet history into one file per partition per UTC day.
+    Compact(CompactArgs),
     /// List the symbol universe and the venue spellings of each symbol.
     Symbols(SymbolsArgs),
     /// Fill one day of `1m` history for every symbol the public tape streams.
     Warm(WarmArgs),
+}
+
+/// Options of `data compact`.
+#[derive(Debug, Args)]
+pub struct CompactArgs {
+    /// Skip Parquet parts modified more recently than this many seconds (default 1 hour).
+    #[arg(long, value_name = "SECONDS", default_value_t = 3_600)]
+    pub min_age: u64,
+    /// Optional retention window in UTC days; prune bars older than today - DAYS.
+    #[arg(long, value_name = "DAYS")]
+    pub retention_days: Option<u32>,
+    /// Also compact aged parts belonging to today's still-open UTC day.
+    #[arg(long)]
+    pub include_today: bool,
+    /// Report what compaction would change without writing or deleting files.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// Options of `data warm`.

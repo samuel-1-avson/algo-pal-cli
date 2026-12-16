@@ -319,6 +319,8 @@ fn governance_job_runs_on_schedule_in_the_daemon_and_emits_metrics() {
             "daily_reconciliation",
             "retention_compaction",
             "wal_checkpoint",
+            "history_compaction",
+            "data.compaction_done",
         ]
         .iter()
         .all(|job| text.contains(job))
@@ -328,8 +330,12 @@ fn governance_job_runs_on_schedule_in_the_daemon_and_emits_metrics() {
         std::thread::sleep(Duration::from_millis(200));
     }
     assert!(
-        text.matches("governance.job_completed").count() >= 3,
-        "all three scheduled governance jobs must log completion:\n{text}"
+        text.matches("governance.job_completed").count() >= 4,
+        "all four scheduled governance jobs must log completion:\n{text}"
+    );
+    assert!(
+        text.contains("data.compaction_done"),
+        "compaction event missing:\n{text}"
     );
     assert!(
         text.contains("store.append_ms"),

@@ -246,20 +246,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
         "daemon started"
     );
     let record = begin_record(&context.store_path, out)?;
-    // An order the venue cannot take back can neither fill nor be canceled
-    // there. This process owns the ledger from here on, so it closes the record.
-    match service.settle_skipped_orders(now_ms()) {
-        Ok(settled) => {
-            for order in settled {
-                tracing::warn!(order = %order.order_id, reason = %order.reason, "order canceled at startup");
-                out.text(&format!(
-                    "order {} canceled at startup: {}",
-                    order.order_id, order.reason
-                ))?;
-            }
-        }
-        Err(error) => tracing::error!(%error, "orders from the last run could not be settled"),
-    }
+    settle_startup_orders(&mut service, out)?;
     let shutdown = Arc::new(Shutdown::default());
     let core = Arc::new(Core::new(Parts {
         service,
@@ -269,6 +256,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
         registry,
         context,
         endpoint,
+        history_root: resolve_daemon_history_root(args),
         shutdown: Arc::clone(&shutdown),
         live: args.live,
     }));
@@ -286,10 +274,11 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
             spec.venue.label()
         )
     });
-    let windows_task = match &feed_spec {
-        Some(spec) => start_windows(&core, spec.venue, out)?,
-        None => None,
-    };
+    let windows_task = feed_spec
+        .as_ref()
+        .map(|spec| start_windows(&core, spec.venue, out))
+        .transpose()?
+        .flatten();
     let (feed_tx, feed_rx) = watch::channel(false);
     let feed_task = feed_spec.map(|spec| {
         let ingest: Arc<dyn feed::Ingest> = core.clone();
@@ -533,6 +522,22 @@ fn run_governance(core: &Core) {
             checkpoint.busy, checkpoint.checkpointed_frames, checkpoint.log_frames
         ))
     });
+    if let Some(history_root) = core.history_root.clone() {
+        run_governance_job(core, "history_compaction", move |_| {
+            let options = ap_data::CompactionOptions::new(now_ms());
+            let report = ap_data::HistoryStore::new(history_root)
+                .compact(&options)
+                .map_err(|error| error.to_string())?;
+            Ok(format!(
+                "partitionsCompacted={}, filesMerged={}, filesWritten={}, skippedYoung={}, skippedOpenDay={}",
+                report.partitions_compacted,
+                report.files_merged,
+                report.files_written,
+                report.skipped_young,
+                report.skipped_open_day
+            ))
+        });
+    }
     if let Ok(service) = core.service.lock() {
         let bytes = service.projection_memory_bytes();
         let seq = service.projection().last_seq();
@@ -622,6 +627,7 @@ pub struct Core {
     registry: InstrumentRegistry,
     context: LedgerContext,
     endpoint: Endpoint,
+    history_root: Option<std::path::PathBuf>,
     started_at: Timestamp,
     health: Mutex<Health>,
     alerts: Mutex<Alerts>,
@@ -630,6 +636,38 @@ pub struct Core {
     shutdown: Arc<Shutdown>,
     /// Whether a venue feed supplies the trades; see [`Core::mark_set`].
     live: bool,
+}
+
+/// Closes any orders from a previous run that the venue cannot resume.
+fn settle_startup_orders(service: &mut OmsService, out: &mut Output) -> Result<(), CliError> {
+    match service.settle_skipped_orders(now_ms()) {
+        Ok(settled) => {
+            for order in settled {
+                tracing::warn!(order = %order.order_id, reason = %order.reason, "order canceled at startup");
+                out.text(&format!(
+                    "order {} canceled at startup: {}",
+                    order.order_id, order.reason
+                ))?;
+            }
+        }
+        Err(error) => tracing::error!(%error, "orders from the last run could not be settled"),
+    }
+    Ok(())
+}
+
+/// Resolves the Parquet history root for startup/daily daemon compaction,
+/// skipping it when running an isolated `--store <path>` without history env.
+fn resolve_daemon_history_root(args: &DaemonRunArgs) -> Option<std::path::PathBuf> {
+    if args.store.store.is_none()
+        || std::env::var_os("ALGOPAL_HISTORY_DIR").is_some()
+        || std::env::var_os("ALGOPAL_DATA_DIR").is_some()
+    {
+        ap_config::AppPaths::discover()
+            .ok()
+            .map(|paths| paths.history_dir)
+    } else {
+        None
+    }
 }
 
 /// The pieces `serve_store` opens before the daemon starts serving.
@@ -641,6 +679,7 @@ struct Parts {
     registry: InstrumentRegistry,
     context: LedgerContext,
     endpoint: Endpoint,
+    history_root: Option<std::path::PathBuf>,
     shutdown: Arc<Shutdown>,
     live: bool,
 }
@@ -656,6 +695,7 @@ impl Core {
             registry: parts.registry,
             context: parts.context,
             endpoint: parts.endpoint,
+            history_root: parts.history_root,
             started_at,
             health: Mutex::new(Health::default()),
             alerts: Mutex::default(),

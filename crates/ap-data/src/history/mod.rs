@@ -73,6 +73,7 @@
 
 #![allow(clippy::module_name_repetitions)]
 
+mod compact;
 mod query;
 mod schema;
 mod writer;
@@ -94,6 +95,7 @@ use crate::types::{BackfillRequest, Bar};
 
 use self::schema::validate_symbol;
 
+pub use compact::{CompactionOptions, CompactionReport, DEFAULT_COMPACT_MIN_AGE};
 pub use schema::validate_read_only_sql;
 
 /// Maximum number of page requests one [`backfill_paged`] call will issue.
