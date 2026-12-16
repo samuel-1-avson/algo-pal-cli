@@ -99,12 +99,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = std::io::stdout();
     writeln!(out, "init_ms={init_ms:.3}")?;
     for (name, state) in [
-        ("default", default),
-        ("markets_loaded", markets),
-        ("research_loaded", research),
-        ("chrome_full", chrome),
+        ("default", Box::new(default)),
+        ("markets_loaded", Box::new(markets)),
+        ("research_loaded", Box::new(research)),
+        ("chrome_full", Box::new(chrome)),
     ] {
-        let line = measure(name, state)?;
+        let line = measure(name, *state)?;
         writeln!(out, "{line}")?;
     }
     Ok(())

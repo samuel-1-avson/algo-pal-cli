@@ -92,6 +92,27 @@ pub enum Effect {
     /// Ask the daemon of this ledger to halt trading, as the app, and answer
     /// with [`Action::KillSwitchAnswered`] (D-112).
     HaltTrading(std::path::PathBuf),
+    /// Preview one paper order as the app; answers with [`Action::OrderPreviewAnswered`].
+    OrderPreview {
+        /// Ledger whose daemon owns the paper account.
+        ledger: std::path::PathBuf,
+        /// `order.preview` parameters.
+        params: serde_json::Value,
+    },
+    /// Confirm one approved paper intent as the app; answers with [`Action::OrderConfirmAnswered`].
+    OrderConfirm {
+        /// Ledger whose daemon owns the paper account.
+        ledger: std::path::PathBuf,
+        /// The pre-created intent id to confirm.
+        intent_id: String,
+    },
+    /// Cancel one working paper order as the app; answers with [`Action::OrderCancelAnswered`].
+    OrderCancel {
+        /// Ledger whose daemon owns the paper account.
+        ledger: std::path::PathBuf,
+        /// The order id to cancel.
+        order_id: String,
+    },
     /// Render the last backtest report to an offline HTML tearsheet (`F7`).
     ///
     /// Dispatched on a blocking worker because it formats and writes the file;
@@ -1018,6 +1039,72 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             kill_answered(state, answer);
             Vec::new()
         }
+        Action::OrderTicketRequested => {
+            if ticket_ledger(state).is_none() {
+                let option = state.daemon().store_option();
+                state.notify(
+                    ToastSeverity::Warning,
+                    &format!(
+                        "NO ORDER TICKET: start the daemon on this ledger, or use algopal order preview{option}; \
+                         not connected to the daemon"
+                    ),
+                );
+                return Vec::new();
+            }
+            let symbol = state.selected_watch_symbol().unwrap_or("BTC/USD");
+            state.open_order_ticket(symbol);
+            Vec::new()
+        }
+        Action::OrderTicketInput(character) => {
+            state.ticket_mut().type_char(character);
+            Vec::new()
+        }
+        Action::OrderTicketBackspace => {
+            state.ticket_mut().backspace();
+            Vec::new()
+        }
+        Action::OrderTicketUp => {
+            state.ticket_mut().up();
+            Vec::new()
+        }
+        Action::OrderTicketDown => {
+            state.ticket_mut().down();
+            Vec::new()
+        }
+        Action::OrderTicketLeft => {
+            state.ticket_mut().left();
+            Vec::new()
+        }
+        Action::OrderTicketRight => {
+            state.ticket_mut().right();
+            Vec::new()
+        }
+        Action::OrderTicketSubmit => submit_order_ticket(state),
+        Action::OrderTicketProceed => {
+            state.ticket_mut().proceed();
+            Vec::new()
+        }
+        Action::OrderTicketConfirmSubmit => submit_order_confirm(state),
+        Action::OrderTicketCancelMode => {
+            state.ticket_mut().begin_cancel();
+            Vec::new()
+        }
+        Action::OrderTicketClose => {
+            state.ticket_mut().close();
+            Vec::new()
+        }
+        Action::OrderPreviewAnswered(answer) => {
+            state.ticket_mut().preview_answered(answer);
+            Vec::new()
+        }
+        Action::OrderConfirmAnswered(answer) => {
+            state.ticket_mut().confirm_answered(answer);
+            Vec::new()
+        }
+        Action::OrderCancelAnswered(answer) => {
+            state.ticket_mut().cancel_answered(answer);
+            Vec::new()
+        }
         Action::AiTerminalRequested => {
             state.notify(
                 ToastSeverity::Info,
@@ -1072,6 +1159,89 @@ const fn chrome_action(hit: ChromeHit) -> Action {
 /// The open exec log wins. Otherwise the Markets matrix chart and the Research
 /// report are copyable. Anything else warns in a toast and emits no effect.
 /// Sends the halt once `HALT` has been typed; any other text keeps the box open.
+/// The ledger a ticket call may go to, when a daemon is watching it.
+fn ticket_ledger(state: &AppState) -> Option<std::path::PathBuf> {
+    if matches!(state.daemon_link(), crate::daemon::DaemonLink::Absent) {
+        return None;
+    }
+    state.daemon().ledger().map(|ledger| ledger.path.clone())
+}
+
+fn ticket_no_daemon(state: &mut AppState, what: &str) {
+    state.ticket_mut().close();
+    let option = state.daemon().store_option();
+    state.notify(
+        ToastSeverity::Warning,
+        &format!(
+            "NOT SENT ({what}): the ticket is closed and nothing reached a daemon; \
+             run algopal order preview{option} from the command line"
+        ),
+    );
+}
+
+/// Validates the open ticket and emits the request its stage calls for.
+fn submit_order_ticket(state: &mut AppState) -> Vec<Effect> {
+    use crate::ticket::Stage;
+    let current = state.ticket().stage();
+    let request = match current {
+        Stage::Form => state
+            .ticket_mut()
+            .submit_preview()
+            .map(TicketRequest::Preview),
+        Stage::CancelId => state
+            .ticket_mut()
+            .submit_cancel()
+            .map(TicketRequest::Cancel),
+        _ => return Vec::new(),
+    };
+    let (what, request) = match request {
+        Ok(TicketRequest::Preview(params)) => ("preview", TicketRequest::Preview(params)),
+        Ok(TicketRequest::Cancel(order_id)) => ("cancel", TicketRequest::Cancel(order_id)),
+        Err(_) => return Vec::new(),
+    };
+    let Some(ledger) = ticket_ledger(state) else {
+        ticket_no_daemon(state, what);
+        return Vec::new();
+    };
+    state.notify(
+        if what == "preview" {
+            ToastSeverity::Info
+        } else {
+            ToastSeverity::Warning
+        },
+        if what == "preview" {
+            "ORDER PREVIEW: waiting for the daemon to answer"
+        } else {
+            "ORDER CANCEL SENT: waiting for the daemon to answer"
+        },
+    );
+    match request {
+        TicketRequest::Preview(params) => vec![Effect::OrderPreview { ledger, params }],
+        TicketRequest::Cancel(order_id) => vec![Effect::OrderCancel { ledger, order_id }],
+    }
+}
+
+enum TicketRequest {
+    Preview(serde_json::Value),
+    Cancel(String),
+}
+
+/// Sends the confirmed paper order only after `PLACE` was typed.
+fn submit_order_confirm(state: &mut AppState) -> Vec<Effect> {
+    let Ok(intent_id) = state.ticket_mut().submit_confirm() else {
+        return Vec::new();
+    };
+    let Some(ledger) = ticket_ledger(state) else {
+        ticket_no_daemon(state, "confirm");
+        return Vec::new();
+    };
+    state.notify(
+        ToastSeverity::Warning,
+        "ORDER CONFIRM SENT: waiting for the daemon to answer",
+    );
+    vec![Effect::OrderConfirm { ledger, intent_id }]
+}
+
 fn submit_kill(state: &mut AppState) -> Vec<Effect> {
     if !state.kill().confirmed() {
         return Vec::new();

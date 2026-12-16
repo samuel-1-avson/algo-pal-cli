@@ -1148,6 +1148,7 @@ pub struct AppState {
     theme_override: Option<ThemeName>,
     theme_modal: Option<ThemeModalState>,
     kill: crate::kill::KillControl,
+    ticket: crate::ticket::TicketControl,
     chart_style: ChartStyle,
     matrix_window: crate::widgets::price_matrix::MatrixWindow,
     matrix_volume: bool,
@@ -1212,6 +1213,7 @@ impl AppState {
             theme_override: None,
             theme_modal: None,
             kill: crate::kill::KillControl::default(),
+            ticket: crate::ticket::TicketControl::default(),
             chart_style: ChartStyle::default(),
             matrix_window: crate::widgets::price_matrix::MatrixWindow::default(),
             matrix_volume: true,
@@ -1924,6 +1926,35 @@ impl AppState {
     pub(crate) fn kill_mut(&mut self) -> &mut crate::kill::KillControl {
         self.dirty = true;
         &mut self.kill
+    }
+
+    /// The app's paper order ticket.
+    #[must_use]
+    pub const fn ticket(&self) -> &crate::ticket::TicketControl {
+        &self.ticket
+    }
+
+    /// Whether the ticket takes every key.
+    #[must_use]
+    pub const fn order_ticket_visible(&self) -> bool {
+        self.ticket.visible()
+    }
+
+    /// Opens the paper order ticket with the selected symbol pre-filled.
+    pub(crate) fn open_order_ticket(&mut self, symbol: &str) {
+        self.help_visible = false;
+        self.palette.close();
+        self.command_line.close();
+        self.cancel_theme_modal();
+        self.kill.close();
+        self.ticket.open(symbol);
+        self.dirty = true;
+    }
+
+    /// The ticket, to change it; every change is redrawn.
+    pub(crate) fn ticket_mut(&mut self) -> &mut crate::ticket::TicketControl {
+        self.dirty = true;
+        &mut self.ticket
     }
 
     /// Opens the display modal, closing the other overlays.

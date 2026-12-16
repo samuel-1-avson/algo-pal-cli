@@ -565,6 +565,36 @@ pub enum Action {
     KillConfirmCancel,
     /// What became of a stop the app sent. Never bound to a key.
     KillSwitchAnswered(ap_api::KillAnswer),
+    /// Open the app's paper order ticket (AP-023 T-04a).
+    OrderTicketRequested,
+    /// A character typed into the open order-ticket form or prompt.
+    OrderTicketInput(char),
+    /// Backspace in the order-ticket form or prompt.
+    OrderTicketBackspace,
+    /// Move to the previous ticket field.
+    OrderTicketUp,
+    /// Move to the next ticket field.
+    OrderTicketDown,
+    /// Choose the previous value of a ticket choice field (or clear price).
+    OrderTicketLeft,
+    /// Choose the next value of a ticket choice field (or type).
+    OrderTicketRight,
+    /// Submit the form, cancel id, or confirm id.
+    OrderTicketSubmit,
+    /// Move an approved preview to the typed-word confirmation.
+    OrderTicketProceed,
+    /// Submit the typed `PLACE` confirmation.
+    OrderTicketConfirmSubmit,
+    /// Switch the ticket to entering a working order id to cancel.
+    OrderTicketCancelMode,
+    /// Close the ticket without sending anything.
+    OrderTicketClose,
+    /// What became of `order.preview`. Never bound to a key.
+    OrderPreviewAnswered(ap_api::TicketAnswer),
+    /// What became of `order.confirm`. Never bound to a key.
+    OrderConfirmAnswered(ap_api::TicketAnswer),
+    /// What became of `order.cancel`. Never bound to a key.
+    OrderCancelAnswered(ap_api::TicketAnswer),
     /// The AI terminal was requested (`Ctrl+J`).
     AiTerminalRequested,
     /// The engine reported its kill-switch state. Never bound to a key.
@@ -669,6 +699,7 @@ impl Action {
             "toggle_ascii" => Some(Self::ToggleAscii),
             "toggle_exec_log" => Some(Self::ToggleExecLog),
             "kill_switch" => Some(Self::KillSwitchRequested),
+            "open_order_ticket" => Some(Self::OrderTicketRequested),
             "ai_terminal" => Some(Self::AiTerminalRequested),
             _ => None,
         }

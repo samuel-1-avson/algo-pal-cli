@@ -292,6 +292,8 @@ fn the_app_may_halt_trading_but_not_resume_it_or_change_anything_else() {
 
     let off = serde_json::json!({ "level": "off", "reason": "app" });
     forbidden(as_app(ap_api::METHOD_KILL_SET, off), "clear the switch");
+    let flatten = serde_json::json!({ "level": "flatten", "reason": "app" });
+    forbidden(as_app(ap_api::METHOD_KILL_SET, flatten), "flatten the book");
     let mark = serde_json::json!({ "symbol": "BTC", "price": "60000" });
     forbidden(as_app(ap_api::METHOD_MARK_SET, mark), "set a mark");
 
@@ -302,6 +304,62 @@ fn the_app_may_halt_trading_but_not_resume_it_or_change_anything_else() {
         status["data"]["reason"], "app",
         "the ledger says who: {status}"
     );
+}
+
+/// The app's narrow order tier works end to end: it may preview, confirm and
+/// ask to cancel paper orders owned by the daemon, and nothing wider.
+#[test]
+fn the_app_order_ticket_previews_confirms_and_asks_to_cancel() {
+    let sandbox = Sandbox::new("app-ticket");
+    let store = sandbox.store_arg();
+    let _daemon = sandbox.start_daemon();
+    let mark = sandbox.run(&["mark", "set", "BTC", "60000", "--store", store]);
+    assert!(mark.status.success(), "{}", text(&mark));
+    let endpoint = Endpoint::for_store(&sandbox.store);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let as_app = |method: &str, params: Value| {
+        runtime.block_on(ipc::call_as(&endpoint, ipc::Client::App, method, params))
+    };
+    let preview = as_app(
+        ap_api::METHOD_ORDER_PREVIEW,
+        serde_json::json!({
+            "book": "manual", "symbol": "BTC", "side": "buy",
+            "orderType": "market", "qty": "0.01", "price": null, "reduceOnly": false
+        }),
+    )
+    .unwrap_or_else(|error| panic!("the app may preview a paper order: {error:?}"));
+    assert_eq!(preview["outcome"], "done", "{preview}");
+    assert_eq!(preview["data"]["approved"], true, "{preview}");
+    let intent = preview["data"]["intentId"].as_str().unwrap().to_owned();
+    let confirm = as_app(
+        ap_api::METHOD_ORDER_CONFIRM,
+        serde_json::json!({ "intentId": intent }),
+    )
+    .unwrap_or_else(|error| panic!("the app may confirm an approved intent: {error:?}"));
+    assert!(
+        matches!(confirm["outcome"].as_str(), Some("done" | "blocked")),
+        "confirm must be a real answer, not a denial: {confirm}"
+    );
+    let order = confirm["data"]["orderId"]
+        .as_str()
+        .unwrap_or("missing")
+        .to_owned();
+    let cancel = as_app(
+        ap_api::METHOD_ORDER_CANCEL,
+        serde_json::json!({ "orderId": order }),
+    );
+    match cancel {
+        Ok(answer) => assert!(answer["outcome"].is_string(), "cancel answered: {answer}"),
+        Err(ipc::IpcError::Rpc(error)) => assert_ne!(
+            error.code,
+            ipc::FORBIDDEN,
+            "the app may ask to cancel a working order: {error:?}"
+        ),
+        other => panic!("cancel must be answered or refused by state, not transport: {other:?}"),
+    }
 }
 
 /// A daemon applies the limits it started with. Editing the file does not change

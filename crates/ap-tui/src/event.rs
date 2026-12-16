@@ -280,7 +280,12 @@ pub fn clock_actions(last_second: &mut Option<i64>, now: Timestamp) -> Vec<Actio
 pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action> {
     match effect {
         // Clipboard writes go straight to the terminal in `dispatch_effect`.
-        Effect::Quit | Effect::Clipboard(_) | Effect::HaltTrading(_) => None,
+        Effect::Quit
+        | Effect::Clipboard(_)
+        | Effect::HaltTrading(_)
+        | Effect::OrderPreview { .. }
+        | Effect::OrderConfirm { .. }
+        | Effect::OrderCancel { .. } => None,
         Effect::Health => Some(match client.health() {
             Ok(health) => Action::HealthLoaded(Box::new(health)),
             Err(error) => request_failed(RequestKind::Health, &error),
@@ -576,6 +581,7 @@ pub fn run_with_startup(
 }
 
 /// The async body of [`run_with_startup`].
+#[allow(clippy::too_many_lines)]
 async fn run_async(
     client: SharedClient,
     keymap: Keymap,
@@ -649,6 +655,10 @@ async fn run_async(
                     }
                     Event::Resize(..) => normal_mode_action(&event, &keymap, Timestamp::now()),
                     _ if state.kill_confirm_visible() => None,
+                    Event::Key(key) if state.order_ticket_visible() => {
+                        crate::ticket::ticket_action(state.ticket(), *key)
+                    }
+                    _ if state.order_ticket_visible() => None,
                     Event::Key(key) if state.theme_modal_visible() => {
                         theme_modal_action(&state, *key)
                     }
@@ -814,6 +824,38 @@ fn dispatch_effect(client: &SharedClient, effect: Effect, results: &mpsc::Sender
         drop(tokio::spawn(async move {
             let answer = ap_api::halt_trading(&ledger, crate::kill::ANSWER_WITHIN).await;
             let _ = results.send(Action::KillSwitchAnswered(answer)).await;
+        }));
+        return;
+    }
+    if let Effect::OrderPreview { ledger, params } = &effect {
+        let ledger = ledger.clone();
+        let params = params.clone();
+        let results = results.clone();
+        drop(tokio::spawn(async move {
+            let answer = ap_api::preview_order(&ledger, params, crate::ticket::ANSWER_WITHIN).await;
+            let _ = results.send(Action::OrderPreviewAnswered(answer)).await;
+        }));
+        return;
+    }
+    if let Effect::OrderConfirm { ledger, intent_id } = &effect {
+        let ledger = ledger.clone();
+        let intent_id = intent_id.clone();
+        let results = results.clone();
+        drop(tokio::spawn(async move {
+            let answer =
+                ap_api::confirm_order(&ledger, &intent_id, crate::ticket::ANSWER_WITHIN).await;
+            let _ = results.send(Action::OrderConfirmAnswered(answer)).await;
+        }));
+        return;
+    }
+    if let Effect::OrderCancel { ledger, order_id } = &effect {
+        let ledger = ledger.clone();
+        let order_id = order_id.clone();
+        let results = results.clone();
+        drop(tokio::spawn(async move {
+            let answer =
+                ap_api::cancel_order(&ledger, &order_id, crate::ticket::ANSWER_WITHIN).await;
+            let _ = results.send(Action::OrderCancelAnswered(answer)).await;
         }));
         return;
     }

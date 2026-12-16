@@ -28,6 +28,7 @@ pub mod status;
 pub mod strategy_table;
 pub mod telemetry;
 pub mod telemetry_strip;
+pub mod ticket_modal;
 pub mod toast;
 
 pub use help::HelpView;

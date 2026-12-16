@@ -105,6 +105,7 @@ pub fn render_with_theme(frame: &mut Frame<'_>, state: &AppState, theme: &Resolv
     // The display modal is topmost, so it is painted after everything else.
     display_modal::render_with_theme(frame, state, theme);
     crate::widgets::kill_confirm::render(frame, state, theme);
+    crate::widgets::ticket_modal::render(frame, state, theme);
 
     if !theme.colors_enabled() {
         strip_colors(frame);

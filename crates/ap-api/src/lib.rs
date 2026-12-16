@@ -40,7 +40,9 @@ pub mod types;
 
 pub use access::{Access, Client, DAEMON_METHODS, Tier, method_access};
 pub use client::ApiClient;
-pub use control::{KillAnswer, halt_trading};
+pub use control::{
+    KillAnswer, TicketAnswer, cancel_order, confirm_order, halt_trading, preview_order,
+};
 pub use error::ApiError;
 pub use monitor::{DaemonHealth, DaemonSnapshot, Monitor, Part, daemon_health, risk_status};
 pub use types::{
