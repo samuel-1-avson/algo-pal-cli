@@ -348,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn a_print_stamped_beyond_the_skew_guard_never_reaches_the_daemon() {
+    fn a_clock_skewed_print_never_reaches_the_daemon() {
         // B-58c: bars and fills use the receipt clock, so a venue stamp running
         // ahead of it means one of the clocks is wrong; drop the print.
         let stamped = |ahead_ms: i64| {
