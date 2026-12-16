@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Proposed v2 — supersedes `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN.md` (v1) |
 | Date | 2026-12-14 |
-| Baseline commit | `phase-5/engine-oms-risk` after `T-05` (`8ebf685`, `D-155`–`D-159`; on top of `T-04a` `7b3d2db`, `T-04`, `T-03a`, `T-03`, `T-02`, `R-01a`/`R-02`/`R-01`/`R-03`, `P-00a`, `O-04`, `V-04` partial, `V-03`, `V-02a`, `V-01`); **19/45 core packages complete**; full gate PASS **2,500 passed, 12 skipped**, parity **6/6**; next `T-06` |
+| Baseline commit | `phase-5/engine-oms-risk` after `T-06` (`4e0e522`, `D-160`; on top of `T-05` `8ebf685`, `T-04a` `7b3d2db`, `T-04`, `T-03a`, `T-03`, `T-02`, `R-01a`/`R-02`/`R-01`/`R-03`, `P-00a`, `O-04`, `V-04` partial, `V-03`, `V-02a`, `V-01`); **20/45 core packages complete**; full gate PASS **2,522 passed, 12 skipped**, parity **6/6**; next `T-07a` |
 | Current verified score | **6.2 / 10** overall (**6.9 / 10** core engine excluding unstarted Phase 6–8 crates; replaces v1's stale 7.6/10 — see §3) |
 | Target score | **9.0+ / 10** (earned by code + 3-OS CI + 8 weeks external field evidence) |
 | Execution model | 1 solo lead engineer + up to 2 concurrent AI coding agent sessions (3 tracks: A, B, C) |
