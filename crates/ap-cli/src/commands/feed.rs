@@ -35,7 +35,7 @@ use ap_core::money::{Price, Qty};
 use ap_data::hyperliquid::{HyperliquidWs, WsChannels as HyperliquidChannels};
 use ap_data::kraken::{KrakenWs, WsChannels as KrakenChannels};
 use ap_data::{BookDelta, BookSnapshot, MarketDataSource, MarketEvent};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{mpsc, watch};
 
 /// How many events the venue task may queue ahead of the pump.
@@ -112,8 +112,16 @@ pub(crate) struct FeedSpec {
 
 /// Hands one market event to the daemon, if it says anything the daemon uses.
 ///
+/// An event whose venue stamp runs further ahead of its receipt time than
+/// [`ap_data::MAX_FUTURE_SKEW`] is dropped (`B-58c`): bars and fills use the
+/// receipt clock, and a stamp that far ahead means one of the two clocks is
+/// wrong. The return value is how far ahead a dropped event ran.
+///
 /// Apart from the task so the mapping is testable without a socket.
-pub(crate) fn deliver(ingest: &dyn Ingest, event: &MarketEvent) {
+pub(crate) fn deliver(ingest: &dyn Ingest, event: &MarketEvent) -> Option<SignedDuration> {
+    if event.exceeds_future_skew() {
+        return event.future_skew();
+    }
     match event {
         MarketEvent::Trade(trade) => {
             ingest.trade(&trade.symbol, trade.price, trade.qty, trade.received_at);
@@ -127,7 +135,12 @@ pub(crate) fn deliver(ingest: &dyn Ingest, event: &MarketEvent) {
         MarketEvent::BookDelta(change) => ingest.book_change(change),
         _ => {}
     }
+    None
 }
+
+/// How often the pump may repeat its clock-skew warning while a venue's stamps
+/// stay ahead, so a stuck clock cannot flood the log.
+const SKEW_WARN_EVERY: Duration = Duration::from_secs(60);
 
 /// Spawns the feed task; it runs until `shutdown` flips.
 pub(crate) fn spawn(
@@ -203,6 +216,8 @@ async fn pump(
 
     let mut saw_event = false;
     let mut failure: Option<String> = None;
+    let mut skewed: u64 = 0;
+    let mut last_skew_warning: Option<std::time::Instant> = None;
     loop {
         tokio::select! {
             event = rx.recv() => {
@@ -216,7 +231,22 @@ async fn pump(
                                 spec.symbols.len()
                             ));
                         }
-                        deliver(ingest.as_ref(), &event);
+                        if let Some(ahead) = deliver(ingest.as_ref(), &event) {
+                            skewed += 1;
+                            let due = last_skew_warning
+                                .is_none_or(|at| at.elapsed() >= SKEW_WARN_EVERY);
+                            if due {
+                                last_skew_warning = Some(std::time::Instant::now());
+                                tracing::warn!(
+                                    metric = "data.clock_skew_rejected",
+                                    venue = spec.venue.label(),
+                                    ahead_ms = ahead.as_millis(),
+                                    dropped = skewed,
+                                    "venue stamps run ahead of this computer's clock; \
+                                     dropping those events (check the system clock)"
+                                );
+                            }
+                        }
                     }
                     None => break,
                 }
@@ -315,6 +345,33 @@ mod tests {
                 instant(1_796_904_000_000)
             )]
         );
+    }
+
+    #[test]
+    fn a_print_stamped_beyond_the_skew_guard_never_reaches_the_daemon() {
+        // B-58c: bars and fills use the receipt clock, so a venue stamp running
+        // ahead of it means one of the clocks is wrong; drop the print.
+        let stamped = |ahead_ms: i64| {
+            let MarketEvent::Trade(mut print) = trade() else {
+                unreachable!("the fixture is a trade")
+            };
+            print.venue_time = Some(instant(1_796_904_000_000 + ahead_ms));
+            MarketEvent::Trade(print)
+        };
+
+        let recorder = Recorder::default();
+        assert_eq!(
+            deliver(&recorder, &stamped(6_000)),
+            Some(SignedDuration::from_secs(6)),
+            "reports how far ahead the dropped print ran"
+        );
+        assert!(recorder.0.into_inner().unwrap().is_empty());
+
+        // Within the guard, and ordinary latency, are delivered as before.
+        let recorder = Recorder::default();
+        assert_eq!(deliver(&recorder, &stamped(4_000)), None);
+        assert_eq!(deliver(&recorder, &stamped(-250)), None);
+        assert_eq!(recorder.0.into_inner().unwrap().len(), 2);
     }
 
     #[test]

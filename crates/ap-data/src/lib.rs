@@ -68,7 +68,7 @@ pub use symbols::{
 };
 pub use types::{
     BackfillRequest, Bar, BookDelta, BookLevel, BookSnapshot, Capabilities, Capability, FeedHealth,
-    MarketEvent, Tick, Trade, timeframe_millis,
+    MAX_FUTURE_SKEW, MarketEvent, Tick, Trade, timeframe_millis,
 };
 
 #[cfg(feature = "unofficial-sources")]

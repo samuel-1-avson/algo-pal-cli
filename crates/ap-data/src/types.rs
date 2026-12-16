@@ -20,7 +20,7 @@ use std::fmt;
 
 use ap_core::enums::{FeedStatus, OrderSide, ProviderId, Timeframe};
 use ap_core::{Price, Qty};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::source::DataError;
@@ -605,6 +605,42 @@ pub enum MarketEvent {
     FeedHealth(FeedHealth),
 }
 
+/// How far a venue stamp may run ahead of our receipt clock before the event is
+/// treated as clock skew rather than data (`B-58c`).
+///
+/// A venue stamps an event before we receive it, so a stamp *after* receipt
+/// means one of the two clocks is wrong. A few seconds absorbs ordinary NTP
+/// wander; beyond that, a bar keyed on the stamp could close early or land in
+/// the wrong interval, so the daemon drops the event instead.
+pub const MAX_FUTURE_SKEW: SignedDuration = SignedDuration::from_secs(5);
+
+impl MarketEvent {
+    /// How far this event's venue stamp runs ahead of `received_at`, if at all.
+    ///
+    /// `None` when the stamp is at or before receipt (ordinary latency), when the
+    /// venue sent no stamp, or for bars and feed-health records, which carry no
+    /// venue clock.
+    #[must_use]
+    pub fn future_skew(&self) -> Option<SignedDuration> {
+        let (venue_time, received_at) = match self {
+            Self::Tick(tick) => (tick.venue_time, tick.received_at),
+            Self::Trade(trade) => (trade.venue_time, trade.received_at),
+            Self::BookSnapshot(book) => (book.venue_time, book.received_at),
+            Self::BookDelta(delta) => (delta.venue_time, delta.received_at),
+            Self::Bar(_) | Self::FeedHealth(_) => return None,
+        };
+        let ahead = venue_time?.duration_since(received_at);
+        ahead.is_positive().then_some(ahead)
+    }
+
+    /// Whether the venue stamp runs further ahead than [`MAX_FUTURE_SKEW`].
+    #[must_use]
+    pub fn exceeds_future_skew(&self) -> bool {
+        self.future_skew()
+            .is_some_and(|ahead| ahead > MAX_FUTURE_SKEW)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -1048,6 +1084,46 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn clock_skew_is_how_far_a_venue_stamp_runs_ahead_of_receipt() {
+        // Stamped before receipt: ordinary latency, never skew.
+        assert_eq!(MarketEvent::Trade(trade()).future_skew(), None);
+        assert!(!MarketEvent::Trade(trade()).exceeds_future_skew());
+
+        // Stamped after receipt: the venue's clock or ours is wrong.
+        let mut ahead = trade();
+        ahead.venue_time = Some(instant(OPEN_MS + 6_005));
+        let ahead = MarketEvent::Trade(ahead);
+        assert_eq!(ahead.future_skew(), Some(SignedDuration::from_secs(6)));
+        assert!(
+            ahead.exceeds_future_skew(),
+            "6 s ahead is beyond the 5 s guard"
+        );
+
+        // Exactly at the guard is tolerated; one millisecond past it is not.
+        let mut at_limit = tick();
+        at_limit.venue_time = Some(instant(OPEN_MS + 12 + 5_000));
+        assert!(!MarketEvent::Tick(at_limit.clone()).exceeds_future_skew());
+        at_limit.venue_time = Some(instant(OPEN_MS + 12 + 5_001));
+        assert!(MarketEvent::Tick(at_limit).exceeds_future_skew());
+
+        // Books carry stamps too.
+        let mut image = snapshot();
+        image.venue_time = Some(instant(OPEN_MS + 60_000));
+        assert!(MarketEvent::BookSnapshot(image).exceeds_future_skew());
+        let mut change = delta();
+        change.venue_time = Some(instant(OPEN_MS + 60_000));
+        assert!(MarketEvent::BookDelta(change).exceeds_future_skew());
+
+        // No venue stamp, or no venue clock at all: nothing to compare.
+        let mut unstamped = trade();
+        unstamped.venue_time = None;
+        assert_eq!(MarketEvent::Trade(unstamped).future_skew(), None);
+        assert_eq!(MarketEvent::Bar(bar()).future_skew(), None);
+        assert_eq!(MarketEvent::FeedHealth(health()).future_skew(), None);
+        assert_eq!(MAX_FUTURE_SKEW, SignedDuration::from_secs(5));
     }
 
     #[test]
