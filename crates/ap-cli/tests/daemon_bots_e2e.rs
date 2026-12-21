@@ -217,6 +217,84 @@ fn text(output: &Output) -> String {
     )
 }
 
+#[test]
+fn shadow_arena_cli_validates_and_restores_candidates() {
+    let sandbox = Sandbox::new("shadow-arena");
+    let store = sandbox.store_arg();
+    let drafts = sandbox.root.join("data/strategies/drafts");
+    std::fs::create_dir_all(&drafts).unwrap();
+    let draft = drafts.join("candidate.yaml");
+    let (scaffold, _) = sandbox.json(&[
+        "strategy",
+        "new",
+        "candidate",
+        "--out",
+        draft.to_str().unwrap(),
+    ]);
+    expect_exit(&scaffold, 0, "create a candidate draft");
+
+    let mut daemon = sandbox.start_daemon();
+    let (single, _) = sandbox.json(&[
+        "bots",
+        "create",
+        "single",
+        "--shadow",
+        "ema_crossover",
+        "--store",
+        store,
+    ]);
+    expect_exit(&single, 1, "refuse one candidate");
+    let (duplicate, _) = sandbox.json(&[
+        "bots",
+        "create",
+        "duplicate",
+        "--shadow",
+        "ema_crossover",
+        "--shadow",
+        "ema_crossover",
+        "--store",
+        store,
+    ]);
+    expect_exit(&duplicate, 1, "refuse duplicate candidates");
+
+    let (output, created) = sandbox.json(&[
+        "bots",
+        "create",
+        "shadow",
+        "--shadow",
+        "draft:candidate",
+        "--shadow",
+        "macd_momentum",
+        "--store",
+        store,
+    ]);
+    expect_exit(&output, 0, "create a bot with valid candidates");
+    let id = bot_id(&created);
+    expect_exit(
+        &sandbox.json(&["daemon", "stop", "--store", store]).0,
+        0,
+        "stop the first daemon",
+    );
+    assert!(daemon.wait_for_exit(STOP_TIMEOUT));
+
+    // A running trial uses the recorded candidate, even if the draft changes.
+    std::fs::write(draft, "invalid draft").unwrap();
+    let mut daemon = sandbox.start_daemon();
+    let (output, info) = sandbox.json(&["bots", "info", &id, "--store", store]);
+    expect_exit(&output, 0, "read restored shadow scoreboard");
+    assert_eq!(info["data"]["shadow"]["barsCompared"], 0);
+    let candidates = info["data"]["shadow"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0]["strategy"], "draft:candidate");
+    assert_eq!(candidates[1]["strategy"], "macd_momentum");
+    expect_exit(
+        &sandbox.json(&["daemon", "stop", "--store", store]).0,
+        0,
+        "stop the restored daemon",
+    );
+    assert!(daemon.wait_for_exit(STOP_TIMEOUT));
+}
+
 /// Run one `algopal` invocation and assert its exit code.
 fn expect_exit(output: &Output, code: i32, what: &str) -> Value {
     assert_eq!(

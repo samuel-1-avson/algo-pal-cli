@@ -64,6 +64,7 @@ pub async fn run(args: &BotsArgs, out: &mut Output) -> Result<Dispatched, CliErr
                 risk_pct: args.risk_pct.clone(),
                 stop_atr: args.stop_atr.clone(),
                 window_bars: args.window,
+                shadow: args.shadow.clone(),
             };
             routed(&context, METHOD_BOTS_CREATE, &json!(params), out)
         }

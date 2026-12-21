@@ -51,7 +51,7 @@ use std::collections::BTreeMap;
 use ap_core::enums::{Actor, Timeframe};
 use ap_core::money::{Price, Qty};
 use ap_core::types::Candle;
-use ap_core::{BotId, OrderId};
+use ap_core::{BookId, BotId, LedgerEvent, OrderId};
 use ap_oms::{OmsError, OmsService};
 use ap_strategy::StrategySignal;
 use jiff::{SignedDuration, Timestamp};
@@ -63,6 +63,7 @@ use crate::bot::{BotControl, BotRecord, BotSpec, BotState, BotTransitionError, S
 use crate::event::{BarClose, BotDecision};
 use crate::execution::{Executed, execute, protect};
 use crate::runner::{BotRunner, WarmUpError};
+use crate::shadow_arena::{Market, ShadowArena, ShadowScoreboard};
 
 /// How long after its end a bar may still cause an order.
 pub const LATEST_DECISION: SignedDuration = SignedDuration::from_mins(1);
@@ -208,6 +209,7 @@ pub struct UnfilledSeries {
 pub struct Engine {
     bots: BTreeMap<BotId, BotRunner>,
     bars: MarkBarBuilder,
+    shadows: BTreeMap<BotId, ShadowArena>,
 }
 
 impl Engine {
@@ -228,6 +230,7 @@ impl Engine {
             return Err(EngineError::DuplicateBot { id: spec.id });
         }
         let runner = BotRunner::new(BotRecord::new(spec)?);
+        self.add_shadow(&runner)?;
         self.bars
             .watch(&runner.spec().symbol, runner.spec().timeframe);
         let reply = runner.record().clone();
@@ -252,6 +255,7 @@ impl Engine {
             let record =
                 BotRecord::restore(persisted.spec, persisted.state, persisted.halt_reason)?;
             let runner = BotRunner::new(record);
+            self.add_shadow(&runner)?;
             self.bars
                 .watch(&runner.spec().symbol, runner.spec().timeframe);
             let id = runner.spec().id;
@@ -259,6 +263,19 @@ impl Engine {
             restored.push(id);
         }
         Ok(restored)
+    }
+
+    fn add_shadow(&mut self, runner: &BotRunner) -> Result<(), SpecError> {
+        if let Some(arena) = ShadowArena::new(runner.spec())? {
+            self.shadows.insert(runner.spec().id, arena);
+        }
+        Ok(())
+    }
+
+    /// The comparison for a configured bot, including its pre-first-bar state.
+    #[must_use]
+    pub fn shadow_scoreboard(&self, id: BotId) -> Option<&ShadowScoreboard> {
+        self.shadows.get(&id).map(|arena| &arena.scoreboard)
     }
 
     /// Applies one control to one bot.
@@ -272,6 +289,11 @@ impl Engine {
             return Err(EngineError::UnknownBot { id });
         };
         runner.apply(control)?;
+        if !runner.state().can_evaluate()
+            && let Some(arena) = self.shadows.get_mut(&id)
+        {
+            arena.interrupt();
+        }
         if runner.state() == BotState::Stopped {
             let record = runner.record().clone();
             self.release_series(record.spec());
@@ -308,6 +330,11 @@ impl Engine {
                 continue;
             };
             if runner.apply(control).is_ok() {
+                if !runner.state().can_evaluate()
+                    && let Some(arena) = self.shadows.get_mut(&id)
+                {
+                    arena.interrupt();
+                }
                 if runner.state() == BotState::Stopped {
                     let spec = runner.spec().clone();
                     self.release_series(&spec);
@@ -517,6 +544,9 @@ impl Engine {
             let Some(decision) = runner.on_bar(bar) else {
                 continue;
             };
+            if let Some(arena) = self.shadows.get_mut(&id) {
+                observe_shadow(arena, runner, bar, &decision, oms);
+            }
             let executed = execute(oms, runner, &decision, now).map_err(|error| error.to_string());
             match &executed {
                 Ok(Executed::Submitted { .. }) if decision.signal == StrategySignal::Buy => {
@@ -526,6 +556,9 @@ impl Engine {
                 Err(error) => {
                     let reason = format!("execution failed: {error}");
                     let _ = runner.apply(&BotControl::Halt { reason });
+                    if let Some(arena) = self.shadows.get_mut(&id) {
+                        arena.interrupt();
+                    }
                 }
             }
             outcomes.push(BotOutcome {
@@ -549,4 +582,97 @@ impl Engine {
             })
             .collect()
     }
+}
+
+/// Provide a read-only snapshot to the arena before executing this bar's live signal.
+fn observe_shadow(
+    arena: &mut ShadowArena,
+    runner: &BotRunner,
+    bar: &BarClose,
+    decision: &BotDecision,
+    oms: &OmsService,
+) {
+    let spec = runner.spec();
+    let Some(instrument) = oms.instrument(&spec.symbol) else {
+        return;
+    };
+    let Some(instrument_spec) = oms.projection().specs().get(&spec.symbol) else {
+        return;
+    };
+    let book = BookId::Bot(spec.id);
+    observe_paper_fills(arena, oms, book);
+    arena.observe(
+        spec,
+        Market {
+            instrument,
+            multiplier: instrument_spec.multiplier,
+        },
+        runner.window(),
+        decision,
+        paper_pnl_at_close(oms, book, bar),
+    );
+}
+
+/// An already newer ledger mark must not be compared against this bar's close.
+fn paper_pnl_at_close(
+    oms: &OmsService,
+    book: BookId,
+    bar: &BarClose,
+) -> Option<rust_decimal::Decimal> {
+    let closed_at = bar_closed_at(bar)?;
+    let projection = oms.projection();
+    let account = projection.account(oms.account())?;
+    let incompatible_mark = account.book(book).is_some_and(|book| {
+        book.positions.keys().any(|symbol| {
+            account.marks.get(symbol).is_none_or(|mark| {
+                mark.observed_at > closed_at
+                    || (*symbol == bar.symbol && mark.price != bar.candle.close)
+            })
+        })
+    });
+    if incompatible_mark {
+        return None;
+    }
+    let value = projection.book_valuation(oms.account(), book).ok()?;
+    value.equity.checked_sub(value.contributions)
+}
+
+/// Accumulate only newly committed fills for this arena's paper book.
+fn observe_paper_fills(arena: &mut ShadowArena, oms: &OmsService, book: BookId) {
+    let head = oms.projection().last_seq();
+    let cursor = arena.paper_cursor.get_or_insert(head);
+    if *cursor < head
+        && let Ok(page) = oms.store().read_range(cursor.saturating_add(1), 512)
+        && let Some(last) = page.last().map(|row| row.seq)
+    {
+        for row in page {
+            let LedgerEvent::OrderFilled {
+                book: fill_book,
+                fill,
+            } = row.entry.event
+            else {
+                continue;
+            };
+            if fill_book != book {
+                continue;
+            }
+            let Some(order) = oms.order(fill.order_id) else {
+                continue;
+            };
+            let Some(instrument) = oms.projection().specs().get(&fill.symbol) else {
+                continue;
+            };
+            let factor = fill.qty.amount().checked_mul(instrument.multiplier);
+            let actual = factor.and_then(|qty| qty.checked_mul(fill.fill_price.amount()));
+            let reference = factor.and_then(|qty| qty.checked_mul(order.requested_price.amount()));
+            if let Some((actual, reference)) = actual.zip(reference) {
+                let _ = arena
+                    .scoreboard
+                    .live_slippage
+                    .record(fill.side, actual, reference);
+            }
+        }
+        *cursor = last;
+    }
+    arena.scoreboard.live_slippage_current = *cursor == head;
 }

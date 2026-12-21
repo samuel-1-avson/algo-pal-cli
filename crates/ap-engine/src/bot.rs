@@ -29,6 +29,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::shadow_arena::{ShadowStrategy, validate_shadow_count};
+
 /// Smallest window a bot may run with.
 ///
 /// Two closed bars are the minimum a strategy can look at (a signal at index 1
@@ -118,6 +120,9 @@ pub struct BotSpec {
     pub stop_atr_mult: Decimal,
     /// Closed bars kept for evaluation (D-076).
     pub window_bars: usize,
+    /// Read-only candidates evaluated on the same closed bars as this bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shadow: Vec<ShadowStrategy>,
 }
 
 /// The stop of a bot that was defined before bots had one.
@@ -145,6 +150,7 @@ impl BotSpec {
             size: BotSize::Fixed { qty },
             stop_atr_mult: DEFAULT_STOP_ATR_MULT,
             window_bars: DEFAULT_WINDOW_BARS,
+            shadow: Vec::new(),
         }
     }
 
@@ -156,6 +162,7 @@ impl BotSpec {
     /// outside [`MIN_WINDOW_BARS`]..=[`MAX_WINDOW_BARS`], when the size is not
     /// positive, or when the risk or the stop is out of range.
     pub fn validate(&self) -> Result<(), SpecError> {
+        validate_shadow_count(self.shadow.len())?;
         if self.name.trim().is_empty() {
             return Err(SpecError::EmptyLabel { field: "name" });
         }
@@ -213,6 +220,12 @@ fn in_range(
 /// Why a spec was rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SpecError {
+    /// The candidate list cannot be run.
+    #[error("invalid shadow arena: {reason}")]
+    InvalidShadow {
+        /// Candidate validation detail.
+        reason: String,
+    },
     /// A required label was blank.
     #[error("{field} must not be empty")]
     EmptyLabel {

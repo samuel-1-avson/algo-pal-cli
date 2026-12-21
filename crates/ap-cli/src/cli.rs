@@ -928,6 +928,9 @@ pub struct BotCreateArgs {
     /// Strategy the bot trades (`ema_crossover`, ...).
     #[arg(long)]
     pub strategy: Option<String>,
+    /// Shadow candidate (built-in ID or `draft:<name>`). Repeat two to five times.
+    #[arg(long, value_name = "STRATEGY")]
+    pub shadow: Vec<String>,
     /// Instrument to trade.
     #[arg(long, default_value = "BTC/USD")]
     pub symbol: String,

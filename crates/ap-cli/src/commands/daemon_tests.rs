@@ -845,6 +845,94 @@ fn swing(minute: i64) -> Price {
     format!("{price:.0}").parse().unwrap()
 }
 
+#[test]
+fn shadow_arena_reports_candidate_fills_without_submitting_them() {
+    let start = later(ap_engine::bars::bucket_start(now_ms(), 60_000), 60_000);
+    let run = |tag, shadow: &Value| {
+        let rig = Rig::with_feed(tag, true);
+        let created = rig.core.bots_create(&json!({
+            "name": "trend", "symbol": "BTC/USD", "timeframe": "1m",
+            "strategy": "ema_crossover", "qty": "0.01", "shadow": shadow,
+        }));
+        let id = created["data"]["bot"]["id"].as_str().unwrap();
+        let started = rig
+            .core
+            .bots_control(&json!({ "id": id, "control": "start" }));
+        assert_eq!(started["outcome"], "done", "{started}");
+        let bot: BotId = id.parse().unwrap();
+        for minute in 0..200 {
+            let at = later(start, minute * 60_000);
+            rig.core
+                .ingest_trade("BTC/USD", swing(minute), "1".parse().unwrap(), at);
+            rig.core.tick_once(later(at, 500));
+        }
+        let info = rig.core.bots_info(&json!({ "id": id }));
+        let service = rig.core.lock_service().unwrap();
+        let orders: Vec<_> = service
+            .store()
+            .read_range(1, 2_000)
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| {
+                let ap_core::LedgerEvent::OrderSubmitted { book, order } = row.entry.event else {
+                    return None;
+                };
+                assert_eq!(book, ap_core::BookId::Bot(bot));
+                assert_eq!(row.entry.actor, ap_core::enums::Actor::Bot(bot));
+                Some((order.side, order.order_type, order.qty))
+            })
+            .collect();
+        assert!(service.store().verify().unwrap().is_intact());
+        drop(service);
+        if !shadow.as_array().unwrap().is_empty() {
+            assert_ne!(bot_book(&rig.core, bot).held, "0");
+            let newer = later(start, 200 * 60_000 + 1_000);
+            rig.core
+                .lock_service()
+                .unwrap()
+                .update_mark(
+                    ap_core::enums::Actor::System,
+                    "BTC/USD",
+                    "51000".parse().unwrap(),
+                    newer,
+                    newer,
+                )
+                .unwrap();
+            rig.core.tick_once(newer);
+            let marked = rig.core.bots_info(&json!({ "id": id }));
+            let scoreboard = &marked["data"]["shadow"];
+            assert_eq!(scoreboard["barsCompared"], 200);
+            assert!(scoreboard["liveEquityUsd"].is_null());
+            assert!(scoreboard["candidates"][0]["divergenceBps"].is_null());
+        }
+        (info, orders)
+    };
+
+    let (baseline, baseline_orders) = run("shadow-arena-off", &json!([]));
+    let (info, orders) = run(
+        "shadow-arena-on",
+        &json!(["ema_crossover", "macd_momentum"]),
+    );
+    let report = &info["data"]["shadow"];
+    let candidates = report["candidates"]
+        .as_array()
+        .expect("the bot should report its shadow scoreboard");
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0]["matchingSignals"], report["barsCompared"]);
+    assert!(candidates[0]["slippage"]["fills"].as_u64().unwrap() > 0);
+    assert!(report["liveEquityUsd"].is_string());
+    assert!(baseline["data"].get("shadow").is_none());
+    assert!(
+        !baseline_orders.is_empty(),
+        "the paper control should trade"
+    );
+    assert_eq!(
+        orders, baseline_orders,
+        "shadow candidates must add zero OMS orders"
+    );
+    eprintln!("shadow scoreboard {report}");
+}
+
 /// One bot that traded on [`swing`], and the venue's candles of it.
 struct PaperRun {
     rig: Rig,

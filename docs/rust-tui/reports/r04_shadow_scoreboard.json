@@ -1,0 +1,44 @@
+{
+  "barTimeMs": 1797891360000,
+  "barsCompared": 199,
+  "candidates": [
+    {
+      "divergenceBps": "0",
+      "equityUsd": "100013.45147200",
+      "matchingSignals": 199,
+      "signal": "HOLD",
+      "slippage": {
+        "averageBps": "3.0231573855734929560432920000",
+        "costUsd": "0.150000",
+        "fills": 1,
+        "referenceNotionalUsd": "496.17"
+      },
+      "strategy": "ema_crossover"
+    },
+    {
+      "divergenceBps": "-1.34514720000",
+      "equityUsd": "100000",
+      "matchingSignals": 196,
+      "signal": "HOLD",
+      "slippage": {
+        "averageBps": null,
+        "costUsd": "0",
+        "fills": 0,
+        "referenceNotionalUsd": "0"
+      },
+      "strategy": "macd_momentum"
+    }
+  ],
+  "initialEquityUsd": "100000",
+  "liveEquityUsd": "100013.451472",
+  "liveSignal": "HOLD",
+  "liveSlippage": {
+    "averageBps": "3.0231573855734929560432920000",
+    "costUsd": "0.150000",
+    "fills": 1,
+    "referenceNotionalUsd": "496.17"
+  },
+  "liveSlippageCurrent": true,
+  "modeledFeeBps": 4,
+  "modeledSlippageBps": 3
+}

@@ -373,6 +373,53 @@ fn draft_file(drafts_dir: &Path, raw: &str) -> Result<PathBuf, CliError> {
     Ok(drafts_dir.join(format!("{}.yaml", promote_stem(stem)?)))
 }
 
+pub(super) fn shadow_strategy(reference: &str) -> Result<ap_engine::ShadowStrategy, CliError> {
+    use std::io::Read;
+
+    let Some(raw) = reference.strip_prefix("draft:") else {
+        return reference
+            .parse()
+            .map(ap_engine::ShadowStrategy::BuiltIn)
+            .map_err(|error| CliError::validation("shadow", format!("{reference:?}: {error}")));
+    };
+    let drafts = AppPaths::discover()?
+        .data_dir
+        .join("strategies")
+        .join("drafts");
+    let path = draft_file(&drafts, raw)?;
+    let invalid = |error: std::io::Error| {
+        CliError::validation("shadow", format!("cannot read {reference:?}: {error}"))
+    };
+    if !fs::symlink_metadata(&path)
+        .map_err(invalid)?
+        .file_type()
+        .is_file()
+    {
+        return Err(CliError::validation(
+            "shadow",
+            "a candidate draft must be a regular YAML file",
+        ));
+    }
+    let limit = ap_strategy::dsl::MAX_YAML_BYTES;
+    let mut source = String::new();
+    fs::File::open(path)
+        .map_err(invalid)?
+        .take(limit as u64 + 1)
+        .read_to_string(&mut source)
+        .map_err(invalid)?;
+    if source.len() > limit {
+        return Err(CliError::validation(
+            "shadow",
+            format!("candidate draft exceeds {limit} bytes"),
+        ));
+    }
+    let stem = promote_stem(raw.strip_suffix(".yaml").unwrap_or(raw))?;
+    Ok(ap_engine::ShadowStrategy::Draft {
+        reference: format!("draft:{stem}"),
+        source,
+    })
+}
+
 fn active_file(active_dir: &Path, raw: &str) -> Result<PathBuf, CliError> {
     let stem = raw.strip_suffix(".yaml").unwrap_or(raw);
     Ok(active_dir.join(format!("{}.yaml", promote_stem(stem)?)))

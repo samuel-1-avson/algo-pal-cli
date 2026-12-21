@@ -1027,6 +1027,19 @@ impl Core {
             }
             for outcome in engine.on_bar(bar, &mut service, now) {
                 outcomes += 1;
+                if let Some(scoreboard) = engine.shadow_scoreboard(outcome.bot)
+                    && scoreboard.bar_time_ms == Some(bar.candle.time.as_millisecond())
+                {
+                    for candidate in &scoreboard.candidates {
+                        tracing::info!(
+                            event = "engine.shadow_divergence_bps",
+                            bot = %outcome.bot,
+                            candidate = %candidate.strategy,
+                            bar_open = %bar.candle.time,
+                            divergence_bps = candidate.divergence_bps.map(tracing::field::display),
+                        );
+                    }
+                }
                 if let Err(reason) = &outcome.executed {
                     halted = true;
                     tracing::error!(bot = %outcome.bot, %reason, "bot halted");
@@ -1324,6 +1337,13 @@ impl Core {
         if let Some(window) = request.window_bars {
             spec.window_bars = window;
         }
+        ap_engine::validate_shadow_count(request.shadow.len())
+            .map_err(|error| CliError::validation("shadow", error.to_string()))?;
+        spec.shadow = request
+            .shadow
+            .iter()
+            .map(|reference| super::strategy::shadow_strategy(reference))
+            .collect::<Result<_, _>>()?;
         let mut engine = self.lock_engine().map_err(rpc_cli_error)?;
         let record = engine
             .create(spec)
@@ -1413,6 +1433,22 @@ impl Core {
             let halted = record.state() == BotState::Halted;
             let when = if halted { "halted" } else { "last halt" };
             out.text(&format!("{when}: {reason}"))?;
+        }
+        if let Some(shadow) = engine.shadow_scoreboard(id) {
+            out.text(&format!(
+                "shadow arena: {} bars compared",
+                shadow.bars_compared
+            ))?;
+            for candidate in &shadow.candidates {
+                let change = candidate
+                    .divergence_bps
+                    .map_or_else(|| "pending".to_owned(), |bps| format!("{bps:+.2} bps"));
+                out.text(&format!(
+                    "  {}  {} matching signals  equity difference {change}",
+                    candidate.strategy, candidate.matching_signals
+                ))?;
+            }
+            return Ok(Dispatched::done(json!({ "bot": view, "shadow": shadow })));
         }
         data(&BotResponse { bot: view })
     }

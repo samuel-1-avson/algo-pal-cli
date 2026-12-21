@@ -38,6 +38,7 @@ mod position;
 pub mod registry;
 pub mod runner;
 pub mod scheduler;
+mod shadow_arena;
 
 pub use bars::MarkBarBuilder;
 pub use bot::{
@@ -54,3 +55,6 @@ pub use execution::{Executed, ExecutionError, execute, protect};
 pub use registry::{REGISTRY_VERSION, RegistryError, RegistryFile};
 pub use runner::{BotRunner, WarmUpError};
 pub use scheduler::{Job, JobKind, Scheduler, SchedulerConfig, SchedulerError};
+pub use shadow_arena::{
+    ShadowScore, ShadowScoreboard, ShadowSlippage, ShadowStrategy, validate_shadow_count,
+};

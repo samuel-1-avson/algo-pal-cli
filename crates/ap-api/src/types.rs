@@ -702,6 +702,9 @@ pub struct BotCreateParams {
     /// Bars in the window; the engine default when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bars: Option<usize>,
+    /// Candidates to evaluate beside this bot without submitting orders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shadow: Vec<String>,
 }
 
 /// Result of [`METHOD_BOTS_CREATE`] and [`METHOD_BOTS_INFO`].
