@@ -16,6 +16,10 @@ use std::process::{Command, Output};
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::types::Candle;
 use ap_data::{Bar, HistoryStore};
+use ap_tui::{
+    Action, AppState, Effect, InProcessClient, cmdline, execute_effect, reduce,
+    run_tearsheet_export,
+};
 use serde_json::Value;
 
 /// Path of the binary under test, provided by Cargo for integration tests.
@@ -1285,11 +1289,43 @@ fn backtest_export_html_is_a_self_contained_tearsheet_and_reports_its_path_and_s
     );
 }
 
-/// The drawdown section of a tearsheet file.
-fn drawdown_section(path: &Path) -> String {
+/// One section of a tearsheet file.
+fn tearsheet_section(path: &Path, id: &str) -> String {
     let html = fs::read_to_string(path).unwrap();
-    let section = html.split("<section id=\"drawdown\"").nth(1).unwrap();
+    let section = html.split(&format!("<section id=\"{id}\"")).nth(1).unwrap();
     section.split("</section>").next().unwrap().to_owned()
+}
+
+/// Runs the study `:backtest` runs in the terminal app and exports it the way
+/// `F7` does, over the history the CLI reads.
+fn f7_export(root: &Path, path: &Path) {
+    let client = InProcessClient::new(root.join("data").join("history"));
+    let mut state = AppState::new();
+    let command = format!(
+        "backtest --strategy ema_crossover --symbol {SYMBOL} --tf {TIMEFRAME} --from 2026-01-01"
+    );
+    let actions = cmdline::parse(&command)
+        .unwrap()
+        .into_actions(jiff::Timestamp::now())
+        .unwrap();
+    for action in actions {
+        for effect in reduce(&mut state, action) {
+            let answer = execute_effect(&client, &effect).unwrap();
+            let _ = reduce(&mut state, answer);
+        }
+    }
+
+    let effects = reduce(&mut state, Action::ExportTearsheet);
+    let [Effect::ExportTearsheet(job)] = effects.as_slice() else {
+        panic!("F7 must export one report: {effects:?}");
+    };
+    let mut job = job.clone();
+    job.destination = path.to_path_buf();
+    let action = run_tearsheet_export(&job);
+    assert!(
+        matches!(action, Action::TearsheetExported { .. }),
+        "{action:?}"
+    );
 }
 
 #[test]
@@ -1332,7 +1368,7 @@ fn the_cli_and_f7_exports_draw_the_drawdown_of_the_raw_equity() {
         .unwrap()
         .strftime("%Y-%m-%d %H:%M UTC");
 
-    let section = drawdown_section(&html_path);
+    let section = tearsheet_section(&html_path, "drawdown");
     let caption = section.split("<p class=\"fine\">").nth(1).unwrap();
     assert!(
         caption.starts_with(&format!("Max drawdown {deepest:.2}% "))
@@ -1356,13 +1392,49 @@ fn the_cli_and_f7_exports_draw_the_drawdown_of_the_raw_equity() {
 
     // F7 in the terminal exports the same run with the same chart.
     let f7_path = root.join("f7.html");
-    let action = ap_tui::run_tearsheet_export(&ap_tui::TearsheetJob {
-        result: serde_json::from_value(data["result"].clone()).unwrap(),
-        destination: f7_path.clone(),
-    });
-    assert!(
-        matches!(action, ap_tui::Action::TearsheetExported { .. }),
-        "{action:?}"
+    f7_export(&root, &f7_path);
+    assert_eq!(tearsheet_section(&f7_path, "drawdown"), section);
+}
+
+#[test]
+fn the_cli_and_f7_exports_measure_the_same_excursions() {
+    let root = temp_root("backtest-excursions");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+    let html_path = root.join("cli.html");
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--export-html",
+            html_path.to_str().unwrap(),
+        ],
     );
-    assert_eq!(drawdown_section(&f7_path), section);
+    let data = ok_data(&output, "backtest");
+    let f7_path = root.join("f7.html");
+    f7_export(&root, &f7_path);
+
+    let trades = data["result"]["trades"].as_array().unwrap();
+    let f7 = tearsheet_section(&f7_path, "mae-mfe");
+    assert_eq!(f7.matches("<circle").count(), trades.len());
+    assert!(
+        trades
+            .iter()
+            .filter(|trade| trade["returnPct"].as_f64().unwrap() > 0.0)
+            .any(|trade| f7.contains(&format!(
+                "<title>{} Long: MAE -",
+                trade["id"].as_str().unwrap()
+            ))),
+        "F7 shows no winner that was ever under water: {f7}"
+    );
+    assert_eq!(f7, tearsheet_section(&html_path, "mae-mfe"));
 }

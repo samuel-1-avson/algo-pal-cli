@@ -80,7 +80,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let detail = InProcessClient::new(std::env::temp_dir().join("ap-tui-render-budget-none"))
         .strategy(StrategyId::EmaCrossover)?;
     let _ = reduce(&mut research, Action::StrategyLoaded(Box::new(detail)));
-    let _ = reduce(&mut research, Action::BacktestFinished(Box::new(result)));
+    let _ = reduce(
+        &mut research,
+        Action::BacktestFinished {
+            result: Box::new(result),
+            candles: [].into(),
+        },
+    );
 
     // Worst-case chrome: the loaded Markets frame plus the venue clock, the
     // three-row block-clock header, a full telemetry tape, and the labelled

@@ -11,12 +11,21 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ap_backtest::{BacktestAssumptions, BacktestMetrics, BacktestResult, EquityPoint};
+use ap_api::{
+    ApiClient, ApiError, BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse,
+    StrategyDetail, StrategySummary,
+};
+use ap_backtest::{
+    BacktestAssumptions, BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade,
+    EquityPoint, ExitReason, TradeSide,
+};
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_strategy::StrategyId;
 use ap_tui::keymap::action_for_key;
 use ap_tui::widgets::toast::ToastSeverity;
-use ap_tui::{Action, AppState, Effect, TearsheetJob, reduce, run_tearsheet_export};
+use ap_tui::{
+    Action, AppState, Effect, TearsheetJob, execute_effect, reduce, run_tearsheet_export,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use jiff::Timestamp;
 
@@ -122,7 +131,10 @@ fn export_with_a_backtest_targets_config_tearsheets_with_a_safe_name() {
     let mut state = AppState::new();
     let _ = reduce(
         &mut state,
-        Action::BacktestFinished(Box::new(fixture_result())),
+        Action::BacktestFinished {
+            result: Box::new(fixture_result()),
+            candles: [].into(),
+        },
     );
     let effects = reduce(&mut state, Action::ExportTearsheet);
     assert_eq!(effects.len(), 1, "one export effect");
@@ -153,6 +165,7 @@ fn exporting_writes_a_self_contained_escaped_tearsheet_and_reports_path_and_size
     let destination = temp_destination();
     let job = TearsheetJob {
         result,
+        candles: [].into(),
         destination: destination.clone(),
     };
 
@@ -198,12 +211,100 @@ fn exporting_writes_a_self_contained_escaped_tearsheet_and_reports_path_and_size
     );
 }
 
+/// An endpoint that answers a backtest with the report alone.
+struct ReportOnly;
+
+impl ApiClient for ReportOnly {
+    fn health(&self) -> Result<HealthResponse, ApiError> {
+        unreachable!("only the backtest is asked for")
+    }
+
+    fn candles(&self, _query: &CandlesQuery) -> Result<CandlesResponse, ApiError> {
+        unreachable!("only the backtest is asked for")
+    }
+
+    fn strategies(&self) -> Result<Vec<StrategySummary>, ApiError> {
+        unreachable!("only the backtest is asked for")
+    }
+
+    fn strategy(&self, _id: StrategyId) -> Result<StrategyDetail, ApiError> {
+        unreachable!("only the backtest is asked for")
+    }
+
+    fn run_backtest(&self, _request: &BacktestRunRequest) -> Result<BacktestResult, ApiError> {
+        let mut result = fixture_result();
+        result.trades.push(BacktestTrade {
+            id: "BT-1".to_owned(),
+            entry_time: instant(OPEN_MS + HOUR_MS),
+            exit_time: instant(OPEN_MS + 3 * HOUR_MS),
+            side: TradeSide::Long,
+            entry_price: 100.0,
+            exit_price: 110.0,
+            qty: 1.0,
+            gross_pnl: 10.0,
+            fees: 0.0,
+            slippage_cost: 0.0,
+            net_pnl: 10.0,
+            return_pct: 10.0,
+            exit_reason: ExitReason::Signal,
+        });
+        Ok(result)
+    }
+}
+
+#[test]
+fn a_report_without_its_bars_exports_excursions_as_unavailable() {
+    let request = BacktestRunRequest::new(
+        BacktestRequest {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: Timeframe::H1,
+            strategy_id: StrategyId::EmaCrossover,
+            initial_capital: 100_000.0,
+            fee_bps: 4.0,
+            slippage_bps: 3.0,
+            risk_per_trade_pct: 1.0,
+            stop_loss_atr_mult: 2.0,
+        },
+        instant(OPEN_MS),
+        instant(OPEN_MS + 5 * HOUR_MS),
+        instant(OPEN_MS + 5 * HOUR_MS),
+    );
+    let answer = execute_effect(&ReportOnly, &Effect::Backtest(Box::new(request)))
+        .expect("a backtest answers");
+    let mut state = AppState::new();
+    let _ = reduce(&mut state, answer);
+    let effects = reduce(&mut state, Action::ExportTearsheet);
+    let [Effect::ExportTearsheet(job)] = effects.as_slice() else {
+        panic!("expected one export, got {effects:?}");
+    };
+    let mut job = job.clone();
+    job.destination = temp_destination();
+    let action = run_tearsheet_export(&job);
+    assert!(
+        matches!(action, Action::TearsheetExported { .. }),
+        "{action:?}"
+    );
+
+    let html = std::fs::read_to_string(&job.destination).expect("tearsheet file written");
+    let _ = std::fs::remove_file(&job.destination);
+    let section = html
+        .split("<section id=\"mae-mfe\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</section>").next())
+        .expect("the MAE/MFE section");
+    assert!(
+        section.contains("UNAVAILABLE") && !section.contains("<circle"),
+        "a 10% gain says nothing about the losses before it: {section}"
+    );
+}
+
 #[test]
 fn unwritable_destination_reports_a_failure_toast() {
     let mut state = AppState::new();
     let destination = std::env::temp_dir();
     let job = TearsheetJob {
         result: fixture_result(),
+        candles: [].into(),
         destination,
     };
     let action = run_tearsheet_export(&job);

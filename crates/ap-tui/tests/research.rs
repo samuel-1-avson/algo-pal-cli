@@ -303,7 +303,13 @@ fn narrow_research_lines_are_elided_instead_of_cut_mid_word() {
 #[test]
 fn loaded_backtest_fills_the_runner_and_report_at_80x24() {
     let mut state = state_at(80, 24);
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     let text = render_research(&state);
 
     assert!(text.contains("complete"), "runner status:\n{text}");
@@ -328,7 +334,13 @@ fn loaded_backtest_fills_the_runner_and_report_at_80x24() {
 #[test]
 fn loaded_backtest_shows_equity_and_drawdown_at_200x60() {
     let mut state = state_at(200, 60);
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     let text = render_research(&state);
 
     assert!(text.contains("Metrics"), "metrics section:\n{text}");
@@ -357,7 +369,13 @@ fn a_run_in_flight_reports_running_and_then_complete() {
     assert!(running.contains("running"), "in-flight state:\n{running}");
     assert!(running.contains("1 request"), "in-flight count:\n{running}");
 
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     assert_eq!(state.data().pending_requests, 0);
     let complete = render_research(&state);
     assert!(
@@ -369,7 +387,13 @@ fn a_run_in_flight_reports_running_and_then_complete() {
 #[test]
 fn reducer_focus_and_scroll_move_the_report_view() {
     let mut state = state_at(200, 60);
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     let before = render_research(&state);
     assert!(
         before.contains("BT-TEST · complete"),
@@ -472,7 +496,13 @@ fn research_study_runs_against_the_last_backtest_request() {
     let mut state = state_at(80, 24);
     let request = run_request();
     let _ = reduce(&mut state, Action::RunBacktest(Box::new(request.clone())));
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     assert_eq!(state.data().pending_requests, 0);
 
     let effects = reduce(
@@ -501,7 +531,13 @@ fn research_study_runs_against_the_last_backtest_request() {
 #[test]
 fn a_new_backtest_invalidates_previous_research_studies() {
     let mut state = state_at(200, 60);
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     with_study(
         &mut state,
         ResearchStudy::WalkForward,

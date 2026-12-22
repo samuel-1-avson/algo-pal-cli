@@ -11,10 +11,12 @@
 
 use ap_backtest::tearsheet::MAX_CURVE_POINTS;
 use ap_backtest::{
-    BacktestRequest, BacktestResult, EquityPoint, MAX_TEARSHEET_BYTES, RealityCheckSection,
-    TearsheetInput, render_html, run_historical_backtest, suggested_file_name,
+    BacktestRequest, BacktestResult, BacktestTrade, EquityPoint, ExitReason, MAX_TEARSHEET_BYTES,
+    RealityCheckSection, TearsheetInput, TradeSide, render_html, run_historical_backtest,
+    suggested_file_name,
 };
 use ap_core::enums::{ProviderId, Timeframe};
+use ap_core::types::Candle;
 use ap_strategy::StrategyId;
 use ap_testkit::DatasetFixtures;
 use jiff::Timestamp;
@@ -121,10 +123,11 @@ fn tearsheet_handles_an_empty_candle_slice_and_renders_monthly_and_scatter_marks
         },
     });
     assert!(html.contains("no candles supplied"));
+    // Without candles no excursion was measured, so the section stays, says
+    // so, and marks no trade.
     assert!(html.contains("id=\"mae-mfe\""));
-    // Without candles the scatter falls back to exit-price returns instead of
-    // dropping the section, so trades still get a mark.
-    assert!(html.contains("<circle"));
+    assert!(html.contains("UNAVAILABLE"));
+    assert!(!html.contains("<circle"));
 
     let full = render_html(&TearsheetInput {
         result: &result,
@@ -490,4 +493,400 @@ fn the_frozen_study_shows_the_trough_of_its_raw_equity() {
         "worst point {}",
         utc(result.equity_curve[at].time)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Trade excursions (audit F09)
+//
+// A bar held to its close counts in full. The bar a trade left on counts only
+// the price it left at, because the rest of that bar may come after the exit.
+// Without the study's own bars nothing was measured, and the page must say so.
+// ---------------------------------------------------------------------------
+
+/// Hourly bars from their open, high, low and close.
+fn bars(prices: &[[u32; 4]]) -> Vec<Candle> {
+    prices
+        .iter()
+        .enumerate()
+        .map(|(index, &[open, high, low, close])| {
+            let price = |value: u32| value.to_string().parse().expect("a price");
+            Candle {
+                time: bar_time(index),
+                open: price(open),
+                high: price(high),
+                low: price(low),
+                close: price(close),
+                volume: "1".parse().expect("a quantity"),
+                trades: None,
+            }
+        })
+        .collect()
+}
+
+fn number(price: ap_core::Price) -> f64 {
+    price.to_string().parse().expect("a finite price")
+}
+
+/// A trade that entered at 100 on bar 1 and left at `exit_price` on `exit_bar`.
+fn trade(
+    side: TradeSide,
+    exit_bar: usize,
+    exit_price: f64,
+    exit_reason: ExitReason,
+) -> BacktestTrade {
+    let gain = if side == TradeSide::Long {
+        exit_price - 100.0
+    } else {
+        100.0 - exit_price
+    };
+    BacktestTrade {
+        id: "BT-1".to_owned(),
+        entry_time: bar_time(1),
+        exit_time: bar_time(exit_bar),
+        side,
+        entry_price: 100.0,
+        exit_price,
+        qty: 1.0,
+        gross_pnl: gain,
+        fees: 0.0,
+        slippage_cost: 0.0,
+        net_pnl: gain,
+        return_pct: gain,
+        exit_reason,
+    }
+}
+
+/// The result of a study that replayed `candles` and took `trades`.
+fn study(candles: &[Candle], trades: Vec<BacktestTrade>) -> BacktestResult {
+    let mut result = result_with_equity(&vec![100.0; candles.len()]);
+    let first = number(candles[0].close);
+    for (point, candle) in result.equity_curve.iter_mut().zip(candles) {
+        point.benchmark = result.initial_capital * (number(candle.close) / first);
+    }
+    result.trades = trades;
+    result
+}
+
+/// The MAE/MFE section of a page rendered with `candles`.
+fn excursion_section(result: &BacktestResult, candles: &[Candle]) -> String {
+    let html = render_html(&TearsheetInput {
+        result,
+        candles,
+        reality_check: RealityCheckSection::Unavailable { reason: "test" },
+    });
+    between(&html, "<section id=\"mae-mfe\"", "</section>").to_owned()
+}
+
+/// One marked trade: its id, and MAE and MFE as its label says them and as the
+/// chart's own axes place them.
+#[derive(Debug)]
+struct Mark {
+    id: String,
+    said: (f64, f64),
+    drawn: (f64, f64),
+}
+
+fn marks(section: &str) -> Vec<Mark> {
+    if !section.contains("<svg") {
+        return Vec::new();
+    }
+    let labels = between(section, "<g class=\"grid\">", "</g>");
+    // Horizontal labels are centred on their line, vertical ones sit beside it.
+    let axis = |anchor: &str, coordinate: &str| {
+        let ticks: Vec<(f64, f64)> = labels
+            .split("<text ")
+            .skip(1)
+            .filter(|label| label.contains(anchor))
+            .map(|label| {
+                let value = between(label, "class=\"axis\">", "%</text>");
+                let pixel = between(label, &format!("{coordinate}=\""), "\"");
+                (
+                    pixel.parse().expect("tick pixel"),
+                    value.parse().expect("tick value"),
+                )
+            })
+            .collect();
+        let (first, last) = (ticks[0], ticks[ticks.len() - 1]);
+        move |pixel: f64| first.1 + (pixel - first.0) * (last.1 - first.1) / (last.0 - first.0)
+    };
+    let (across, up) = (axis("\"middle\"", "x"), axis("\"end\"", "y"));
+    section
+        .split("<circle ")
+        .skip(1)
+        .map(|circle| {
+            let pixel = |name: &str| -> f64 {
+                between(circle, &format!("{name}=\""), "\"")
+                    .parse()
+                    .expect("a coordinate")
+            };
+            let said = |name: &str| -> f64 {
+                between(circle, &format!("{name} "), "%")
+                    .parse()
+                    .expect("a percentage")
+            };
+            Mark {
+                id: between(circle, "<title>", " ").to_owned(),
+                said: (said("MAE"), said("MFE")),
+                // The vertical labels are printed four pixels below their line.
+                drawn: (across(pixel("cx")), up(pixel("cy") + 4.0)),
+            }
+        })
+        .collect()
+}
+
+#[track_caller]
+fn assert_excursion(candles: &[Candle], trade: &BacktestTrade, mae: f64, mfe: f64) {
+    let section = excursion_section(&study(candles, vec![trade.clone()]), candles);
+    let marks = marks(&section);
+    assert_eq!(marks.len(), 1, "one trade, one mark: {marks:?}");
+    let mark = &marks[0];
+    assert!(
+        (mark.said.0 - mae).abs() < 0.006 && (mark.said.1 - mfe).abs() < 0.006,
+        "{:?} {:?}: expected MAE {mae} and MFE {mfe}, the page says {:?}",
+        trade.side,
+        trade.exit_reason,
+        mark.said
+    );
+    assert!(
+        (mark.drawn.0 - mae).abs() <= 2.0 * READING_ERROR_PCT
+            && (mark.drawn.1 - mfe).abs() <= 2.0 * READING_ERROR_PCT,
+        "expected MAE {mae} and MFE {mfe}, the chart places the trade at {:?}",
+        mark.drawn
+    );
+}
+
+#[test]
+fn a_winner_shows_the_loss_it_sat_through_and_not_the_bar_it_left_on() {
+    // Both make 10% and were 10% under water first. The bar they leave on
+    // trades at 50 and 150 after its open, when neither holds a position.
+    let long = bars(&[
+        [100, 101, 99, 100],
+        [100, 105, 90, 104],
+        [104, 112, 103, 110],
+        [110, 150, 50, 60],
+    ]);
+    let short = bars(&[
+        [100, 101, 99, 100],
+        [100, 110, 95, 96],
+        [96, 97, 88, 90],
+        [90, 150, 50, 140],
+    ]);
+    for reason in [ExitReason::Signal, ExitReason::Liquidation] {
+        assert_excursion(
+            &long,
+            &trade(TradeSide::Long, 3, 110.0, reason),
+            -10.0,
+            12.0,
+        );
+        assert_excursion(
+            &short,
+            &trade(TradeSide::Short, 3, 90.0, reason),
+            -10.0,
+            12.0,
+        );
+    }
+}
+
+#[test]
+fn a_gap_at_the_exit_open_is_part_of_the_excursion() {
+    // Held bars never lose more than 2%; the exit fill does. No trade may
+    // report a smaller adverse excursion than the loss it realized.
+    let long = bars(&[[100, 101, 99, 100], [100, 104, 98, 103], [80, 81, 79, 80]]);
+    let short = bars(&[
+        [100, 101, 99, 100],
+        [100, 102, 96, 97],
+        [120, 121, 119, 120],
+    ]);
+    let exit = ExitReason::Signal;
+    assert_excursion(&long, &trade(TradeSide::Long, 2, 80.0, exit), -20.0, 4.0);
+    assert_excursion(&short, &trade(TradeSide::Short, 2, 120.0, exit), -20.0, 4.0);
+
+    // And no smaller favorable excursion than the gain.
+    assert_excursion(&short, &trade(TradeSide::Long, 2, 120.0, exit), -4.0, 20.0);
+    assert_excursion(&long, &trade(TradeSide::Short, 2, 80.0, exit), -4.0, 20.0);
+}
+
+#[test]
+fn a_stopped_trade_never_shows_prices_beyond_its_stop() {
+    // The stop fills on the way to the low, so the trade never saw the low.
+    let long = bars(&[[100, 101, 99, 100], [100, 104, 98, 99], [99, 130, 60, 65]]);
+    let short = bars(&[
+        [100, 101, 99, 100],
+        [100, 102, 96, 101],
+        [101, 140, 70, 135],
+    ]);
+    let stop = ExitReason::StopLoss;
+    assert_excursion(&long, &trade(TradeSide::Long, 2, 95.0, stop), -5.0, 4.0);
+    assert_excursion(&short, &trade(TradeSide::Short, 2, 105.0, stop), -5.0, 4.0);
+
+    // Stopped on the bar it entered: only the stop is known.
+    let entry_bar = bars(&[[100, 101, 99, 100], [100, 130, 60, 65]]);
+    assert_excursion(
+        &entry_bar,
+        &trade(TradeSide::Long, 1, 95.0, stop),
+        -5.0,
+        0.0,
+    );
+}
+
+#[test]
+fn a_trade_held_to_the_end_of_the_data_counts_its_last_bar() {
+    let candles = bars(&[
+        [100, 101, 99, 100],
+        [100, 104, 98, 103],
+        [103, 120, 85, 110],
+    ]);
+    let end = ExitReason::EndOfData;
+    assert_excursion(
+        &candles,
+        &trade(TradeSide::Long, 2, 110.0, end),
+        -15.0,
+        20.0,
+    );
+    assert_excursion(
+        &candles,
+        &trade(TradeSide::Short, 2, 110.0, end),
+        -20.0,
+        15.0,
+    );
+
+    let entry_bar = bars(&[[100, 101, 99, 100], [100, 120, 85, 110]]);
+    assert_excursion(
+        &entry_bar,
+        &trade(TradeSide::Long, 1, 110.0, end),
+        -15.0,
+        20.0,
+    );
+}
+
+#[test]
+fn bars_that_are_not_the_ones_replayed_make_excursions_unavailable() {
+    let replayed = bars(&[
+        [100, 101, 99, 100],
+        [100, 105, 90, 104],
+        [104, 112, 103, 110],
+        [110, 111, 109, 110],
+    ]);
+    let result = study(
+        &replayed,
+        vec![trade(TradeSide::Long, 3, 110.0, ExitReason::Signal)],
+    );
+    let without = |index: usize| {
+        let mut rest = replayed.clone();
+        rest.remove(index);
+        rest
+    };
+    let mut extra = replayed.clone();
+    extra.push(Candle {
+        time: bar_time(4),
+        ..extra[3]
+    });
+    let mut late = replayed.clone();
+    late[2].time += jiff::SignedDuration::from_mins(1);
+    let mut other_venue = replayed.clone();
+    other_venue[2].close = "111".parse().expect("a price");
+
+    let wrong_bar = "The bar at 2026-01-01 02:00 UTC is not the one this study replayed";
+    for (candles, reason) in [
+        (Vec::new(), "without the price bars of this study"),
+        (without(0), "3 bars were supplied and this study replayed 4"),
+        (without(2), "3 bars were supplied and this study replayed 4"),
+        (without(3), "3 bars were supplied and this study replayed 4"),
+        (extra, "5 bars were supplied and this study replayed 4"),
+        (late, wrong_bar),
+        (other_venue, wrong_bar),
+    ] {
+        let section = excursion_section(&result, &candles);
+        assert!(section.contains("UNAVAILABLE"), "{reason}: {section}");
+        assert!(section.contains(reason), "{reason}: {section}");
+        assert!(
+            !section.contains("<svg") && !section.contains("<circle"),
+            "{reason}: nothing was measured, so nothing is drawn"
+        );
+        assert!(
+            !section.contains("counts in full"),
+            "{reason}: the caption describes a measurement that was not made"
+        );
+    }
+    assert_eq!(marks(&excursion_section(&result, &replayed)).len(), 1);
+}
+
+#[test]
+fn a_trade_that_cannot_be_measured_is_left_out_and_counted() {
+    let candles = bars(&[
+        [100, 101, 99, 100],
+        [100, 105, 90, 104],
+        [104, 112, 103, 110],
+    ]);
+    let good = trade(TradeSide::Long, 2, 104.0, ExitReason::Signal);
+    let broken = |change: fn(&mut BacktestTrade)| {
+        let mut trade = good.clone();
+        trade.id = "BT-2".to_owned();
+        change(&mut trade);
+        trade
+    };
+    for bad in [
+        broken(|trade| trade.entry_price = 0.0),
+        broken(|trade| trade.entry_price = f64::NAN),
+        broken(|trade| trade.exit_price = f64::NAN),
+        broken(|trade| trade.entry_time = bar_time(9)),
+        broken(|trade| trade.exit_time = bar_time(9)),
+        broken(|trade| trade.exit_time = bar_time(0)),
+    ] {
+        let section =
+            excursion_section(&study(&candles, vec![good.clone(), bad.clone()]), &candles);
+        let ids: Vec<String> = marks(&section).into_iter().map(|mark| mark.id).collect();
+        assert_eq!(ids, ["BT-1"], "{bad:?}");
+        assert!(
+            section.contains("1 trade could not be measured"),
+            "{section}"
+        );
+
+        let section = excursion_section(&study(&candles, vec![bad]), &candles);
+        assert!(section.contains("UNAVAILABLE"), "{section}");
+        assert!(!section.contains("<svg"), "{section}");
+    }
+}
+
+#[test]
+fn the_frozen_study_shows_the_excursions_of_its_raw_bars() {
+    let (result, candles) = frozen_result();
+    let marks = marks(&excursion_section(&result, &candles));
+    assert_eq!(marks.len(), result.trades.len());
+
+    let mut winners_that_dipped = 0;
+    for (mark, trade) in marks.iter().zip(&result.trades) {
+        assert_eq!(mark.id, trade.id);
+        assert_eq!(trade.side, TradeSide::Long);
+        let (mut low, mut high) = (trade.exit_price, trade.exit_price);
+        for candle in &candles {
+            let held_to_close = candle.time >= trade.entry_time
+                && (candle.time < trade.exit_time
+                    || candle.time == trade.exit_time
+                        && trade.exit_reason == ExitReason::EndOfData);
+            if held_to_close {
+                low = low.min(number(candle.low));
+                high = high.max(number(candle.high));
+            }
+        }
+        let percent = |price: f64| (price - trade.entry_price) / trade.entry_price * 100.0;
+        let (mae, mfe) = (percent(low).min(0.0), percent(high).max(0.0));
+        assert!(
+            (mark.said.0 - mae).abs() < 0.006 && (mark.said.1 - mfe).abs() < 0.006,
+            "{}: raw bars give MAE {mae} and MFE {mfe}, the page says {:?}",
+            trade.id,
+            mark.said
+        );
+        assert!(
+            mark.said.0 <= trade.return_pct + 0.006 && trade.return_pct <= mark.said.1 + 0.006,
+            "{}: a realized return of {}% lies outside {:?}",
+            trade.id,
+            trade.return_pct,
+            mark.said
+        );
+        if trade.return_pct > 0.0 && mae < -0.05 {
+            winners_that_dipped += 1;
+        }
+    }
+    assert!(winners_that_dipped > 0, "the study must have one to show");
 }

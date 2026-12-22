@@ -12,7 +12,8 @@
 //! - an inline SVG equity curve with the buy-and-hold benchmark;
 //! - an inline SVG underwater drawdown curve;
 //! - a monthly return heatmap computed from the equity curve;
-//! - an inline SVG MAE/MFE scatter, with excursions measured from the bars;
+//! - an inline SVG MAE/MFE scatter, with excursions measured from the bars, or
+//!   the reason they could not be measured;
 //! - the realized trade table (capped for size);
 //! - the Reality-Check verdict, checks, cost stress, and assumptions.
 //!
@@ -38,9 +39,9 @@ use std::path::Path;
 
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::types::Candle;
+use ap_indicators::CandleView;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rust_decimal::prelude::ToPrimitive as _;
 
 use crate::model::{BacktestResult, BacktestTrade, EquityPoint, ExitReason, TradeSide};
 use crate::reality_check::{
@@ -78,6 +79,9 @@ pub struct TearsheetInput<'a> {
     /// The completed historical backtest.
     pub result: &'a BacktestResult,
     /// The same closed bars the backtest consumed, for MAE/MFE excursions.
+    ///
+    /// Without them, or with others, the page says that excursions are
+    /// unavailable and why.
     pub candles: &'a [Candle],
     /// Reality-check outcome to show.
     pub reality_check: RealityCheckSection<'a>,
@@ -939,84 +943,100 @@ struct Excursion {
     mfe_pct: f64,
 }
 
-/// Measures bar-range excursions from entry fill to exit, clamped to the
-/// trade's side. Missing or mismatched candles fall back to the entry/exit
-/// price return so the scatter always has one point per trade.
-fn trade_excursion(trade: &BacktestTrade, candles: &[Candle]) -> Excursion {
-    let entry = trade.entry_price;
-    let long = matches!(trade.side, TradeSide::Long);
-    if !entry.is_finite() || entry <= 0.0 {
-        return Excursion {
-            mae_pct: 0.0,
-            mfe_pct: 0.0,
-        };
+/// Measures how far the price went against a trade and in its favor.
+///
+/// A bar held to its close counts in full. A bar left earlier counts only the
+/// exit fill: after a next-open exit nothing is held, and a stop fills on the
+/// way to the bar's extreme, before it. `None` when a price is unusable or the
+/// trade's bars are not in `candles`.
+fn trade_excursion(trade: &BacktestTrade, candles: &[Candle]) -> Option<Excursion> {
+    let (entry, exit) = (trade.entry_price, trade.exit_price);
+    if !entry.is_finite() || entry <= 0.0 || !exit.is_finite() {
+        return None;
     }
-
-    let inclusive_exit = matches!(
-        trade.exit_reason,
-        ExitReason::StopLoss | ExitReason::EndOfData
-    );
-    let mut low = f64::INFINITY;
-    let mut high = f64::NEG_INFINITY;
-    let mut found = false;
-    for bar in candles {
-        let in_window = if trade.entry_time == trade.exit_time {
-            bar.time == trade.entry_time
-        } else if inclusive_exit {
-            bar.time >= trade.entry_time && bar.time <= trade.exit_time
-        } else {
-            bar.time >= trade.entry_time && bar.time < trade.exit_time
-        };
-        if !in_window {
-            continue;
-        }
-        let bar_low = bar.low.amount().to_f64().unwrap_or(f64::NAN);
-        let bar_high = bar.high.amount().to_f64().unwrap_or(f64::NAN);
-        if bar_low.is_finite() && bar_high.is_finite() {
-            low = low.min(bar_low);
-            high = high.max(bar_high);
-            found = true;
-        }
-    }
-
-    let (mae, mfe) = if found {
-        if long {
-            (
-                ((low / entry - 1.0) * 100.0).min(0.0),
-                ((high / entry - 1.0) * 100.0).max(0.0),
-            )
-        } else {
-            (
-                ((1.0 - high / entry) * 100.0).min(0.0),
-                ((1.0 - low / entry) * 100.0).max(0.0),
-            )
-        }
-    } else if trade.exit_price.is_finite() {
-        let ret = (trade.exit_price / entry - 1.0) * 100.0;
-        let signed = if long { ret } else { -ret };
-        (signed.min(0.0), signed.max(0.0))
+    let bar_at = |time: Timestamp| candles.binary_search_by_key(&time, |bar| bar.time).ok();
+    let (first, last) = (bar_at(trade.entry_time)?, bar_at(trade.exit_time)?);
+    // The end of the data is the only exit at a bar's close.
+    let held_to = if trade.exit_reason == ExitReason::EndOfData {
+        last + 1
     } else {
-        (0.0, 0.0)
+        last
     };
-    Excursion {
-        mae_pct: if mae.is_finite() { mae } else { 0.0 },
-        mfe_pct: if mfe.is_finite() { mfe } else { 0.0 },
+    let (mut low, mut high) = (exit, exit);
+    for bar in candles.get(first..held_to)? {
+        let bar = CandleView::from_candle(bar);
+        low = low.min(bar.low);
+        high = high.max(bar.high);
     }
+    let (against, in_favor) = match trade.side {
+        TradeSide::Long => (low / entry - 1.0, high / entry - 1.0),
+        TradeSide::Short => (1.0 - high / entry, 1.0 - low / entry),
+    };
+    Some(Excursion {
+        mae_pct: (against * 100.0).min(0.0),
+        mfe_pct: (in_favor * 100.0).max(0.0),
+    })
+}
+
+/// Why `candles` are not the bars `result` replayed, or `None` when they are.
+///
+/// The equity curve has one point per replayed bar, with the bar's time and a
+/// benchmark that follows its close. A bar with another time or close is
+/// recognized; one that differs only in its high or low is not.
+fn bars_problem(result: &BacktestResult, candles: &[Candle]) -> Option<String> {
+    let Some(first) = candles.first() else {
+        return Some("This page was exported without the price bars of this study. Entry and exit prices alone do not show what a trade went through.".to_owned());
+    };
+    let (supplied, replayed) = (candles.len(), result.equity_curve.len());
+    if supplied != replayed {
+        return Some(format!(
+            "{supplied} bars were supplied and this study replayed {replayed}."
+        ));
+    }
+    let first_close = CandleView::from_candle(first).close;
+    let (_, stranger) = candles
+        .iter()
+        .zip(&result.equity_curve)
+        .find(|(bar, point)| {
+            let benchmark =
+                result.initial_capital * (CandleView::from_candle(bar).close / first_close);
+            bar.time != point.time
+                || (benchmark - point.benchmark).abs() > point.benchmark.abs() * 1e-9
+        })?;
+    Some(format!(
+        "The bar at {} is not the one this study replayed.",
+        utc_time(stranger.time)
+    ))
 }
 
 fn write_excursions(out: &mut String, result: &BacktestResult, candles: &[Candle]) {
     out.push_str("<section id=\"mae-mfe\" class=\"panel\">\n");
-    out.push_str("<div class=\"panel-head\"><h2>MAE / MFE</h2><p>Maximum adverse and favorable excursion per trade, in percent of entry fill. Bars are measured from entry through the exit bar (exit bar excluded for next-open fills).</p></div>\n");
+    out.push_str("<div class=\"panel-head\"><h2>MAE / MFE</h2><p>Maximum adverse and favorable excursion per trade, in percent of entry fill.");
     let trades = &result.trades;
     if trades.is_empty() {
-        out.push_str("<div class=\"empty\">No closed trades to scatter.</div>\n</section>\n");
+        out.push_str(
+            "</p></div>\n<div class=\"empty\">No closed trades to scatter.</div>\n</section>\n",
+        );
         return;
     }
     let plotted: Vec<(&BacktestTrade, Excursion)> = trades
         .iter()
         .take(MAX_SCATTER_TRADES)
-        .map(|trade| (trade, trade_excursion(trade, candles)))
+        .filter_map(|trade| Some((trade, trade_excursion(trade, candles)?)))
         .collect();
+    let problem = bars_problem(result, candles).or_else(|| {
+        plotted
+            .is_empty()
+            .then(|| "No trade has a usable entry and exit on the bars of this study.".to_owned())
+    });
+    if let Some(reason) = problem {
+        out.push_str(&format!(
+            "</p></div>\n<div class=\"callout warn\"><strong>UNAVAILABLE</strong><span>{}</span></div>\n</section>\n",
+            esc(&reason)
+        ));
+        return;
+    }
+    out.push_str(" A bar held to its close counts in full. A bar left earlier counts only the exit fill, because its other prices can come after the exit.</p></div>\n");
     let min_mae = plotted
         .iter()
         .map(|(_, e)| e.mae_pct)
@@ -1118,6 +1138,13 @@ fn write_excursions(out: &mut String, result: &BacktestResult, candles: &[Candle
             "<span class=\"note\">showing the first {} of {} trades</span>",
             MAX_SCATTER_TRADES,
             trades.len()
+        ));
+    }
+    let unmeasured = trades.len().min(MAX_SCATTER_TRADES) - plotted.len();
+    if unmeasured > 0 {
+        out.push_str(&format!(
+            "<span class=\"note\">{unmeasured} trade{} could not be measured</span>",
+            if unmeasured == 1 { "" } else { "s" }
         ));
     }
     out.push_str("</div>\n</section>\n");

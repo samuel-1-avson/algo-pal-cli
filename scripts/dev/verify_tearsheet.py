@@ -16,9 +16,10 @@ works on Windows, Linux and macOS without installing anything. It checks:
 * every element closes cleanly, except HTML void elements;
 * the drawdown chart shows the loss the report names: a nonzero maximum is
   drawn, at that depth on the chart's own axis, and dated inside the sample;
+* the MAE/MFE section marks trades or says why it cannot;
 * the Reality Check block reports a status and is never silently empty.
 
-`test_verify_tearsheet.py` covers the drawdown check.
+`test_verify_tearsheet.py` covers the drawdown and MAE/MFE checks.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import argparse
 import re
 import sys
 from datetime import datetime
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -96,6 +98,9 @@ DRAWDOWN_LINE = re.compile(r'<path class="dd-line" d="([^"]+)"')
 DRAWDOWN_TICK = re.compile(r'<line [^>]*y1="([\d.]+)"[^>]*/><text[^>]*>(-?[\d.]+)%</text>')
 DRAWDOWN_CAPTION = re.compile(r"Max drawdown ([\d.]+)% .*?worst point ([^<·]+)")
 DRAWDOWN_HEADLINE = re.compile(r"Max drawdown</span>\s*<strong[^>]*>-?([\d.]+)%")
+EXCURSION_SECTION = re.compile(r'<section id="mae-mfe".*?</section>', re.DOTALL)
+EXCURSION_MARK = re.compile(r"<circle [^>]*><title>[^<]*: MAE -?[\d.]+% / MFE \+?[\d.]+% / ")
+EXCURSION_REASON = re.compile(r"UNAVAILABLE</strong>\s*<span>([^<]+)</span>")
 UTC_TIME = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
 UTC_FORMAT = "%Y-%m-%d %H:%M UTC"
 
@@ -279,6 +284,27 @@ def _check_drawdown(raw: str, problems: list[str]) -> str | None:
     )
 
 
+def _check_excursions(raw: str, problems: list[str]) -> str | None:
+    """Checks that MAE/MFE marks trades or says why it does not.
+
+    Returns a one-line description of what the section shows.
+    """
+    section = EXCURSION_SECTION.search(raw)
+    if section is None:
+        return None  # The missing section is already reported.
+    text = section.group(0)
+    marks = len(EXCURSION_MARK.findall(text)) if "<svg" in text else 0
+    if marks:
+        return f"MAE/MFE: {marks} trade{'' if marks == 1 else 's'} marked"
+    reason = EXCURSION_REASON.search(text)
+    if reason is not None:
+        return f"MAE/MFE: unavailable, {unescape(reason.group(1))}"
+    if "No closed trades" in text:
+        return "MAE/MFE: no closed trades"
+    problems.append("the MAE/MFE section marks no trade and does not say why")
+    return None
+
+
 def verify(path: Path, max_kb: int = 500) -> list[str]:
     """Return a human-readable list of successful checks, or raise TearsheetError."""
     if not path.is_file():
@@ -321,8 +347,10 @@ def verify(path: Path, max_kb: int = 500) -> list[str]:
         if title not in raw:
             problems.append(f"required title {title!r} is missing")
     svg_count = doc.tags.get("svg", 0)
-    if svg_count < 3:
-        problems.append(f"expected at least 3 inline SVG charts, found {svg_count}")
+    # Equity and drawdown are always drawn. The third chart, MAE/MFE, may say
+    # why it is not, which `_check_excursions` verifies.
+    if svg_count < 2:
+        problems.append(f"expected at least 2 inline SVG charts, found {svg_count}")
     if doc.svg_geometry < 3:
         problems.append("inline SVG charts contain no drawn geometry")
     if 'id="reality-check"' in raw:
@@ -330,6 +358,7 @@ def verify(path: Path, max_kb: int = 500) -> list[str]:
         if not any(mark in reality for mark in ("PASS", "WARN", "FAIL", "NOT RUN")):
             problems.append("Reality Check section has no status (PASS/WARN/FAIL/NOT RUN)")
     drawdown = _check_drawdown(raw, problems)
+    excursions = _check_excursions(raw, problems)
 
     if problems:
         detail = "\n".join(f"  - {problem}" for problem in problems)
@@ -344,6 +373,8 @@ def verify(path: Path, max_kb: int = 500) -> list[str]:
     ]
     if drawdown is not None:
         checks.append(drawdown)
+    if excursions is not None:
+        checks.append(excursions)
     return checks
 
 

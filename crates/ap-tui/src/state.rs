@@ -16,7 +16,7 @@
 //! than the one under the cursor.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::widgets::strategy_table::{Accuracy, StrategyView};
@@ -1070,6 +1070,9 @@ pub struct DataState {
     pub strategy_view: StrategyView,
     /// Most recently completed backtest report.
     pub backtest: Option<BacktestResult>,
+    /// The closed bars that report was made from, replaced together with it;
+    /// empty when the endpoint did not hand them over.
+    pub backtest_candles: Arc<[Candle]>,
     /// Active Research Report tab. Studies open on their own tab when loaded.
     pub research_tab: ResearchTab,
     /// The request of the last backtest started, replayed verbatim by studies.
@@ -2486,10 +2489,11 @@ impl AppState {
         })
     }
 
-    /// Stores a completed backtest report.
-    pub(crate) fn store_backtest(&mut self, mut result: BacktestResult) {
+    /// Stores a completed backtest report with the bars it was made from.
+    pub(crate) fn store_backtest(&mut self, mut result: BacktestResult, candles: Arc<[Candle]>) {
         result.symbol = sanitize(&result.symbol);
         self.data.backtest = Some(result);
+        self.data.backtest_candles = candles;
         self.data.last_error = None;
         self.dirty = true;
     }

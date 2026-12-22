@@ -245,7 +245,13 @@ fn loaded_state(workspace: Workspace) -> AppState {
         Action::StrategyLoaded(Box::new(strategy_detail())),
     );
     common::load_candles(&mut state, candles_response());
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     state
 }
 
@@ -578,7 +584,13 @@ fn loaded_market_data_flows_through_the_reducer_into_both_workspaces() {
         Some(48)
     );
 
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     assert_eq!(
         state
             .data()

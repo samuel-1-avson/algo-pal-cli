@@ -158,15 +158,23 @@ impl ApiClient for InProcessClient {
     }
 
     fn run_backtest(&self, request: &BacktestRunRequest) -> Result<BacktestResult, ApiError> {
+        Ok(self.run_backtest_with_bars(request)?.0)
+    }
+
+    fn run_backtest_with_bars(
+        &self,
+        request: &BacktestRunRequest,
+    ) -> Result<(BacktestResult, Vec<Candle>), ApiError> {
         let (candles, provider, annualization) = self.backtest_window(request)?;
-        run_historical_backtest_with(
+        let result = run_historical_backtest_with(
             &request.request,
             &candles,
             provider,
             request.generated_at,
             &annualization,
         )
-        .map_err(|error| ApiError::backtest(error.to_string()))
+        .map_err(|error| ApiError::backtest(error.to_string()))?;
+        Ok((result, candles))
     }
 
     fn walk_forward(&self, request: &BacktestRunRequest) -> Result<WalkForwardResult, ApiError> {

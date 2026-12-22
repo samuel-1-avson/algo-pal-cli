@@ -123,29 +123,30 @@ pub enum Effect {
 
 /// One tearsheet write handed to a blocking worker.
 ///
-/// The TUI only keeps the last [`BacktestResult`] (not the candle window the
-/// daemon replayed), so the exported document marks the Reality Check as not
+/// The export does not run the Reality Check, so the document marks it as not
 /// run and points at the CLI for the full report.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TearsheetJob {
     /// The stored backtest report to render.
     pub result: BacktestResult,
+    /// The closed bars the report was made from; none when they are unknown.
+    pub candles: Arc<[Candle]>,
     /// The destination HTML path; parent directories are created on write.
     pub destination: PathBuf,
 }
 
 /// Renders and writes one [`TearsheetJob`], mapping the outcome to an action.
 ///
-/// The TUI has no copy of the candles the daemon replayed, so the MAE/MFE
-/// panel falls back to exit-price returns and the Reality Check panel records
-/// why it was not run rather than showing a verdict that was never computed.
+/// The MAE/MFE panel is measured from the bars of the study, as it is in the
+/// CLI's export. The Reality Check panel records why it was not run rather
+/// than showing a verdict that was never computed.
 #[must_use]
 pub fn run_tearsheet_export(job: &TearsheetJob) -> Action {
     let input = TearsheetInput {
         result: &job.result,
-        candles: &[],
+        candles: &job.candles,
         reality_check: RealityCheckSection::Unavailable {
-            reason: "TUI export has no candle window for the Reality Check; run \
+            reason: "The terminal export does not run the Reality Check; run \
                      `algopal backtest --export-html <path>` for the full report.",
         },
     };
@@ -584,8 +585,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             state.fail_indicators(generation, &reason);
             Vec::new()
         }
-        Action::BacktestFinished(result) => {
-            state.store_backtest(*result);
+        Action::BacktestFinished { result, candles } => {
+            state.store_backtest(*result, candles);
             state.finish_request(RequestKind::Backtest);
             Vec::new()
         }
@@ -729,6 +730,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![Effect::ExportTearsheet(Box::new(TearsheetJob {
                 destination: dir.join(suggested_file_name(&result)),
                 result,
+                candles: Arc::clone(&state.data().backtest_candles),
             }))]
         }
         Action::TearsheetExported { path, size_bytes } => {

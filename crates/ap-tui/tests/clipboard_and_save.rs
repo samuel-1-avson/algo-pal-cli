@@ -210,7 +210,13 @@ fn y_on_the_research_report_copies_the_metrics_once_a_run_has_finished() {
     let before = reduce(&mut state, Action::CopyFocused);
     assert!(before.is_empty(), "no report yet: {before:?}");
 
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     let effects = reduce(&mut state, Action::CopyFocused);
     let text = clipboard_text(&effects);
     assert!(text.starts_with("Backtest report\n"), "{text:?}");

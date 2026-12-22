@@ -303,8 +303,9 @@ fn every_effect_maps_a_successful_call_to_its_result_action() {
     }
 
     match execute_effect(&client, &Effect::Backtest(Box::new(run_request()))) {
-        Some(Action::BacktestFinished(result)) => {
+        Some(Action::BacktestFinished { result, candles }) => {
             assert_eq!(result.id, "BT-TEST");
+            assert!(candles.is_empty(), "this endpoint hands over no bars");
         }
         other => panic!("backtest mapped to {other:?}"),
     }
@@ -382,7 +383,13 @@ fn loaded_results_are_stored_and_mark_the_state_dirty() {
     assert!(state.is_dirty());
 
     state.mark_clean();
-    let _ = reduce(&mut state, Action::BacktestFinished(Box::new(backtest())));
+    let _ = reduce(
+        &mut state,
+        Action::BacktestFinished {
+            result: Box::new(backtest()),
+            candles: [].into(),
+        },
+    );
     assert_eq!(
         state.data().backtest.as_ref().map(|row| row.id.as_str()),
         Some("BT-TEST")

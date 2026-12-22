@@ -19,7 +19,9 @@ use ap_api::{
 };
 use ap_backtest::{BacktestResult, CpcvResult, MonteCarloResult, WalkForwardResult};
 use ap_core::enums::{ProviderId, Timeframe};
+use ap_core::types::Candle;
 use ap_data::MarketEvent;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ap_strategy::{IndicatorSnapshot, StrategyId};
@@ -382,7 +384,13 @@ pub enum Action {
         reason: Box<str>,
     },
     /// A backtest report arrived.
-    BacktestFinished(Box<BacktestResult>),
+    BacktestFinished {
+        /// The report.
+        result: Box<BacktestResult>,
+        /// The closed bars the study replayed, or none when the endpoint did
+        /// not hand them over.
+        candles: Arc<[Candle]>,
+    },
     /// One offline research study arrived.
     ResearchFinished {
         /// Which study produced `result`.

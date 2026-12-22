@@ -1,6 +1,7 @@
 //! The client-facing trait every transport implements.
 
 use ap_backtest::{BacktestResult, CpcvResult, MonteCarloResult, WalkForwardResult};
+use ap_core::types::Candle;
 use ap_strategy::StrategyId;
 
 use crate::error::ApiError;
@@ -78,6 +79,23 @@ pub trait ApiClient {
     /// venue, and [`ApiError::Backtest`] when the simulator rejects the sample
     /// (for example fewer than its minimum candle count).
     fn run_backtest(&self, request: &BacktestRunRequest) -> Result<BacktestResult, ApiError>;
+
+    /// Runs [`Self::run_backtest`] and also returns the closed bars it
+    /// replayed, oldest first.
+    ///
+    /// A report measures trade excursions from exactly these bars. Endpoints
+    /// that keep them to themselves inherit the default, which returns none:
+    /// the report then says that excursions are unavailable.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::run_backtest`].
+    fn run_backtest_with_bars(
+        &self,
+        request: &BacktestRunRequest,
+    ) -> Result<(BacktestResult, Vec<Candle>), ApiError> {
+        Ok((self.run_backtest(request)?, Vec::new()))
+    }
 
     /// Executes a read-only `DuckDB` SQL query over local market history.
     ///

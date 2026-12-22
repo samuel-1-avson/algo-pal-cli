@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Tests of the drawdown check in `verify_tearsheet.py` (audit F01).
+"""Tests of the chart checks in `verify_tearsheet.py` (audit F01 and F09).
 
 Usage:
     python scripts/dev/test_verify_tearsheet.py
 
 Stdlib-only, offline, and independent of the Rust renderer: each case is a
 minimal document with the chart markup a tearsheet uses. A report that names a
-loss must also draw it; a report without a loss may be flat.
+loss must also draw it; a report without a loss may be flat. A report marks the
+trades whose excursions it measured, or says why there are none.
 """
 
 from __future__ import annotations
@@ -29,6 +30,11 @@ END = "2026-01-03 02:00 UTC"
 TROUGH = "M72.0,16.0 L527.0,189.2 L982.0,16.0"
 FLAT = "M72.0,16.0 L527.0,16.0 L982.0,16.0"
 
+SCATTER = (
+    '<svg><line x1="0" y1="0" x2="1" y2="1"/><circle cx="1" cy="1" r="3.6">'
+    "<title>BT-1 Long: MAE -10.00% / MFE +12.00% / net $10.00</title></circle></svg>"
+)
+
 
 def document(
     line: str = TROUGH,
@@ -37,8 +43,9 @@ def document(
     headline: str | None = None,
     worst: str = MIDDLE,
     floor: float = -22.4,
+    excursions: str = SCATTER,
 ) -> str:
-    """A minimal tearsheet whose drawdown section is under test."""
+    """A minimal tearsheet whose drawdown and excursion sections are under test."""
     ticks = "".join(
         f'<line x1="72" y1="{16.0 + 48.5 * tick:.1f}" x2="982" y2="{16.0 + 48.5 * tick:.1f}"/>'
         f'<text x="64" y="{20.0 + 48.5 * tick:.1f}" text-anchor="end" class="axis">'
@@ -63,14 +70,14 @@ def document(
         f'<section id="equity-curve"><h2>Equity curve</h2>{chart}</section>\n'
         f'<section id="drawdown" class="panel">\n<h2>Drawdown</h2>{drawdown}</section>\n'
         '<section id="monthly-returns"><h2>Monthly returns</h2></section>\n'
-        f'<section id="mae-mfe"><h2>MAE / MFE</h2>{chart}</section>\n'
+        f'<section id="mae-mfe"><h2>MAE / MFE</h2>{excursions}</section>\n'
         '<section id="trades"><h2>Trades</h2></section>\n'
         '<section id="reality-check"><h2>Reality Check</h2>NOT RUN</section>\n'
         "</main></body></html>\n"
     )
 
 
-class DrawdownCheck(unittest.TestCase):
+class ChartCheck(unittest.TestCase):
     def check(self, html: str) -> list[str]:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "tearsheet.html"
@@ -82,6 +89,25 @@ class DrawdownCheck(unittest.TestCase):
             self.check(html)
         self.assertIn(reason, str(refused.exception))
 
+
+class ExcursionCheck(ChartCheck):
+    def test_marked_trades_pass_and_are_counted(self) -> None:
+        self.assertIn("MAE/MFE: 1 trade marked", "\n".join(self.check(document())))
+
+    def test_a_panel_that_says_why_it_is_empty_passes(self) -> None:
+        unavailable = '<div class="callout warn"><strong>UNAVAILABLE</strong><span>{}</span></div>'
+        checks = self.check(document(excursions=unavailable.format("No price bars.")))
+        self.assertIn("MAE/MFE: unavailable, No price bars.", "\n".join(checks))
+        self.check(document(excursions='<div class="empty">No closed trades to scatter.</div>'))
+        self.assert_refused(document(excursions=unavailable.format("")), "MAE/MFE")
+
+    def test_a_panel_without_marks_or_a_reason_is_refused(self) -> None:
+        self.assert_refused(document(excursions=""), "MAE/MFE")
+        axes = '<svg><line x1="0" y1="0" x2="1" y2="1"/></svg>'
+        self.assert_refused(document(excursions=axes), "MAE/MFE")
+
+
+class DrawdownCheck(ChartCheck):
     def test_a_loss_that_is_drawn_passes_and_is_reported(self) -> None:
         checks = "\n".join(self.check(document()))
         self.assertIn("3 points", checks)

@@ -319,8 +319,11 @@ pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action>
             },
             Err(error) => request_failed(RequestKind::Sql, &error),
         }),
-        Effect::Backtest(request) => Some(match client.run_backtest(request) {
-            Ok(result) => Action::BacktestFinished(Box::new(result)),
+        Effect::Backtest(request) => Some(match client.run_backtest_with_bars(request) {
+            Ok((result, candles)) => Action::BacktestFinished {
+                result: Box::new(result),
+                candles: candles.into(),
+            },
             Err(error) => request_failed(RequestKind::Backtest, &error),
         }),
         Effect::Research { study, request } => {
