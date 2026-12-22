@@ -7,6 +7,12 @@
  * - JSON keys are recursively sorted; NaN/Infinity/undefined serialize as null.
  * - Files larger than 64 KiB are written as deterministic gzip JSON (.json.gz).
  *
+ * Ownership rules:
+ * - fixtures/golden/ also holds files of other producers. MANIFEST.json there says
+ *   who owns what. An export replaces its own changed files and deletes nothing.
+ * - Everything is built in fixtures/.golden-check/ first. An export whose files are
+ *   not exactly the listed ones stops before it writes to fixtures/golden/.
+ *
  * Usage:
  *   npx tsx scripts/export-golden-fixtures.ts
  *   npx tsx scripts/export-golden-fixtures.ts --check
@@ -87,6 +93,7 @@ import {
 import { renderAsciiTelemetryCard } from '../lib/terminal/ascii-art';
 import { buildAsciiPriceVisualizerModel } from '../lib/terminal/ascii-price-visualizer';
 import { renderCompactBlockTime } from '../lib/terminal/ascii-clock';
+import { filesBelow, fixturesOnDisk, readManifest, without } from './golden-manifest';
 
 const FROZEN_NOW = 1767225600000; // 2026-01-01T00:00:00Z
 Date.now = () => FROZEN_NOW;
@@ -100,7 +107,7 @@ const ROOT = process.cwd();
 const DATASETS_DIR = path.join(ROOT, 'fixtures', 'datasets');
 const GOLDEN_DIR = path.join(ROOT, 'fixtures', 'golden');
 const CHECK = process.argv.includes('--check');
-const OUT_DIR = CHECK ? path.join(ROOT, 'fixtures', '.golden-check') : GOLDEN_DIR;
+const OUT_DIR = path.join(ROOT, 'fixtures', '.golden-check');
 
 const ALL_STRATEGIES: StrategyId[] = [
   'ema_crossover',
@@ -892,55 +899,8 @@ function exportRenderFixtures(datasets: Dataset[]): void {
   writeGolden('render', 'clock_compact_strict', 'renderCompactBlockTime', { text: '12:34', strictAscii: true }, renderCompactBlockTime('12:34', true));
 }
 
-function walkFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const abs = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkFiles(abs));
-    else out.push(abs);
-  }
-  return out.sort();
-}
-
-function checkFixtures(): void {
-  if (fs.existsSync(OUT_DIR)) fs.rmSync(OUT_DIR, { recursive: true, force: true });
-  buildAll();
-
-  const goldenFiles = walkFiles(GOLDEN_DIR).filter((f) => path.basename(f) !== 'README.md');
-  const outFiles = walkFiles(OUT_DIR);
-  const goldenRel = new Set(goldenFiles.map((f) => path.relative(GOLDEN_DIR, f)));
-  const outRel = new Set(outFiles.map((f) => path.relative(OUT_DIR, f)));
-
-  const missing = [...goldenRel].filter((f) => !outRel.has(f));
-  const extra = [...outRel].filter((f) => !goldenRel.has(f));
-  const differing: string[] = [];
-
-  for (const rel of goldenRel) {
-    if (!outRel.has(rel)) continue;
-    const a = path.join(GOLDEN_DIR, rel);
-    const b = path.join(OUT_DIR, rel);
-    const aBuf = rel.endsWith('.gz') ? zlib.gunzipSync(fs.readFileSync(a)) : fs.readFileSync(a);
-    const bBuf = rel.endsWith('.gz') ? zlib.gunzipSync(fs.readFileSync(b)) : fs.readFileSync(b);
-    if (!aBuf.equals(bBuf)) differing.push(rel);
-  }
-
-  if (missing.length || extra.length || differing.length) {
-    console.error('fixtures:check FAILED');
-    if (missing.length) console.error(`  missing from export: ${missing.join(', ')}`);
-    if (extra.length) console.error(`  extra in export: ${extra.join(', ')}`);
-    if (differing.length) console.error(`  differing content: ${differing.join(', ')}`);
-    process.exitCode = 1;
-    return;
-  }
-
-  console.log(`fixtures:check OK (${goldenRel.size} files, ${outFiles.length} generated)`);
-  fs.rmSync(OUT_DIR, { recursive: true, force: true });
-}
-
 function buildAll(): void {
-  if (fs.existsSync(OUT_DIR) && !CHECK) {
-    fs.rmSync(OUT_DIR, { recursive: true, force: true });
-  }
+  fs.rmSync(OUT_DIR, { recursive: true, force: true });
   ensureDir(OUT_DIR);
 
   const datasets = loadDatasets();
@@ -966,9 +926,59 @@ function buildAll(): void {
   console.log(`Render: ${written} files total`);
 }
 
-if (CHECK) {
-  checkFixtures();
-} else {
-  buildAll();
-  console.log(`Exported ${written} golden files to ${path.relative(ROOT, GOLDEN_DIR)}`);
+/** Compares text, not compression: another zlib build may pack the same text differently (D-002). */
+function matchesExport(file: string): boolean {
+  const golden = fs.readFileSync(path.join(GOLDEN_DIR, file));
+  const exported = fs.readFileSync(path.join(OUT_DIR, file));
+  if (!file.endsWith('.gz')) return golden.equals(exported);
+  try {
+    return zlib.gunzipSync(golden).equals(zlib.gunzipSync(exported));
+  } catch {
+    return false; // The golden file is damaged.
+  }
 }
+
+function fail(problems: string[]): void {
+  console.error(`fixtures:${CHECK ? 'check' : 'export'} FAILED`);
+  for (const problem of problems) console.error(`  ${problem}`);
+  process.exitCode = 1;
+}
+
+function main(): void {
+  const manifest = readManifest(GOLDEN_DIR);
+  if (manifest.problems.length) return fail(manifest.problems);
+
+  buildAll();
+  const exported = filesBelow(OUT_DIR);
+  const onDisk = fixturesOnDisk(GOLDEN_DIR);
+  const missing = without(manifest.all, onDisk);
+  const notExported = without(manifest.web, exported);
+  const differing = without(manifest.web, [...missing, ...notExported]).filter((file) => !matchesExport(file));
+  const wrongSet = [
+    ...without(exported, manifest.web).map((file) => `exported but not listed: ${file}`),
+    ...notExported.map((file) => `listed but not exported: ${file}`),
+  ];
+
+  if (CHECK) {
+    const problems = [
+      ...wrongSet,
+      ...missing.map((file) => `listed but not on disk: ${file}`),
+      ...without(onDisk, manifest.all).map((file) => `on disk but not listed: ${file}`),
+      ...differing.map((file) => `differs from the export: ${file}`),
+    ];
+    if (problems.length) return fail(problems);
+    console.log(`fixtures:check OK (${exported.length} web fixtures match, ${manifest.all.length} files listed)`);
+  } else {
+    if (wrongSet.length) return fail(wrongSet);
+    const stale = [...manifest.web.filter((file) => missing.includes(file)), ...differing];
+    for (const file of stale) {
+      ensureDir(path.dirname(path.join(GOLDEN_DIR, file)));
+      fs.copyFileSync(path.join(OUT_DIR, file), path.join(GOLDEN_DIR, file));
+      console.log(`  rewritten: ${file}`);
+    }
+    console.log(`fixtures:export OK (${stale.length} of ${exported.length} web fixtures rewritten)`);
+  }
+  fs.rmSync(OUT_DIR, { recursive: true, force: true });
+}
+
+main();

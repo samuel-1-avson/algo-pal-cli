@@ -6,6 +6,7 @@
 //! never touches the network.
 
 use std::any::type_name;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -16,10 +17,12 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-/// Number of fixture payload files in the frozen golden tree.
+use crate::ownership::{FixtureProducer, GoldenManifest};
+
+/// Number of web-reference payload files in the frozen golden tree.
 ///
-/// This is the 485 JSON/JSON.gz fixtures plus the 20 YAML DSL inputs. The
-/// tree's `README.md` is documentation, not a fixture.
+/// This is the 485 JSON/JSON.gz fixtures plus the 20 YAML DSL inputs. The Rust
+/// v2 studies in the same tree belong to another producer and are not counted.
 pub const GOLDEN_FILE_COUNT: usize = 505;
 
 /// Number of JSON and gzip-compressed JSON fixtures in the golden tree.
@@ -39,6 +42,12 @@ pub const DATASET_IDS: [&str; 5] = ["btc_1h", "eth_15m", "spy_1h", "eurusd_1h", 
 
 /// Path from this crate's manifest to the golden fixture tree.
 const GOLDEN_RELATIVE_ROOT: &str = "../../fixtures/golden";
+
+/// The ownership list, relative to the golden fixture tree.
+const GOLDEN_MANIFEST: &str = "MANIFEST.json";
+
+/// Files at the top of the golden tree that describe it.
+const GOLDEN_DOCUMENTS: [&str; 2] = [GOLDEN_MANIFEST, "README.md"];
 
 /// Path from this crate's manifest to the frozen candle datasets.
 const DATASETS_RELATIVE_ROOT: &str = "../../fixtures/datasets";
@@ -189,20 +198,61 @@ impl GoldenFixtures {
         &self.root
     }
 
-    /// Recursively lists every fixture payload under the root, sorted.
-    ///
-    /// `.json`, `.json.gz`, and `.yaml` files are included; `README.md` and any
-    /// other non-payload file is excluded. The frozen tree contains
-    /// [`GOLDEN_FILE_COUNT`] payload files.
+    /// Reads which producer owns each golden file.
     ///
     /// # Errors
     ///
-    /// Returns [`FixtureError::MissingRoot`] when the root does not exist and
+    /// Returns any error from [`GoldenFixtures::read_typed`], which includes a
+    /// producer that is unknown or missing.
+    pub fn manifest(&self) -> Result<GoldenManifest, FixtureError> {
+        self.read_typed(Path::new(GOLDEN_MANIFEST))
+    }
+
+    /// Compares the ownership list with every file of the golden folder. Empty
+    /// means that no file is unknown, missing or listed twice.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`GoldenFixtures::manifest`] and
     /// [`FixtureError::Io`] when a directory cannot be read.
-    pub fn all_files(&self) -> Result<Vec<PathBuf>, FixtureError> {
-        ensure_root(&self.root)?;
+    pub fn ownership_problems(&self) -> Result<Vec<String>, FixtureError> {
+        let manifest = self.manifest()?;
         let mut files = Vec::new();
         collect_files(&self.root, &mut files)?;
+        let mut on_disk = Vec::with_capacity(files.len());
+        for file in &files {
+            let name = listed_name(&self.root, file)?;
+            if !GOLDEN_DOCUMENTS.contains(&name.as_str()) {
+                on_disk.push(name);
+            }
+        }
+        Ok(manifest.problems(&on_disk))
+    }
+
+    /// Recursively lists every web-reference payload under the root, sorted.
+    ///
+    /// `.json`, `.json.gz`, and `.yaml` files are included, except the ownership
+    /// list and the files it gives to the Rust v2 studies. The frozen tree
+    /// contains [`GOLDEN_FILE_COUNT`] of them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FixtureError::MissingRoot`] when the root does not exist,
+    /// [`FixtureError::Io`] when a directory cannot be read, and the errors of
+    /// [`GoldenFixtures::manifest`].
+    pub fn all_files(&self) -> Result<Vec<PathBuf>, FixtureError> {
+        ensure_root(&self.root)?;
+        let manifest = self.manifest()?;
+        let skipped: BTreeSet<PathBuf> = manifest
+            .files(FixtureProducer::RustV2)
+            .iter()
+            .map(String::as_str)
+            .chain([GOLDEN_MANIFEST])
+            .map(|file| self.root.join(file))
+            .collect();
+        let mut files = Vec::new();
+        collect_files(&self.root, &mut files)?;
+        files.retain(|file| FixtureKind::from_path(file).is_some() && !skipped.contains(file));
         files.sort();
         Ok(files)
     }
@@ -449,7 +499,7 @@ where
     deserialize_value(&value, relative.to_string_lossy())
 }
 
-/// Recursively appends every fixture payload under `dir`.
+/// Recursively appends every file under `dir`.
 fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), FixtureError> {
     let entries = fs::read_dir(dir).map_err(|source| FixtureError::Io {
         path: dir.to_path_buf(),
@@ -467,23 +517,22 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), FixtureErro
         })?;
         if file_type.is_dir() {
             collect_files(&path, files)?;
-        } else if file_type.is_file()
-            && FixtureKind::from_path(&path).is_some()
-            && !is_v2_research_fixture(&path)
-        {
+        } else {
             files.push(path);
         }
     }
     Ok(())
 }
 
-/// `fixtures/golden/research/*__{cpcv,reality_check}.json` are Rust-generated
-/// v2 fixtures; they live beside the web-reference tree but are not part of its
-/// immutable count.
-fn is_v2_research_fixture(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with("__cpcv.json") || name.ends_with("__reality_check.json"))
+/// The name of `path` in the ownership list: relative to `root`, with `/`
+/// between its parts on every operating system.
+fn listed_name(root: &Path, path: &Path) -> Result<String, FixtureError> {
+    let relative = relative_to(root, path)?;
+    let parts: Vec<_> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    Ok(parts.join("/"))
 }
 
 /// Strips `root` from an absolute fixture path.

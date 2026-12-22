@@ -1,11 +1,27 @@
 # Golden fixtures (parity contract)
 
-These files are exported from the frozen TypeScript reference at tag `web-reference-v0`
-(commit `1689d0f49b4ade94708b9fce824d31ac45e7e38c`) by
-`scripts/export-golden-fixtures.ts`. They are the parity contract for the Rust port.
+505 of these files are exported from the frozen TypeScript reference at tag
+`web-reference-v0` (commit `1689d0f49b4ade94708b9fce824d31ac45e7e38c`) by
+`scripts/export-golden-fixtures.ts`. They are the parity contract for the Rust port. The
+other four are Rust v2 studies that the reference does not have.
 
-**Never edit these files by hand.** They change only by re-running the exporter on the
-reference tag, which requires a `D-NNN` decision in `docs/rust-tui/PROGRESS.md`.
+**Never edit these files by hand.** They change only by re-running their producer, which
+requires a `D-NNN` decision in `docs/rust-tui/PROGRESS.md`.
+
+## Ownership
+
+`MANIFEST.json` lists every file under exactly one producer (D-179). A producer checks and
+rewrites its own files only. This README and the manifest belong to neither.
+
+| Producer | Files | Written by | Content checked by |
+| --- | --- | --- | --- |
+| `web-reference-v0` | 505 | `npm run fixtures:export` | `npm run fixtures:check` |
+| `algopal-v2-rust` | 4 | the ignored `bless_*` tests in `crates/ap-backtest/tests/research_cpcv.rs` and `research_reality_check.rs` | the other tests in those two files |
+
+Both `npm run fixtures:check` and `cargo nextest run -p ap-testkit` fail when a file is
+unknown, missing or listed twice. An export deletes nothing. It stops before writing when
+its files are not exactly the listed ones, so list a new file, or remove a retired one, by
+hand first.
 
 ## Determinism
 
@@ -22,7 +38,7 @@ Serialization rules:
 - Files whose serialized content exceeds 64 KiB are written as deterministic gzip
   (`.json.gz`, level 9, no filename or timestamp in the header). This keeps the tree under
   the 25 MB budget.
-- `npm run fixtures:check` re-exports into a temporary directory and compares content.
+- `npm run fixtures:check` re-exports into `fixtures/.golden-check/` and compares content.
   Plain `.json` files are compared byte-for-byte; `.json.gz` files are gunzipped and then
   compared byte-for-byte, so a different zlib build cannot cause a false mismatch.
 
@@ -36,12 +52,13 @@ Serialization rules:
 | `dsl/inputs/` | 20 YAML strategy specs: 13 valid and 7 invalid, covering the parser's error classes (empty, oversize, non-mapping, YAML syntax, missing name, missing conditions, unsupported predicate). |
 | `dsl/` | For valid specs: parse result, per-bar `evaluateYamlStrategyAtBar` signals on `btc_1h`, and `backtestYamlStrategy` result. For invalid specs: the parse result only. |
 | `backtest/` | `runHistoricalBacktest` for 14 strategies x 5 datasets with the request recorded in `input.request` (initial capital 100,000; fee 4 bps; slippage 3 bps; risk 1%; ATR stop 2.0x). |
-| `research/` | `runParameterGridOptimization`, `runWalkForwardValidation`, and `runBlockBootstrapMonteCarlo` (400 iterations, block 5, seeded) on `btc_1h` and `spy_1h`, all on `ema_crossover`. |
+| `research/` | `runParameterGridOptimization`, `runWalkForwardValidation`, and `runBlockBootstrapMonteCarlo` (400 iterations, block 5, seeded) on `btc_1h` and `spy_1h`, all on `ema_crossover`. The `*__cpcv.json` and `*__reality_check.json` files are the four Rust v2 studies. |
 | `risk/` | 200 `evaluatePreTradeRisk` cases covering every check id in a pass and a block outcome. The reference engine has no warn tier; checks are boolean. One blackout case is evaluated at a frozen high-impact event timestamp (US NFP, 2026-01-02 13:30 UTC) to exercise the block path. |
 | `cli/` | 100 `parseQuantCommand` inputs, including unknown commands, malformed flags, quotes, and case variations. |
 | `render/` | String/JSON snapshots from `lib/terminal/ascii-*.ts`: market chart (candle and Heikin-Ashi), sparklines, equity/drawdown curves, density gauge and spark tape, telemetry card, price visualizer model, and block clock. |
 
-Every file has the shape:
+Every web-reference JSON file has the shape below. The Rust studies use `sourceTag` and have
+no `source_commit`.
 
 ```json
 {

@@ -16,9 +16,11 @@
 //! them as JSON only.
 
 mod fixtures;
+mod ownership;
 
 pub use fixtures::{
     CandleDataset, DATASET_IDS, DatasetFixtures, DatasetManifest, DatasetManifestEntry,
     FixtureError, FixtureKind, GOLDEN_FILE_COUNT, GOLDEN_JSON_FILE_COUNT, GOLDEN_SCHEMA,
     GOLDEN_SOURCE_COMMIT, GOLDEN_SOURCE_TAG, GoldenFixtures, ParsedFixture, deserialize_value,
 };
+pub use ownership::{FixtureProducer, GoldenManifest};

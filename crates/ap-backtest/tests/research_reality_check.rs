@@ -331,13 +331,20 @@ fn run_fixture(dataset: &str) {
     assert_eq!(output.reason_codes, triggered);
 
     let recomputed = compute_fixture(dataset);
-    let expected = serde_json::to_value(&fixture).expect("recorded fixture is JSON");
+    // The file itself, not `fixture`: a typed read drops fields it does not know.
+    let expected = GoldenFixtures::new()
+        .read_json(&fixture_path(dataset))
+        .expect("recorded fixture is JSON");
     let actual = serde_json::to_value(&recomputed).expect("recomputed fixture is JSON");
     assert_json_parity(&expected, &actual, "$");
 }
 
+fn fixture_path(dataset: &str) -> PathBuf {
+    PathBuf::from(format!("research/{dataset}__reality_check.json"))
+}
+
 fn read_fixture(dataset: &str) -> RealityCheckFixture {
-    let relative = PathBuf::from(format!("research/{dataset}__reality_check.json"));
+    let relative = fixture_path(dataset);
     GoldenFixtures::new()
         .read_typed(&relative)
         .unwrap_or_else(|error| panic!("{}: {error}", relative.display()))

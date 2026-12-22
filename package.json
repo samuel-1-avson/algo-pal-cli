@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "clean": "next clean",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test \"lib/**/*.test.ts\"",
+    "test": "tsx --test \"lib/**/*.test.ts\" \"scripts/**/*.test.ts\"",
     "fixtures:record": "tsx scripts/record-datasets.ts",
     "fixtures:export": "tsx scripts/export-golden-fixtures.ts",
     "fixtures:check": "tsx scripts/export-golden-fixtures.ts --check"
