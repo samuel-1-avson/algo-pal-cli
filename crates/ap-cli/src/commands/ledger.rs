@@ -48,10 +48,12 @@ use ap_oms::{
     QuoteError, QuoteSource, assumed_book,
 };
 use ap_store::projection::{InstrumentSpec, ProjectionError};
+use ap_store::switch::{self, SwitchError};
 use ap_store::{EventStore, Projection};
 use jiff::Timestamp;
 
 use crate::error::{CliError, ErrorKind};
+use crate::output::write_stderr;
 
 use super::depth::Depth;
 
@@ -95,9 +97,14 @@ impl LedgerContext {
     ///
     /// Returns a [`CliError`] when the platform directories cannot be
     /// resolved, the configuration does not load or validate, the configured
-    /// mode is not `paper`, or the manual account id is not a valid ULID.
+    /// mode is not `paper`, or the manual account id is not a valid ULID, or as
+    /// [`settle_restore`] does.
     pub fn resolve(store: Option<&Path>) -> Result<Self, CliError> {
         let paths = AppPaths::discover()?;
+        let store_path =
+            store.map_or_else(|| paths.data_dir.join("ledger.sqlite"), Path::to_path_buf);
+        // Before the configuration is read: a restore replaces that too.
+        settle_restore(&store_path)?;
         let config = load(&paths)?;
         if config.mode != Mode::Paper {
             return Err(CliError::validation(
@@ -108,8 +115,6 @@ impl LedgerContext {
                 ),
             ));
         }
-        let store_path =
-            store.map_or_else(|| paths.data_dir.join("ledger.sqlite"), Path::to_path_buf);
         Ok(Self {
             timezone: config.timezone.clone(),
             config,
@@ -135,12 +140,64 @@ impl LedgerContext {
 ///
 /// # Errors
 ///
-/// Returns a [`CliError`] when the platform directories cannot be resolved.
+/// Returns a [`CliError`] when the platform directories cannot be resolved, or as
+/// [`settle_restore`] does.
 pub fn resolve_store_path(explicit: Option<&Path>) -> Result<PathBuf, CliError> {
-    match explicit {
-        Some(path) => Ok(path.to_path_buf()),
-        None => Ok(AppPaths::discover()?.data_dir.join("ledger.sqlite")),
+    let path = match explicit {
+        Some(path) => path.to_path_buf(),
+        None => AppPaths::discover()?.data_dir.join("ledger.sqlite"),
+    };
+    settle_restore(&path)?;
+    Ok(path)
+}
+
+/// Undoes a restore of `ledger` and what belongs to it that ended halfway (D-182).
+///
+/// Every command that uses a ledger comes through here, by [`resolve_store_path`]
+/// or [`LedgerContext::resolve`], before it reads anything.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] while a restore replaces the files, or when the files
+/// that it replaced cannot be put back.
+pub fn settle_restore(ledger: &Path) -> Result<(), CliError> {
+    match switch::settle(ledger) {
+        Ok(None) => Ok(()),
+        Ok(Some(undone)) => {
+            let words = format!(
+                "the restore of {} at {} did not finish; the files from before it are back",
+                path_text(&undone.from),
+                undone.started
+            );
+            tracing::warn!("{words}");
+            drop(write_stderr(&format!("note: {words}")));
+            Ok(())
+        }
+        Err(error @ SwitchError::Running { .. }) => {
+            Err(CliError::new(ErrorKind::Config, error.to_string()))
+        }
+        Err(error) => Err(CliError::new(
+            ErrorKind::Config,
+            format!(
+                "a restore did not finish, and the files from before it cannot be put back yet: \
+                 {error}. Nothing uses this ledger until they are; repeat the command after that"
+            ),
+        )),
     }
+}
+
+/// [`settle_restore`] for the default installation, whose configuration also the
+/// commands without a ledger read.
+///
+/// # Errors
+///
+/// The same as [`settle_restore`].
+pub fn settle_installation() -> Result<(), CliError> {
+    // A command that needs the directories reports itself that there are none.
+    let Ok(paths) = AppPaths::discover() else {
+        return Ok(());
+    };
+    settle_restore(&paths.data_dir.join("ledger.sqlite"))
 }
 
 /// Create the store's parent directory so the first append can open the file.

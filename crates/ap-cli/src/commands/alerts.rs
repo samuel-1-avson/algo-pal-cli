@@ -67,8 +67,12 @@ pub fn run(args: &AlertsArgs, out: &mut Output) -> Result<Outcome, CliError> {
 
 /// Directory that holds `rules.json` and `events.json`, beside the ledger.
 pub(super) fn alerts_dir(context: &LedgerContext) -> PathBuf {
-    context
-        .store_path
+    alerts_beside(&context.store_path)
+}
+
+/// The alert directory of the ledger at `store`.
+pub(super) fn alerts_beside(store: &Path) -> PathBuf {
+    store
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("alerts")

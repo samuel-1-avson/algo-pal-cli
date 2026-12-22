@@ -74,7 +74,7 @@ mod tape;
 mod tour;
 mod windows;
 
-pub use ledger::resolve_store_path;
+pub use ledger::{resolve_store_path, settle_installation};
 pub use live_history::{WARM_BARS, backfill_live_chart, warm_is_fresh, warm_universe};
 pub use sql::configured_sql_limits_or_default;
 

@@ -7,6 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -604,7 +605,522 @@ fn backup_restore_reports_a_broken_chain_in_the_restored_ledger_with_exit_two() 
         "unexpected error: {message}"
     );
     assert!(
-        target.join("ledger.sqlite").is_file(),
-        "the ledger was restored; only its audit verification failed"
+        !target.join("ledger.sqlite").exists(),
+        "a ledger that fails its audit is not installed"
     );
+}
+
+/// Every file and folder of the installation, with what is in it.
+fn installation(sandbox: &Sandbox) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().to_string_lossy();
+            let name = name.replace('\\', "/");
+            if path.is_dir() {
+                found.insert(name + "/", Vec::new());
+                walk(root, &path, found);
+            } else {
+                found.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    for part in ["config", "data"] {
+        walk(&sandbox.root, &sandbox.root.join(part), &mut found);
+    }
+    found
+}
+
+fn bot(name: &str, state: BotState) -> PersistedBot {
+    let id = name.bytes().map(u128::from).sum();
+    PersistedBot {
+        spec: BotSpec::new(
+            BotId::from_parts(1, id).unwrap(),
+            name,
+            "BTC/USD",
+            Timeframe::M5,
+            "ema_crossover".parse().unwrap(),
+            "0.01".parse().unwrap(),
+        ),
+        state,
+        halt_reason: None,
+    }
+}
+
+const OLD_CONFIG: &str = "# old\ntimezone = \"UTC\"\n";
+const NEW_CONFIG: &str = "# new\ntimezone = \"UTC\"\n";
+
+/// An installation that went on after its backup: the backup has 3 events and one
+/// running bot, the installation 5 events, that bot stopped and another one.
+fn moved_on(tag: &str) -> (Sandbox, PathBuf) {
+    let sandbox = Sandbox::new(tag);
+    let mut ledger = write_fixture(&sandbox, 3);
+    let list = RegistryFile::new(sandbox.registry());
+    fs::write(sandbox.config(), OLD_CONFIG).unwrap();
+    list.save(&[bot("first", BotState::Running)]).unwrap();
+    let backup = sandbox.root.join("backup");
+    create_backup(&sandbox, &backup);
+
+    deposit(&mut ledger, 2);
+    drop(ledger);
+    fs::write(sandbox.config(), NEW_CONFIG).unwrap();
+    list.save(&[
+        bot("first", BotState::Stopped),
+        bot("second", BotState::Running),
+    ])
+    .unwrap();
+    (sandbox, backup)
+}
+
+fn deposit(ledger: &mut EventStore, count: i64) {
+    for index in 0..count {
+        ledger
+            .append(&LedgerEntry {
+                at: Timestamp::from_millisecond(OPEN_MS + 100_000 + index).unwrap(),
+                actor: Actor::Operator,
+                caller_client: None,
+                account: AccountId::from_parts(9, 9).unwrap(),
+                epoch: Epoch::FIRST,
+                correlation: None,
+                causation_seq: None,
+                event: LedgerEvent::CashDeposited {
+                    book: BookId::Manual,
+                    amount: usd("7"),
+                },
+            })
+            .unwrap();
+    }
+}
+
+/// Makes the checksums of a changed backup right again.
+fn reseal(backup: &Path) {
+    let names: Vec<String> = dir_names(backup)
+        .into_iter()
+        .filter(|name| name != BACKUP_SUMS_FILE)
+        .collect();
+    ap_store::backup::write_checksums(backup, &names).unwrap();
+}
+
+/// Changes a recorded event, which breaks the chain.
+fn break_chain(ledger: &Path) {
+    let connection = rusqlite::Connection::open(ledger).unwrap();
+    connection
+        .execute_batch(
+            "DROP TRIGGER events_no_update;
+             UPDATE events SET payload = payload || ' ' WHERE seq = 2;",
+        )
+        .unwrap();
+}
+
+/// The file names of the two generations, as [`installation`] spells them.
+const CONFIG: &str = "config/config.toml";
+const LEDGER: &str = "data/ledger.sqlite";
+const BOTS: &str = "data/ledger.sqlite.bots.json";
+
+fn force(sandbox: &Sandbox, backup: &Path) -> (std::process::Output, Value) {
+    let from = backup.to_str().unwrap();
+    sandbox.json(&["backup", "restore", "--from", from, "--force"])
+}
+
+/// The number of events in the installed ledger, which must be intact.
+fn events(sandbox: &Sandbox) -> u64 {
+    let (output, value) = sandbox.json(&["audit", "verify"]);
+    assert!(output.status.success(), "{value}");
+    value["data"]["checked"].as_u64().unwrap()
+}
+
+/// F07: valid checksums say that a backup is unchanged, not that it can be used.
+#[test]
+fn a_backup_that_cannot_be_used_replaces_nothing() {
+    type Damage = fn(&Path);
+    let cases: [(&str, Damage, &str, i32); 4] = [
+        (
+            "chain",
+            |backup| break_chain(&backup.join("ledger.sqlite")),
+            "broken at seq 2",
+            2,
+        ),
+        (
+            "not-a-ledger",
+            |backup| fs::write(backup.join("ledger.sqlite"), vec![7; 5000]).unwrap(),
+            "not a database",
+            1,
+        ),
+        (
+            "newer-bots",
+            |backup| {
+                fs::write(
+                    backup.join("ledger.sqlite.bots.json"),
+                    r#"{"version":99,"bots":[]}"#,
+                )
+                .unwrap();
+            },
+            "version 99",
+            1,
+        ),
+        (
+            "torn-bots",
+            |backup| fs::write(backup.join("ledger.sqlite.bots.json"), "{\"ver").unwrap(),
+            "not valid",
+            1,
+        ),
+    ];
+    for (tag, damage, words, exit) in cases {
+        let (sandbox, backup) = moved_on(tag);
+        damage(&backup);
+        reseal(&backup);
+        let before = installation(&sandbox);
+        let (output, value) = force(&sandbox, &backup);
+        assert_eq!(output.status.code(), Some(exit), "{tag}: {value}");
+        let error = error_message(&value);
+        assert!(error.contains(words), "{tag}: {error}");
+        assert!(installation(&sandbox) == before, "{tag}: something changed");
+    }
+}
+
+/// F07: Windows does not let a file be moved while a program has it open.
+#[cfg(windows)]
+#[test]
+fn a_file_in_use_stops_the_whole_restore() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    for used in [CONFIG, LEDGER, BOTS] {
+        let (sandbox, backup) = moved_on("in-use");
+        let before = installation(&sandbox);
+        // Others may read and write the file, but not move or delete it.
+        let held = fs::File::options()
+            .read(true)
+            .share_mode(3)
+            .open(sandbox.root.join(used))
+            .unwrap();
+        let (output, value) = force(&sandbox, &backup);
+        assert!(!output.status.success(), "{used}: {value}");
+        let name = Path::new(used).file_name().unwrap().to_str().unwrap();
+        let error = error_message(&value);
+        assert!(error.contains(name), "{used}: {error}");
+        assert!(installation(&sandbox) == before, "{used}: a mix is left");
+
+        drop(held);
+        let (output, value) = force(&sandbox, &backup);
+        assert!(output.status.success(), "{used}: {value}");
+        let after = installation(&sandbox);
+        assert_eq!(after[CONFIG], OLD_CONFIG.as_bytes());
+        assert_eq!(events(&sandbox), 3);
+    }
+}
+
+/// F07: a killed daemon leaves its latest events in the write-ahead log.
+#[test]
+fn the_log_of_the_old_ledger_does_not_reach_the_restored_one() {
+    let (killed, backup) = moved_on("old-log");
+    let mut live = EventStore::open(killed.store()).unwrap();
+    deposit(&mut live, 4);
+    let sandbox = Sandbox::new("old-log-left");
+    for name in ["ledger.sqlite", "ledger.sqlite-wal"] {
+        let from = killed.root.join("data").join(name);
+        assert!(fs::metadata(&from).unwrap().len() > 0, "{name} is empty");
+        fs::copy(from, sandbox.root.join("data").join(name)).unwrap();
+    }
+    drop(live);
+
+    let (output, value) = force(&sandbox, &backup);
+    assert!(output.status.success(), "{value}");
+    assert_eq!(value["data"]["lastSeq"], 3);
+    assert_eq!(events(&sandbox), 3);
+
+    // The killed ledger is kept with its log, so none of its 9 events is lost.
+    let kept = previous(&value, "ledger.sqlite");
+    let (output, value) = sandbox.json(&["audit", "verify", "--store", kept.to_str().unwrap()]);
+    assert!(output.status.success(), "{value}");
+    assert_eq!(value["data"]["checked"], 9);
+}
+
+/// The file that a restore replaced, from the folders that its answer names.
+fn previous(restored: &Value, name: &str) -> PathBuf {
+    let folders = restored["data"]["previous"].as_array();
+    folders
+        .unwrap_or_else(|| panic!("no previous files: {restored}"))
+        .iter()
+        .map(|folder| Path::new(folder.as_str().unwrap()).join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("{name} was not kept: {restored}"))
+}
+
+#[test]
+fn a_forced_restore_keeps_what_it_replaces() {
+    let (sandbox, backup) = moved_on("kept");
+    let before = installation(&sandbox);
+    let (output, value) = force(&sandbox, &backup);
+    assert!(output.status.success(), "{value}");
+    for file in [CONFIG, LEDGER, BOTS] {
+        let name = Path::new(file).file_name().unwrap().to_str().unwrap();
+        let kept = previous(&value, name);
+        assert!(fs::read(kept).unwrap() == before[file], "{file}");
+    }
+    let list = RegistryFile::new(sandbox.registry());
+    assert_eq!(list.load().unwrap(), [bot("first", BotState::Running)]);
+    assert_eq!(installation(&sandbox)[CONFIG], OLD_CONFIG.as_bytes());
+    assert_eq!(events(&sandbox), 3);
+
+    // A new place has nothing to keep.
+    let target = sandbox.root.join("elsewhere");
+    let (from, to) = (backup.to_str().unwrap(), target.to_str().unwrap());
+    let (output, value) = sandbox.json(&["backup", "restore", "--from", from, "--to", to]);
+    assert!(output.status.success(), "{value}");
+    assert_eq!(value["data"]["previous"], serde_json::json!([]));
+    assert_eq!(
+        dir_names(&target),
+        ["config.toml", "ledger.sqlite", "ledger.sqlite.bots.json"]
+    );
+}
+
+/// F07: bots of a later time do not belong to the restored ledger. The settings
+/// are not about a ledger, and losing them would loosen the owner's limits.
+#[test]
+fn a_backup_without_bots_or_settings_leaves_only_the_settings() {
+    let (sandbox, backup) = moved_on("without");
+    for name in ["ledger.sqlite.bots.json", "config.toml"] {
+        fs::remove_file(backup.join(name)).unwrap();
+    }
+    reseal(&backup);
+    let from = backup.to_str().unwrap();
+    fs::remove_file(sandbox.store()).unwrap();
+    let (refused, value) = sandbox.json(&["backup", "restore", "--from", from]);
+    assert!(!refused.status.success(), "{value}");
+    assert!(error_message(&value).contains("bots.json"), "{value}");
+
+    let (output, value) = force(&sandbox, &backup);
+    assert!(output.status.success(), "{value}");
+    assert!(!sandbox.registry().exists(), "bots of another time");
+    let kept = RegistryFile::new(previous(&value, "ledger.sqlite.bots.json"));
+    assert_eq!(kept.load().unwrap().len(), 2);
+    assert_eq!(installation(&sandbox)[CONFIG], NEW_CONFIG.as_bytes());
+}
+
+/// What a restore leaves that ended after it had replaced two of three files.
+fn interrupted(sandbox: &Sandbox, backup: &Path) {
+    let mut incoming = Vec::new();
+    let mut aside = Vec::new();
+    for file in [CONFIG, LEDGER, BOTS] {
+        let path = sandbox.root.join(file);
+        let name = path.file_name().unwrap();
+        let staged = path.with_file_name("restore-1.incoming").join(name);
+        let kept = path.with_file_name("before-restore-1").join(name);
+        fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::copy(backup.join(name), &staged).unwrap();
+        fs::rename(&path, &kept).unwrap();
+        if file != BOTS {
+            fs::rename(&staged, &path).unwrap();
+        }
+        incoming.push(serde_json::json!({"from": staged, "to": path}));
+        aside.push(serde_json::json!({"from": path, "to": kept}));
+    }
+    let plan = serde_json::json!({
+        "version": 1,
+        "from": backup,
+        "started": "2026-12-22T20:00:00Z",
+        "incoming": incoming,
+    });
+    let text = format!("{plan}\n{}\n", Value::Array(aside));
+    fs::write(journal(sandbox), text).unwrap();
+}
+
+fn journal(sandbox: &Sandbox) -> PathBuf {
+    sandbox
+        .root
+        .join("data")
+        .join("ledger.sqlite.restore-journal")
+}
+
+/// F07: after a crash the previous installation is whole again before anything
+/// reads it, whichever command comes first.
+#[test]
+fn the_next_command_undoes_an_interrupted_restore() {
+    let store = |sandbox: &Sandbox| sandbox.store().to_str().unwrap().to_owned();
+    let first = bot("first", BotState::Running).spec.id.to_string();
+    for command in ["audit", "config", "bots"] {
+        let (sandbox, backup) = moved_on("interrupted");
+        let before = installation(&sandbox);
+        interrupted(&sandbox, &backup);
+        let (output, value) = match command {
+            "audit" => sandbox.json(&["audit", "verify", "--store", &store(&sandbox)]),
+            "config" => sandbox.json(&["config", "validate"]),
+            _ => sandbox.json(&["bots", "logs", &first]),
+        };
+        assert!(output.status.success(), "{command}: {value}");
+        let note = String::from_utf8_lossy(&output.stderr);
+        assert!(note.contains("did not finish"), "{command}: {note}");
+        assert!(
+            installation(&sandbox) == before,
+            "{command}: not the previous installation"
+        );
+        if command == "audit" {
+            assert_eq!(value["data"]["checked"], 5);
+        }
+        assert_eq!(events(&sandbox), 5);
+
+        // And the restore can be done again.
+        let (output, value) = force(&sandbox, &backup);
+        assert!(output.status.success(), "{command}: {value}");
+        assert_eq!(events(&sandbox), 3);
+    }
+}
+
+#[test]
+fn nothing_uses_the_files_while_a_restore_replaces_them() {
+    let (sandbox, backup) = moved_on("running");
+    interrupted(&sandbox, &backup);
+    let halfway = installation(&sandbox);
+    let running = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(journal(&sandbox))
+        .unwrap();
+    running.lock().unwrap();
+    for command in [
+        &["audit", "verify"][..],
+        &["config", "validate"],
+        &["mark", "set", "BTC/USD", "1"],
+        &["daemon", "run"],
+        &["backup", "create", "--out", "never"],
+    ] {
+        let (output, value) = sandbox.json(command);
+        assert!(!output.status.success(), "{command:?}: {value}");
+        let error = error_message(&value);
+        assert!(error.contains("restore"), "{command:?}: {error}");
+    }
+    let (output, value) = force(&sandbox, &backup);
+    assert!(!output.status.success(), "{value}");
+
+    // Stopping the trade on another ledger is none of that restore's business.
+    // Allowing it again uses the settings, which are being replaced.
+    let other = sandbox.root.join("other.sqlite");
+    let other = other.to_str().unwrap();
+    let (output, value) = sandbox.json(&["kill", "halt", "--store", other]);
+    assert!(output.status.success(), "{value}");
+    let (output, value) = sandbox.json(&["kill", "off", "--store", other]);
+    assert!(!output.status.success(), "{value}");
+    assert!(error_message(&value).contains("restore"), "{value}");
+
+    running.unlock().unwrap();
+    assert!(installation(&sandbox) == halfway, "somebody interfered");
+}
+
+#[test]
+fn a_restore_says_what_the_backup_lacks() {
+    let (sandbox, backup) = moved_on("lacks");
+    let damaged = "# old\ntimezone = = \"UTC\"\n";
+    fs::write(backup.join("config.toml"), damaged).unwrap();
+    reseal(&backup);
+    fs::remove_file(sandbox.root.join("history").join(PARQUET_PART)).unwrap();
+
+    let (output, value) = force(&sandbox, &backup);
+    // The ledger is what cannot be written again. Settings can be corrected.
+    assert!(output.status.success(), "{value}");
+    let data = &value["data"];
+    assert_eq!(data["candles"]["listed"], 1);
+    assert_eq!(data["candles"]["missing"], 1);
+    let warnings = data["warnings"].to_string();
+    assert!(warnings.contains("config.toml"), "{warnings}");
+    assert!(warnings.contains("candle"), "{warnings}");
+    let age = data["ageMs"].as_i64().unwrap();
+    assert!((0..600_000).contains(&age), "{age}");
+    assert!(data["tookMs"].is_u64(), "{data}");
+}
+
+/// F07: the owner stopped this bot after the backup. It must not trade again
+/// unannounced.
+#[test]
+fn a_restore_names_the_bots_that_will_trade_again() {
+    let (sandbox, backup) = moved_on("again");
+    let (output, value) = force(&sandbox, &backup);
+    assert!(output.status.success(), "{value}");
+    let warnings = value["data"]["warnings"].to_string();
+    assert!(warnings.contains("trade"), "{warnings}");
+    assert!(warnings.contains("first"), "{warnings}");
+
+    let list = RegistryFile::new(backup.join("ledger.sqlite.bots.json"));
+    list.save(&[bot("first", BotState::Stopped)]).unwrap();
+    reseal(&backup);
+    let (output, value) = force(&sandbox, &backup);
+    assert!(output.status.success(), "{value}");
+    assert_eq!(value["data"]["warnings"], serde_json::json!([]));
+}
+
+/// F07: the owner has to copy these separately, and only knows if we say so.
+#[test]
+fn a_backup_says_what_it_leaves_out() {
+    let (sandbox, _) = moved_on("left-out");
+    let data = sandbox.root.join("data");
+    for (folder, file) in [
+        (data.join("alerts"), "rules.json"),
+        (data.join("strategies").join("drafts"), "mine.yaml"),
+        (sandbox.root.join("config"), "calendar_overrides.toml"),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(file), "[]").unwrap();
+    }
+    let value = create_backup(&sandbox, &sandbox.root.join("again"));
+    let left_out = value["data"]["notIncluded"].as_array().unwrap();
+    let names: Vec<&str> = left_out
+        .iter()
+        .map(|path| Path::new(path.as_str().unwrap()))
+        .map(|path| path.file_name().unwrap().to_str().unwrap())
+        .collect();
+    let all = ["history", "alerts", "strategies", "calendar_overrides.toml"];
+    assert_eq!(names, all);
+
+    fs::remove_dir_all(data.join("alerts")).unwrap();
+    let value = create_backup(&sandbox, &sandbox.root.join("third"));
+    let left_out = value["data"]["notIncluded"].to_string();
+    assert!(!left_out.contains("alerts"), "{left_out}");
+}
+
+/// F07: learning this from the restore would be too late.
+#[test]
+fn creating_a_backup_that_cannot_be_restored_says_so() {
+    let (sandbox, _) = moved_on("evidence");
+    let out = sandbox.root.join("evidence");
+    let create = ["backup", "create", "--out", out.to_str().unwrap()];
+    fs::write(sandbox.registry(), "{\"ver").unwrap();
+    let (output, value) = sandbox.json(&create);
+    assert_eq!(output.status.code(), Some(2), "{value}");
+    assert!(error_message(&value).contains("cannot be restored"));
+    fs::remove_dir_all(&out).unwrap();
+
+    fs::write(sandbox.registry(), REGISTRY_FILE).unwrap();
+    break_chain(&sandbox.store());
+    let (output, value) = sandbox.json(&create);
+    assert_eq!(output.status.code(), Some(2), "{value}");
+    let error = error_message(&value);
+    assert!(error.contains("cannot be restored"), "{error}");
+    assert!(error.contains("broken at seq 2"), "{error}");
+    // The runbook keeps the broken ledger as evidence this way.
+    assert!(ap_store::backup::verify_checksums(&out).is_ok());
+}
+
+/// F07: a backup is most needed after an update, when the ledger format may be older.
+#[test]
+fn a_backup_of_an_older_ledger_format_can_be_restored() {
+    let (sandbox, backup) = moved_on("older");
+    let ledger = backup.join("ledger.sqlite");
+    rusqlite::Connection::open(&ledger)
+        .unwrap()
+        .execute_batch("ALTER TABLE events DROP COLUMN caller_client; PRAGMA user_version = 2;")
+        .unwrap();
+    reseal(&backup);
+    let (output, value) = force(&sandbox, &backup);
+    assert!(output.status.success(), "{value}");
+    assert_eq!(value["data"]["migratedFrom"], 2);
+    assert_eq!(events(&sandbox), 3);
+    assert_eq!(ap_store::schema_version(&ledger).unwrap(), 2);
+
+    // Creating one does not change the format, which an older build may need.
+    fs::copy(&ledger, sandbox.store()).unwrap();
+    let again = sandbox.root.join("again");
+    create_backup(&sandbox, &again);
+    let copied = ap_store::schema_version(&again.join("ledger.sqlite"));
+    assert_eq!(copied.unwrap(), 2);
 }

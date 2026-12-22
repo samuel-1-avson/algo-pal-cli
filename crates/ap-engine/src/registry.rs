@@ -255,12 +255,8 @@ impl RegistryFile {
         write(&note, bots)
     }
 
-    /// Removes the note, for a caller that replaced the registry as a whole.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RegistryError::Io`] when there is a note and it stays.
-    pub fn discard_note(&self) -> Result<(), RegistryError> {
+    /// Removes the note, once the registry has what it says.
+    fn discard_note(&self) -> Result<(), RegistryError> {
         let note = self.note_path();
         match fs::remove_file(&note) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(io_error(&note, error)),

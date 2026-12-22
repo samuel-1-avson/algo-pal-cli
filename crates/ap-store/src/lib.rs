@@ -67,6 +67,7 @@ pub mod metrics;
 pub mod projection;
 pub mod schema;
 pub mod snapshot;
+pub mod switch;
 
 pub use audit::{BreakReason, ChainBreak, VerifyReport};
 pub use backup::BackupError;

@@ -186,6 +186,29 @@ pub enum Command {
     Completions(CompletionsArgs),
 }
 
+impl Command {
+    /// Whether this can only make trading less. Such a command has to work whatever
+    /// happens to an installation that it does not concern.
+    #[must_use]
+    pub const fn only_stops(&self) -> bool {
+        match self {
+            Self::Kill(args) => {
+                matches!(args.command, KillCommand::Halt(_) | KillCommand::Flatten(_))
+            }
+            Self::Bots(args) => matches!(
+                args.command,
+                BotsCommand::Pause(_) | BotsCommand::Stop(_) | BotsCommand::Halt(_)
+            ),
+            Self::Engine(args) => {
+                matches!(args.command, EngineCommand::Pause | EngineCommand::Stop)
+            }
+            Self::Daemon(args) => matches!(args.command, DaemonCommand::Stop(_)),
+            Self::Order(args) => matches!(args.command, OrderCommand::Cancel(_)),
+            _ => false,
+        }
+    }
+}
+
 /// `algopal doctor`: system, configuration, ledger, daemon and clock checks.
 #[derive(Debug, Clone, Args)]
 pub struct DoctorArgs {
@@ -1371,12 +1394,20 @@ pub struct BackupArgs {
     pub command: BackupCommand,
 }
 
+impl BackupArgs {
+    /// Whether this replaces an installation.
+    #[must_use]
+    pub const fn restores(&self) -> bool {
+        matches!(self.command, BackupCommand::Restore(_))
+    }
+}
+
 /// Backup actions.
 #[derive(Debug, Subcommand)]
 pub enum BackupCommand {
     /// Snapshot the ledger, config, and bot registry into a checksummed directory.
     Create(BackupCreateArgs),
-    /// Verify a backup and restore it, then verify the restored ledger's hash chain.
+    /// Verify a backup, its ledger's hash chain included, and install all of it or nothing.
     Restore(BackupRestoreArgs),
 }
 
@@ -1400,7 +1431,7 @@ pub struct BackupRestoreArgs {
     /// Destination directory for the restored files (defaults to the platform config and data directories).
     #[arg(long)]
     pub to: Option<PathBuf>,
-    /// Replace files that already exist at the destination.
+    /// Replace files that already exist at the destination; they are moved to a folder beside it.
     #[arg(long)]
     pub force: bool,
 }

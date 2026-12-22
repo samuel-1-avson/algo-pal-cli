@@ -206,24 +206,63 @@ missing ledger.
      `store.walBytes`, `store.schemaVersion`, and `checks` details.
    - `algopal audit verify --store <ledger.sqlite>` — exit `0` intact, exit `2`
      broken chain.
-3. Restore from the most recent verified backup into a **new** directory first
-   (never overwrite the only copy):
-   - `algopal backup create --out <backup-dir>` (when the ledger is still
-     readable, capture evidence before repair),
-   - `algopal backup restore --from <backup-dir> --to <fresh-dir>`
-     (add `--force` only when replacing a ledger whose daemon is stopped; a
-     live daemon's ledger is refused without it).
-   `restore` verifies `BACKUP_SHA256SUMS`, rejects path traversal/duplicates/
-   unknown files, writes through temp files, and re-runs `audit verify` on the
-   restored ledger.
-4. If the restored ledger verifies, point the daemon at it explicitly:
+3. Keep the evidence while the ledger is still readable:
+   `algopal backup create --out <evidence-dir>`. A backup of a broken ledger is
+   written in full, but the command says `cannot be restored` and exits `2`.
+4. Restore the most recent good backup into a **new** directory first:
+   `algopal backup restore --from <backup-dir> --to <fresh-dir>`.
+   - The restore checks `BACKUP_SHA256SUMS`, then examines copies of the files:
+     the whole hash chain of the ledger, and the bot list. Only when all of that
+     is good does it put the files in place. It installs all of them or none.
+   - Exit `2` means that the chain in the backup is broken. Exit `1` is any other
+     reason. In both cases nothing was replaced, so try an older backup.
+   - Read the warnings. They name candle files that are missing, and settings
+     that do not load. The answer also has the age of the backup and the time that
+     the restore took (`ageMs` and `tookMs` with `--json`).
+   - A ledger in an older format is converted while it is restored. The backup
+     itself keeps its format, so an older build can still use it.
+5. Point the daemon at the restored ledger:
    `algopal daemon run --store <fresh-dir>/ledger.sqlite`, then verify
    `algopal daemon health --json` and `algopal doctor --json` (with
-   `ALGOPAL_STORE=<fresh-dir>/ledger.sqlite` for the offline checks).
-5. If the chain is broken in both the live ledger and the latest backup, do
+   `ALGOPAL_STORE=<fresh-dir>/ledger.sqlite` for the offline checks). A bot that
+   was running in the backup trades again, even if you stopped it later. The
+   restore names these bots; stop the ones that should not trade.
+6. To restore over the existing installation instead, leave out `--to` and add
+   `--force`. The daemon must be stopped; `--force` does not change that. The
+   files that are replaced are moved to `before-restore-<time>` beside them, and
+   the command prints where. To go back to them, stop the daemon, move the
+   restored files away, and move every file of those folders back to where it
+   was. Delete the folders yourself once you are sure.
+7. If the chain is broken in both the live ledger and the latest backup, do
    **not** continue trading on it: preserve the files, keep the kill switch
    set, and escalate with the `audit verify` output. Never edit SQLite files or
    delete WAL files by hand.
+
+**When a restore is interrupted** (a crash, a closed window, a killed process),
+the next `algopal` command puts the old files back before it does anything else,
+and says `the restore of … did not finish`. Run the restore again. If a program
+holds one of the files, the command names the file and refuses to go on; close
+that program and repeat the command. While a restore runs, every other command
+that needs these files is refused; you can still stop the trade on another
+ledger. Never delete `<ledger>.restore-journal`: it says which files belong
+where.
+
+**What a backup contains:**
+
+| Part | In the backup? | After a restore |
+| --- | --- | --- |
+| Ledger: account, orders, fills, risk limits, kill switch, audit trail | Yes | As it was when the backup was made |
+| Bot list with each bot's state | Yes | As above. If the backup has none, the existing list is moved aside, because its bots belong to another ledger |
+| `config.toml` | Yes | As above. If the backup has none, the existing file stays |
+| Candle files (`history/`) | Only a list with checksums | The restore says how many are missing. Fetch them again with `algopal data backfill` |
+| Strategies and their drafts (`strategies/`) | **No** | Copy the folder yourself |
+| Alert rules and events (`alerts/`) | **No** | Copy the folder yourself |
+| `calendar_overrides.toml` | **No** | Copy the file yourself |
+| Logs, daemon records | **No** | Not needed |
+| Keys, tokens and other secrets | **Never** | The daemon makes new keys; secrets stay in the OS keyring |
+
+`backup create` lists what it left out (`notIncluded` with `--json`). A backup on
+the same disk does not help when the disk fails, so keep a copy elsewhere.
 
 ### R4 — Alerting and notifications
 
@@ -305,7 +344,7 @@ Run these against an isolated sandbox before relying on the runbooks:
 | --- | --- |
 | R1 | `algopal kill halt --reason "drill"` → `algopal daemon health --json` shows `killSwitch == "halt"`; `algopal kill off --reason "drill done"` restores `"off"`. |
 | R2 | `algopal daemon health --json` includes `feedLagS`, `http429Count`, `pumpFailing`, `lastPumpError`, `lastPumpErrorAt`, `ledger.appendP95UpperMs`; stop + start daemon keeps all keys. |
-| R3 | `algopal backup create --out <scratch>/bak`; `algopal backup restore --from <scratch>/bak --to <scratch>/restored`; `algopal audit verify --store <scratch>/restored/ledger.sqlite` exits `0`. |
+| R3 | `algopal backup create --out <scratch>/bak`; `algopal backup restore --from <scratch>/bak --to <scratch>/restored`; `algopal audit verify --store <scratch>/restored/ledger.sqlite` exits `0`. Restore again with `--force`: the first files are in `before-restore-<time>`. |
 | R4 | `algopal alerts add` / `list` / `disable` / `enable` / `remove` / `events` round-trip; `doctor --json` lists `tokens.orphanedCount`; a sandbox daemon price alert fires exactly once per cooldown and records `webhookStatus: "DISABLED"` when webhooks are off. |
 | R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |
 

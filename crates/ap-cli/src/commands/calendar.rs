@@ -19,7 +19,7 @@ use crate::error::CliError;
 use crate::output::{Outcome, Output};
 
 /// Default override file name under the configuration directory.
-const OVERRIDES_FILE: &str = "calendar_overrides.toml";
+pub(super) const OVERRIDES_FILE: &str = "calendar_overrides.toml";
 
 /// Run `algopal calendar`.
 ///

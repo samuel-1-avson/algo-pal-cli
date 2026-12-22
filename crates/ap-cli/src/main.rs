@@ -81,8 +81,14 @@ fn run() -> anyhow::Result<ExitCode> {
             "store",
             format!("write --store after the command: algopal {command_name} --store <PATH>"),
         ))
-    } else {
+    } else if matches!(&cli.command, Some(Command::Backup(args)) if args.restores()) {
+        // This one looks after the files it replaces, which can be elsewhere.
         None
+    } else {
+        // A stop on another ledger does not wait for this one. If it is for this
+        // ledger, it is refused where the ledger is resolved.
+        let stops = cli.command.as_ref().is_some_and(Command::only_stops);
+        commands::settle_installation().err().filter(|_| !stops)
     };
     if let Some(error) = refusal {
         let stdout = std::io::stdout();

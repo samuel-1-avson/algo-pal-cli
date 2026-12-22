@@ -13,12 +13,15 @@
 //! Runtime IPC auth tokens (`.token` files) live in the same directories as
 //! the ledger and config but are never named here, so they can never enter a
 //! backup. Restore verifies every digest before copying a single byte, so a
-//! tampered or truncated backup fails closed.
+//! tampered or truncated backup fails closed. A digest does not say that the
+//! file can be used, so a restore examines the copies as well, and
+//! [`crate::switch`] then installs all of them or none.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -149,12 +152,33 @@ pub struct ParquetPartition {
 pub struct ParquetManifest {
     /// Manifest format version ([`PARQUET_MANIFEST_VERSION`]).
     pub version: u32,
+    /// When the backup was made. Backups of earlier builds do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<Timestamp>,
     /// Number of partitions listed.
     pub partition_count: usize,
     /// Total size of the listed partitions in bytes.
     pub total_bytes: u64,
     /// Partitions sorted by relative path.
     pub partitions: Vec<ParquetPartition>,
+}
+
+impl ParquetManifest {
+    /// The listed partitions that `history_root` does not have.
+    ///
+    /// A backup lists the partitions but does not contain them, so this is what has
+    /// to be fetched again. A file counts as present when its size is right; its
+    /// digest is not computed, because a history can be large.
+    #[must_use]
+    pub fn missing_from(&self, history_root: &Path) -> Vec<&ParquetPartition> {
+        self.partitions
+            .iter()
+            .filter(|partition| {
+                let found = fs::metadata(history_root.join(&partition.path));
+                !found.is_ok_and(|file| file.is_file() && file.len() == partition.bytes)
+            })
+            .collect()
+    }
 }
 
 /// Lowercase hex SHA-256 digest of `bytes`.
@@ -334,6 +358,7 @@ pub fn write_parquet_manifest(
     let total_bytes = partitions.iter().map(|partition| partition.bytes).sum();
     let manifest = ParquetManifest {
         version: PARQUET_MANIFEST_VERSION,
+        created_at: Timestamp::from_millisecond(Timestamp::now().as_millisecond()).ok(),
         partition_count: partitions.len(),
         total_bytes,
         partitions,
@@ -752,6 +777,25 @@ mod tests {
         // The rendered JSON is valid and reads back identically.
         let parsed = super::read_parquet_manifest(&dest).unwrap();
         assert_eq!(parsed, manifest);
+
+        // What is gone or has another size has to be fetched again.
+        assert!(manifest.missing_from(&history).is_empty());
+        fs::remove_file(a.join("part-1.parquet")).unwrap();
+        fs::write(b.join("part-9.parquet"), b"torn off").unwrap();
+        let missing: Vec<&str> = manifest
+            .missing_from(&history)
+            .into_iter()
+            .map(|partition| partition.path.as_str())
+            .collect();
+        assert_eq!(missing, [paths[0], paths[2]]);
+
+        // Earlier builds did not write when they made the backup.
+        let text = fs::read_to_string(&dest).unwrap();
+        let line = text.lines().find(|line| line.contains("createdAt"));
+        fs::write(&dest, text.replace(line.unwrap(), "")).unwrap();
+        let earlier = super::read_parquet_manifest(&dest).unwrap();
+        assert_eq!(earlier.created_at, None);
+        assert_eq!(earlier.partitions, manifest.partitions);
 
         // A missing history root is an empty manifest, not an error.
         let empty = write_parquet_manifest(&dir.file("absent"), &dest).unwrap();

@@ -238,6 +238,9 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
             format!("the daemon cannot take its endpoint: {error}"),
         )
     })?;
+    // A restore can have replaced the settings since they were read. One that runs
+    // now stops this daemon here, and one that begins later finds the endpoint.
+    let context = LedgerContext::resolve(args.store.store.as_deref())?;
     let (mut service, quotes) = open_daemon_service(&context)?;
     let (engine, bots) = open_engine(&context.store_path, out)?;
     let registry = InstrumentRegistry::load().map_err(|error| {
