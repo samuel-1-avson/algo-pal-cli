@@ -72,8 +72,9 @@ fn fixture_result() -> BacktestResult {
             sharpe_ratio: 1.42,
             sortino_ratio: 2.1,
             calmar_ratio: 0.88,
-            max_drawdown_pct: 3.2,
-            avg_drawdown_pct: 1.1,
+            // The deepest and the average loss of the curve below.
+            max_drawdown_pct: 1.49,
+            avg_drawdown_pct: 0.396,
             profit_factor: 1.85,
             win_rate_pct: 60.0,
             total_trades: 5,
@@ -165,6 +166,10 @@ fn exporting_writes_a_self_contained_escaped_tearsheet_and_reports_path_and_size
     assert!(size_bytes < 500 * 1024, "tearsheet must stay under 500 KB");
     assert!(html.contains("id=\"reality-check\""));
     assert!(html.contains("NOT RUN"), "Reality Check must say NOT RUN");
+    assert!(
+        html.contains("Max drawdown 1.49%") && html.contains("worst point 2026-01-01 02:00 UTC"),
+        "the drawdown caption must name the third bar, where the fixture loses most"
+    );
     assert!(!html.contains("<script>alert"), "symbol markup escaped");
     assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
     assert!(!html.contains("http://") && !html.contains("https://"));

@@ -1205,3 +1205,85 @@ fn backtest_export_html_is_a_self_contained_tearsheet_and_reports_its_path_and_s
         "the reality-check verdict is included in the JSON envelope: {data}"
     );
 }
+
+/// The drawdown section of a tearsheet file.
+fn drawdown_section(path: &Path) -> String {
+    let html = fs::read_to_string(path).unwrap();
+    let section = html.split("<section id=\"drawdown\"").nth(1).unwrap();
+    section.split("</section>").next().unwrap().to_owned()
+}
+
+#[test]
+fn the_cli_and_f7_exports_draw_the_drawdown_of_the_raw_equity() {
+    let root = temp_root("backtest-drawdown");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+    let html_path = root.join("cli.html");
+    let output = run(
+        &root,
+        &[],
+        &[
+            "--json",
+            "backtest",
+            "--strategy",
+            "ema_crossover",
+            "--symbol",
+            SYMBOL,
+            "--tf",
+            TIMEFRAME,
+            "--from",
+            "2026-01-01",
+            "--export-html",
+            html_path.to_str().unwrap(),
+        ],
+    );
+    let data = ok_data(&output, "backtest");
+
+    // The loss, from nothing but the equity in the JSON report.
+    let (mut peak, mut deepest, mut at) = (f64::MIN, 0.0, 0);
+    for point in data["result"]["equityCurve"].as_array().unwrap() {
+        let equity = point["equity"].as_f64().unwrap();
+        peak = peak.max(equity);
+        let loss = (peak - equity) / peak * 100.0;
+        if loss > deepest {
+            deepest = loss;
+            at = point["time"].as_i64().unwrap();
+        }
+    }
+    let at = jiff::Timestamp::from_millisecond(at)
+        .unwrap()
+        .strftime("%Y-%m-%d %H:%M UTC");
+
+    let section = drawdown_section(&html_path);
+    let caption = section.split("<p class=\"fine\">").nth(1).unwrap();
+    assert!(
+        caption.starts_with(&format!("Max drawdown {deepest:.2}% "))
+            && caption.contains(&format!("worst point {at}")),
+        "raw equity loses {deepest}% at {at}; the caption says {caption}"
+    );
+    let line = section.split("class=\"dd-line\" d=\"").nth(1).unwrap();
+    let heights: Vec<f64> = line
+        .split('"')
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|step| step.split_once(',').unwrap().1.parse().unwrap())
+        .collect();
+    let drawn = heights.iter().copied().fold(f64::MIN, f64::max)
+        - heights.iter().copied().fold(f64::MAX, f64::min);
+    assert!(
+        drawn > 100.0,
+        "the deepest loss spans the chart, not {drawn} of its 240 units"
+    );
+
+    // F7 in the terminal exports the same run with the same chart.
+    let f7_path = root.join("f7.html");
+    let action = ap_tui::run_tearsheet_export(&ap_tui::TearsheetJob {
+        result: serde_json::from_value(data["result"].clone()).unwrap(),
+        destination: f7_path.clone(),
+    });
+    assert!(
+        matches!(action, ap_tui::Action::TearsheetExported { .. }),
+        "{action:?}"
+    );
+    assert_eq!(drawdown_section(&f7_path), section);
+}

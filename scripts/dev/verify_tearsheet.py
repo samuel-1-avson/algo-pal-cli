@@ -14,7 +14,11 @@ works on Windows, Linux and macOS without installing anything. It checks:
 * the document is strictly offline: no scripts, stylesheets, fonts, frames,
   remote URLs, CSS `url()`/`@import`, or event-handler/`javascript:` attributes;
 * every element closes cleanly, except HTML void elements;
+* the drawdown chart shows the loss the report names: a nonzero maximum is
+  drawn, at that depth on the chart's own axis, and dated inside the sample;
 * the Reality Check block reports a status and is never silently empty.
+
+`test_verify_tearsheet.py` covers the drawdown check.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -85,6 +90,14 @@ CSS_IMPORT = re.compile(r"(?i)@import\b")
 EVENT_HANDLER = re.compile(r"(?i)\son[a-z]+\s*=")
 JAVASCRIPT_URI = re.compile(r"(?i)javascript\s*:")
 SVG_GEOMETRY_TAGS = {"path", "polyline", "polygon", "line", "rect", "circle", "ellipse"}
+
+DRAWDOWN_SECTION = re.compile(r'<section id="drawdown".*?</section>', re.DOTALL)
+DRAWDOWN_LINE = re.compile(r'<path class="dd-line" d="([^"]+)"')
+DRAWDOWN_TICK = re.compile(r'<line [^>]*y1="([\d.]+)"[^>]*/><text[^>]*>(-?[\d.]+)%</text>')
+DRAWDOWN_CAPTION = re.compile(r"Max drawdown ([\d.]+)% .*?worst point ([^<·]+)")
+DRAWDOWN_HEADLINE = re.compile(r"Max drawdown</span>\s*<strong[^>]*>-?([\d.]+)%")
+UTC_TIME = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+UTC_FORMAT = "%Y-%m-%d %H:%M UTC"
 
 
 class TearsheetError(Exception):
@@ -193,6 +206,79 @@ def _check_offline_markup(raw: str, problems: list[str]) -> None:
         problems.append("<script> element found")
 
 
+def _check_drawdown(raw: str, problems: list[str]) -> str | None:
+    """Reads the drawdown chart back and compares it with the reported loss.
+
+    A height is turned into a percentage with the chart's own axis labels, so
+    the check shares no scale or sign convention with the renderer. Returns a
+    one-line description of what the chart shows.
+    """
+    section = DRAWDOWN_SECTION.search(raw)
+    if section is None:
+        return None  # The missing section is already reported.
+    text = section.group(0)
+    line = DRAWDOWN_LINE.search(text)
+    ticks = [(float(y), float(label)) for y, label in DRAWDOWN_TICK.findall(text)]
+    if line is None or len(ticks) < 2 or ticks[0][0] == ticks[-1][0]:
+        problems.append("no readable drawdown line and axis in the drawdown section")
+        return None
+    caption = DRAWDOWN_CAPTION.search(text)
+    if caption is None:
+        problems.append("the drawdown caption names no maximum and worst point")
+        return None
+    try:
+        points = [
+            (float(x), float(y))
+            for x, y in (step.lstrip("ML").split(",") for step in line.group(1).split())
+        ]
+    except ValueError:
+        problems.append("the drawdown line has coordinates that are not numbers")
+        return None
+
+    (top, top_label), (bottom, bottom_label) = ticks[0], ticks[-1]
+    per_pixel = (bottom_label - top_label) / (bottom - top)
+    lowest_x, lowest_y = max(points, key=lambda point: point[1])
+    drawn_range = lowest_y - min(y for _, y in points)
+    drawn = abs(top_label + (lowest_y - top) * per_pixel)
+    reported = float(caption.group(1))
+    worst = caption.group(2).strip()
+
+    # Labels are rounded to 0.1%, the caption to 0.01%, coordinates to 0.1 px.
+    tolerance = 0.06 + 0.1 * abs(per_pixel)
+    if reported > 0 and drawn_range <= 0:
+        problems.append(f"the report names a {reported:.2f}% drawdown but the chart is flat")
+    elif abs(drawn - reported) > tolerance:
+        problems.append(
+            f"the chart reaches {drawn:.1f}% but the report names a {reported:.2f}% drawdown"
+        )
+
+    headline = DRAWDOWN_HEADLINE.search(raw)
+    if headline is not None and float(headline.group(1)) != reported:
+        problems.append(
+            f"the headline drawdown {headline.group(1)}% is not the caption's {reported:.2f}%"
+        )
+
+    if reported > 0:
+        times = [datetime.strptime(found, UTC_FORMAT) for found in UTC_TIME.findall(text)]
+        if UTC_TIME.fullmatch(worst) is None or len(times) < 3:
+            problems.append(f"the worst point {worst!r} of a {reported:.2f}% drawdown has no date")
+        else:
+            start, end, named = times[0], times[1], times[-1]
+            # Bars are evenly spaced on the chart, not always in time, so only
+            # the start can be compared: a trough drawn past it is not the
+            # first bar. A minute is the resolution of the labels.
+            left, right = points[0][0], points[-1][0]
+            share = (lowest_x - left) / (right - left) if right > left else 0.0
+            after_start = (end - start).total_seconds() * share > 60
+            if not start <= named <= end or (named == start and after_start):
+                problems.append(f"the worst point {worst} is not where the chart is deepest")
+
+    return (
+        f"drawdown chart: {len(points)} points over {drawn_range:.1f} px, "
+        f"reaching {drawn:.1f}% for a reported {reported:.2f}%, worst point {worst}"
+    )
+
+
 def verify(path: Path, max_kb: int = 500) -> list[str]:
     """Return a human-readable list of successful checks, or raise TearsheetError."""
     if not path.is_file():
@@ -243,6 +329,7 @@ def verify(path: Path, max_kb: int = 500) -> list[str]:
         reality = raw.split('id="reality-check"', 1)[1][:4000]
         if not any(mark in reality for mark in ("PASS", "WARN", "FAIL", "NOT RUN")):
             problems.append("Reality Check section has no status (PASS/WARN/FAIL/NOT RUN)")
+    drawdown = _check_drawdown(raw, problems)
 
     if problems:
         detail = "\n".join(f"  - {problem}" for problem in problems)
@@ -255,6 +342,8 @@ def verify(path: Path, max_kb: int = 500) -> list[str]:
         "strictly offline: no scripts, remote URLs, CSS url()/@import, frames or handlers",
         "all HTML tags balance and all ids are unique",
     ]
+    if drawdown is not None:
+        checks.append(drawdown)
     return checks
 
 

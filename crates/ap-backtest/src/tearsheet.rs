@@ -42,7 +42,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rust_decimal::prelude::ToPrimitive as _;
 
-use crate::model::{BacktestResult, BacktestTrade, ExitReason, TradeSide};
+use crate::model::{BacktestResult, BacktestTrade, EquityPoint, ExitReason, TradeSide};
 use crate::reality_check::{
     RealityCheckAction, RealityCheckCheck, RealityCheckCheckCode, RealityCheckCheckStatus,
     RealityCheckReport, RealityCheckVerdict,
@@ -487,42 +487,50 @@ fn write_kpis(out: &mut String, result: &BacktestResult) {
     out.push_str("</section>\n");
 }
 
-/// Picks at most `max_points` indices, keeping the first, last, and the index
-/// of the deepest drawdown and highest equity when supplied.
+/// Picks at most `max_points` indices, evenly spread, that always include the
+/// first, the last and every index in `extra` (the deepest drawdown and the
+/// highest equity). Room for `extra` is set aside before the rest is spread,
+/// so a point that matters is never thinned out again.
 fn sampled_indices(len: usize, max_points: usize, extra: &[usize]) -> Vec<usize> {
-    if len == 0 {
-        return Vec::new();
+    if len <= max_points {
+        return (0..len).collect();
     }
-    let cap = max_points.max(2);
-    let mut indices = Vec::new();
-    if len <= cap {
-        indices.extend(0..len);
-    } else {
-        let step = (len - 1) as f64 / (cap - 1) as f64;
-        for slot in 0..cap {
-            let index = (slot as f64 * step).round() as usize;
-            indices.push(index.min(len - 1));
-        }
-    }
-    for &index in extra {
-        if index < len {
-            indices.push(index);
-        }
-    }
+    let slots = max_points.saturating_sub(extra.len()).max(2);
+    let step = (len - 1) as f64 / (slots - 1) as f64;
+    let mut indices: Vec<usize> = (0..slots)
+        .map(|slot| ((slot as f64 * step).round() as usize).min(len - 1))
+        .chain(extra.iter().copied().filter(|&index| index < len))
+        .collect();
     indices.sort_unstable();
     indices.dedup();
-    if indices.len() > cap {
-        // Keep the endpoints and evenly thin the interior.
-        let mut thinned = Vec::with_capacity(cap);
-        for slot in 0..cap {
-            let position = slot as f64 * (indices.len() - 1) as f64 / (cap - 1) as f64;
-            thinned.push(indices[position.round() as usize]);
-        }
-        thinned.sort_unstable();
-        thinned.dedup();
-        return thinned;
-    }
     indices
+}
+
+/// A bar's drawdown as the underwater chart draws it: zero at a peak and
+/// negative below it. `None` when the bar has no finite value.
+///
+/// The simulator records the loss as a positive percentage, and the metrics,
+/// the golden fixtures and the JSON output all rely on that. The sign changes
+/// here, for display, and nowhere else.
+fn underwater_pct(point: &EquityPoint) -> Option<f64> {
+    point
+        .drawdown_pct
+        .is_finite()
+        .then(|| -point.drawdown_pct.abs())
+}
+
+/// Index and value of the first bar at the deepest drawdown; `None` when the
+/// curve never falls below its peak.
+fn deepest_drawdown(curve: &[EquityPoint]) -> Option<(usize, f64)> {
+    let mut deepest: Option<(usize, f64)> = None;
+    for (index, point) in curve.iter().enumerate() {
+        if let Some(value) = underwater_pct(point)
+            && value < deepest.map_or(0.0, |(_, worst)| worst)
+        {
+            deepest = Some((index, value));
+        }
+    }
+    deepest
 }
 
 /// Builds an SVG polyline path through `points`.
@@ -549,8 +557,6 @@ fn write_equity(out: &mut String, result: &BacktestResult) {
     let mut max_equity = f64::NEG_INFINITY;
     let mut min_equity = f64::INFINITY;
     let mut best_equity_index = 0usize;
-    let mut worst_dd = f64::INFINITY;
-    let mut worst_dd_index = 0usize;
     for (index, point) in curve.iter().enumerate() {
         if point.equity.is_finite() {
             if point.equity > max_equity {
@@ -561,11 +567,8 @@ fn write_equity(out: &mut String, result: &BacktestResult) {
                 min_equity = point.equity;
             }
         }
-        if point.drawdown_pct.is_finite() && point.drawdown_pct < worst_dd {
-            worst_dd = point.drawdown_pct;
-            worst_dd_index = index;
-        }
     }
+    let worst_dd_index = deepest_drawdown(curve).map_or(0, |(index, _)| index);
     let mut max_value = max_equity.max(result.initial_capital);
     let mut min_value = min_equity.min(result.initial_capital);
     if !max_value.is_finite() || !min_value.is_finite() {
@@ -601,7 +604,7 @@ fn write_equity(out: &mut String, result: &BacktestResult) {
     let indices = sampled_indices(
         curve.len(),
         MAX_CURVE_POINTS,
-        &[best_equity_index, worst_dd_index, curve.len() - 1],
+        &[best_equity_index, worst_dd_index],
     );
     let equity_points: Vec<(f64, f64)> = indices
         .iter()
@@ -686,7 +689,8 @@ fn write_equity(out: &mut String, result: &BacktestResult) {
     out.push_str("<div class=\"legend\"><span class=\"key equity-key\">Strategy</span><span class=\"key benchmark-key\">Buy &amp; hold</span><span class=\"key initial-key\">Initial capital</span>");
     if curve.len() > MAX_CURVE_POINTS {
         out.push_str(&format!(
-            "<span class=\"note\">curve sampled to {MAX_CURVE_POINTS} points</span>"
+            "<span class=\"note\">curve sampled to {} points</span>",
+            indices.len()
         ));
     }
     out.push_str("</div>\n</section>\n");
@@ -696,24 +700,18 @@ fn write_drawdown(out: &mut String, result: &BacktestResult) {
     out.push_str("<section id=\"drawdown\" class=\"panel\">\n");
     out.push_str("<div class=\"panel-head\"><h2>Drawdown</h2><p>Underwater curve: decline from the running equity peak, in percent.</p></div>\n");
     let curve = &result.equity_curve;
-    if curve.is_empty() {
+    let missing = curve
+        .iter()
+        .filter(|point| underwater_pct(point).is_none())
+        .count();
+    if missing == curve.len() {
         out.push_str("<div class=\"empty\">No drawdown points were recorded.</div>\n</section>\n");
         return;
     }
-    let mut worst = 0.0_f64;
-    let mut worst_index = 0usize;
-    for (index, point) in curve.iter().enumerate() {
-        let dd = if point.drawdown_pct.is_finite() {
-            point.drawdown_pct.min(0.0)
-        } else {
-            0.0
-        };
-        if dd < worst {
-            worst = dd;
-            worst_index = index;
-        }
-    }
-    let floor = if worst < 0.0 { worst * 1.12 } else { -1.0 };
+    let deepest = deepest_drawdown(curve);
+    // At least one percent, so that a loss too small for the axis labels does
+    // not fall the whole height of the chart.
+    let floor = deepest.map_or(-1.0, |(_, worst)| (worst * 1.12).min(-1.0));
 
     const W: f64 = 1000.0;
     const H: f64 = 240.0;
@@ -734,18 +732,13 @@ fn write_drawdown(out: &mut String, result: &BacktestResult) {
     let indices = sampled_indices(
         curve.len(),
         MAX_CURVE_POINTS,
-        &[worst_index, curve.len() - 1],
+        deepest.map(|(index, _)| index).as_slice(),
     );
+    // A bar without a value is left out: drawing it at zero would claim that
+    // nothing was lost there.
     let points: Vec<(f64, f64)> = indices
         .iter()
-        .map(|&index| {
-            let dd = if curve[index].drawdown_pct.is_finite() {
-                curve[index].drawdown_pct.min(0.0)
-            } else {
-                0.0
-            };
-            (x_at(index), y_at(dd))
-        })
+        .filter_map(|&index| Some((x_at(index), y_at(underwater_pct(&curve[index])?))))
         .collect();
 
     out.push_str("<div class=\"chart-wrap\"><svg viewBox=\"0 0 1000 240\" role=\"img\" aria-label=\"Underwater drawdown curve\">\n");
@@ -792,11 +785,20 @@ fn write_drawdown(out: &mut String, result: &BacktestResult) {
         esc(&utc_time(result.end_time))
     ));
     out.push_str("</svg></div>\n");
+    let worst_time = deepest.map_or_else(
+        || "none".to_owned(),
+        |(index, _)| utc_time(curve[index].time),
+    );
+    let left_out = match missing {
+        0 => String::new(),
+        1 => " · 1 bar without a drawdown value left out".to_owned(),
+        count => format!(" · {count} bars without a drawdown value left out"),
+    };
     out.push_str(&format!(
-        "<p class=\"fine\">Max drawdown {} · average drawdown {} · worst point {}</p>\n",
+        "<p class=\"fine\">Max drawdown {} · average drawdown {} · worst point {}{left_out}</p>\n",
         plain_pct(result.metrics.max_drawdown_pct.abs(), 2),
         plain_pct(result.metrics.avg_drawdown_pct.abs(), 2),
-        esc(&utc_time(curve[worst_index].time))
+        esc(&worst_time)
     ));
     out.push_str("</section>\n");
 }
