@@ -230,6 +230,61 @@ fn backtest_prefers_coinbase_when_the_store_holds_several_venues() {
 }
 
 #[test]
+fn backtest_sets_the_bars_it_held_against_the_window_it_was_asked_for() {
+    // 240 bars, and the window runs from January to now (F11).
+    let root = temp_root("backtest-coverage");
+    seed(&root, 240, ProviderId::Hyperliquid);
+    let args = [
+        "backtest",
+        "--strategy",
+        "ema_crossover",
+        "--symbol",
+        SYMBOL,
+        "--tf",
+        TIMEFRAME,
+        "--from",
+        "2026-01-01",
+    ];
+
+    let json: Vec<&str> = std::iter::once("--json").chain(args).collect();
+    let data = ok_data(&run(&root, &[], &json), "backtest");
+    let coverage = &data["coverage"];
+    assert_eq!(coverage["requestedStart"], 1_767_225_600_000_i64);
+    assert!(coverage["requestedEnd"].is_i64(), "{coverage}");
+    assert_eq!(coverage["firstOpen"], data["result"]["startTime"]);
+    assert_eq!(coverage["lastOpen"], data["result"]["endTime"]);
+    assert_eq!(coverage["bars"], 240);
+    let expected = coverage["expectedBars"].as_u64().unwrap();
+    assert!(expected > 240, "{coverage}");
+    assert_eq!(coverage["missingBars"], expected - 240);
+
+    let page = root.join("report.html");
+    let page_arg = page.to_string_lossy().into_owned();
+    let export: Vec<&str> = args
+        .into_iter()
+        .chain(["--export-html", page_arg.as_str()])
+        .collect();
+    let output = run(&root, &[], &export);
+    assert!(output.status.success(), "stderr: {:?}", output.stderr);
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = |start: &str| {
+        text.lines()
+            .find(|line| line.starts_with(start))
+            .unwrap_or_else(|| panic!("no line starts with `{start}`: {text}"))
+    };
+    assert!(line("bars: 240 of ").contains(" missing)"), "{text}");
+    assert!(
+        line("period: ").contains("(requested: 2026-01-01T00:00:00Z -> "),
+        "{text}"
+    );
+    let page = std::fs::read_to_string(&page).unwrap();
+    assert!(
+        page.contains("240 of ") && page.contains("requested 2026-01-01 00:00 UTC → "),
+        "the exported page hides how much of the window it covers"
+    );
+}
+
+#[test]
 fn backtest_refuses_bars_that_were_built_from_quotes() {
     // The prices look like candles, but they are samples of a ticker and have
     // no volume. A result on them would look like any other result (AP-010).

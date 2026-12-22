@@ -166,6 +166,7 @@ fn exporting_writes_a_self_contained_escaped_tearsheet_and_reports_path_and_size
     let job = TearsheetJob {
         result,
         candles: [].into(),
+        coverage: None,
         destination: destination.clone(),
     };
 
@@ -305,6 +306,7 @@ fn unwritable_destination_reports_a_failure_toast() {
     let job = TearsheetJob {
         result: fixture_result(),
         candles: [].into(),
+        coverage: None,
         destination,
     };
     let action = run_tearsheet_export(&job);

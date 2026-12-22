@@ -160,7 +160,8 @@ pub struct CandlesQuery {
     pub symbol: String,
     /// Bar interval to read.
     pub timeframe: Timeframe,
-    /// Restrict to one venue, or `None` for every venue in the store.
+    /// Venue to read, or `None` to let the endpoint choose one. An answer never
+    /// mixes venues.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub venue: Option<ProviderId>,
     /// Inclusive start of the range.
@@ -169,7 +170,8 @@ pub struct CandlesQuery {
     /// Exclusive end of the range.
     #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
     pub end: Timestamp,
-    /// Maximum number of bars to return, or `None` for all of them.
+    /// Maximum number of bars to return, oldest first, or `None` for all of
+    /// them. Counts the bars of the one venue that answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
 }
@@ -321,9 +323,8 @@ pub struct StrategyDetail {
 pub struct BacktestRunRequest {
     /// Simulator inputs, identical to the CLI's backtest request.
     pub request: BacktestRequest,
-    /// Restrict the history read to one venue, or `None` to infer it from the
-    /// stored bars. Bars from more than one venue are rejected when the venue
-    /// is not named.
+    /// Venue to replay, or `None` to let the endpoint choose one of those that
+    /// are stored. A backtest never mixes venues.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub venue: Option<ProviderId>,
     /// Inclusive start of the candle window.

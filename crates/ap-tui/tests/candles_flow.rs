@@ -67,7 +67,10 @@ fn markets_state() -> AppState {
 
 fn only_candles_query(effects: &[Effect]) -> &CandlesQuery {
     match effects {
-        [Effect::Candles(query)] => query,
+        [effect] => match effect.call() {
+            Effect::Candles(query) => query,
+            other => panic!("expected a candle effect, got {other:?}"),
+        },
         other => panic!("expected exactly one candle effect, got {other:?}"),
     }
 }
@@ -374,7 +377,7 @@ fn the_app_backtest_command_uses_every_bar_in_the_from_window() {
         .next()
         .expect("the command emits an effect");
     assert!(
-        matches!(effect, Effect::Backtest(_)),
+        matches!(effect.call(), Effect::Backtest(_)),
         "expected one backtest effect, got {effect:?}"
     );
     let action = execute_effect(&client, &effect).expect("the client answers the backtest");
@@ -501,7 +504,7 @@ fn a_tape_bar_backfills_a_short_chart_at_the_symbols_own_venue() {
     assert!(
         effects
             .iter()
-            .all(|effect| !matches!(effect, Effect::Candles(_))),
+            .all(|effect| !matches!(effect.call(), Effect::Candles(_))),
         "a full window is not reloaded"
     );
 }

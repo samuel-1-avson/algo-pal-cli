@@ -4,7 +4,9 @@
 //! effects the shell must perform; it never performs one itself. That split is
 //! what makes every UI transition a plain unit test.
 //!
-//! Request actions produce exactly one request effect. Result actions store the
+//! Request actions produce exactly one request effect, named by a
+//! [`RequestId`]. Its answer comes back as [`Action::Answered`] and counts only
+//! while that request is the newest for its target. Result actions store the
 //! response and never produce another effect, so an API answer can never loop
 //! back into a second call on its own. The one thing the reducer refuses to do
 //! inline is the indicator maths: a candle load stores the window and returns
@@ -26,7 +28,10 @@ use jiff::{SignedDuration, Timestamp};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::action::{Action, IndicatorOutput, RequestKind, ResearchStudy};
+use crate::action::{
+    Action, IndicatorOutput, RequestId, RequestKind, RequestTarget, ResearchStudy,
+};
+use crate::client::HistoryCoverage;
 use crate::cmdline;
 use crate::layout::Direction;
 use crate::palette;
@@ -47,6 +52,17 @@ use crate::workspaces::{markets, research};
 pub enum Effect {
     /// Leave the event loop and restore the terminal.
     Quit,
+    /// Make one API call and hand its answer back under `id`, as
+    /// [`Action::Answered`].
+    ///
+    /// Every API call the reducer asks for travels in one of these, so the
+    /// reducer can tell its answer from the answer to another call (F11).
+    Request {
+        /// The name the answer has to carry.
+        id: RequestId,
+        /// The call: one of the API effects below, never another request.
+        call: Box<Effect>,
+    },
     /// Probe the endpoint's health.
     Health,
     /// List the built-in strategies.
@@ -121,6 +137,25 @@ pub enum Effect {
     ExportTearsheet(Box<TearsheetJob>),
 }
 
+impl Effect {
+    /// The API call inside a request, or the effect itself when it is none.
+    #[must_use]
+    pub fn call(&self) -> &Self {
+        match self {
+            Self::Request { call, .. } => call,
+            other => other,
+        }
+    }
+}
+
+/// Starts one API call that fills `target`, replacing the one before it.
+fn request(state: &mut AppState, target: RequestTarget, call: Effect) -> Effect {
+    Effect::Request {
+        id: state.begin_request(target),
+        call: Box::new(call),
+    }
+}
+
 /// One tearsheet write handed to a blocking worker.
 ///
 /// The export does not run the Reality Check, so the document marks it as not
@@ -131,6 +166,8 @@ pub struct TearsheetJob {
     pub result: BacktestResult,
     /// The closed bars the report was made from; none when they are unknown.
     pub candles: Arc<[Candle]>,
+    /// How much of the window that was asked for those bars cover.
+    pub coverage: Option<HistoryCoverage>,
     /// The destination HTML path; parent directories are created on write.
     pub destination: PathBuf,
 }
@@ -142,6 +179,7 @@ pub struct TearsheetJob {
 /// than showing a verdict that was never computed.
 #[must_use]
 pub fn run_tearsheet_export(job: &TearsheetJob) -> Action {
+    let coverage = job.coverage.as_ref().map(HistoryCoverage::sentence);
     let input = TearsheetInput {
         result: &job.result,
         candles: &job.candles,
@@ -149,6 +187,7 @@ pub fn run_tearsheet_export(job: &TearsheetJob) -> Action {
             reason: "The terminal export does not run the Reality Check; run \
                      `algopal backtest --export-html <path>` for the full report.",
         },
+        coverage: coverage.as_deref(),
     };
     match write_tearsheet(&job.destination, &input) {
         Ok(export) => Action::TearsheetExported {
@@ -495,16 +534,21 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::RefreshHealth => {
-            state.begin_request(RequestKind::Health);
-            vec![Effect::Health]
+            vec![request(state, RequestTarget::Health, Effect::Health)]
         }
         Action::LoadStrategies => {
-            state.begin_request(RequestKind::Strategies);
-            vec![Effect::Strategies]
+            vec![request(
+                state,
+                RequestTarget::Strategies,
+                Effect::Strategies,
+            )]
         }
         Action::LoadStrategy(id) => {
-            state.begin_request(RequestKind::Strategy);
-            vec![Effect::Strategy(id)]
+            vec![request(
+                state,
+                RequestTarget::Strategy,
+                Effect::Strategy(id),
+            )]
         }
         Action::LoadCandles(mut query) => {
             // The tape routes each symbol to one venue, so an unpinned load
@@ -514,24 +558,30 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if query.venue.is_none() && state.data().live.tape {
                 query.venue = markets::chart_venue_for(state, &query.symbol);
             }
-            state.begin_request(RequestKind::Candles);
-            vec![Effect::Candles(query)]
+            vec![request(
+                state,
+                RequestTarget::Candles,
+                Effect::Candles(query),
+            )]
         }
         Action::SetChartTimeframe { timeframe, now } => set_chart_timeframe(state, timeframe, now),
         Action::CycleChartTimeframe { delta, now } => cycle_chart_timeframe(state, delta, now),
-        Action::RunBacktest(request) => {
-            state.start_backtest(*request.clone());
-            state.begin_request(RequestKind::Backtest);
-            vec![Effect::Backtest(request)]
+        Action::RunBacktest(run) => {
+            state.start_backtest(*run.clone());
+            vec![request(
+                state,
+                RequestTarget::Backtest,
+                Effect::Backtest(run),
+            )]
         }
         Action::RunResearchStudy(study) => {
-            if let Some(request) = state.data().last_backtest_request.clone() {
+            if let Some(run) = state.data().last_backtest_request.clone() {
                 state.set_research_tab(study.tab());
-                state.begin_request(RequestKind::Research);
-                vec![Effect::Research {
+                let call = Effect::Research {
                     study,
-                    request: Box::new(request),
-                }]
+                    request: Box::new(run),
+                };
+                vec![request(state, RequestTarget::Research(study), call)]
             } else {
                 state.notify(
                     ToastSeverity::Warning,
@@ -547,6 +597,13 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::SetResearchTab(tab) => {
             state.set_research_tab(tab);
             Vec::new()
+        }
+        Action::Answered { request, answer } => {
+            if state.accept_answer(request) {
+                reduce(state, *answer)
+            } else {
+                Vec::new()
+            }
         }
         Action::HealthLoaded(health) => {
             state.apply_health(&health);
@@ -731,6 +788,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 destination: dir.join(suggested_file_name(&result)),
                 result,
                 candles: Arc::clone(&state.data().backtest_candles),
+                coverage: state.data().coverage,
             }))]
         }
         Action::TearsheetExported { path, size_bytes } => {
@@ -841,9 +899,15 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             );
             Vec::new()
         }
-        Action::RunSql { query, request } => {
-            state.begin_request(RequestKind::Sql);
-            vec![Effect::Sql { query, request }]
+        Action::RunSql {
+            query,
+            request: sql,
+        } => {
+            let call = Effect::Sql {
+                query,
+                request: sql,
+            };
+            vec![request(state, RequestTarget::Sql, call)]
         }
         Action::ClearSqlResult => {
             state.clear_sql_result();
@@ -1362,6 +1426,9 @@ fn mtf_effects_from_loaded(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn mtf_effects_for_anchor(state: &mut AppState, anchor_end: Timestamp) -> Vec<Effect> {
+    // A tile of the grid before this one may have a timeframe this grid lacks,
+    // so no new request would take its place.
+    state.stop_awaiting(|target| matches!(target, RequestTarget::MtfCandles(_)));
     let symbol = state.data().mtf.symbol.clone();
     let timeframes: [Timeframe; 4] = state.data().mtf.timeframes;
     let venue = state.data().candles.as_ref().and_then(|c| c.venue);
@@ -1370,8 +1437,11 @@ fn mtf_effects_for_anchor(state: &mut AppState, anchor_end: Timestamp) -> Vec<Ef
         if let Ok(query) =
             markets::latest_candles_query(&symbol, tf, MTF_TILE_BARS, venue, anchor_end)
         {
-            state.begin_request(RequestKind::MtfCandles);
-            effects.push(Effect::MtfCandles(Box::new(query)));
+            effects.push(request(
+                state,
+                RequestTarget::MtfCandles(tf),
+                Effect::MtfCandles(Box::new(query)),
+            ));
         }
     }
     effects
@@ -1426,8 +1496,12 @@ fn load_layout_profile_action(state: &mut AppState, name: String) -> Vec<Effect>
 /// history into the same store while the TUI runs. Reloading at that moment is
 /// what lets a chart opened mid-warm fill in on its own; a chart that already
 /// holds its window costs nothing beyond the length check.
-fn refresh_short_chart(state: &AppState, bar: &Bar) -> Vec<Effect> {
-    if !state.data().live.tape {
+///
+/// It gives way to a chart load that is already running. That one is what the
+/// user asked for, and this one, being newer, would replace it with the chart
+/// it is about to leave.
+fn refresh_short_chart(state: &mut AppState, bar: &Bar) -> Vec<Effect> {
+    if !state.data().live.tape || state.awaits(RequestTarget::Candles) {
         return Vec::new();
     }
     let Some(candles) = state.data().candles.as_ref() else {
@@ -1453,7 +1527,11 @@ fn refresh_short_chart(state: &AppState, bar: &Bar) -> Vec<Effect> {
         markets::chart_venue_for(state, &candles.symbol),
         close,
     ) {
-        Ok(query) => vec![Effect::Candles(Box::new(query))],
+        Ok(query) => vec![request(
+            state,
+            RequestTarget::Candles,
+            Effect::Candles(Box::new(query)),
+        )],
         Err(_) => Vec::new(),
     }
 }

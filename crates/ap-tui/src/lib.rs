@@ -49,7 +49,7 @@ pub mod ticket;
 pub mod widgets;
 pub mod workspaces;
 
-pub use action::{Action, RequestKind, ResearchResult, ResearchStudy};
+pub use action::{Action, RequestId, RequestKind, RequestTarget, ResearchResult, ResearchStudy};
 pub use app::{TerminalSession, draw_frame, run};
 pub use chrome::{
     ChromeState, MarketClockReading, RailCounts, RailMode, TelemetryBand, TelemetryMode,

@@ -144,7 +144,10 @@ fn a_backtest_command_emits_the_same_effect_as_the_cli_path() {
             now,
         },
     );
-    assert!(matches!(effects.as_slice(), [Effect::Backtest(_)]));
+    let [effect] = effects.as_slice() else {
+        panic!("expected exactly one effect, got {effects:?}");
+    };
+    assert!(matches!(effect.call(), Effect::Backtest(_)));
     assert!(!state.command_line_visible());
 }
 

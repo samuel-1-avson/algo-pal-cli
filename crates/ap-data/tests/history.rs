@@ -918,6 +918,131 @@ fn write_corrupt_part(directory: &Path) {
     writer.close().expect("corrupt close");
 }
 
+// --- F11: the series a chart or a backtest is made from ------------------------
+
+/// One hourly bar that closed at `close`, received `late_ms` after it ended.
+fn received(venue: ProviderId, hour: i64, close: &str, late_ms: i64) -> Bar {
+    let mut bar = bar(
+        "BTC/USD",
+        venue,
+        Timeframe::H1,
+        OPEN_MS + hour * HOUR_MS,
+        ["60000", "70000", "50000", close],
+        "10",
+        Some(3),
+    );
+    bar.received_at = instant(OPEN_MS + (hour + 1) * HOUR_MS + late_ms);
+    bar
+}
+
+#[test]
+fn a_series_comes_from_coinbase_then_from_the_first_provider() {
+    let temp = TempDir::new("series-venue");
+    let store = HistoryStore::new(temp.path().join("store"));
+    let window = query(OPEN_MS, OPEN_MS + 2 * HOUR_MS);
+    for (venue, expected) in [
+        (ProviderId::Kraken, ProviderId::Kraken),
+        (ProviderId::Hyperliquid, ProviderId::Hyperliquid),
+        (ProviderId::Coinbase, ProviderId::Coinbase),
+    ] {
+        store
+            .append(&[received(venue, 0, "60100", 0)])
+            .expect("append");
+        let series = store.series(&window).expect("series").expect("bars");
+        assert_eq!(series.venue, expected);
+        assert_eq!(series.bars, [received(expected, 0, "60100", 0)]);
+    }
+
+    let named = window.with_venue(ProviderId::Kraken);
+    let series = store.series(&named).expect("series").expect("bars");
+    assert_eq!(series.venue, ProviderId::Kraken, "a named venue is kept");
+    assert_eq!(series.bars.len(), 1);
+}
+
+#[test]
+fn a_series_applies_its_limit_after_venue_copies_and_forming_bars() {
+    let temp = TempDir::new("series-limit");
+    let store = HistoryStore::new(temp.path().join("store"));
+    for hour in 0..5 {
+        store
+            .append(&[
+                received(ProviderId::Hyperliquid, hour, "61000", 0),
+                received(ProviderId::Coinbase, hour, "60100", 0),
+            ])
+            .expect("append");
+    }
+    // Two corrections of hour 1; the newest is written first.
+    for (close, late_ms) in [("60103", 9_000), ("60102", 5_000)] {
+        store
+            .append(&[received(ProviderId::Coinbase, 1, close, late_ms)])
+            .expect("append");
+    }
+    let expected: Vec<Bar> = (0..5)
+        .map(|hour| match hour {
+            1 => received(ProviderId::Coinbase, 1, "60103", 9_000),
+            _ => received(ProviderId::Coinbase, hour, "60100", 0),
+        })
+        .collect();
+
+    // Hour 4 is still forming when this window ends.
+    let window = query(OPEN_MS, OPEN_MS + 5 * HOUR_MS - 1);
+    for (limit, bars) in [
+        (None, 4),
+        (Some(1), 1),
+        (Some(3), 3),
+        (Some(4), 4),
+        (Some(9), 4),
+    ] {
+        let window = HistoryQuery {
+            limit,
+            ..window.clone()
+        };
+        let series = store.series(&window).expect("series").expect("bars");
+        assert_eq!(series.bars, expected[..bars], "limit {limit:?}");
+    }
+    let closed = query(OPEN_MS, OPEN_MS + 5 * HOUR_MS);
+    let series = store.series(&closed).expect("series").expect("bars");
+    assert_eq!(series.bars, expected, "it closes exactly at the end");
+}
+
+#[test]
+fn a_window_without_a_closed_bar_has_no_series() {
+    let temp = TempDir::new("series-empty");
+    let window = query(OPEN_MS, OPEN_MS + HOUR_MS / 2);
+    let missing = HistoryStore::new(temp.path().join("missing"));
+    assert_eq!(missing.series(&window).expect("missing root"), None);
+
+    let store = HistoryStore::new(temp.path().join("store"));
+    store.append(&hourly_bars()).expect("append");
+    assert_eq!(store.series(&window).expect("only a forming bar"), None);
+    let named = window.with_venue(ProviderId::Hyperliquid);
+    assert_eq!(store.series(&named).expect("only a forming bar"), None);
+    let reversed = store.series(&query(OPEN_MS + HOUR_MS, OPEN_MS));
+    assert!(matches!(
+        reversed,
+        Err(HistoryError::InvalidQuery { field: "range", .. })
+    ));
+}
+
+#[test]
+fn a_series_prefers_the_venue_bar_to_one_folded_from_quotes() {
+    let temp = TempDir::new("series-quoted");
+    let store = HistoryStore::new(temp.path().join("store"));
+    store.append(&[venue_minute(0)]).expect("append");
+    // Received later than the bar it stands in for, and still not used.
+    let mut late = quoted_minute(0);
+    late.received_at = instant(OPEN_MS + HOUR_MS);
+    store
+        .append_from(BarSource::Ticker, &[late, quoted_minute(1)])
+        .expect("append");
+
+    let research = store.series(&minutes(0, 2)).expect("series").expect("bars");
+    assert_eq!(research.bars, [venue_minute(0)]);
+    let chart = minutes(0, 2).with_ticker_built();
+    let chart = store.series(&chart).expect("series").expect("bars");
+    assert_eq!(chart.bars, [venue_minute(0), quoted_minute(1)]);
+}
+
 // --- AP-010: bars folded from quotes are not venue history ---------------------
 
 const MINUTE_MS: i64 = 60_000;

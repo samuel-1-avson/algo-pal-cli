@@ -194,7 +194,10 @@ fn duckdb_sql_console_queries_history_and_clears_cleanly() {
     for action in drop_cmd.into_actions(now).expect("actions") {
         for effect in reduce(&mut state, action) {
             if let Some(reply) = execute_effect(&client, &effect) {
-                assert!(matches!(reply, Action::RequestFailed { .. }));
+                let Action::Answered { answer, .. } = &reply else {
+                    panic!("expected a named answer, got {reply:?}");
+                };
+                assert!(matches!(answer.as_ref(), Action::RequestFailed { .. }));
                 let _ = reduce(&mut state, reply);
             }
         }

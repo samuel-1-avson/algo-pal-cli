@@ -9,11 +9,11 @@
 //!
 //! # Venue selection
 //!
-//! One symbol and timeframe may be stored from several venues. The store is
-//! queried across venues, then one is chosen deterministically: **Coinbase when
-//! present** (D-016 makes it the history seeder), otherwise the first venue in
-//! `ProviderId` order. Duplicate rows for the same open time are collapsed to
-//! the most recently received one before the replay.
+//! One symbol and timeframe may be stored from several venues. One is chosen
+//! deterministically: **Coinbase when present** (D-016 makes it the history
+//! seeder), otherwise the first venue in `ProviderId` order. Duplicate rows for
+//! the same open time are collapsed to the most recently received one before the
+//! replay. The rule is [`HistoryStore::series`], the one the app uses too.
 //!
 //! # Reference defaults
 //!
@@ -27,7 +27,6 @@
 //! purge and embargo bars; its folds, PBO, PSR, DSR and `MinTRL` are emitted
 //! under `research` in `--json` mode.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ap_backtest::{
@@ -41,9 +40,9 @@ use ap_config::AppPaths;
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::types::Candle;
 use ap_core::{Clock, WallClock};
-use ap_data::{Bar, HistoryError, HistoryQuery, HistoryStore};
+use ap_data::{Bar, HistoryError, HistoryQuery, HistorySeries, HistoryStore};
 use ap_strategy::{StrategyId, StrategyRegistry};
-use ap_tui::client::annualization_of;
+use ap_tui::client::{HistoryCoverage, annualization_of};
 use jiff::Timestamp;
 use serde_json::json;
 use tokio::task::spawn_blocking;
@@ -130,6 +129,9 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
     )
     .map_err(|error| backtest_error(&error))?;
 
+    let coverage = HistoryCoverage::of(start, generated_at, &result);
+    let covered = coverage.sentence();
+
     let study = StudyRequest {
         symbol: symbol.clone(),
         timeframe,
@@ -199,6 +201,7 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
             result: &result,
             candles: &history.candles,
             reality_check: RealityCheckSection::Report(report),
+            coverage: Some(&covered),
         };
         let export = write_tearsheet(path, &input).map_err(|error| {
             CliError::new(
@@ -224,7 +227,9 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
             "category": definition.category.as_str(),
         },
         "result": result_value,
+        "coverage": coverage,
     });
+    data["coverage"]["missingBars"] = json!(coverage.missing_bars());
     if let Some(report) = &walk_forward {
         data["walkForward"] = serde_json::to_value(report).map_err(|error| encode_error(&error))?;
     }
@@ -261,6 +266,7 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
         venue,
         &history.root,
         ReportOptions {
+            coverage: &coverage,
             walk_forward: walk_forward.as_ref(),
             cpcv: cpcv.as_ref(),
             reality_check: reality_check.as_ref(),
@@ -274,6 +280,7 @@ pub async fn run(args: &BacktestArgs, out: &mut Output) -> Result<Outcome, CliEr
 /// Optional study reports and export details appended to the backtest summary.
 #[derive(Clone, Copy)]
 struct ReportOptions<'a> {
+    coverage: &'a HistoryCoverage,
     walk_forward: Option<&'a WalkForwardResult>,
     cpcv: Option<&'a CpcvResult>,
     reality_check: Option<&'a RealityCheckReport>,
@@ -289,6 +296,7 @@ fn report(
     options: ReportOptions<'_>,
 ) -> Result<(), CliError> {
     let ReportOptions {
+        coverage,
         walk_forward,
         cpcv,
         reality_check,
@@ -305,14 +313,10 @@ fn report(
         timeframe_name(result.timeframe),
         venue_name(venue)
     ))?;
+    out.text(&format!("bars: {coverage}  history: {}", root.display()))?;
     out.text(&format!(
-        "bars: {}  history: {}",
-        result.candle_count,
-        root.display()
-    ))?;
-    out.text(&format!(
-        "period: {} -> {}",
-        result.start_time, result.end_time
+        "period: {} -> {}  (requested: {} -> {})",
+        result.start_time, result.end_time, coverage.requested_start, coverage.requested_end
     ))?;
     out.text(&format!(
         "trades: {}  final equity: {:.2}",
@@ -436,14 +440,14 @@ pub(super) async fn load_history(
     let root = history_root()?;
     let store = HistoryStore::new(root.clone());
     let query = HistoryQuery::new(symbol.to_owned(), timeframe, start, end);
-    let (bars, quoted) = spawn_blocking(move || {
-        let bars = store.query(&query)?;
-        let quoted = if bars.is_empty() {
+    let (series, quoted) = spawn_blocking(move || {
+        let series = store.series(&query)?;
+        let quoted = if series.is_none() {
             store.count(&query.with_ticker_built())?
         } else {
             0
         };
-        Ok((bars, quoted))
+        Ok((series, quoted))
     })
     .await
     .map_err(|error| {
@@ -453,57 +457,17 @@ pub(super) async fn load_history(
         )
     })?
     .map_err(|error: HistoryError| history_error(&error))?;
+    let (venue, bars) = series.map_or_else(
+        || (None, Vec::new()),
+        |HistorySeries { venue, bars }| (Some(venue), bars),
+    );
     Ok(HistorySlice {
-        quoted,
-        ..select_venue(root, bars, end)
-    })
-}
-
-/// Picks one venue, drops forming bars, and deduplicates open times.
-///
-/// Coinbase wins when present (it is the documented history seeder); otherwise
-/// the first venue in `ProviderId` order is used. A bar that has not closed at
-/// `now` is dropped, so a stray forming row can never reach a strategy. Rows
-/// sharing an open time collapse to the one received last, so an append that
-/// duplicated a bar can never replay it twice.
-fn select_venue(root: PathBuf, bars: Vec<Bar>, now: Timestamp) -> HistorySlice {
-    let mut by_venue: BTreeMap<ProviderId, Vec<Bar>> = BTreeMap::new();
-    for bar in bars {
-        by_venue.entry(bar.venue).or_default().push(bar);
-    }
-
-    let chosen = if by_venue.contains_key(&ProviderId::Coinbase) {
-        Some(ProviderId::Coinbase)
-    } else {
-        by_venue.keys().next().copied()
-    };
-    let Some(venue) = chosen else {
-        return HistorySlice {
-            root,
-            venue: None,
-            bars: Vec::new(),
-            candles: Vec::new(),
-            quoted: 0,
-        };
-    };
-
-    let mut venue_bars = by_venue.remove(&venue).unwrap_or_default();
-    venue_bars.sort_by(|left, right| {
-        left.open_time
-            .cmp(&right.open_time)
-            .then_with(|| right.received_at.cmp(&left.received_at))
-    });
-    venue_bars.dedup_by(|left, right| left.open_time == right.open_time);
-    venue_bars.retain(|bar| bar.is_closed(now));
-    let candles = venue_bars.iter().map(candle_from_bar).collect();
-
-    HistorySlice {
         root,
-        venue: Some(venue),
-        bars: venue_bars,
-        candles,
-        quoted: 0,
-    }
+        venue,
+        candles: bars.iter().map(candle_from_bar).collect(),
+        bars,
+        quoted,
+    })
 }
 
 /// Projects one exact venue bar onto the research candle type.
@@ -705,7 +669,7 @@ mod tests {
     use ap_core::{Price, Qty};
     use jiff::Timestamp;
 
-    use super::{candle_from_bar, require_minimum, select_venue, venue_name};
+    use super::{candle_from_bar, require_minimum, venue_name};
     use ap_data::Bar;
 
     fn instant(millis: i64) -> Timestamp {
@@ -726,82 +690,6 @@ mod tests {
             trades: Some(7),
             received_at: instant(received_ms),
         }
-    }
-
-    #[test]
-    fn coinbase_wins_when_the_store_holds_several_venues() {
-        let slice = select_venue(
-            std::path::PathBuf::from("history"),
-            vec![
-                bar(ProviderId::Hyperliquid, 1_000, 2_000),
-                bar(ProviderId::Coinbase, 1_000, 3_000),
-            ],
-            instant(10_000_000),
-        );
-
-        assert_eq!(slice.venue, Some(ProviderId::Coinbase));
-        assert_eq!(slice.bars.len(), 1);
-        assert_eq!(slice.bars[0].received_at, instant(3_000));
-        assert_eq!(slice.candles.len(), 1);
-    }
-
-    #[test]
-    fn first_provider_order_wins_without_coinbase() {
-        let slice = select_venue(
-            std::path::PathBuf::from("history"),
-            vec![
-                bar(ProviderId::Kraken, 1_000, 2_000),
-                bar(ProviderId::Hyperliquid, 1_000, 3_000),
-            ],
-            instant(10_000_000),
-        );
-
-        assert_eq!(slice.venue, Some(ProviderId::Hyperliquid));
-    }
-
-    #[test]
-    fn duplicate_open_times_collapse_to_the_latest_receipt() {
-        let slice = select_venue(
-            std::path::PathBuf::from("history"),
-            vec![
-                bar(ProviderId::Kraken, 1_000, 9_000),
-                bar(ProviderId::Kraken, 1_000, 4_000),
-                bar(ProviderId::Kraken, 4_600, 5_000),
-            ],
-            instant(10_000_000),
-        );
-
-        assert_eq!(slice.bars.len(), 2);
-        assert_eq!(slice.bars[0].received_at, instant(9_000));
-        assert_eq!(slice.candles[0].time, instant(1_000));
-    }
-
-    #[test]
-    fn forming_bars_are_dropped_before_the_replay() {
-        // An hourly bar opened at 1_000 ms closes at 3_601_000 ms.
-        let slice = select_venue(
-            std::path::PathBuf::from("history"),
-            vec![
-                bar(ProviderId::Kraken, 1_000, 2_000),
-                bar(ProviderId::Kraken, 3_601_000, 3_700_000),
-            ],
-            instant(3_601_000),
-        );
-
-        assert_eq!(slice.bars.len(), 1);
-        assert_eq!(slice.bars[0].open_time, instant(1_000));
-    }
-
-    #[test]
-    fn empty_history_has_no_venue() {
-        let slice = select_venue(
-            std::path::PathBuf::from("history"),
-            Vec::new(),
-            instant(1_000),
-        );
-
-        assert_eq!(slice.venue, None);
-        assert!(slice.candles.is_empty());
     }
 
     #[test]

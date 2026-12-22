@@ -2,6 +2,7 @@
 //!
 //! [`HistoryStore::query`] and [`HistoryStore::count`] read every part through
 //! `DuckDB`'s `read_parquet` and remove duplicate rows with `DISTINCT`.
+//! [`HistoryStore::series`] reads one venue's bars, each in its newest copy.
 //! [`HistoryStore::query_sql`] bootstraps the `candles`/`bars` temporary tables,
 //! seals the connection (`enable_external_access = false`, then
 //! `lock_configuration = true`), and only then runs the caller's statement,
@@ -17,15 +18,15 @@ use duckdb::Connection;
 use duckdb::types::ToSql;
 use jiff::Timestamp;
 
-use crate::types::Bar;
+use crate::types::{Bar, timeframe_millis};
 
 use super::schema::{
     SELECT_COLUMNS, format_value_ref, history_setup_sql, row_to_bar, rows_sql, timeframe_from_wire,
-    timeframe_wire, validate_read_only_sql, venue_wire,
+    timeframe_wire, validate_read_only_sql, venue_from_wire, venue_wire,
 };
 use super::{
-    DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistoryStore, MAX_SQL_ROWS, SqlLimits,
-    SqlTable, StoredOpen,
+    DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistorySeries, HistoryStore, MAX_SQL_ROWS,
+    SqlLimits, SqlTable, StoredOpen,
 };
 
 /// A resolved read: the Parquet glob plus every SQL parameter.
@@ -75,9 +76,25 @@ impl QueryPlan {
         }))
     }
 
+    /// Every stored copy of the bars in the window, bars folded from quotes
+    /// included.
+    fn stored(&self) -> String {
+        format!("({}) WHERE {}", rows_sql("?"), self.where_clause())
+    }
+
+    /// [`QueryPlan::stored`] without the bars this plan may not use.
+    fn usable(&self) -> String {
+        let source = if self.ticker_built {
+            ""
+        } else {
+            " AND source = 'VENUE'"
+        };
+        format!("{}{source}", self.stored())
+    }
+
     /// The distinct rows this plan selects, as a relation.
     fn rows(&self) -> String {
-        let stored = format!("({}) WHERE {}", rows_sql("?"), self.where_clause());
+        let stored = self.stored();
         if self.ticker_built {
             format!(
                 "SELECT DISTINCT {SELECT_COLUMNS} FROM ( \
@@ -143,6 +160,65 @@ impl HistoryStore {
             .query_and_then(plan.params().as_slice(), row_to_bar)?
             .collect::<Result<Vec<Bar>, HistoryError>>()?;
         Ok(bars)
+    }
+
+    /// Reads the series a chart or a backtest is made from: the closed bars of
+    /// one venue, one per open time, oldest first.
+    ///
+    /// Several venues can store the same symbol, and mixing them would put
+    /// unrelated prices into one series. A query that names no venue gets
+    /// Coinbase when it has a closed bar in the window (D-016 makes it the
+    /// history seeder), otherwise the first such venue in `ProviderId` order.
+    /// Of the copies of one bar the one received last counts, and a venue's own
+    /// bar always counts over one folded from quotes. A bar that has not closed
+    /// by `query.end` is not part of the series.
+    ///
+    /// `query.limit` is applied after all of this, so it counts the bars that
+    /// are returned: other venues and older copies never use it up (F11).
+    ///
+    /// Returns `None` when no closed bar matches.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`HistoryStore::query`].
+    pub fn series(&self, query: &HistoryQuery) -> Result<Option<HistorySeries>, HistoryError> {
+        let Some(mut plan) = QueryPlan::for_query(self, query, false)? else {
+            return Ok(None);
+        };
+        // `open + width <= end`, written as an exclusive bound on `open`.
+        plan.end_ms = plan
+            .end_ms
+            .saturating_sub(timeframe_millis(query.timeframe))
+            .saturating_add(1);
+
+        let connection = Connection::open_in_memory()?;
+        let venue = match query.venue {
+            Some(venue) => venue,
+            None => match preferred_venue(&connection, &plan)? {
+                Some(venue) => venue,
+                None => return Ok(None),
+            },
+        };
+        plan.venue = Some(venue_wire(venue)?);
+        plan.limit = query.limit_bound()?;
+
+        let mut sql = format!(
+            "SELECT {SELECT_COLUMNS} FROM {} \
+             QUALIFY row_number() OVER ( \
+                 PARTITION BY open_time_ms \
+                 ORDER BY (source = 'VENUE') DESC, received_at_ms DESC \
+             ) = 1 \
+             ORDER BY open_time_ms ASC",
+            plan.usable()
+        );
+        if plan.limit.is_some() {
+            sql.push_str(" LIMIT ?");
+        }
+        let mut statement = connection.prepare(&sql)?;
+        let bars = statement
+            .query_and_then(plan.params().as_slice(), row_to_bar)?
+            .collect::<Result<Vec<Bar>, HistoryError>>()?;
+        Ok((!bars.is_empty()).then_some(HistorySeries { venue, bars }))
     }
 
     /// Counts the distinct bars matching `query` without loading them.
@@ -335,6 +411,24 @@ impl HistoryStore {
             elapsed_ms,
         })
     }
+}
+
+/// The venue [`HistoryStore::series`] takes when the caller names none, out of
+/// those with a usable bar in the window of `plan`.
+fn preferred_venue(
+    connection: &Connection,
+    plan: &QueryPlan,
+) -> Result<Option<ProviderId>, HistoryError> {
+    let sql = format!("SELECT DISTINCT venue FROM {}", plan.usable());
+    let mut statement = connection.prepare(&sql)?;
+    let venues = statement
+        .query_and_then(plan.params().as_slice(), |row| {
+            venue_from_wire(&row.get::<usize, String>(0)?)
+        })?
+        .collect::<Result<Vec<ProviderId>, HistoryError>>()?;
+    Ok(venues
+        .into_iter()
+        .min_by_key(|venue| (*venue != ProviderId::Coinbase, *venue)))
 }
 
 /// Applies the resource caps before any history data is bound to the connection.

@@ -34,11 +34,14 @@ use ap_strategy::IndicatorSnapshot;
 use jiff::Timestamp;
 use ratatui::layout::{Position, Rect};
 
-use crate::action::{IndicatorOutput, RequestKind, ResearchResult, ResearchStudy};
+use crate::action::{
+    IndicatorOutput, RequestId, RequestKind, RequestTarget, ResearchResult, ResearchStudy,
+};
 use crate::chrome::{
     ChromeState, HEADER_CLOCK_MIN, MarketClockReading, PULSE_BOOK_LEVELS, PULSE_SPARK_POINTS,
     Pulse, RailCounts, RailMode, TelemetryMode, price_as_f64,
 };
+use crate::client::HistoryCoverage;
 use crate::cmdline::CommandLineState;
 use crate::daemon::{DaemonLink, DaemonState, WatchedLedger, is_running};
 use crate::layout::{
@@ -1073,9 +1076,14 @@ pub struct DataState {
     /// The closed bars that report was made from, replaced together with it;
     /// empty when the endpoint did not hand them over.
     pub backtest_candles: Arc<[Candle]>,
+    /// The request that report answers, replaced together with it.
+    pub report_request: Option<BacktestRunRequest>,
+    /// How much of the window in that request the report's bars cover.
+    pub coverage: Option<HistoryCoverage>,
     /// Active Research Report tab. Studies open on their own tab when loaded.
     pub research_tab: ResearchTab,
-    /// The request of the last backtest started, replayed verbatim by studies.
+    /// The request studies replay verbatim: the backtest that is running, or
+    /// the one behind the report on screen.
     pub last_backtest_request: Option<BacktestRunRequest>,
     /// Most recent walk-forward result, cleared when a new backtest starts.
     pub walk_forward: Option<WalkForwardResult>,
@@ -1092,7 +1100,16 @@ pub struct DataState {
     /// Last API failure, cleared by the next successful call.
     pub last_error: Option<String>,
     /// Requests dispatched but not yet answered.
+    ///
+    /// Counts replaced requests too: their workers cannot be stopped, so they
+    /// are still running.
     pub pending_requests: u32,
+    /// Generation of the last request dispatched, whatever it was for.
+    pub request_generation: u64,
+    /// The request each target waits for, by generation.
+    ///
+    /// An answer is applied only if its request is still in here (F11).
+    pub awaited: BTreeMap<RequestTarget, u64>,
 }
 
 /// A split drag started by pressing on a divider.
@@ -1839,9 +1856,41 @@ impl AppState {
         }
     }
 
-    /// Records that a request was dispatched.
-    pub(crate) fn begin_request(&mut self, _request: RequestKind) {
+    /// Records that a request for `target` was dispatched and names it.
+    ///
+    /// From here on `target` waits for this request alone: whatever an earlier
+    /// one still brings is out of date.
+    pub(crate) fn begin_request(&mut self, target: RequestTarget) -> RequestId {
         self.data.pending_requests = self.data.pending_requests.saturating_add(1);
+        self.data.request_generation = self.data.request_generation.wrapping_add(1);
+        let generation = self.data.request_generation;
+        self.data.awaited.insert(target, generation);
+        RequestId { target, generation }
+    }
+
+    /// Whether a request for `target` is still being waited for.
+    pub(crate) fn awaits(&self, target: RequestTarget) -> bool {
+        self.data.awaited.contains_key(&target)
+    }
+
+    /// Stops waiting for every target `left_behind` selects, because what was
+    /// asked no longer fits what is on screen.
+    pub(crate) fn stop_awaiting(&mut self, left_behind: impl Fn(RequestTarget) -> bool) {
+        self.data.awaited.retain(|target, _| !left_behind(*target));
+    }
+
+    /// Takes the answer to `request`, and says whether it is still wanted.
+    ///
+    /// A late answer is `false`. It ends its own call, so it leaves the count of
+    /// calls in flight, and nothing else about it may reach the state.
+    pub(crate) fn accept_answer(&mut self, request: RequestId) -> bool {
+        if self.data.awaited.get(&request.target) == Some(&request.generation) {
+            self.data.awaited.remove(&request.target);
+            return true;
+        }
+        self.data.pending_requests = self.data.pending_requests.saturating_sub(1);
+        self.dirty = true;
+        false
     }
 
     /// Records that a request was answered, successfully or not.
@@ -2492,6 +2541,14 @@ impl AppState {
     /// Stores a completed backtest report with the bars it was made from.
     pub(crate) fn store_backtest(&mut self, mut result: BacktestResult, candles: Arc<[Candle]>) {
         result.symbol = sanitize(&result.symbol);
+        self.data
+            .report_request
+            .clone_from(&self.data.last_backtest_request);
+        self.data.coverage = self
+            .data
+            .report_request
+            .as_ref()
+            .map(|run| HistoryCoverage::of(run.start, run.end, &result));
         self.data.backtest = Some(result);
         self.data.backtest_candles = candles;
         self.data.last_error = None;
@@ -2502,12 +2559,27 @@ impl AppState {
     /// research studies: their results describe the previous window and
     /// strategy, so keeping them on screen would mislead the operator.
     pub(crate) fn start_backtest(&mut self, request: BacktestRunRequest) {
+        self.drop_studies();
         self.data.last_backtest_request = Some(request);
+        self.data.research_tab = ResearchTab::Overview;
+        self.dirty = true;
+    }
+
+    /// Goes back to the report on screen after the backtest that was to replace
+    /// it failed: studies asked for meanwhile were about the failed one.
+    fn abandon_backtest(&mut self) {
+        self.drop_studies();
+        self.data
+            .last_backtest_request
+            .clone_from(&self.data.report_request);
+    }
+
+    /// Drops every study, those still running included.
+    fn drop_studies(&mut self) {
+        self.stop_awaiting(|target| matches!(target, RequestTarget::Research(_)));
         self.data.walk_forward = None;
         self.data.cpcv = None;
         self.data.monte_carlo = None;
-        self.data.research_tab = ResearchTab::Overview;
-        self.dirty = true;
     }
 
     /// Selects one Research Report tab.
@@ -2552,7 +2624,11 @@ impl AppState {
     }
 
     /// Clears the stored `:sql` query table back to the default Report view.
+    ///
+    /// A query that is still running would bring the view back, so it is no
+    /// longer waited for.
     pub(crate) fn clear_sql_result(&mut self) {
+        self.stop_awaiting(|target| target == RequestTarget::Sql);
         if self.data.sql_result.take().is_some() {
             self.dirty = true;
         }
@@ -2740,6 +2816,9 @@ impl AppState {
     pub(crate) fn fail_request(&mut self, request: RequestKind, reason: &str) {
         self.data.last_error = Some(reason.to_owned());
         self.data.pending_requests = self.data.pending_requests.saturating_sub(1);
+        if matches!(request, RequestKind::Backtest) {
+            self.abandon_backtest();
+        }
         if matches!(request, RequestKind::Health) {
             self.status.set_offline(reason);
         } else {

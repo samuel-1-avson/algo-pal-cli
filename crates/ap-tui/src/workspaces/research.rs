@@ -35,6 +35,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::client::HistoryCoverage;
 use crate::state::{AppState, DataState, PaneState, ResearchTab};
 use crate::theme::{ColorRole, ResolvedTheme};
 use crate::widgets::chart;
@@ -225,7 +226,14 @@ fn backtest_lines(state: &AppState, area: Rect, theme: &ResolvedTheme) -> Vec<Li
     }
 
     match data.backtest.as_ref() {
-        Some(result) => push_runner_result(&mut lines, result, compact, label_width, theme),
+        Some(result) => push_runner_result(
+            &mut lines,
+            result,
+            data.coverage.as_ref(),
+            compact,
+            label_width,
+            theme,
+        ),
         None => push_runner_empty(&mut lines, data, label_width, theme),
     }
 
@@ -271,13 +279,17 @@ fn runner_fields(data: &DataState) -> (&str, &str, &'static str) {
 }
 
 /// Appends the last report's identifiers and cost assumptions.
+///
+/// `coverage` sets the window that was asked for against the one that was used.
 fn push_runner_result(
     lines: &mut Vec<Line<'static>>,
     result: &BacktestResult,
+    coverage: Option<&HistoryCoverage>,
     compact: bool,
     label_width: usize,
     theme: &ResolvedTheme,
 ) {
+    let bars = coverage.map_or_else(|| result.candle_count.to_string(), ToString::to_string);
     lines.push(field_w(
         "Venue",
         provider_label(result.provider),
@@ -302,11 +314,23 @@ fn push_runner_result(
         ));
         lines.push(field_w(
             "Report",
-            format!("{} · {} bars", result.id, result.candle_count),
+            format!("{} · {bars} bars", result.id),
             label_width,
             theme,
         ));
         return;
+    }
+    if let Some(coverage) = coverage {
+        lines.push(field_w(
+            "Requested",
+            format!(
+                "{} → {}",
+                coverage.requested_start.strftime("%Y-%m-%d"),
+                coverage.requested_end.strftime("%Y-%m-%d")
+            ),
+            label_width,
+            theme,
+        ));
     }
     lines.push(field_w(
         "Window",
@@ -318,12 +342,7 @@ fn push_runner_result(
         label_width,
         theme,
     ));
-    lines.push(field_w(
-        "Bars",
-        result.candle_count.to_string(),
-        label_width,
-        theme,
-    ));
+    lines.push(field_w("Bars", bars, label_width, theme));
     lines.push(field_w("Report", result.id.clone(), label_width, theme));
     lines.push(blank());
     lines.push(section("Assumptions", theme));

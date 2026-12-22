@@ -49,7 +49,9 @@
 //! `DuckDB`'s `read_parquet`, filtering in SQL on symbol, timeframe, optional
 //! venue, and the half-open `[start, end)` window. Reads are ordered by
 //! `open_time_ms` and use `DISTINCT`, because appends may create duplicate rows
-//! while readers must not see them. [`HistoryStore::query_sql`] deduplicates by
+//! while readers must not see them. [`HistoryStore::series`] is the read for a
+//! chart or a backtest: one venue, and one copy of each bar.
+//! [`HistoryStore::query_sql`] deduplicates by
 //! bar identity instead, keeping the row with the greatest `received_at_ms` (see
 //! `history_setup_sql`), so a bar re-ingested later cannot shadow the original.
 //! A malformed stored row becomes a typed
@@ -176,6 +178,17 @@ pub struct StoredOpen {
     pub timeframe: Timeframe,
     /// Open time of the newest stored bar.
     pub open_time: Timestamp,
+}
+
+/// One venue's closed bars, one per open time and oldest first.
+///
+/// Produced by [`HistoryStore::series`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistorySeries {
+    /// The venue every bar comes from.
+    pub venue: ProviderId,
+    /// The bars. Never empty.
+    pub bars: Vec<Bar>,
 }
 
 /// Where a stored bar came from.

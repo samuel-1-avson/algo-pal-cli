@@ -17,7 +17,7 @@ use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
 use ap_core::types::Candle;
 use ap_core::{Price, Qty};
 use ap_strategy::StrategyId;
-use ap_tui::{Action, AppState, Effect, RequestKind, execute_effect, reduce};
+use ap_tui::{Action, AppState, Effect, RequestKind, RequestTarget, execute_effect, reduce};
 use jiff::Timestamp;
 
 /// `2026-01-01T00:00:00Z`, the workspace's frozen test epoch.
@@ -243,26 +243,43 @@ impl ApiClient for FakeClient {
 #[test]
 fn every_request_action_returns_exactly_one_effect() {
     let mut state = AppState::new();
+    let cases = [
+        (Action::RefreshHealth, RequestTarget::Health, Effect::Health),
+        (
+            Action::LoadStrategies,
+            RequestTarget::Strategies,
+            Effect::Strategies,
+        ),
+        (
+            Action::LoadStrategy(StrategyId::EmaCrossover),
+            RequestTarget::Strategy,
+            Effect::Strategy(StrategyId::EmaCrossover),
+        ),
+        (
+            Action::LoadCandles(Box::new(query())),
+            RequestTarget::Candles,
+            Effect::Candles(Box::new(query())),
+        ),
+        (
+            Action::RunBacktest(Box::new(run_request())),
+            RequestTarget::Backtest,
+            Effect::Backtest(Box::new(run_request())),
+        ),
+    ];
 
-    assert_eq!(
-        reduce(&mut state, Action::RefreshHealth),
-        vec![Effect::Health]
-    );
-    assert_eq!(
-        reduce(&mut state, Action::LoadStrategies),
-        vec![Effect::Strategies]
-    );
-    assert_eq!(
-        reduce(&mut state, Action::LoadStrategy(StrategyId::EmaCrossover)),
-        vec![Effect::Strategy(StrategyId::EmaCrossover)]
-    );
-    assert_eq!(
-        reduce(&mut state, Action::LoadCandles(Box::new(query()))),
-        vec![Effect::Candles(Box::new(query()))]
-    );
-    assert_eq!(
-        reduce(&mut state, Action::RunBacktest(Box::new(run_request()))),
-        vec![Effect::Backtest(Box::new(run_request()))]
+    let mut generations = Vec::new();
+    for (action, target, call) in cases {
+        let effects = reduce(&mut state, action);
+        let [Effect::Request { id, call: actual }] = effects.as_slice() else {
+            panic!("expected exactly one request for {target:?}, got {effects:?}");
+        };
+        assert_eq!(id.target, target);
+        assert_eq!(actual.as_ref(), &call);
+        generations.push(id.generation);
+    }
+    assert!(
+        generations.windows(2).all(|pair| pair[0] < pair[1]),
+        "every request has a name of its own: {generations:?}"
     );
     assert_eq!(state.data().pending_requests, 5);
 }

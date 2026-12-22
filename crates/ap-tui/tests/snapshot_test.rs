@@ -664,8 +664,8 @@ fn opening_a_strategy_targets_research_and_requests_metadata() {
 
     let effects = reduce(&mut state, Action::OpenStrategy(StrategyId::EmaCrossover));
     assert_eq!(
-        effects,
-        vec![Effect::Strategy(StrategyId::EmaCrossover)],
+        effects.iter().map(Effect::call).collect::<Vec<_>>(),
+        vec![&Effect::Strategy(StrategyId::EmaCrossover)],
         "opening a strategy must request its metadata"
     );
     assert_eq!(state.workspace(), Workspace::Research);

@@ -275,7 +275,8 @@ pub fn clock_actions(last_second: &mut Option<i64>, now: Timestamp) -> Vec<Actio
 ///
 /// This is the whole effect-to-`ApiClient` mapping in one pure-of-runtime
 /// place: it takes a client, makes exactly one call, and returns exactly one
-/// action. [`Effect::Quit`] has no API call and returns `None`.
+/// action. An [`Effect::Request`] gets its answer back under its own name, and
+/// [`Effect::Quit`] has no API call and returns `None`.
 #[must_use]
 pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action> {
     match effect {
@@ -286,6 +287,12 @@ pub fn execute_effect(client: &dyn ApiClient, effect: &Effect) -> Option<Action>
         | Effect::OrderPreview { .. }
         | Effect::OrderConfirm { .. }
         | Effect::OrderCancel { .. } => None,
+        Effect::Request { id, call } => {
+            execute_effect(client, call).map(|answer| Action::Answered {
+                request: *id,
+                answer: Box::new(answer),
+            })
+        }
         Effect::Health => Some(match client.health() {
             Ok(health) => Action::HealthLoaded(Box::new(health)),
             Err(error) => request_failed(RequestKind::Health, &error),
@@ -867,7 +874,7 @@ fn dispatch_effect(client: &SharedClient, effect: Effect, results: &mpsc::Sender
     drop(tokio::task::spawn_blocking(move || {
         let started = Instant::now();
         let action = execute_effect(client.as_ref(), &effect);
-        if matches!(effect, Effect::Health) {
+        if matches!(effect.call(), Effect::Health) {
             // The health probe is the round trip the NET readout reports.
             let _ = results.blocking_send(Action::ApiLatency(started.elapsed()));
         }

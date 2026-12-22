@@ -133,7 +133,7 @@ pub(super) fn venue_wire(venue: ProviderId) -> Result<String, HistoryError> {
 }
 
 /// Parses a venue wire name back into a [`ProviderId`].
-fn venue_from_wire(raw: &str) -> Result<ProviderId, HistoryError> {
+pub(super) fn venue_from_wire(raw: &str) -> Result<ProviderId, HistoryError> {
     serde_json::from_value::<ProviderId>(Value::String(raw.to_owned())).map_err(|error| {
         HistoryError::MalformedRow {
             field: "venue",

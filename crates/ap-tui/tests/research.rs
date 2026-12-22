@@ -511,14 +511,15 @@ fn research_study_runs_against_the_last_backtest_request() {
     );
     assert_eq!(state.data().pending_requests, 1, "one study in flight");
     assert_eq!(state.data().research_tab, ResearchTab::WalkForward);
-    let [
-        Effect::Research {
-            study,
-            request: actual,
-        },
-    ] = effects.as_slice()
+    let [effect] = effects.as_slice() else {
+        panic!("expected exactly one effect, got {effects:?}");
+    };
+    let Effect::Research {
+        study,
+        request: actual,
+    } = effect.call()
     else {
-        panic!("expected one research effect, got {effects:?}");
+        panic!("expected a research effect, got {effect:?}");
     };
     assert_eq!(*study, ResearchStudy::WalkForward);
     assert_eq!(

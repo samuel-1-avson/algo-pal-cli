@@ -516,6 +516,7 @@ fn action_label(action: &Action) -> &'static str {
         Action::CycleResearchTab => "cycle_research_tab",
         Action::SetResearchTab(_) => "set_research_tab",
         Action::ResearchFinished { .. } => "research_finished",
+        Action::Answered { .. } => "answered",
         Action::HealthLoaded(_) => "health_loaded",
         Action::StrategiesLoaded(_) => "strategies_loaded",
         Action::StrategyLoaded(_) => "strategy_loaded",

@@ -61,6 +61,7 @@ fn tearsheet_is_self_contained_bounded_and_escapes_labels() {
         result: &result,
         candles: &candles,
         reality_check: RealityCheckSection::Unavailable { reason },
+        coverage: Some("90 of <120> bars"),
     });
 
     // No active markup survives from any label or note.
@@ -78,6 +79,7 @@ fn tearsheet_is_self_contained_bounded_and_escapes_labels() {
         )
     );
     assert!(html.contains("T&lt;script&gt;1&lt;/script&gt;"));
+    assert!(html.contains("<p class=\"sub\">90 of &lt;120&gt; bars</p>"));
 
     // Strictly offline: no scripts, links, frames, images, or absolute URLs.
     assert!(!html.contains("<script"), "document contains a script tag");
@@ -121,6 +123,7 @@ fn tearsheet_handles_an_empty_candle_slice_and_renders_monthly_and_scatter_marks
         reality_check: RealityCheckSection::Unavailable {
             reason: "no candles for excursion analysis",
         },
+        coverage: None,
     });
     assert!(html.contains("no candles supplied"));
     // Without candles no excursion was measured, so the section stays, says
@@ -133,6 +136,7 @@ fn tearsheet_handles_an_empty_candle_slice_and_renders_monthly_and_scatter_marks
         result: &result,
         candles: &candles,
         reality_check: RealityCheckSection::Unavailable { reason: "test" },
+        coverage: None,
     });
     assert!(
         full.contains("class=\"heat-up-")
@@ -246,6 +250,7 @@ fn render(result: &BacktestResult) -> String {
         result,
         candles: &[],
         reality_check: RealityCheckSection::Unavailable { reason: "test" },
+        coverage: None,
     })
 }
 
@@ -573,6 +578,7 @@ fn excursion_section(result: &BacktestResult, candles: &[Candle]) -> String {
         result,
         candles,
         reality_check: RealityCheckSection::Unavailable { reason: "test" },
+        coverage: None,
     });
     between(&html, "<section id=\"mae-mfe\"", "</section>").to_owned()
 }

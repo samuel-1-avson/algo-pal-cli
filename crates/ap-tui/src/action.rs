@@ -81,8 +81,48 @@ impl RequestKind {
     }
 }
 
-/// One offline research study runnable over the last backtest request.
+/// The one place in the state that a request fills.
+///
+/// Two requests compete only when they share a target: the newer one takes it
+/// over. The three studies of one backtest have a target each, and so do the
+/// tiles of the MTF grid, because all of them are wanted at the same time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum RequestTarget {
+    /// The endpoint's health.
+    Health,
+    /// The strategy listing.
+    Strategies,
+    /// The opened strategy.
+    Strategy,
+    /// The chart window.
+    Candles,
+    /// The MTF grid tile of one timeframe.
+    MtfCandles(Timeframe),
+    /// The backtest report.
+    Backtest,
+    /// One study of the backtest report.
+    Research(ResearchStudy),
+    /// The SQL console table.
+    Sql,
+}
+
+/// Names one dispatched request, so its answer can be told from the answer to
+/// a request made before or after it (F11).
+///
+/// The shell runs every call on its own worker, so answers arrive in any order.
+/// The query cannot name the request: the same query asked twice can have two
+/// answers, because the store changes in between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RequestId {
+    /// What the answer fills.
+    pub target: RequestTarget,
+    /// Monotonic within a session, across all targets.
+    pub generation: u64,
+}
+
+/// One offline research study runnable over the last backtest request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ResearchStudy {
     /// Rolling in-sample/out-of-sample walk-forward analysis.
     WalkForward,
@@ -362,6 +402,17 @@ pub enum Action {
     CycleResearchTab,
     /// Select one Research Report tab.
     SetResearchTab(ResearchTab),
+    /// The worker of one dispatched request finished, with a result or an error.
+    ///
+    /// The reducer applies `answer` only while `request` is the newest one for
+    /// its target. An answer that comes too late changes nothing but the number
+    /// of calls in flight.
+    Answered {
+        /// The request the worker ran.
+        request: RequestId,
+        /// What it brought back: a result action or [`Action::RequestFailed`].
+        answer: Box<Action>,
+    },
     /// A health probe succeeded.
     HealthLoaded(Box<HealthResponse>),
     /// The strategy listing arrived.

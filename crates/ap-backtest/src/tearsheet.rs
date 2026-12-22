@@ -85,6 +85,12 @@ pub struct TearsheetInput<'a> {
     pub candles: &'a [Candle],
     /// Reality-check outcome to show.
     pub reality_check: RealityCheckSection<'a>,
+    /// How much of the window that was asked for the bars cover, in words, or
+    /// `None` when that is not known.
+    ///
+    /// The page names the bars it used. Only this tells a reader that some of
+    /// the window was not there.
+    pub coverage: Option<&'a str>,
 }
 
 /// What [`write_tearsheet`] wrote.
@@ -151,7 +157,7 @@ pub fn render_html(input: &TearsheetInput<'_>) -> String {
     out.push_str("<style>\n");
     out.push_str(CSS);
     out.push_str("</style>\n</head>\n<body>\n<main>\n");
-    write_header(&mut out, result, input.candles.len());
+    write_header(&mut out, result, input.candles.len(), input.coverage);
     write_kpis(&mut out, result);
     write_equity(&mut out, result);
     write_drawdown(&mut out, result);
@@ -300,7 +306,12 @@ struct Tile<'a> {
     hint: &'a str,
 }
 
-fn write_header(out: &mut String, result: &BacktestResult, candle_len: usize) {
+fn write_header(
+    out: &mut String,
+    result: &BacktestResult,
+    candle_len: usize,
+    coverage: Option<&str>,
+) {
     out.push_str("<header class=\"hero\">\n<div class=\"hero-top\">\n");
     out.push_str("<div>\n<div class=\"eyebrow\">QUANT//OS · research tearsheet</div>\n");
     out.push_str(&format!(
@@ -316,6 +327,9 @@ fn write_header(out: &mut String, result: &BacktestResult, candle_len: usize) {
         esc(&utc_time(result.start_time)),
         esc(&utc_time(result.end_time))
     ));
+    if let Some(coverage) = coverage {
+        out.push_str(&format!("<p class=\"sub\">{}</p>\n", esc(coverage)));
+    }
     out.push_str("</div>\n<div class=\"run-meta\">\n");
     out.push_str(&format!(
         "<div><span>Run</span><strong>{}</strong></div>\n",
