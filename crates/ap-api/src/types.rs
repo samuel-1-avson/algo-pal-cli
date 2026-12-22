@@ -577,6 +577,10 @@ pub struct RiskStatusResponse {
     pub policy: RiskPolicy,
     /// Who set them: `ledger` or `config`.
     pub policy_source: String,
+    /// Why the blackout window of the policy cannot be checked, when it is on
+    /// and no calendar answers. Orders that add risk are refused meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blackout_problem: Option<String>,
     /// What each book has made, in book order.
     pub books: Vec<BookResult>,
 }

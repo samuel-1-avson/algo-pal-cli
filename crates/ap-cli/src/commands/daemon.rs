@@ -102,7 +102,7 @@ use crate::output::{Outcome, Output};
 
 use super::Dispatched;
 use super::account::{Filter, Listing, show_in};
-use super::daemon_alerts::{Alerts, Look, News, halted_bots, limits, message, trouble};
+use super::daemon_alerts::{Alerts, Look, News, blackout, halted_bots, limits, message, trouble};
 use super::daemon_health::Health;
 use super::daemon_record::{Ending, Record};
 use super::desktop::Messenger;
@@ -800,6 +800,7 @@ impl Core {
         if let Some(Ok(account)) = account {
             let warning = self.context.config.alerts.loss_warning_pct;
             look.found.extend(limits(&account, warning));
+            look.found.extend(blackout(&account));
             look.account_seen = true;
         }
         let heard = Timestamp::from_millisecond(self.heard_at.load(Ordering::Relaxed));

@@ -123,7 +123,6 @@ impl OmsService {
                 .ok_or(OmsError::UnknownInstrument {
                     symbol: intent.symbol.clone(),
                 })?;
-        let context = self.eval_context(&policy, now)?;
         let request = PreviewRequest {
             book,
             symbol: intent.symbol.clone(),
@@ -140,6 +139,8 @@ impl OmsService {
             reduce_only: intent.reduce_only,
             client_order_id: intent.client_order_id.clone(),
         };
+        let only_closes = self.only_closes(&request)?;
+        let context = self.eval_context(&policy, now, only_closes)?;
         let evaluation = self.evaluate_risk(
             &request,
             &instrument,
@@ -162,9 +163,8 @@ impl OmsService {
         }
 
         // An order that can only close has skipped the exposure checks, flagged or
-        // not. It is recorded and worked as reduce-only, so that nothing that
-        // fills before it can turn it into an opening order (AP-003).
-        let only_closes = self.only_closes(&request)?;
+        // not. It is recorded and worked as reduce-only below, so that nothing
+        // that fills before it can turn it into an opening order (AP-003).
         let time_in_force = intent.time_in_force.unwrap_or(TimeInForce::Gtc);
         let expires_at = if time_in_force == TimeInForce::Gtd {
             Some(

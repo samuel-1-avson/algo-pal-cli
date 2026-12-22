@@ -65,9 +65,13 @@ pub enum BlackoutError {
 
 /// The economic calendar the risk evaluator consults for a blackout window.
 ///
-/// The default is [`NoCalendar`]: it refuses while the policy enables the
-/// blackout window, because no calendar can show that the window is clear. A
-/// caller that has a calendar sets one, and [`NoBlackout`] reports a clear one.
+/// The default is [`NoCalendar`], which never answers: the window cannot be
+/// switched on, and a ledger where it is on refuses new risk, because nothing
+/// can show that the window is clear. A caller that has a calendar sets one, and
+/// [`NoBlackout`] reports a clear one.
+///
+/// A source that knows its events to be out of date must fail, and say how old
+/// they are, rather than return them: an old list looks like a clear one.
 pub trait BlackoutSource: std::fmt::Debug + Send + Sync {
     /// The events the caller holds at `now`.
     ///
@@ -81,8 +85,8 @@ pub trait BlackoutSource: std::fmt::Debug + Send + Sync {
     fn events(&self, now: Timestamp) -> Result<Vec<EconomicEvent>, BlackoutError>;
 }
 
-/// The default [`BlackoutSource`]: a calendar with no events, so no window is
-/// ever active.
+/// A [`BlackoutSource`] with no events, so no window is ever active. It is for
+/// callers that know the calendar to be clear; it is not the default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoBlackout;
 
@@ -94,8 +98,9 @@ impl BlackoutSource for NoBlackout {
 
 /// The default [`BlackoutSource`] of a service: no economic calendar is
 /// configured. It is never consulted while the policy's blackout window is off.
-/// While the window is on it refuses every evaluation, because an unknown
-/// calendar cannot show that the window is clear (B-58 (b), D-057).
+/// While the window is on it refuses every order that adds risk, because an
+/// unknown calendar cannot show that the window is clear (B-58 (b), D-057). An
+/// order that only closes a position passes (D-180).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoCalendar;
 

@@ -18,19 +18,19 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
+use ap_core::enums::{Actor, EconomicCountry, EventImpact, OrderSide, OrderType, TimeInForce};
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::ledger::{BookId, KillSwitchLevel, LedgerEvent};
 use ap_core::money::{Price, Qty};
-use ap_core::types::{MarketQuote, RiskPolicy};
+use ap_core::types::{EconomicEvent, MarketQuote, RiskPolicy};
 use ap_core::{AccountId, BotId, OrderId};
 use ap_oms::{
-    ConfirmOutcome, L2Book, Level, OmsConfig, OmsError, OmsService, PaperVenue, PreviewRequest,
-    QuoteError, QuoteSource, TradePrint, TrailingStop,
+    BlackoutError, BlackoutSource, ConfirmOutcome, L2Book, Level, OmsConfig, OmsError, OmsService,
+    PaperVenue, PreviewRequest, QuoteError, QuoteSource, TradePrint, TrailingStop,
 };
 use ap_store::EventStore;
 use ap_store::projection::{InstrumentSpec, OrderPhase};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp, Zoned};
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use rust_decimal::Decimal;
@@ -1446,6 +1446,365 @@ fn a_flatten_after_a_restart_does_not_reuse_an_earlier_client_order_id() {
         position(&service, BookId::Manual, BTC),
         Decimal::ZERO,
         "the second flatten must close the new position"
+    );
+}
+
+// --- F03: the news blackout when its calendar is missing ----------------------
+
+/// How old its file may be before [`Planner`] no longer trusts it.
+const PLANNER_KEEPS: SignedDuration = SignedDuration::from_hours(24);
+
+/// A local calendar that a test can lose, let grow old and bring back.
+#[derive(Debug)]
+struct Planner {
+    events: Vec<EconomicEvent>,
+    /// When its file was written, or `None` when there is no file.
+    written: Mutex<Option<Timestamp>>,
+}
+
+impl Planner {
+    fn new(written: Option<Timestamp>, events: Vec<EconomicEvent>) -> Arc<Self> {
+        Arc::new(Self {
+            events,
+            written: Mutex::new(written),
+        })
+    }
+
+    fn set(&self, written: Option<Timestamp>) {
+        *self.written.lock().unwrap() = written;
+    }
+}
+
+impl BlackoutSource for Planner {
+    fn events(&self, now: Timestamp) -> Result<Vec<EconomicEvent>, BlackoutError> {
+        let unavailable = |reason: String| BlackoutError::Unavailable { reason };
+        let written = *self.written.lock().unwrap();
+        let written = written.ok_or_else(|| unavailable("the file is gone".to_owned()))?;
+        if now.duration_since(written) > PLANNER_KEEPS {
+            return Err(unavailable(format!("the file is from {written}")));
+        }
+        Ok(self.events.clone())
+    }
+}
+
+/// A day and an hour before the first instant of these cases: too old to trust.
+fn too_old() -> Timestamp {
+    ts(-25 * 3_600_000)
+}
+
+/// A high-impact release at a local time such as `2026-03-06T08:30[America/New_York]`.
+fn release(local: &str) -> EconomicEvent {
+    EconomicEvent {
+        id: "US-NFP".to_owned(),
+        title: "Employment Situation".to_owned(),
+        country: EconomicCountry::Us,
+        institution: "a synthetic calendar".to_owned(),
+        impact: EventImpact::High,
+        scheduled_at: local.parse::<Zoned>().expect("local time").timestamp(),
+        affected_assets: Vec::new(),
+        source_url: "https://example.invalid".to_owned(),
+    }
+}
+
+fn with_blackout(policy: RiskPolicy) -> RiskPolicy {
+    RiskPolicy {
+        blackout_window_enabled: true,
+        ..policy
+    }
+}
+
+fn head(service: &OmsService) -> u64 {
+    service.store().head().expect("head").seq
+}
+
+/// Why `request` was refused, whether it was recorded as rejected or not at all.
+fn refusal(service: &mut OmsService, request: PreviewRequest, at: Timestamp) -> String {
+    match service.preview(Actor::Operator, request, at) {
+        Err(error @ OmsError::Blackout { .. }) => error.to_string(),
+        Ok(intent) if !intent.risk_evaluation.approved => {
+            intent.risk_evaluation.blocked_reasons.join("; ")
+        }
+        other => panic!("the order was not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn the_blackout_window_is_not_switched_on_without_a_usable_calendar() {
+    let desk = Desk::new("blackout-on", roomy());
+    let mut service = desk.open();
+    let kept = service.effective_policy().expect("policy");
+    let written = head(&service);
+    // One change with two limits in it: neither may be applied without the other.
+    let wanted = RiskPolicy {
+        max_open_positions: 3,
+        ..with_blackout(roomy())
+    };
+    let planner = Planner::new(None, Vec::new());
+    for (calendar, why) in [
+        (None, "no economic calendar is configured"),
+        (Some(None), "the file is gone"),
+        (
+            Some(Some(too_old())),
+            "the file is from 2025-12-30T23:00:00Z",
+        ),
+    ] {
+        if let Some(file) = calendar {
+            planner.set(file);
+            service.set_blackout_source(planner.clone());
+        }
+        let refused = service.set_risk_policy(Actor::Operator, wanted.clone(), ts(0));
+        assert!(
+            matches!(&refused, Err(error @ OmsError::BlackoutNotEnabled { .. })
+                if error.to_string().contains(why)),
+            "{why}: {refused:?}"
+        );
+        assert_eq!(service.effective_policy().expect("policy"), kept, "{why}");
+        assert_eq!(head(&service), written, "{why}: something was recorded");
+    }
+    let order = market(OrderSide::Buy, "0.01", "still-taken");
+    assert!(place(&mut service, Actor::Operator, order, ts(0)).is_some());
+
+    planner.set(Some(ts(0)));
+    service
+        .set_risk_policy(Actor::Operator, wanted.clone(), ts(0))
+        .expect("the calendar is there");
+    assert_eq!(service.effective_policy().expect("policy"), wanted);
+}
+
+#[test]
+fn the_window_can_be_tightened_and_switched_off_without_a_calendar() {
+    // How a ledger from before F03 can look: the window is on, nothing feeds it.
+    let desk = Desk::new("blackout-off", with_blackout(roomy()));
+    let mut service = desk.open();
+    let tighter = RiskPolicy {
+        max_open_positions: 2,
+        ..with_blackout(roomy())
+    };
+    service
+        .set_risk_policy(Actor::Operator, tighter.clone(), ts(0))
+        .expect("the window was on before, so this switches nothing on");
+    let why = refusal(&mut service, market(OrderSide::Buy, "0.01", "on"), ts(0));
+    assert!(why.contains("no economic calendar is configured"), "{why}");
+
+    let off = RiskPolicy {
+        blackout_window_enabled: false,
+        ..tighter.clone()
+    };
+    service
+        .set_risk_policy(Actor::Operator, off, ts(0))
+        .expect("off needs no calendar");
+    let order = market(OrderSide::Buy, "0.01", "off");
+    assert!(place(&mut service, Actor::Operator, order, ts(0)).is_some());
+    let again = service.set_risk_policy(Actor::Operator, tighter, ts(0));
+    assert!(
+        matches!(again, Err(OmsError::BlackoutNotEnabled { .. })),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn the_window_follows_the_clock_of_the_place_that_publishes() {
+    // 08:30 in New York is 13:30 UTC, and 12:30 UTC once its clocks went forward
+    // on 2026-03-08.
+    for (day, utc) in [("2026-03-06", "13:30"), ("2026-03-09", "12:30")] {
+        let released: Timestamp = format!("{day}T{utc}:00Z").parse().expect("instant");
+        let desk = Desk::new("blackout-zone", with_blackout(roomy()));
+        let mut service = desk.open();
+        service.set_blackout_source(Planner::new(
+            Some(released),
+            vec![release(&format!("{day}T08:30[America/New_York]"))],
+        ));
+        for (minutes, taken) in [
+            (-31, true),
+            (-30, false),
+            (0, false),
+            (30, false),
+            (31, true),
+        ] {
+            let at = released + SignedDuration::from_mins(minutes);
+            desk.market.set(BTC, "60000", at);
+            let order = market(OrderSide::Buy, "0.01", &format!("at {minutes}"));
+            if taken {
+                let order = place(&mut service, Actor::Operator, order, at);
+                assert!(order.is_some(), "{day} {minutes:+} min: refused");
+            } else {
+                let why = refusal(&mut service, order, at);
+                assert!(
+                    why.starts_with("ECONOMIC_BLACKOUT_WINDOW:")
+                        && why.contains("Employment Situation"),
+                    "{day} {minutes:+} min: {why}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn whatever_the_calendar_does_a_position_can_be_closed_and_not_added_to() {
+    for (case, file) in [
+        ("an event right now", Some(ts(0))),
+        ("the file is gone", None),
+        ("the file is too old", Some(too_old())),
+    ] {
+        let desk = Desk::new("blackout-exit", roomy());
+        let mut service = desk.open();
+        go_long(&mut service, "0.1");
+        let planner = Planner::new(
+            Some(ts(0)),
+            vec![release("2025-12-31T19:00[America/New_York]")],
+        );
+        service.set_blackout_source(planner.clone());
+        service
+            .set_risk_policy(Actor::Operator, with_blackout(roomy()), ts(100))
+            .expect("the calendar is there");
+        planner.set(file);
+
+        for request in [
+            market(OrderSide::Buy, "0.01", "adds"),
+            market(OrderSide::Sell, "0.2", "closes and opens a short"),
+            // The flag alone proves nothing: this one would add to the long.
+            closing(market(OrderSide::Buy, "0.01", "only says that it closes")),
+        ] {
+            let name = request.client_order_id.clone();
+            let why = refusal(&mut service, request, ts(200));
+            assert!(
+                why.contains("ECONOMIC_BLACKOUT_WINDOW") || why.contains("blackout calendar"),
+                "{case}, {name}: {why}"
+            );
+        }
+
+        let exit = service
+            .preview(
+                Actor::Operator,
+                market(OrderSide::Sell, "0.1", "explained"),
+                ts(250),
+            )
+            .unwrap_or_else(|error| panic!("{case}: the position is trapped: {error}"));
+        let checks = &exit.risk_evaluation.checks;
+        let row = checks
+            .iter()
+            .find(|row| row.rule == "ECONOMIC_BLACKOUT_WINDOW")
+            .expect("the rule is on");
+        assert!(row.passed, "{case}: {row:?}");
+        if file != Some(ts(0)) {
+            // The record must not claim to know that nothing is near.
+            assert!(row.detail.contains("the file is"), "{case}: {row:?}");
+            assert!(!row.detail.contains("no active"), "{case}: {row:?}");
+        }
+
+        for (request, at) in [
+            (market(OrderSide::Sell, "0.05", "plain exit"), 300),
+            (
+                closing(market(OrderSide::Sell, "0.05", "flagged exit")),
+                500,
+            ),
+        ] {
+            place(&mut service, Actor::Operator, request, ts(at)).expect("exit");
+            service.pump(ts(at + 100)).expect("fill");
+        }
+        let left = position(&service, BookId::Manual, BTC);
+        assert_eq!(left, Decimal::ZERO, "{case}");
+    }
+}
+
+#[test]
+fn a_buy_is_not_confirmed_once_the_calendar_is_gone() {
+    let desk = Desk::new("blackout-confirm", with_blackout(roomy()));
+    let mut service = desk.open();
+    let planner = Planner::new(Some(ts(0)), Vec::new());
+    service.set_blackout_source(planner.clone());
+    let order = market(OrderSide::Buy, "0.01", "late");
+    let intent = service
+        .preview(Actor::Operator, order, ts(0))
+        .expect("preview");
+    assert!(intent.risk_evaluation.approved);
+
+    planner.set(None);
+    let refused = service.confirm(Actor::Operator, intent.id, ts(100));
+    assert!(
+        matches!(&refused, Err(error @ OmsError::Blackout { .. })
+            if error.to_string().contains("the file is gone")),
+        "{refused:?}"
+    );
+    assert_eq!(count(&service, "ORDER_SUBMITTED"), 0);
+
+    planner.set(Some(ts(0)));
+    let confirmed = service.confirm(Actor::Operator, intent.id, ts(200));
+    assert!(
+        matches!(confirmed, Ok(ConfirmOutcome::Order(_))),
+        "{confirmed:?}"
+    );
+}
+
+#[test]
+fn halt_cancel_and_flatten_work_after_a_restart_without_the_calendar() {
+    let desk = Desk::new("blackout-emergency", roomy());
+    let mut service = desk.open();
+    go_long(&mut service, "0.1");
+    let resting = |price: &str| limit(OrderSide::Buy, "0.1", price, price);
+    let by_hand = place(&mut service, Actor::Operator, resting("58000"), ts(100));
+    let adds = place(&mut service, Actor::Operator, resting("59000"), ts(100));
+    let (by_hand, adds) = (by_hand.expect("order"), adds.expect("order"));
+    service.pump(ts(200)).expect("accept");
+    service.set_blackout_source(Planner::new(Some(ts(0)), Vec::new()));
+    service
+        .set_risk_policy(Actor::Operator, with_blackout(roomy()), ts(200))
+        .expect("the calendar is there");
+    drop(service);
+
+    // The ledger remembers that the window is on. This process has no calendar.
+    let mut service = desk.open();
+    let policy = service.effective_policy().expect("policy");
+    assert!(
+        policy.blackout_window_enabled,
+        "a restart changed the policy"
+    );
+    let why = refusal(&mut service, market(OrderSide::Buy, "0.01", "new"), ts(300));
+    assert!(why.contains("no economic calendar is configured"), "{why}");
+
+    // The stop that protects the position is a closing order as well.
+    let stop = PreviewRequest {
+        order_type: OrderType::StopLoss,
+        stop_price: Some(price("55000")),
+        ..closing(market(OrderSide::Sell, "0.1", "stop"))
+    };
+    let stop = place(&mut service, Actor::Operator, stop, ts(400)).expect("stop");
+    service.pump(ts(500)).expect("accept");
+
+    service
+        .cancel(Actor::Operator, by_hand, ts(600))
+        .expect("cancel");
+    service
+        .set_kill_switch(Actor::Operator, Some(KillSwitchLevel::HaltNew), ts(700))
+        .expect("halt");
+    service.pump(ts(800)).expect("cancels");
+    assert_eq!(phase(&service, by_hand), OrderPhase::Canceled);
+    assert_eq!(phase(&service, adds), OrderPhase::Canceled);
+    assert_eq!(phase(&service, stop), OrderPhase::Accepted);
+
+    let closes = service
+        .set_kill_switch(Actor::Operator, Some(KillSwitchLevel::Flatten), ts(900))
+        .expect("a missing calendar must not keep a position open");
+    assert_eq!(closes.len(), 1);
+    service.pump(ts(1_000)).expect("fill");
+    assert_eq!(position(&service, BookId::Manual, BTC), Decimal::ZERO);
+
+    // DISCONNECT still refuses everything: nothing here goes around the levels.
+    service
+        .set_kill_switch(
+            Actor::Operator,
+            Some(KillSwitchLevel::Disconnect),
+            ts(1_100),
+        )
+        .expect("disconnect");
+    let refused = service.preview(
+        Actor::Operator,
+        closing(market(OrderSide::Sell, "0.1", "after")),
+        ts(1_200),
+    );
+    assert!(
+        matches!(refused, Err(OmsError::KillSwitch { .. })),
+        "{refused:?}"
     );
 }
 

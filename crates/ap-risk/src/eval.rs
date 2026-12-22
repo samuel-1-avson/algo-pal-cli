@@ -536,6 +536,9 @@ fn record_reduce_only(log: &mut CheckLog, facts: &OrderFacts) {
 /// `evaluateBlackoutWindow` returns the unclamped window it was handed and
 /// clamps only the match. Taking it from the policy also means a status built
 /// for another policy cannot change the text.
+///
+/// The reference always has a calendar. Without one nobody knows whether a
+/// release is near, so new risk is refused as if one were (F03).
 fn economic_blackout_window(
     request: &PreTradeRequest<'_>,
     context: &EvalContext,
@@ -543,6 +546,17 @@ fn economic_blackout_window(
 ) -> Outcome {
     let status = &context.blackout;
     let window = compat_window_minutes(request.policy);
+    if let Some(why) = &status.unknown {
+        let effect = if facts.risk_reducing {
+            "This order only closes a position."
+        } else {
+            "Only orders that close a position pass."
+        };
+        return Outcome::new(
+            facts.risk_reducing,
+            format!("Macro blackout unknown (±{window}m): {why}. {effect}"),
+        );
+    }
     let blocked = status.active && !facts.risk_reducing;
     let detail = match status.active_event_title.as_deref() {
         Some(title) if blocked => format!(

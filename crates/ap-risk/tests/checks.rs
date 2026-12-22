@@ -879,6 +879,43 @@ fn blackout_detail_prints_the_policy_window_not_the_status_window() {
     );
 }
 
+/// F03: nobody can say whether a release is near. That refuses new risk, as a
+/// release would, and says so; it does not keep a position open.
+#[test]
+fn an_unreadable_calendar_refuses_new_risk_and_lets_a_position_close() {
+    let policy = RiskPolicy {
+        blackout_window_enabled: true,
+        ..RiskPolicy::default()
+    };
+    let without_calendar = |scenario: Scenario| Scenario {
+        policy: policy.clone(),
+        blackout: Some(BlackoutStatus::unknown(30, "the file is gone".to_owned())),
+        ..scenario
+    };
+    let clear = Scenario {
+        policy: policy.clone(),
+        ..Scenario::btc_buy()
+    };
+    let buy = without_calendar(Scenario::btc_buy());
+    assert_boundary(RiskRule::EconomicBlackoutWindow, &clear, &buy);
+    assert_eq!(
+        check(&buy.evaluate(), RiskRule::EconomicBlackoutWindow).detail,
+        "Macro blackout unknown (±30m): the file is gone. Only orders that close a position pass."
+    );
+
+    let exit = without_calendar(Scenario::btc_close("0.1", "0.1")).evaluate();
+    let row = check(&exit, RiskRule::EconomicBlackoutWindow);
+    assert!(row.passed && exit.approved, "{exit:#?}");
+    assert_eq!(
+        row.detail,
+        "Macro blackout unknown (±30m): the file is gone. This order only closes a position."
+    );
+
+    // The part beyond the position is new risk, whatever the order calls itself.
+    let flips = without_calendar(Scenario::btc_close("0.1", "0.2")).evaluate();
+    assert!(!check(&flips, RiskRule::EconomicBlackoutWindow).passed);
+}
+
 #[test]
 fn context_for_policy_derives_an_active_status_for_its_own_instant() {
     let event_ms = FROZEN_NOW_MS + 60 * 60_000;

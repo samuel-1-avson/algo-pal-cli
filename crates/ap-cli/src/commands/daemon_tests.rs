@@ -1285,6 +1285,56 @@ fn a_loss_near_its_limit_is_an_alert_while_orders_are_still_taken() {
     rig.trade("sell", "market", "0.05", None);
 }
 
+/// F03: a window that was switched on before F03, with no calendar to check it.
+#[test]
+fn a_blackout_window_without_a_calendar_is_an_alert_until_it_is_switched_off() {
+    let rig = Rig::new("alert-blackout");
+    let problem = |core: &Core| core.risk_status().unwrap()["blackoutProblem"].clone();
+    assert!(titles_after(&rig.core, 2).is_empty());
+    assert!(problem(&rig.core).is_null());
+
+    let policy = |on: bool| ap_core::LedgerEvent::RiskPolicySet {
+        policy: Box::new(ap_core::types::RiskPolicy {
+            blackout_window_enabled: on,
+            ..ap_core::types::RiskPolicy::default()
+        }),
+    };
+    let record = |event| {
+        ap_store::EventStore::open(rig.store())
+            .unwrap()
+            .append(&ap_core::LedgerEntry {
+                at: now_ms(),
+                actor: ap_core::enums::Actor::Operator,
+                caller_client: None,
+                account: manual_account().unwrap(),
+                epoch: ap_core::Epoch::FIRST,
+                correlation: None,
+                causation_seq: None,
+                event,
+            })
+            .unwrap();
+    };
+    record(policy(true));
+    let core = open_core(&rig.root, false);
+    let news = core.look(now_ms());
+    let [alert] = &news.told[..] else {
+        panic!("{news:?}");
+    };
+    assert!(alert.critical, "orders are refused now");
+    assert_eq!(alert.title, "News blackout without a calendar");
+    for part in ["no economic calendar is configured", "refused", "close"] {
+        assert!(alert.message.contains(part), "{part}: {alert:?}");
+    }
+    assert_eq!(listed(&core), ["News blackout without a calendar"]);
+    let said = problem(&core);
+    assert!(said.to_string().contains("no economic calendar"), "{said}");
+
+    record(policy(false));
+    let core = open_core(&rig.root, false);
+    assert!(titles_after(&core, 2).is_empty());
+    assert!(problem(&core).is_null());
+}
+
 #[test]
 fn a_daemon_that_cannot_use_its_ledger_says_so() {
     let rig = Rig::new("alert-loop");

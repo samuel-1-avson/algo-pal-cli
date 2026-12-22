@@ -136,6 +136,7 @@ fn daemon() -> DaemonSnapshot {
                 ..RiskPolicy::default()
             },
             policy_source: "config".to_owned(),
+            blackout_problem: None,
             books: vec![BookResult {
                 book: format!("BOT:{TREND}"),
                 net_pnl: "-41.0522".parse().unwrap(),
@@ -282,6 +283,32 @@ fn a_connected_session_shows_the_daemons_account() {
             &["Not connected", "$25,000", "unknown here"],
         );
     }
+}
+
+/// F03: the limits must not promise a check that nothing can make.
+#[test]
+fn a_blackout_window_without_a_calendar_is_not_called_a_working_limit() {
+    let with = |problem: Option<&str>| {
+        let mut snapshot = daemon();
+        let risk = snapshot.risk.as_mut().unwrap();
+        risk.policy.blackout_window_enabled = true;
+        risk.blackout_problem = problem.map(str::to_owned);
+        let mut state = watching();
+        hears(&mut state, snapshot);
+        state
+    };
+    let promise = "no new risk within 30 min of a scheduled event";
+    assert_shows(&with(None), Workspace::Governance, &[promise]);
+    let broken = with(Some("no economic calendar is configured"));
+    assert_hides(&broken, Workspace::Governance, &[promise]);
+    assert_shows(
+        &broken,
+        Workspace::Governance,
+        &[
+            "every order that adds risk is refused",
+            "no economic calendar is configured",
+        ],
+    );
 }
 
 #[test]

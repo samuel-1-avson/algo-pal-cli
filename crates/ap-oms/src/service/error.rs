@@ -136,6 +136,14 @@ pub enum OmsError {
         source: BlackoutError,
     },
 
+    /// A policy would switch the blackout window on while no calendar can say
+    /// when the events are. The policy in force stays as it was (F03).
+    #[error("the blackout window was not switched on and the policy is unchanged: {source}")]
+    BlackoutNotEnabled {
+        /// The calendar's failure.
+        source: BlackoutError,
+    },
+
     /// The actor may not act on this book or on an account-level event.
     #[error("{actor} may not {operation} {book}: {reason}")]
     ActorNotAllowed {

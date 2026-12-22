@@ -563,7 +563,14 @@ fn risk_lines(view: &mut Pane<'_>, risk: &RiskStatusResponse) {
     ] {
         view.pair(label, &value, ColorRole::Fg);
     }
-    if policy.blackout_window_enabled {
+    if let Some(problem) = &risk.blackout_problem {
+        view.pair(
+            "News",
+            "every order that adds risk is refused",
+            ColorRole::Danger,
+        );
+        view.paragraph(problem, ColorRole::Danger);
+    } else if policy.blackout_window_enabled {
         let minutes = policy.blackout_minutes_before_after;
         view.pair(
             "News",

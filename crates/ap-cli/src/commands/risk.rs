@@ -34,7 +34,7 @@ use ap_api::{BookResult, RiskDay, RiskStatusResponse, risk_status};
 use ap_core::KillSwitchLevel;
 use ap_core::instruments::InstrumentRegistry;
 use ap_core::types::{PortfolioState, RiskPolicy};
-use ap_oms::OmsService;
+use ap_oms::{OmsError, OmsService};
 use ap_risk::day_roll::{self, DayRoll};
 use ap_store::projection::{AccountState, AccountValuation, DayState, OrderPhase, Projection};
 use ap_store::{EventStore, RestorePath};
@@ -48,8 +48,8 @@ use crate::output::Output;
 use super::Dispatched;
 use super::kill::level_name;
 use super::ledger::{
-    LedgerContext, cli_actor, now_ms, oms_failure, open_service, path_text, projection_error,
-    registry_specs, store_error,
+    LedgerContext, cli_actor, economic_calendar, now_ms, oms_failure, open_service, path_text,
+    projection_error, registry_specs, store_error,
 };
 
 /// Run a `risk` subcommand.
@@ -86,9 +86,16 @@ fn set(args: &RiskSetArgs, out: &mut Output) -> Result<Dispatched, CliError> {
             format!("{} ({})", error.reason(), error.field()),
         ));
     }
-    if let Err(error) = service.set_risk_policy(cli_actor(), policy.clone(), now_ms()) {
-        let (error, exit) = oms_failure(error);
-        return Ok(Dispatched::failure(error, exit));
+    match service.set_risk_policy(cli_actor(), policy.clone(), now_ms()) {
+        Ok(()) => {}
+        Err(error @ OmsError::BlackoutNotEnabled { .. }) => {
+            let field = "blackout_window_enabled";
+            return Err(CliError::validation(field, error.to_string()));
+        }
+        Err(error) => {
+            let (error, exit) = oms_failure(error);
+            return Ok(Dispatched::failure(error, exit));
+        }
     }
     let seq = service.store().head().map_err(store_error)?.seq;
     out.text(&format!(
@@ -240,6 +247,10 @@ pub fn status(service: &OmsService) -> Result<RiskStatusResponse, CliError> {
             .kill_switch_active
             .then_some(KillSwitchLevel::HaltNew)
     });
+    let blackout_problem = service
+        .blackout_problem(now_ms())
+        .map_err(|error| oms_failure(error).0)?
+        .map(|problem| problem.to_string());
     let projection = service.projection();
     let account = projection.account(&account_id).ok_or_else(|| {
         CliError::new(
@@ -295,6 +306,7 @@ pub fn status(service: &OmsService) -> Result<RiskStatusResponse, CliError> {
             "config"
         }
         .to_owned(),
+        blackout_problem,
         policy,
         books,
     })
@@ -351,6 +363,22 @@ async fn policy_in_force(
     (file, Some(note))
 }
 
+/// What to know about a blackout window that no calendar can check (F03).
+///
+/// Only a ledger can hold one: the configuration has no such setting, and
+/// `risk set` refuses it. The answer is therefore the same with and without a
+/// daemon.
+fn calendar_note(policy: &RiskPolicy) -> Option<String> {
+    if !policy.blackout_window_enabled {
+        return None;
+    }
+    let problem = economic_calendar().events(now_ms()).err()?;
+    Some(format!(
+        "the news blackout cannot be checked: {problem}. Orders that add risk are refused, orders \
+         that close a position pass; `algopal risk set blackout_window_enabled=false` switches it off"
+    ))
+}
+
 /// Restore the projection and dispatch on whether a day has rolled.
 async fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
@@ -388,6 +416,7 @@ async fn show(args: &RiskShowArgs, out: &mut Output) -> Result<Dispatched, CliEr
         .valuation(&context.account)
         .map_err(projection_error)?;
     let (policy, policy_note) = policy_in_force(&context, account).await;
+    let policy_note = calendar_note(&policy).or(policy_note);
     let policy_source = if account.risk_policy.is_some() {
         "ledger"
     } else {

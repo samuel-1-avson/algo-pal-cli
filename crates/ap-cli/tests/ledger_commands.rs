@@ -561,6 +561,104 @@ fn risk_set_changes_limits_in_the_ledger() {
     assert_eq!(after, seq, "invalid policy was appended");
 }
 
+/// F03: this build has no standing economic calendar, so the blackout window
+/// cannot be switched on, and trying changes nothing.
+#[test]
+fn risk_set_refuses_a_blackout_window_without_a_calendar() {
+    let sandbox = Sandbox::new("blackout-set");
+    seed_market(&sandbox.store);
+    let store = sandbox.store_arg();
+    let buy = || sandbox.json(&["order", "preview", "BTC", "buy", "0.01", "--store", store]);
+    let head = || EventStore::open(&sandbox.store).unwrap().head().unwrap();
+    let (before, value) = buy();
+    assert!(before.status.success(), "{value}");
+
+    let written = head();
+    let (refused, value) = sandbox.json(&[
+        "risk",
+        "set",
+        "max_open_positions=3",
+        "blackout_window_enabled=true",
+        "--store",
+        store,
+    ]);
+    assert_eq!(refused.status.code(), Some(1), "{value}");
+    assert_eq!(value["error"]["kind"], "validation", "{value}");
+    let message = value["error"]["message"].as_str().unwrap();
+    for part in ["no economic calendar is configured", "unchanged"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert_eq!(head(), written, "a refused change was recorded");
+
+    let (_, shown) = sandbox.json(&["risk", "show", "--store", store]);
+    assert_eq!(shown["data"]["policy"]["blackoutWindowEnabled"], false);
+    assert_eq!(shown["data"]["policy"]["maxOpenPositions"], 6, "{shown}");
+    let (after, value) = buy();
+    assert!(after.status.success(), "the same buy as before: {value}");
+}
+
+/// F03: a ledger whose window was switched on by an earlier version. It refuses
+/// new risk, says why, still closes its position and can be put right.
+#[test]
+fn a_ledger_with_a_blackout_window_and_no_calendar_can_be_closed_and_repaired() {
+    let sandbox = Sandbox::new("blackout-legacy");
+    let at = seed_market(&sandbox.store);
+    seed_position(&sandbox.store, at);
+    EventStore::open(&sandbox.store)
+        .unwrap()
+        .append(&entry(
+            now_ms(),
+            LedgerEvent::RiskPolicySet {
+                policy: Box::new(RiskPolicy {
+                    blackout_window_enabled: true,
+                    ..RiskPolicy::default()
+                }),
+            },
+        ))
+        .unwrap();
+    let store = sandbox.store_arg();
+    let run = |args: &[&str]| {
+        let mut full = args.to_vec();
+        full.extend(["--store", store]);
+        sandbox.json(&full)
+    };
+
+    let (refused, value) = run(&["order", "preview", "BTC", "buy", "0.01"]);
+    assert_eq!(refused.status.code(), Some(1), "{value}");
+    assert!(
+        value.to_string().contains("no economic calendar"),
+        "{value}"
+    );
+
+    let (_, shown) = run(&["risk", "show"]);
+    let note = shown["data"]["policyNote"].as_str().unwrap_or_default();
+    for part in [
+        "no economic calendar is configured",
+        "add risk are refused",
+        "blackout_window_enabled=false",
+    ] {
+        assert!(note.contains(part), "{part}: {shown}");
+    }
+
+    // A tighter limit is welcome at any time.
+    let (tighter, value) = run(&["risk", "set", "max_open_positions=3"]);
+    assert!(tighter.status.success(), "{value}");
+
+    let (exit, value) = run(&["order", "preview", "BTC", "sell", "0.05", "--reduce-only"]);
+    assert!(exit.status.success(), "the position is trapped: {value}");
+    let (flatten, value) = run(&["kill", "flatten"]);
+    assert!(flatten.status.success(), "the emergency close: {value}");
+    assert_eq!(value["data"]["orderIds"].as_array().unwrap().len(), 1);
+
+    let (off, value) = run(&["risk", "set", "blackout_window_enabled=false"]);
+    assert!(off.status.success(), "{value}");
+    let (_, shown) = run(&["risk", "show"]);
+    assert_eq!(shown["data"]["policyNote"], Value::Null, "{shown}");
+    assert_eq!(shown["data"]["policy"]["maxOpenPositions"], 3, "{shown}");
+    let ledger = EventStore::open(&sandbox.store).unwrap();
+    assert!(ledger.verify().unwrap().is_intact());
+}
+
 /// `paper deposit|withdraw|reset` move only paper cash, refuse overdrafts and
 /// non-positive amounts without appending, and reset starts a new epoch while
 /// keeping earlier history.

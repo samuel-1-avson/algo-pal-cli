@@ -1,11 +1,11 @@
 //! What a running daemon tells its owner without being asked.
 //!
-//! The daemon looks at itself once a second. [`halted_bots`], [`limits`] and
-//! [`trouble`] turn what it sees into [`Condition`]s, and [`Alerts`] decides which
-//! of them are alerts: a condition has to hold for its patience, is told once, is
-//! told again when it gets worse, and is dropped when it ends. The active ones are
-//! in the health reply, so `daemon status` and the app show them, and each one is
-//! in the log.
+//! The daemon looks at itself once a second. [`halted_bots`], [`limits`],
+//! [`blackout`] and [`trouble`] turn what it sees into [`Condition`]s, and
+//! [`Alerts`] decides which of them are alerts: a condition has to hold for its
+//! patience, is told once, is told again when it gets worse, and is dropped when it
+//! ends. The active ones are in the health reply, so `daemon status` and the app
+//! show them, and each one is in the log.
 //!
 //! A look never waits for a lock of the trading loop. A loop that hangs while it
 //! holds the ledger is the case that needs an alert most, so what cannot be read
@@ -64,6 +64,8 @@ pub(super) enum Topic {
     DailyLoss,
     /// The drawdown limit.
     Drawdown,
+    /// The blackout window, when no calendar can check it.
+    Blackout,
 }
 
 impl Topic {
@@ -76,6 +78,7 @@ impl Topic {
             Self::History => "history".to_owned(),
             Self::DailyLoss => "daily_loss".to_owned(),
             Self::Drawdown => "drawdown".to_owned(),
+            Self::Blackout => "blackout".to_owned(),
         }
     }
 
@@ -117,7 +120,7 @@ impl Look {
     const fn covers(&self, topic: Topic) -> bool {
         match topic {
             Topic::Bot(_) => self.bots_seen,
-            Topic::DailyLoss | Topic::Drawdown => self.account_seen,
+            Topic::DailyLoss | Topic::Drawdown | Topic::Blackout => self.account_seen,
             Topic::Loop | Topic::Fault | Topic::Feed | Topic::History => true,
         }
     }
@@ -310,6 +313,22 @@ pub(super) fn limits(risk: &RiskStatusResponse, warning_pct: f64) -> Vec<Conditi
         }
     })
     .collect()
+}
+
+/// A blackout window that no calendar can check, see `ap_oms::BlackoutSource`.
+pub(super) fn blackout(risk: &RiskStatusResponse) -> Option<Condition> {
+    let problem = risk.blackout_problem.as_ref()?;
+    Some(Condition {
+        topic: Topic::Blackout,
+        critical: true,
+        patience: 1,
+        title: "News blackout without a calendar",
+        message: format!(
+            "every order that adds risk is refused, orders that close a position pass: {problem}. \
+             Stop the daemon and run `algopal risk set blackout_window_enabled=false` to trade \
+             without the blackout"
+        ),
+    })
 }
 
 /// What is wrong with the trading loop and the market feed. `stands_still` is the
@@ -539,6 +558,7 @@ mod tests {
                 ..RiskPolicy::default()
             },
             policy_source: "config".to_owned(),
+            blackout_problem: None,
             books: Vec::new(),
         }
     }

@@ -55,6 +55,9 @@ pub struct BlackoutStatus {
     pub window_minutes: u32,
     /// Title of the event that made the status active, if any.
     pub active_event_title: Option<String>,
+    /// Why nobody can tell whether an event is near, when the calendar cannot
+    /// be read. New risk is then refused as if one were.
+    pub unknown: Option<String>,
 }
 
 impl BlackoutStatus {
@@ -65,6 +68,18 @@ impl BlackoutStatus {
             active: false,
             window_minutes,
             active_event_title: None,
+            unknown: None,
+        }
+    }
+
+    /// The status without a readable calendar, for the reason `why` (F03).
+    #[must_use]
+    pub const fn unknown(window_minutes: u32, why: String) -> Self {
+        Self {
+            active: false,
+            window_minutes,
+            active_event_title: None,
+            unknown: Some(why),
         }
     }
 
@@ -108,6 +123,7 @@ impl BlackoutStatus {
             active: active.is_some(),
             window_minutes,
             active_event_title: active.map(|event| event.title.clone()),
+            unknown: None,
         }
     }
 

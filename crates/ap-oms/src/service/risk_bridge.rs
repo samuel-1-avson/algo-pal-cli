@@ -10,7 +10,8 @@ use ap_core::types::{
 use ap_risk::budget::{BudgetContext, BudgetUsage};
 use ap_risk::day_roll::trading_day;
 use ap_risk::{
-    EvalContext, PreTradeRequest, RequestedMode, evaluate_corrected, evaluate_corrected_with_budget,
+    BlackoutStatus, EvalContext, PreTradeRequest, RequestedMode, compat_window_minutes,
+    evaluate_corrected, evaluate_corrected_with_budget,
 };
 use ap_store::projection::{OrderPhase, ProjectionError};
 
@@ -20,6 +21,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 
 use super::commit::bot_of;
 use super::error::OmsError;
+use super::quote::BlackoutError;
 use super::{OmsService, PreviewRequest};
 
 impl OmsService {
@@ -42,22 +44,45 @@ impl OmsService {
         Ok(policy)
     }
 
+    /// Why the blackout window in force cannot be checked at `now`, or `None`
+    /// when it is off or its calendar answers. Orders that add risk are refused
+    /// while there is a reason.
+    ///
+    /// # Errors
+    ///
+    /// [`OmsError::AccountNotOpen`] when the ledger lost its account.
+    pub fn blackout_problem(&self, now: Timestamp) -> Result<Option<BlackoutError>, OmsError> {
+        let on = self.effective_policy()?.blackout_window_enabled;
+        Ok(on.then(|| self.blackout.events(now).err()).flatten())
+    }
+
     /// The blackout-aware evaluation context for `policy` at `now`.
+    ///
+    /// A calendar that does not answer refuses the order here, unless it
+    /// `only_closes`. A blackout never holds such an order back, whatever the
+    /// calendar says, so a missing one may not either: a halt, a stop and a
+    /// flatten would leave the position open (F03). The evaluator still judges
+    /// it, and refuses it when it turns out to add risk after all.
     pub(super) fn eval_context(
         &self,
         policy: &RiskPolicy,
         now: Timestamp,
+        only_closes: bool,
     ) -> Result<EvalContext, OmsError> {
         // The calendar is consulted only while the window is on: an unset
         // calendar must not refuse orders the policy does not blackout-check.
-        let events = if policy.blackout_window_enabled {
-            self.blackout
-                .events(now)
-                .map_err(|source| OmsError::Blackout { source })?
-        } else {
-            Vec::new()
-        };
-        Ok(EvalContext::for_policy(policy, now, events.iter()))
+        if !policy.blackout_window_enabled {
+            return Ok(EvalContext::for_policy(policy, now, []));
+        }
+        match self.blackout.events(now) {
+            Ok(events) => Ok(EvalContext::for_policy(policy, now, events.iter())),
+            Err(source) if only_closes => {
+                let window = compat_window_minutes(policy);
+                let status = BlackoutStatus::unknown(window, source.to_string());
+                Ok(EvalContext::new(now, status))
+            }
+            Err(source) => Err(OmsError::Blackout { source }),
+        }
     }
 
     /// Runs the pre-trade evaluator with the subject's budget when one exists,

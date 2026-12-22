@@ -27,10 +27,15 @@ impl OmsService {
     /// operator or system may set it, and the change is recorded as
     /// `RISK_POLICY_SET` with the calling actor.
     ///
+    /// Switching the blackout window on needs a calendar that answers now:
+    /// without one the window would refuse every order that adds risk (F03).
+    /// Other limits can change, and the window can be switched off, at any time.
+    ///
     /// # Errors
     ///
-    /// [`OmsError::ActorNotAllowed`] for any other actor, and
-    /// [`OmsError::InvalidPolicy`] for a limit the evaluator cannot enforce.
+    /// [`OmsError::ActorNotAllowed`] for any other actor,
+    /// [`OmsError::InvalidPolicy`] for a limit the evaluator cannot enforce, and
+    /// [`OmsError::BlackoutNotEnabled`] when the calendar does not answer.
     pub fn set_risk_policy(
         &mut self,
         actor: Actor,
@@ -50,6 +55,11 @@ impl OmsService {
             field: error.field(),
             reason: error.reason(),
         })?;
+        if policy.blackout_window_enabled && !self.effective_policy()?.blackout_window_enabled {
+            self.blackout
+                .events(now)
+                .map_err(|source| OmsError::BlackoutNotEnabled { source })?;
+        }
         self.append(
             actor,
             BookId::Manual,

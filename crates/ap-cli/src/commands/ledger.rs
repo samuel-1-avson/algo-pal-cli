@@ -44,8 +44,8 @@ use ap_core::types::{Instrument, MarketQuote, RiskPolicy};
 use ap_core::{AccountId, BookId};
 use ap_data::{BookDelta, BookSnapshot};
 use ap_oms::{
-    ASSUMED_DEPTH, L2Book, OmsConfig, OmsError, OmsService, PaperVenue, QuoteError, QuoteSource,
-    assumed_book,
+    ASSUMED_DEPTH, BlackoutSource, L2Book, NoCalendar, OmsConfig, OmsError, OmsService, PaperVenue,
+    QuoteError, QuoteSource, assumed_book,
 };
 use ap_store::projection::{InstrumentSpec, ProjectionError};
 use ap_store::{EventStore, Projection};
@@ -348,8 +348,18 @@ pub fn open_service_with_quotes(
         .opened_at(now_ms()),
     )
     .map_err(|error| oms_failure(error).0)?;
+    service.set_blackout_source(economic_calendar());
     service.set_caller_client(Some("cli"));
     Ok((service, quotes))
+}
+
+/// The economic calendar that every service, and every report about one, reads.
+///
+/// `calendar show` works on files named on its command line. Nothing keeps such
+/// files or knows whether they are current, so there is no calendar yet that an
+/// order could be judged by (F03).
+pub fn economic_calendar() -> Arc<dyn BlackoutSource> {
+    Arc::new(NoCalendar)
 }
 
 /// A [`QuoteSource`] backed by the account's marks in the ledger.

@@ -72,7 +72,8 @@ impl OmsService {
             }));
         }
         let policy = self.effective_policy()?;
-        check_kill_switch(&policy, self.only_closes(&request)?)?;
+        let only_closes = self.only_closes(&request)?;
+        check_kill_switch(&policy, only_closes)?;
         self.ensure_day_rolled(now)?;
         let quote = self.fetch_quote(&request.symbol)?;
         // P0-3: a limit-style order is risked at its worst case, not at the
@@ -96,7 +97,7 @@ impl OmsService {
             request.qty,
             request.reduce_only,
         )?;
-        let context = self.eval_context(&policy, now)?;
+        let context = self.eval_context(&policy, now, only_closes)?;
         let evaluation = self.evaluate_risk(
             &request,
             &instrument,
