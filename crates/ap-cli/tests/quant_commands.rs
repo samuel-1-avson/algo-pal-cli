@@ -615,6 +615,85 @@ fn backtest_cpcv_rejects_short_history_with_the_required_minimum() {
     );
 }
 
+/// The refusal of a backtest over the whole frozen dataset with `extra` flags.
+fn refused_study(root: &Path, extra: &[&str]) -> Value {
+    let mut args = vec![
+        "--json",
+        "backtest",
+        "--strategy",
+        "ema_crossover",
+        "--symbol",
+        SYMBOL,
+        "--tf",
+        TIMEFRAME,
+        "--from",
+        "2026-01-01",
+    ];
+    args.extend(extra);
+    let output = run(root, &[], &args);
+    assert!(
+        json_stdout(&output)["data"].is_null(),
+        "{extra:?} returned a result"
+    );
+    let error = error_value(&output, "backtest");
+    assert_eq!(error["kind"], "validation");
+    error
+}
+
+#[test]
+fn backtest_cpcv_refuses_folds_without_training_bars() {
+    let root = temp_root("backtest-cpcv-untrained");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+
+    for (extra, field, fold) in [
+        (
+            ["--cpcv-purge", "3000", "--cpcv-embargo", "1"],
+            "cpcv-purge",
+            "fold 1 (groups 1 and 2 held out) has 0 training bars left",
+        ),
+        (
+            ["--cpcv-purge", "500", "--cpcv-embargo", "1"],
+            "cpcv-purge",
+            "fold 8 (groups 2 and 5 held out) has 0 training bars left",
+        ),
+        (
+            ["--cpcv-purge", "0", "--cpcv-embargo", "3000"],
+            "cpcv-embargo",
+            "fold 1 (groups 1 and 2 held out) has 0 training bars left",
+        ),
+    ] {
+        let mut args = vec!["--cpcv"];
+        args.extend(extra);
+        let error = refused_study(&root, &args);
+        assert_eq!(error["field"], field, "{extra:?}");
+        assert!(
+            error["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(fold)),
+            "{extra:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn backtest_export_writes_no_report_for_folds_without_training_bars() {
+    let root = temp_root("backtest-export-untrained");
+    seed(&root, usize::MAX, ProviderId::Hyperliquid);
+    let page = root.join("report.html");
+
+    let error = refused_study(
+        &root,
+        &[
+            "--cpcv-purge",
+            "3000",
+            "--export-html",
+            page.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(error["field"], "cpcv-purge");
+    assert!(!page.exists(), "a report was written for an invalid study");
+}
+
 #[test]
 fn backtest_walk_forward_reports_three_windows() {
     let root = temp_root("backtest-wf");

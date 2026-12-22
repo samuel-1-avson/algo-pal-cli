@@ -16,7 +16,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ap_backtest::{CpcvConfig, CpcvResult, StudyRequest, cpcv_splits, run_cpcv_validation_with};
+use ap_backtest::{
+    CpcvConfig, CpcvError, CpcvRange, CpcvResult, MAX_CPCV_FOLDS, MAX_PBO_COMBINATIONS,
+    MINIMUM_CANDLES, RealityCheckError, StudyRequest, cpcv_splits, cscv_pbo,
+    run_cpcv_validation_with, run_reality_check_with,
+};
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_strategy::StrategyId;
 use ap_testkit::{DatasetFixtures, GoldenFixtures};
@@ -296,6 +300,220 @@ fn invalid_cpcv_config_surfaces_typed_errors() {
         cpcv_splits(3000, &invalid),
         Err(ap_backtest::CpcvError::InvalidConfig { .. })
     ));
+}
+
+/// The default six groups with two held out, under another purge and embargo.
+fn purged(purge_bars: usize, embargo_bars: usize) -> CpcvConfig {
+    CpcvConfig {
+        purge_bars,
+        embargo_bars,
+        ..CpcvConfig::default()
+    }
+}
+
+/// The refusal expected for one fold of a 3,000-bar study.
+fn unusable(
+    path_index: usize,
+    test_groups: [usize; 2],
+    training_bars: usize,
+    config: &CpcvConfig,
+) -> CpcvError {
+    CpcvError::UnusableFold {
+        path_index,
+        test_groups: test_groups.to_vec(),
+        training_bars,
+        minimum: MINIMUM_CANDLES,
+        purge_bars: config.purge_bars,
+        embargo_bars: config.embargo_bars,
+    }
+}
+
+#[test]
+fn folds_without_training_bars_are_refused() {
+    let everything = purged(3000, 1);
+    assert_eq!(
+        cpcv_splits(3000, &everything),
+        Err(unusable(1, [1, 2], 0, &everything))
+    );
+
+    // An embargo alone can swallow every bar after the held-out groups.
+    let embargo_only = purged(0, 3000);
+    assert_eq!(
+        cpcv_splits(3000, &embargo_only),
+        Err(unusable(1, [1, 2], 0, &embargo_only))
+    );
+}
+
+#[test]
+fn one_fold_without_training_bars_refuses_the_whole_study() {
+    // Groups of 500 bars: only the fold that holds out groups 2 and 5 has no
+    // two neighbouring groups left, so a purge of 500 empties that one alone.
+    let config = purged(500, 1);
+    let error = cpcv_splits(3000, &config).expect_err("fold 8 has nothing to train on");
+    assert_eq!(error, unusable(8, [2, 5], 0, &config));
+    let message = error.to_string();
+    assert!(
+        message.starts_with("CPCV fold 8 (groups 2 and 5 held out) has 0 training bars left"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_largest_workable_purge_is_accepted_and_one_more_bar_is_not() {
+    let splits = cpcv_splits(3000, &purged(464, 1)).expect("every range keeps its warmup");
+    let shortest = splits
+        .iter()
+        .flat_map(|split| &split.train_ranges)
+        .map(CpcvRange::len)
+        .min();
+    assert_eq!(splits.len(), 15);
+    assert!(splits.iter().all(|split| !split.train_ranges.is_empty()));
+    assert_eq!(shortest, Some(MINIMUM_CANDLES));
+
+    let config = purged(465, 1);
+    let error = cpcv_splits(3000, &config).expect_err("group 6 keeps 34 bars");
+    assert_eq!(error, unusable(4, [1, 5], 34, &config));
+    assert!(
+        error
+            .to_string()
+            .contains("has a training range of only 34 bars left"),
+        "{error}"
+    );
+}
+
+#[test]
+fn neither_a_study_nor_a_reality_check_reports_on_untrained_folds() {
+    let candles = DatasetFixtures::new()
+        .load("btc_1h")
+        .expect("frozen dataset loads")
+        .candles;
+    let request = StudyRequest {
+        symbol: "BTC/USD".to_owned(),
+        timeframe: Timeframe::H1,
+        strategy_id: StrategyId::EmaCrossover,
+        initial_capital: 100_000.0,
+        fee_bps: 4.0,
+        slippage_bps: 3.0,
+    };
+    let now = Timestamp::from_millisecond(FROZEN_NOW).expect("valid frozen instant");
+    let annualization = ap_backtest::Annualization::reference(request.timeframe);
+    let config = purged(500, 1);
+    let expected = unusable(8, [2, 5], 0, &config);
+    let provider = ProviderId::Hyperliquid;
+
+    let study =
+        run_cpcv_validation_with(&request, &candles, provider, now, &config, &annualization);
+    assert_eq!(study.map(|report| report.dsr), Err(expected.clone()));
+
+    let check = run_reality_check_with(&request, &candles, provider, now, &config, &annualization);
+    assert!(
+        matches!(&check, Err(RealityCheckError::Cpcv(error)) if *error == expected),
+        "verdict on an untrained fold: {:?}",
+        check.map(|report| report.verdict)
+    );
+}
+
+#[test]
+fn an_odd_group_count_splits_but_cannot_be_scored() {
+    let config = CpcvConfig {
+        groups: 5,
+        ..CpcvConfig::default()
+    };
+    assert_eq!(
+        cpcv_splits(3000, &config).map(|splits| splits.len()),
+        Ok(10)
+    );
+    assert!(matches!(
+        run_on_nothing(&config),
+        Err(CpcvError::InvalidConfig {
+            field: "groups",
+            ..
+        })
+    ));
+}
+
+/// A study over no candles, for refusals that must come before any replay.
+fn run_on_nothing(config: &CpcvConfig) -> Result<CpcvResult, CpcvError> {
+    let request = StudyRequest {
+        symbol: "BTC/USD".to_owned(),
+        timeframe: Timeframe::H1,
+        strategy_id: StrategyId::EmaCrossover,
+        initial_capital: 100_000.0,
+        fee_bps: 4.0,
+        slippage_bps: 3.0,
+    };
+    run_cpcv_validation_with(
+        &request,
+        &[],
+        ProviderId::Hyperliquid,
+        Timestamp::from_millisecond(FROZEN_NOW).expect("valid frozen instant"),
+        config,
+        &ap_backtest::Annualization::reference(request.timeframe),
+    )
+}
+
+/// `test_groups` of `groups`, without a purge or an embargo.
+fn sized(groups: usize, test_groups: usize) -> CpcvConfig {
+    CpcvConfig {
+        groups,
+        test_groups,
+        purge_bars: 0,
+        embargo_bars: 0,
+    }
+}
+
+#[test]
+fn a_study_with_too_many_folds_is_refused_before_they_are_listed() {
+    let largest = cpcv_splits(3000, &sized(16, 8)).expect("the largest study is accepted");
+    assert_eq!(largest.len(), MAX_CPCV_FOLDS);
+
+    // 17 choose 8 is 24,310.
+    assert!(matches!(
+        cpcv_splits(3000, &sized(17, 8)).map(|splits| splits.len()),
+        Err(CpcvError::InvalidConfig {
+            field: "testGroups",
+            ..
+        })
+    ));
+    // Far past what fits in memory, or in a count.
+    for groups in [84, 1_000] {
+        assert!(matches!(
+            cpcv_splits(groups * MINIMUM_CANDLES, &sized(groups, groups / 2)),
+            Err(CpcvError::InvalidConfig {
+                field: "testGroups",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn a_study_with_too_many_pbo_halves_is_refused_before_they_are_listed() {
+    let slices = |count: usize| {
+        let row = |offset: usize| -> Vec<f64> {
+            (0..count)
+                .map(|slice| ((slice + offset) % 7) as f64)
+                .collect()
+        };
+        cscv_pbo(&[row(0), row(3)]).map(|result| result.combinations)
+    };
+    assert_eq!(slices(20), Ok(MAX_PBO_COMBINATIONS));
+    // 22 choose 11 is 705,432.
+    assert!(matches!(
+        slices(22),
+        Err(CpcvError::InvalidStatisticInput { .. })
+    ));
+    // The study says so before it asks for candles or replays anything, also
+    // for counts far past what fits in memory.
+    for groups in [22, 84, 1_000, usize::MAX - 1] {
+        assert!(matches!(
+            run_on_nothing(&sized(groups, 1)),
+            Err(CpcvError::InvalidConfig {
+                field: "groups",
+                ..
+            })
+        ));
+    }
 }
 
 #[test]

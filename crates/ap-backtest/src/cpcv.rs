@@ -52,6 +52,12 @@ pub const DEFAULT_CPCV_TEST_GROUPS: usize = 2;
 pub const DEFAULT_CPCV_PURGE_BARS: usize = 1;
 /// Default embargo bars removed after the purge window.
 pub const DEFAULT_CPCV_EMBARGO_BARS: usize = 1;
+/// Most folds one study may have: 16 groups with 8 held out. Every fold replays
+/// the whole parameter grid over its training bars.
+pub const MAX_CPCV_FOLDS: usize = 12_870;
+/// Most ways PBO may split its slices into two halves: 20 slices. All of them
+/// are held in memory together, and 22 slices already have 705,432.
+pub const MAX_PBO_COMBINATIONS: usize = 184_756;
 /// Confidence level used for PSR and minimum track record length.
 pub const DEFAULT_PSR_CONFIDENCE: f64 = 0.95;
 
@@ -78,6 +84,26 @@ pub enum CpcvError {
         /// Minimum required for this configuration.
         minimum: usize,
     },
+    /// Purge and embargo leave a fold too few bars to choose parameters from.
+    #[error(
+        "CPCV fold {path_index} ({}) has {} after a purge of {purge_bars} and an embargo of {embargo_bars} bars; every training range needs at least {minimum}. Use a smaller purge or embargo, fewer groups, or more history.",
+        held_out(.test_groups),
+        bars_left(*.training_bars)
+    )]
+    UnusableFold {
+        /// One-based number of the first fold that cannot be trained.
+        path_index: usize,
+        /// One-based groups that fold holds out.
+        test_groups: Vec<usize>,
+        /// Bars in its shortest training range; zero when it has none.
+        training_bars: usize,
+        /// Bars every training range needs, warmup included.
+        minimum: usize,
+        /// Purge of the refused study.
+        purge_bars: usize,
+        /// Embargo of the refused study.
+        embargo_bars: usize,
+    },
     /// A performance matrix or return sample cannot be used.
     #[error("Invalid research statistic input ({context}): {reason}")]
     InvalidStatisticInput {
@@ -89,6 +115,26 @@ pub enum CpcvError {
     /// The underlying historical backtest rejected a request.
     #[error(transparent)]
     Backtest(#[from] BacktestError),
+}
+
+/// "group 3 held out" or "groups 2, 4 and 5 held out".
+fn held_out(groups: &[usize]) -> String {
+    let names: Vec<String> = groups.iter().map(ToString::to_string).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            format!("groups {} and {last} held out", rest.join(", "))
+        }
+        _ => format!("group {} held out", names.concat()),
+    }
+}
+
+/// What is left to train on, in words.
+fn bars_left(training_bars: usize) -> String {
+    if training_bars == 0 {
+        "0 training bars left".to_owned()
+    } else {
+        format!("a training range of only {training_bars} bars left")
+    }
 }
 
 /// Configuration of a combinatorial purged cross-validation study.
@@ -279,14 +325,16 @@ pub struct CpcvResult {
 /// Every combination of `config.test_groups` groups is one split. For each test
 /// group `[s, e)`, parameter selection may not read
 /// `[s - purge, e + purge + embargo)`. Remaining bars form contiguous training
-/// ranges, each at least [`MINIMUM_CANDLES`] long.
+/// ranges. Every split has at least one, and each is at least
+/// [`MINIMUM_CANDLES`] long because it is replayed from a cold start.
 ///
 /// # Errors
 ///
-/// Returns [`CpcvError::InvalidConfig`] for impossible group counts or when
-/// purge/embargo leaves a segment shorter than [`MINIMUM_CANDLES`], and
-/// [`CpcvError::InsufficientCandles`] when the series cannot supply that many
-/// valid groups.
+/// Returns [`CpcvError::InvalidConfig`] for impossible group counts or more
+/// than [`MAX_CPCV_FOLDS`] splits, [`CpcvError::InsufficientCandles`] when the
+/// series cannot supply that many valid groups, and [`CpcvError::UnusableFold`]
+/// when purge and embargo leave a split without a training range or with one
+/// that is too short.
 pub fn cpcv_splits(candle_count: usize, config: &CpcvConfig) -> Result<Vec<CpcvSplit>, CpcvError> {
     if config.groups < 2 {
         return Err(CpcvError::InvalidConfig {
@@ -311,6 +359,16 @@ pub fn cpcv_splits(candle_count: usize, config: &CpcvConfig) -> Result<Vec<CpcvS
             minimum,
         });
     }
+    let Some(fold_count) = combination_count(config.groups, config.test_groups, MAX_CPCV_FOLDS)
+    else {
+        return Err(CpcvError::InvalidConfig {
+            field: "testGroups",
+            message: format!(
+                "holding out {} of {} groups makes more than {MAX_CPCV_FOLDS} folds",
+                config.test_groups, config.groups
+            ),
+        });
+    };
 
     let boundaries: Vec<usize> = (0..=config.groups)
         .map(|index| index * candle_count / config.groups)
@@ -323,7 +381,7 @@ pub fn cpcv_splits(candle_count: usize, config: &CpcvConfig) -> Result<Vec<CpcvS
         })
         .collect();
 
-    let mut combinations_out = Vec::new();
+    let mut combinations_out = Vec::with_capacity(fold_count);
     let mut current = Vec::new();
     combinations(
         config.groups,
@@ -350,26 +408,46 @@ pub fn cpcv_splits(candle_count: usize, config: &CpcvConfig) -> Result<Vec<CpcvS
                 *value = true;
             }
         }
+        let path_index = offset + 1;
+        let test_groups: Vec<usize> = combination.into_iter().map(|index| index + 1).collect();
         let train_ranges = unblocked_ranges(&blocked);
-        for range in &train_ranges {
-            if range.len() < MINIMUM_CANDLES {
-                return Err(CpcvError::InvalidConfig {
-                    field: "purgeBars",
-                    message: format!(
-                        "purge/embargo leaves a training range of {} bars (minimum {MINIMUM_CANDLES})",
-                        range.len()
-                    ),
-                });
-            }
+        // A split without any range counts as zero bars, not as "no short range".
+        let training_bars = train_ranges.iter().map(CpcvRange::len).min().unwrap_or(0);
+        if training_bars < MINIMUM_CANDLES {
+            return Err(CpcvError::UnusableFold {
+                path_index,
+                test_groups,
+                training_bars,
+                minimum: MINIMUM_CANDLES,
+                purge_bars: config.purge_bars,
+                embargo_bars: config.embargo_bars,
+            });
         }
         splits.push(CpcvSplit {
-            path_index: offset + 1,
-            test_groups: combination.into_iter().map(|index| index + 1).collect(),
+            path_index,
+            test_groups,
             train_ranges,
             test_ranges,
         });
     }
     Ok(splits)
+}
+
+/// How many ways there are to choose `choose` of `total`, or `None` when that
+/// is more than `limit`.
+///
+/// Every step holds the exact count for one more chosen item, and those only
+/// grow up to half of `total`, so the first one over the limit settles it.
+fn combination_count(total: usize, choose: usize, limit: usize) -> Option<usize> {
+    let choose = choose.min(total.checked_sub(choose)?);
+    let mut count = 1_usize;
+    for step in 0..choose {
+        count = count.checked_mul(total - step)? / (step + 1);
+        if count > limit {
+            return None;
+        }
+    }
+    Some(count)
 }
 
 fn combinations(
@@ -420,7 +498,8 @@ fn unblocked_ranges(blocked: &[bool]) -> Vec<CpcvRange> {
 /// # Errors
 ///
 /// Returns [`CpcvError::InvalidStatisticInput`] for a ragged, empty, odd-slice,
-/// non-finite, or single-trial matrix.
+/// non-finite, or single-trial matrix, and for one whose slices have more than
+/// [`MAX_PBO_COMBINATIONS`] halves.
 pub fn cscv_pbo(performance: &[Vec<f64>]) -> Result<PboResult, CpcvError> {
     let trial_count = performance.len();
     if trial_count < 2 {
@@ -436,6 +515,15 @@ pub fn cscv_pbo(performance: &[Vec<f64>]) -> Result<PboResult, CpcvError> {
             reason: "slice count must be even and at least 2".to_owned(),
         });
     }
+    let half = slice_count / 2;
+    let Some(half_count) = combination_count(slice_count, half, MAX_PBO_COMBINATIONS) else {
+        return Err(CpcvError::InvalidStatisticInput {
+            context: "performance matrix",
+            reason: format!(
+                "{slice_count} slices have more than {MAX_PBO_COMBINATIONS} halves to compare"
+            ),
+        });
+    };
     for row in performance {
         if row.len() != slice_count {
             return Err(CpcvError::InvalidStatisticInput {
@@ -451,8 +539,7 @@ pub fn cscv_pbo(performance: &[Vec<f64>]) -> Result<PboResult, CpcvError> {
         }
     }
 
-    let half = slice_count / 2;
-    let mut in_sample_combinations = Vec::new();
+    let mut in_sample_combinations = Vec::with_capacity(half_count);
     let mut current = Vec::new();
     combinations(
         slice_count,
@@ -849,6 +936,16 @@ pub fn run_cpcv_validation_with(
             message: "PBO's CSCV requires an even number of groups".to_owned(),
         });
     }
+    // PBO comes after the replays, so its limit is checked before them.
+    if combination_count(config.groups, config.groups / 2, MAX_PBO_COMBINATIONS).is_none() {
+        return Err(CpcvError::InvalidConfig {
+            field: "groups",
+            message: format!(
+                "{} groups have more than {MAX_PBO_COMBINATIONS} halves for PBO to compare; use 20 or fewer",
+                config.groups
+            ),
+        });
+    }
     let splits = cpcv_splits(candles.len(), config)?;
     let grid = candidate_grid();
     let trial_count = grid.len();
@@ -1054,18 +1151,18 @@ fn select_cpcv_parameters(
             sharpe_sum += result.metrics.sharpe_ratio * range_weight;
             weight += range_weight;
         }
-        let score = score_sum / weight.max(1.0);
-        let sharpe = sharpe_sum / weight.max(1.0);
+        // Without training bars this is not a number, and nothing is chosen.
+        let score = score_sum / weight;
+        let sharpe = sharpe_sum / weight;
         if score.is_finite() && best.as_ref().is_none_or(|current| score > current.0) {
             best = Some((score, params, sharpe, index));
         }
     }
-    if let Some((score, params, sharpe, index)) = best {
-        Ok((params, score, sharpe, index))
-    } else {
-        let params = GridParameters::default();
-        Ok((params, 0.0, 0.0, trial_index(grid, params)))
-    }
+    best.map(|(score, params, sharpe, index)| (params, score, sharpe, index))
+        .ok_or_else(|| CpcvError::InvalidStatisticInput {
+            context: "CPCV training score",
+            reason: "no candidate has a finite score on the training ranges".to_owned(),
+        })
 }
 
 fn concatenated_returns<'a>(results: impl Iterator<Item = &'a BacktestResult>) -> Vec<f64> {
@@ -1192,6 +1289,31 @@ mod tests {
         assert_eq!(baseline.0, changed.0);
         assert_eq!(baseline.1.to_bits(), changed.1.to_bits());
         assert_eq!(baseline.2.to_bits(), changed.2.to_bits());
+    }
+
+    #[test]
+    fn no_parameters_are_chosen_without_training_bars() {
+        let request = StudyRequest {
+            symbol: "TEST/USD".to_owned(),
+            timeframe: Timeframe::H1,
+            strategy_id: ap_strategy::StrategyId::EmaCrossover,
+            initial_capital: 100_000.0,
+            fee_bps: 4.0,
+            slippage_bps: 3.0,
+        };
+        let chosen = select_cpcv_parameters(
+            &request,
+            &synthetic_candles(480),
+            &[],
+            ProviderId::Hyperliquid,
+            Timestamp::from_millisecond(1_767_225_600_000).unwrap(),
+            &Annualization::reference(Timeframe::H1),
+            &candidate_grid(),
+        );
+        assert!(
+            matches!(chosen, Err(CpcvError::InvalidStatisticInput { .. })),
+            "chose {chosen:?} from nothing"
+        );
     }
 
     fn synthetic_candles(count: usize) -> Vec<Candle> {

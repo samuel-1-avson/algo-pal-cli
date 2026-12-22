@@ -46,9 +46,9 @@ pub mod cpcv;
 pub use cpcv::{
     CpcvConfig, CpcvError, CpcvFold, CpcvRange, CpcvResult, CpcvSegmentResult, CpcvSplit,
     DEFAULT_CPCV_EMBARGO_BARS, DEFAULT_CPCV_GROUPS, DEFAULT_CPCV_PURGE_BARS,
-    DEFAULT_CPCV_TEST_GROUPS, DsrResult, PboResult, cpcv_splits, cscv_pbo, deflated_sharpe_ratio,
-    minimum_track_record_length, probabilistic_sharpe_ratio, run_cpcv_validation,
-    run_cpcv_validation_with,
+    DEFAULT_CPCV_TEST_GROUPS, DsrResult, MAX_CPCV_FOLDS, MAX_PBO_COMBINATIONS, PboResult,
+    cpcv_splits, cscv_pbo, deflated_sharpe_ratio, minimum_track_record_length,
+    probabilistic_sharpe_ratio, run_cpcv_validation, run_cpcv_validation_with,
 };
 pub mod divergence;
 pub mod error;

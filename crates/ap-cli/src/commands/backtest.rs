@@ -657,6 +657,19 @@ fn cpcv_error(error: &CpcvError) -> CliError {
             CliError::validation(cli_field, error.to_string())
         }
         CpcvError::InsufficientCandles { .. } => CliError::validation("bars", error.to_string()),
+        // Name the flag that took the most bars; the message gives both values.
+        CpcvError::UnusableFold {
+            purge_bars,
+            embargo_bars,
+            ..
+        } => {
+            let cli_field = if embargo_bars > purge_bars {
+                "cpcv-embargo"
+            } else {
+                "cpcv-purge"
+            };
+            CliError::validation(cli_field, error.to_string())
+        }
         CpcvError::InvalidStatisticInput { .. } => {
             CliError::new(ErrorKind::Config, error.to_string())
         }
