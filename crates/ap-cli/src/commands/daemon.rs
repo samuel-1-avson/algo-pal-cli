@@ -30,6 +30,11 @@
 //! was on its way is submitted at the time of the start, and one that cannot come
 //! back, or had a cancel pending, is recorded as canceled with the reason.
 //!
+//! The bots are in their own file beside the ledger, not in the ledger. A start is
+//! saved there before it takes effect. A stop takes effect first, and if it cannot
+//! be saved the daemon leaves a note that the next start honours, raises an alert
+//! and tries again on every tick; see `Core::save_bots` and D-181.
+//!
 //! A bot's window is in memory too. With `--live`, a running bot gets the closed
 //! bars from before the daemon (or the bot) started, from the history store and
 //! the feed's venue, see `super::windows`. It does not trade on them: a signal
@@ -87,8 +92,8 @@ use ap_core::instruments::InstrumentRegistry;
 use ap_core::money::{Price, Qty};
 use ap_data::{BookDelta, BookSnapshot};
 use ap_engine::{
-    BotControl, BotRecord, BotSize, BotSpec, BotState, Engine, EngineStatus, RegistryError,
-    RegistryFile,
+    BotControl, BotRecord, BotSize, BotSpec, BotState, Engine, EngineError, EngineStatus,
+    PersistedBot, RegistryError, RegistryFile,
 };
 use ap_oms::{OmsService, QuoteSource, TradePrint};
 use ap_strategy::StrategyId;
@@ -132,6 +137,11 @@ const LOOK_INTERVAL: Duration = Duration::from_secs(1);
 /// Delay before the first scheduled governance run, then every 24 hours.
 const GOVERNANCE_FIRST_DELAY: Duration = Duration::from_secs(1);
 const GOVERNANCE_INTERVAL: Duration = Duration::from_hours(24);
+
+/// How often a starting daemon tries to save its bot list, and the wait between.
+/// Another program that reads the file can block it for a moment.
+const START_SAVES: u32 = 5;
+const START_SAVE_WAIT: Duration = Duration::from_millis(200);
 
 /// Wait after bars could not be loaded.
 const WINDOW_RETRY: Duration = Duration::from_secs(30);
@@ -709,7 +719,7 @@ impl Core {
             alerts_directory,
             parts.context.config.alerts.webhooks_enabled,
         );
-        Self {
+        let core = Self {
             service: Mutex::new(parts.service),
             engine: Mutex::new(parts.engine),
             bots: parts.bots,
@@ -725,7 +735,52 @@ impl Core {
             heard_at: AtomicI64::new(started_at.as_millisecond()),
             shutdown: parts.shutdown,
             live: parts.live,
+        };
+        core.check_bot_list();
+        core
+    }
+
+    /// Saves the bot list once before a bot trades on it.
+    ///
+    /// A list that cannot be saved may lack the last stop and cannot take the
+    /// next one, so nothing runs on it until a person says so.
+    fn check_bot_list(&self) {
+        // A poisoned lock is the pump's to report.
+        let Ok(mut engine) = self.lock_engine() else {
+            return;
+        };
+        let running: Vec<BotId> = engine
+            .list()
+            .into_iter()
+            .filter(|bot| bot.state() == BotState::Running)
+            .map(|bot| bot.spec().id)
+            .collect();
+        if running.is_empty() && !self.bots.has_note() {
+            return;
         }
+        let mut saved = self.bots.save(&engine.snapshot());
+        for _ in 1..START_SAVES {
+            if saved.is_ok() {
+                break;
+            }
+            std::thread::sleep(START_SAVE_WAIT);
+            saved = self.bots.save(&engine.snapshot());
+        }
+        let Err(error) = saved else {
+            return;
+        };
+        let halt = BotControl::Halt {
+            reason: format!(
+                "the bot list could not be saved when the daemon started, so it may lack a stop: \
+                 {error}"
+            ),
+        };
+        for bot in running {
+            tracing::error!(%bot, %error, "bot halted at startup: its list cannot be saved");
+            let _ = engine.control(bot, &halt);
+        }
+        // The failure is an alert from here on.
+        let _ = self.save_bots(&engine);
     }
 
     /// The service, or a refusal when its lock was poisoned by a panic.
@@ -754,9 +809,18 @@ impl Core {
         let bars = self.close_bars(now);
         let routed = self.route_bars(&bars, now).map_err(|error| error.message);
         let protected = self.protect_positions(now);
+        self.retry_save();
         let fault = result.err().or(routed.err()).or(protected.err());
         lock_health(&self.health).tick(drained, fault, now);
         self.evaluate_price_alerts(now);
+    }
+
+    /// Saves the bot list again for as long as the last attempt failed.
+    fn retry_save(&self) {
+        let unsaved = lock_health(&self.health).unsaved.is_some();
+        if unsaved && let Ok(engine) = self.lock_engine() {
+            let _ = self.save_bots(&engine);
+        }
     }
 
     /// Evaluates persisted price alert rules against current marks and drawdown.
@@ -1049,16 +1113,70 @@ impl Core {
         }
         drop(service);
         if halted {
-            self.save_engine(&engine)?;
+            // The halt holds either way. A failure is an alert, not a fault of
+            // this tick, and the next one tries again.
+            let _ = self.save_bots(&engine);
         }
         Ok(outcomes)
     }
 
-    /// Writes the registry the engine currently holds.
-    fn save_engine(&self, engine: &Engine) -> Result<(), RpcError> {
-        self.bots
-            .save(&engine.snapshot())
-            .map_err(|error| RpcError::domain(format!("bot registry: {error}")))
+    /// Saves the bots as they are now. The outcome is kept: a failure is an alert,
+    /// and [`retry_save`](Self::retry_save) tries again until it works.
+    ///
+    /// Returns a warning when the list could not be saved but a note of it could.
+    /// The next start honours the stops in that note.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong when the bots are nowhere on disk as they are now.
+    fn save_bots(&self, engine: &Engine) -> Result<Option<String>, String> {
+        let bots = engine.snapshot();
+        let saved = match self.bots.save(&bots) {
+            Ok(()) => Ok(None),
+            Err(error) => match self.bots.note_unsaved(&bots) {
+                Ok(()) => Ok(Some(format!(
+                    "the bot list could not be saved: {error}. A note beside it keeps every stop \
+                     over a restart, and the daemon tries again"
+                ))),
+                Err(note) => Err(format!(
+                    "the bot list could not be saved: {error}, and neither could a note of it: \
+                     {note}. A restart could bring a stopped bot back to trading: do not restart \
+                     the daemon until this ends. It tries again"
+                )),
+            },
+        };
+        let problem = saved
+            .as_ref()
+            .map_or_else(|it| Some(it.clone()), Clone::clone);
+        lock_health(&self.health).unsaved(problem);
+        saved
+    }
+
+    /// Saves the bots as a change that leads to trading would leave them. The
+    /// caller makes the change after this, and never without it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal, which begins with `refused`.
+    fn save_first(
+        &self,
+        engine: &Engine,
+        after: &[PersistedBot],
+        refused: &str,
+    ) -> Result<(), CliError> {
+        let Err(error) = self.bots.save(after) else {
+            lock_health(&self.health).unsaved(None);
+            return Ok(());
+        };
+        // The save can fail when the list already has the change. Take it back.
+        let _ = self.save_bots(engine);
+        Err(CliError::new(
+            ErrorKind::Config,
+            format!(
+                "{refused}, because the bot list could not be saved: {error}; nothing changed, \
+                 so it is safe to try again"
+            ),
+        ))
     }
 
     fn health_json(&self) -> Value {
@@ -1346,10 +1464,9 @@ impl Core {
             .map(|reference| super::strategy::shadow_strategy(reference))
             .collect::<Result<_, _>>()?;
         let mut engine = self.lock_engine().map_err(rpc_cli_error)?;
-        let record = engine
-            .create(spec)
-            .map_err(|error| CliError::validation("bot", error.to_string()))?;
-        self.save_engine(&engine).map_err(rpc_cli_error)?;
+        let after = engine.after_create(&spec).map_err(bot_error)?;
+        self.save_first(&engine, &after, &format!("bot {} not created", spec.name))?;
+        let record = engine.create(spec).map_err(bot_error)?;
         let view = bot_view(&record);
         out.text(&format!(
             "bot {} created  {}  {} {}  {}  {}  stop {} ATR",
@@ -1361,7 +1478,7 @@ impl Core {
             record.spec().size,
             view.stop_atr
         ))?;
-        data(&BotResponse { bot: view })
+        bot_reply(view, None)
     }
 
     /// Every bot, in id order.
@@ -1451,10 +1568,13 @@ impl Core {
             }
             return Ok(Dispatched::done(json!({ "bot": view, "shadow": shadow })));
         }
-        data(&BotResponse { bot: view })
+        bot_reply(view, None)
     }
 
     /// Apply one control to one bot and persist the registry.
+    ///
+    /// A bot that is already where the control leads is left alone, and the reply
+    /// says so: whoever lost the first reply may ask again.
     fn bots_control(&self, params: &Value) -> Value {
         let capture = Capture::default();
         let mut out = capture.output();
@@ -1485,13 +1605,36 @@ impl Core {
             }
         };
         let mut engine = self.lock_engine().map_err(rpc_cli_error)?;
-        let record = engine
-            .control(id, &control)
-            .map_err(|error| CliError::validation("bot", error.to_string()))?;
-        self.save_engine(&engine).map_err(rpc_cli_error)?;
+        let there = engine
+            .info(id)
+            .filter(|bot| bot.state() == control.target())
+            .cloned();
+        let already = there.is_some();
+        let record = if let Some(record) = there {
+            record
+        } else {
+            if !control.stops_trading() {
+                let after = engine.after(id, &control).map_err(bot_error)?;
+                let refused = format!("bot {id}: {} refused", request.control);
+                self.save_first(&engine, &after, &refused)?;
+            }
+            engine.control(id, &control).map_err(bot_error)?
+        };
         let view = bot_view(&record);
-        out.text(&format!("bot {} -> {}", view.id, view.state))?;
-        data(&BotResponse { bot: view })
+        let warning = if control.stops_trading() {
+            self.save_bots(&engine).map_err(|problem| {
+                CliError::new(
+                    ErrorKind::Config,
+                    format!("bot {id} is {}, but {problem}", view.state),
+                )
+            })?
+        } else {
+            None
+        };
+        let arrow = if already { "is already" } else { "->" };
+        out.text(&format!("bot {} {arrow} {}", view.id, view.state))?;
+        warn(warning.as_deref(), out)?;
+        bot_reply(view, warning)
     }
 
     /// Counts and series.
@@ -1545,14 +1688,28 @@ impl Core {
             }
         };
         let mut engine = self.lock_engine().map_err(rpc_cli_error)?;
+        if !control.stops_trading() {
+            let after = engine.after_all(&control);
+            self.save_first(&engine, &after, "no bot resumed")?;
+        }
         let changed: Vec<String> = engine
             .control_all(&control)
             .into_iter()
             .map(|id| id.to_string())
             .collect();
-        self.save_engine(&engine).map_err(rpc_cli_error)?;
+        let warning = if control.stops_trading() {
+            self.save_bots(&engine).map_err(|problem| {
+                CliError::new(
+                    ErrorKind::Config,
+                    format!("{} bots are paused now, but {problem}", changed.len()),
+                )
+            })?
+        } else {
+            None
+        };
         out.text(&format!("{} bots changed", changed.len()))?;
-        data(&EngineControlResponse { changed })
+        warn(warning.as_deref(), out)?;
+        data(&EngineControlResponse { changed, warning })
     }
 
     /// Accept a clean shutdown. The pump drops the listener one interval later.
@@ -1584,6 +1741,9 @@ impl Core {
 /// the legacy file cannot be adopted), the daemon cannot tell whether bots were
 /// configured, so it refuses to start instead of abandoning or overwriting
 /// them (AP-028).
+///
+/// Stops that the last daemon could not save are honoured, and printed and logged
+/// as such (D-181).
 fn open_engine(store: &Path, out: &mut Output) -> Result<(Engine, RegistryFile), CliError> {
     let file = RegistryFile::beside_ledger(store);
     match file.adopt_legacy() {
@@ -1609,16 +1769,16 @@ fn open_engine(store: &Path, out: &mut Output) -> Result<(Engine, RegistryFile),
             return Err(CliError::new(ErrorKind::Config, error.to_string()));
         }
     }
-    let mut engine = Engine::new();
-    match file.load() {
-        Ok(bots) => {
-            engine.restore(bots).map_err(|error| {
-                CliError::new(
-                    ErrorKind::Config,
-                    format!("bot registry {}: {error}", path_text(file.path())),
-                )
-            })?;
-        }
+    if file.has_note() {
+        let note = path_text(&file.note_path());
+        out.text(&format!(
+            "the last daemon could not save every change to its bots; stopped bots stay stopped, \
+             and bots in doubt are halted (from {note})"
+        ))?;
+        tracing::warn!(%note, "bot registry lacks a change; using the note of it");
+    }
+    let bots = match file.load() {
+        Ok(bots) => bots,
         Err(error @ RegistryError::Io { .. }) => {
             tracing::error!(
                 registry = %path_text(file.path()),
@@ -1640,8 +1800,17 @@ fn open_engine(store: &Path, out: &mut Output) -> Result<(Engine, RegistryFile),
                 %error,
                 "bot registry moved aside; starting empty"
             );
+            // Empty but for the bots of a note, none of which runs.
+            file.load().unwrap_or_default()
         }
-    }
+    };
+    let mut engine = Engine::new();
+    engine.restore(bots).map_err(|error| {
+        CliError::new(
+            ErrorKind::Config,
+            format!("bot registry {}: {error}", path_text(file.path())),
+        )
+    })?;
     Ok((engine, file))
 }
 
@@ -1654,6 +1823,25 @@ fn parse_bot_id(raw: &str) -> Result<BotId, CliError> {
 /// A poisoned lock as a command failure (it needs a restart, not a retry).
 fn rpc_cli_error(error: RpcError) -> CliError {
     CliError::new(ErrorKind::Config, error.message)
+}
+
+/// A change to a bot that the engine refuses.
+#[allow(clippy::needless_pass_by_value)]
+fn bot_error(error: EngineError) -> CliError {
+    CliError::validation("bot", error.to_string())
+}
+
+/// Prints what the caller has to know about a request that worked.
+fn warn(warning: Option<&str>, out: &mut Output) -> Result<(), CliError> {
+    if let Some(warning) = warning {
+        out.text(&format!("warning: {warning}"))?;
+    }
+    Ok(())
+}
+
+/// One bot as the command's data.
+fn bot_reply(bot: BotView, warning: Option<String>) -> Result<Dispatched, CliError> {
+    data(&BotResponse { bot, warning })
 }
 
 /// A reply document as the command's data.

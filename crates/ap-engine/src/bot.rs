@@ -350,6 +350,23 @@ impl BotControl {
             Self::Stop => "STOP",
         }
     }
+
+    /// The state every bot is in once this control was accepted.
+    #[must_use]
+    pub const fn target(&self) -> BotState {
+        match self {
+            Self::Start | Self::Resume => BotState::Running,
+            Self::Pause | Self::ClearHalt => BotState::Paused,
+            Self::Halt { .. } => BotState::Halted,
+            Self::Stop => BotState::Stopped,
+        }
+    }
+
+    /// Whether this control ends trading. The others lead to it.
+    #[must_use]
+    pub const fn stops_trading(&self) -> bool {
+        matches!(self, Self::Pause | Self::Halt { .. } | Self::Stop)
+    }
 }
 
 impl std::fmt::Display for BotControl {
@@ -604,6 +621,7 @@ mod tests {
                     Ok(target) => {
                         assert_eq!(Some(target), expected, "{state} + {control}");
                         assert_eq!(record.state(), target);
+                        assert_eq!(control.target(), target, "{state} + {control}");
                     }
                     Err(error) => {
                         assert_eq!(expected, None, "{state} + {control}");

@@ -6,7 +6,8 @@
 //! `config.toml` and the bot registry beside the ledger, writes a manifest of
 //! the Parquet history partitions, and seals the directory with a
 //! `sha256sum`-compatible `BACKUP_SHA256SUMS`. Runtime IPC auth tokens share
-//! the data directory but are never copied or listed.
+//! the data directory but are never copied or listed. When the daemon could only
+//! note its last stops beside the registry (D-181), the backup has them in it.
 //!
 //! `backup restore` verifies every checksum before writing a single byte, then
 //! restores the files (into `--to`, or into the platform config and data
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use ap_api::ipc::{self, Endpoint};
 use ap_config::AppPaths;
-use ap_engine::RegistryFile;
+use ap_engine::{RegistryError, RegistryFile};
 use ap_store::EventStore;
 use ap_store::backup::{
     self, BACKUP_CONFIG_FILE, BACKUP_LEDGER_FILE, BACKUP_MANIFEST_FILE, BACKUP_REGISTRY_SUFFIX,
@@ -79,9 +80,22 @@ fn create(args: &BackupCreateArgs, out: &mut Output) -> Result<Dispatched, CliEr
         names.push(String::from(BACKUP_CONFIG_FILE));
     }
     let registry = RegistryFile::beside_ledger(&ledger);
-    if registry.path().is_file() {
+    let noted = registry.has_note();
+    if noted || registry.path().is_file() {
         let registry_name = plain_file_name(registry.path())?;
-        copy_into(registry.path(), &out_dir.join(&registry_name), &mut cleanup)?;
+        let registry_dest = out_dir.join(&registry_name);
+        if noted {
+            // The daemon could not save its last stops in the list, so a copy of
+            // the list would bring those bots back to trading.
+            cleanup.track(&registry_dest);
+            cleanup.track(&registry_dest.with_extension("json.tmp"));
+            registry
+                .load()
+                .and_then(|bots| RegistryFile::new(&registry_dest).save(&bots))
+                .map_err(registry_error)?;
+        } else {
+            copy_into(registry.path(), &registry_dest, &mut cleanup)?;
+        }
         names.push(registry_name);
     }
     let manifest_dest = out_dir.join(BACKUP_MANIFEST_FILE);
@@ -150,18 +164,25 @@ fn restore(args: &BackupRestoreArgs, out: &mut Output) -> Result<Dispatched, Cli
         ));
     }
     for step in &plan.steps {
-        if step.dest.exists() && !args.force {
+        if let Some(existing) = step.replaces()
+            && !args.force
+        {
             return Err(CliError::new(
                 ErrorKind::Config,
                 format!(
                     "`{}` already exists; pass --force to replace it",
-                    step.dest.display()
+                    existing.display()
                 ),
             ));
         }
     }
     for step in &plan.steps {
         install_file(&from.join(&step.source), &step.dest, args.force)?;
+        // A note about the list that was here must not correct the restored one.
+        // Until it is gone, it can only stop bots.
+        if let Some(registry) = step.registry() {
+            registry.discard_note().map_err(registry_error)?;
+        }
     }
 
     let store = EventStore::open(&plan.ledger).map_err(store_error)?;
@@ -340,6 +361,26 @@ struct RestoreStep {
     dest: PathBuf,
 }
 
+impl RestoreStep {
+    /// The bot registry this step installs, if it installs one.
+    fn registry(&self) -> Option<RegistryFile> {
+        self.source
+            .ends_with(BACKUP_REGISTRY_SUFFIX)
+            .then(|| RegistryFile::new(&self.dest))
+    }
+
+    /// The existing file that this step replaces: its destination, or a registry's
+    /// note of what the daemon could not save.
+    fn replaces(&self) -> Option<PathBuf> {
+        if self.dest.exists() {
+            return Some(self.dest.clone());
+        }
+        self.registry()
+            .filter(RegistryFile::has_note)
+            .map(|registry| registry.note_path())
+    }
+}
+
 /// Where each kind of backup member lands during a restore.
 struct RestorePlan {
     ledger: PathBuf,
@@ -468,6 +509,12 @@ fn install_file(source: &Path, dest: &Path, force: bool) -> Result<(), CliError>
         let _ = std::fs::remove_file(&temporary);
         replace_error(error, "install")
     })
+}
+
+/// A bot registry that could not be read, written or replaced.
+#[allow(clippy::needless_pass_by_value)]
+fn registry_error(error: RegistryError) -> CliError {
+    CliError::new(ErrorKind::Config, error.to_string())
 }
 
 /// Map a backup verification failure onto the CLI error contract.

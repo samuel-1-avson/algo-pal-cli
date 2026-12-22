@@ -26,7 +26,9 @@
 //!
 //! The registry is engine state, not trading state, so it is persisted beside
 //! the ledger as a JSON document by the caller that owns the daemon (D-080) and
-//! rehydrated with [`Engine::restore`]. Windows are not persisted.
+//! rehydrated with [`Engine::restore`]. A change that leads to trading is saved
+//! before it takes effect: [`Engine::after`], [`Engine::after_all`] and
+//! [`Engine::after_create`] say what to save (D-181). Windows are not persisted.
 //! [`Engine::unfilled`] names the series whose running bots have not seen the
 //! bars from before they started, and [`Engine::fill`] takes those bars from
 //! whoever can look them up (B-66). Until then, and without such a source, a bot
@@ -157,6 +159,16 @@ pub struct PersistedBot {
     pub state: BotState,
     /// Why it was halted, if it was.
     pub halt_reason: Option<String>,
+}
+
+impl From<&BotRecord> for PersistedBot {
+    fn from(record: &BotRecord) -> Self {
+        Self {
+            spec: record.spec().clone(),
+            state: record.state(),
+            halt_reason: record.halt_reason().map(str::to_owned),
+        }
+    }
 }
 
 /// Counts and series for `engine status`.
@@ -573,12 +585,57 @@ impl Engine {
     /// The persisted view of every bot.
     #[must_use]
     pub fn snapshot(&self) -> Vec<PersistedBot> {
-        self.bots
-            .values()
-            .map(|runner| PersistedBot {
-                spec: runner.spec().clone(),
-                state: runner.state(),
-                halt_reason: runner.record().halt_reason().map(str::to_owned),
+        self.list().into_iter().map(PersistedBot::from).collect()
+    }
+
+    /// The [`snapshot`](Self::snapshot) as [`create`](Self::create) would leave
+    /// it. Nothing changes here.
+    ///
+    /// # Errors
+    ///
+    /// The ones of [`create`](Self::create): after an `Ok` it accepts `spec`.
+    pub fn after_create(&self, spec: &BotSpec) -> Result<Vec<PersistedBot>, EngineError> {
+        if self.bots.contains_key(&spec.id) {
+            return Err(EngineError::DuplicateBot { id: spec.id });
+        }
+        let record = BotRecord::new(spec.clone())?;
+        ShadowArena::new(spec)?;
+        let mut bots = self.snapshot();
+        bots.push(PersistedBot::from(&record));
+        Ok(bots)
+    }
+
+    /// The [`snapshot`](Self::snapshot) as [`control`](Self::control) would
+    /// leave it. Nothing changes here.
+    ///
+    /// # Errors
+    ///
+    /// The ones of [`control`](Self::control): after an `Ok` it accepts `control`.
+    pub fn after(&self, id: BotId, control: &BotControl) -> Result<Vec<PersistedBot>, EngineError> {
+        let mut changed = self.info(id).ok_or(EngineError::UnknownBot { id })?.clone();
+        changed.apply(control)?;
+        let records = self.list().into_iter();
+        Ok(records
+            .map(|record| {
+                PersistedBot::from(if record.spec().id == id {
+                    &changed
+                } else {
+                    record
+                })
+            })
+            .collect())
+    }
+
+    /// The [`snapshot`](Self::snapshot) as [`control_all`](Self::control_all)
+    /// would leave it. Nothing changes here.
+    #[must_use]
+    pub fn after_all(&self, control: &BotControl) -> Vec<PersistedBot> {
+        let records = self.list().into_iter().cloned();
+        records
+            .map(|mut record| {
+                // A bot that refuses the control stays as it is.
+                let _ = record.apply(control);
+                PersistedBot::from(&record)
             })
             .collect()
     }

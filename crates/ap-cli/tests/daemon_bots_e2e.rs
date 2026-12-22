@@ -476,6 +476,62 @@ fn bots_and_the_engine_are_owned_by_the_daemon() {
     daemon.kill();
 }
 
+/// F06: the disk refuses the bot list, the bot stops all the same, and the process
+/// dies before it could save that.
+#[test]
+fn a_stop_that_could_not_be_saved_survives_a_killed_daemon() {
+    let sandbox = Sandbox::new("bots-unsaved");
+    let store = sandbox.store_arg();
+    let mut daemon = sandbox.start_daemon();
+    let (output, created) = sandbox.json(&[
+        "bots",
+        "create",
+        "unsaved",
+        "--timeframe",
+        "1m",
+        "--store",
+        store,
+    ]);
+    expect_exit(&output, 0, "bots create");
+    let id = bot_id(&created);
+    let (output, _) = sandbox.json(&["bots", "start", &id, "--store", store]);
+    expect_exit(&output, 0, "bots start");
+
+    // A folder where the list's temporary file goes.
+    let blocked = sandbox.root.join("data/ledger.sqlite.bots.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let (output, stopped) = sandbox.json(&["bots", "stop", &id, "--store", store]);
+    expect_exit(&output, 0, "bots stop");
+    assert_eq!(stopped["data"]["bot"]["state"], "stopped", "{stopped}");
+    let warning = stopped["data"]["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("could not be saved"), "{stopped}");
+    let alerted = wait_until(Duration::from_secs(10), || {
+        let status = sandbox.run(&["daemon", "status", "--store", store]);
+        text(&status).contains("ALERT Bot list not saved")
+    });
+    assert!(alerted, "{}", sandbox.daemon_log());
+    // A supervisor restarts a daemon that is not healthy, which would not help.
+    let (output, _) = sandbox.json(&["daemon", "health", "--store", store]);
+    expect_exit(&output, 0, "daemon health");
+
+    daemon.kill();
+    std::fs::remove_dir(&blocked).unwrap();
+    let list = sandbox.root.join("data/ledger.sqlite.bots.json");
+    let saved = std::fs::read_to_string(list).unwrap();
+    assert!(saved.contains("RUNNING"), "the stop is not in it: {saved}");
+    let mut daemon = sandbox.start_daemon();
+    let (output, listed) = sandbox.json(&["bots", "list", "--store", store]);
+    expect_exit(&output, 0, "bots list after the crash");
+    let bots = listed["data"]["bots"].as_array().unwrap();
+    assert_eq!(bots.len(), 1, "{listed}");
+    assert_eq!(bots[0]["state"], "stopped", "{listed}");
+    // Whoever did not see the first reply may ask again.
+    let (output, again) = sandbox.json(&["bots", "stop", &id, "--store", store]);
+    expect_exit(&output, 0, "bots stop, repeated");
+    assert!(again["data"]["warning"].is_null(), "{again}");
+    daemon.kill();
+}
+
 #[test]
 fn a_killed_daemon_loses_no_event_and_keeps_its_bots() {
     let sandbox = Sandbox::new("bots-crash");

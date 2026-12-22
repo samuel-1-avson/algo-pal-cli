@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ap_core::enums::Actor;
-use ap_core::ids::AccountId;
+use ap_core::enums::{Actor, Timeframe};
+use ap_core::ids::{AccountId, BotId};
 use ap_core::ledger::{BookId, Epoch, LedgerEntry, LedgerEvent};
 use ap_core::money::{Currency, Money};
+use ap_engine::{BotSpec, BotState, PersistedBot, RegistryFile};
 use ap_store::EventStore;
 use ap_store::backup::{BACKUP_MANIFEST_FILE, BACKUP_SUMS_FILE, sha256_file};
 use jiff::Timestamp;
@@ -411,6 +412,63 @@ fn backup_restore_drill_restores_state_and_audit_verify_passes() {
     assert!(verify.0.status.success());
     assert_eq!(verify.1["data"]["intact"], true);
     assert_eq!(verify.1["data"]["checked"], 4);
+}
+
+/// F06: a stop that the daemon could only note, because the list was blocked.
+#[test]
+fn a_backup_has_the_noted_stop_and_a_restore_replaces_the_note() {
+    let sandbox = Sandbox::new("noted-stop");
+    write_fixture(&sandbox, 2);
+    let list = RegistryFile::new(sandbox.registry());
+    let bot = |state| PersistedBot {
+        spec: BotSpec::new(
+            BotId::from_parts(1, 1).unwrap(),
+            "trend",
+            "BTC/USD",
+            Timeframe::M5,
+            "ema_crossover".parse().unwrap(),
+            "0.01".parse().unwrap(),
+        ),
+        state,
+        halt_reason: None,
+    };
+    list.save(&[bot(BotState::Running)]).unwrap();
+    let before = sandbox.root.join("backups").join("before");
+    create_backup(&sandbox, &before);
+
+    fs::write(
+        sandbox.root.join("noted.json"),
+        fs::read_to_string(sandbox.registry())
+            .unwrap()
+            .replace("RUNNING", "STOPPED"),
+    )
+    .unwrap();
+    let note = sandbox.registry().with_extension("json.unsaved");
+    fs::rename(sandbox.root.join("noted.json"), &note).unwrap();
+    let during = sandbox.root.join("backups").join("during");
+    create_backup(&sandbox, &during);
+    let copied = fs::read_to_string(during.join("ledger.sqlite.bots.json")).unwrap();
+    assert!(copied.contains("STOPPED"), "{copied}");
+    assert_eq!(dir_names(&during), dir_names(&before), "no other file");
+    assert!(note.exists(), "a backup leaves the installation alone");
+
+    // The list of an older backup must not be corrected by a note about another.
+    for file in [sandbox.store(), sandbox.config(), sandbox.registry()] {
+        fs::remove_file(file).unwrap();
+    }
+    let restore = ["backup", "restore", "--from", before.to_str().unwrap()];
+    let (refused, value) = sandbox.json(&restore);
+    assert!(!refused.status.success(), "the note is somebody's record");
+    let error = error_message(&value);
+    assert!(
+        error.contains(".unsaved") && error.contains("--force"),
+        "{error}"
+    );
+    assert!(!sandbox.registry().exists(), "nothing was restored");
+    let (forced, value) = sandbox.json(&[&restore[..], &["--force"]].concat());
+    assert!(forced.status.success(), "{value}");
+    assert!(!note.exists());
+    assert_eq!(list.load().unwrap(), [bot(BotState::Running)]);
 }
 
 #[test]

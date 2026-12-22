@@ -450,6 +450,62 @@ fn a_restored_registry_resumes_and_keeps_its_windows_empty() {
     );
 }
 
+/// F06: the daemon saves this before the change takes effect, so it has to be
+/// exactly what the change leads to.
+#[test]
+fn what_a_change_leads_to_is_known_before_it_is_made() {
+    let mut engine = Engine::new();
+    let expected = engine.after_create(&spec(bot_id(1))).expect("a new bot");
+    assert!(engine.list().is_empty(), "nothing was created yet");
+    engine.create(spec(bot_id(1))).expect("create");
+    assert_eq!(engine.snapshot(), expected);
+    engine.create(spec(bot_id(2))).expect("create");
+    engine.create(spec(bot_id(3))).expect("create");
+
+    let halt = BotControl::Halt {
+        reason: "a drill".to_owned(),
+    };
+    for control in [
+        BotControl::Start,
+        BotControl::Pause,
+        BotControl::Resume,
+        halt,
+        BotControl::ClearHalt,
+        BotControl::Stop,
+    ] {
+        let before = engine.snapshot();
+        let expected = engine.after(bot_id(2), &control).expect("accepted");
+        assert_ne!(expected, before, "{control}");
+        assert_eq!(engine.snapshot(), before, "{control} is only asked about");
+        engine.control(bot_id(2), &control).expect("accepted");
+        assert_eq!(engine.snapshot(), expected, "{control}");
+        // Every bot at once, of which some refuse it.
+        let expected = engine.after_all(&control);
+        engine.control_all(&control);
+        assert_eq!(engine.snapshot(), expected, "{control} for all");
+    }
+
+    // What would be refused is refused here too, in the same words.
+    let before = engine.snapshot();
+    for (id, control) in [
+        (bot_id(2), BotControl::Start),
+        (bot_id(9), BotControl::Start),
+    ] {
+        let asked = engine.after(id, &control).expect_err("refused");
+        assert_eq!(asked, engine.control(id, &control).expect_err("refused"));
+    }
+    let candidate = StrategyId::from_str("macd_momentum").expect("strategy");
+    let mut same_shadows = spec(bot_id(4));
+    same_shadows.shadow = vec![ap_engine::ShadowStrategy::BuiltIn(candidate); 2];
+    let mut no_window = spec(bot_id(4));
+    no_window.window_bars = 0;
+    for refused in [spec(bot_id(1)), same_shadows, no_window] {
+        let asked = engine.after_create(&refused).expect_err("refused");
+        assert_eq!(asked, engine.create(refused).expect_err("refused"));
+    }
+    assert_eq!(engine.snapshot(), before);
+}
+
 #[test]
 fn the_registry_file_saves_and_loads_the_snapshot() {
     let mut engine = Engine::new();

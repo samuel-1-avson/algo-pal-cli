@@ -317,6 +317,317 @@ fn open_engine_leaves_legacy_bots_json_alone_when_the_per_ledger_file_exists() {
     assert!(capture.lines().is_empty(), "{:?}", capture.lines());
 }
 
+/// F06: what keeps the bot list from being saved.
+#[derive(Debug, Clone, Copy)]
+enum SaveFault {
+    /// Its temporary file cannot be written.
+    Write,
+    /// The temporary file cannot replace the list.
+    Rename,
+}
+
+const SAVE_FAULTS: [SaveFault; 2] = [SaveFault::Write, SaveFault::Rename];
+
+/// Puts a folder that is not empty where a file has to go.
+fn block(path: &Path) {
+    std::fs::create_dir(path).unwrap();
+    std::fs::write(path.join("in-the-way"), "").unwrap();
+}
+
+impl SaveFault {
+    fn begin(self, list: &RegistryFile) {
+        match self {
+            Self::Write => block(&list.path().with_extension("json.tmp")),
+            Self::Rename => {
+                if list.path().exists() {
+                    let kept = list.path().with_extension("json.kept");
+                    std::fs::rename(list.path(), kept).unwrap();
+                }
+                block(list.path());
+            }
+        }
+    }
+
+    /// The disk is well again, with the list it had before the fault.
+    fn end(self, list: &RegistryFile) {
+        match self {
+            Self::Write => {
+                std::fs::remove_dir_all(list.path().with_extension("json.tmp")).unwrap();
+            }
+            Self::Rename => {
+                std::fs::remove_dir_all(list.path()).unwrap();
+                let kept = list.path().with_extension("json.kept");
+                if kept.exists() {
+                    std::fs::rename(kept, list.path()).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Where the daemon notes the stops that it could not save.
+fn note_path(list: &RegistryFile) -> PathBuf {
+    list.path().with_extension("json.unsaved")
+}
+
+/// The state of every bot, as `bots list` reports it.
+fn states(core: &Core) -> Vec<String> {
+    let reply = core.bots_list();
+    let bots = reply["data"]["bots"].as_array().unwrap().iter();
+    bots.map(|bot| bot["state"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Sends one control to `bot`, or to every bot without one.
+fn send(core: &Core, bot: Option<&str>, control: &str) -> Value {
+    match bot {
+        Some(id) => {
+            core.bots_control(&json!({ "id": id, "control": control, "reason": "a drill" }))
+        }
+        None => core.engine_control(&json!({ "control": control })),
+    }
+}
+
+fn create_trend_bot(core: &Core) -> Value {
+    core.bots_create(&json!({
+        "name": "trend", "symbol": "BTC/USD", "timeframe": "1m",
+        "strategy": "ema_crossover", "qty": "0.01",
+    }))
+}
+
+/// F06: a request that leads to trading takes effect only once it is saved.
+#[test]
+fn a_bot_is_not_put_to_work_before_that_is_saved() {
+    for fault in SAVE_FAULTS {
+        let rig = Rig::new("save-first");
+        let list = RegistryFile::beside_ledger(&rig.store());
+        let refused_then_done = |what: &str, request: &dyn Fn() -> Value| {
+            let before = states(&rig.core);
+            fault.begin(&list);
+            let reply = request();
+            assert_eq!(reply["outcome"], "failure", "{fault:?} {what}: {reply}");
+            assert_eq!(states(&rig.core), before, "{fault:?} {what}: {reply}");
+            for part in ["could not be saved", "nothing changed"] {
+                assert!(reply.to_string().contains(part), "{part}: {reply}");
+            }
+            fault.end(&list);
+            let next = open_core(&rig.root, false);
+            assert_eq!(states(&next), before, "{fault:?} {what} after a restart");
+
+            // The same request again, now that the disk is well.
+            let reply = request();
+            assert_eq!(reply["outcome"], "done", "{fault:?} {what}: {reply}");
+            let next = open_core(&rig.root, false);
+            assert_eq!(states(&next), states(&rig.core), "{fault:?} {what}");
+            reply
+        };
+
+        let created = refused_then_done("create", &|| create_trend_bot(&rig.core));
+        assert_eq!(states(&rig.core), ["created"], "one bot, not two");
+        let id = created["data"]["bot"]["id"].as_str().unwrap();
+        for (stop, control, bot, after) in [
+            (None, "start", Some(id), "running"),
+            (Some("halt"), "clear_halt", Some(id), "paused"),
+            (None, "resume", Some(id), "running"),
+            (Some("pause"), "resume", None, "running"),
+        ] {
+            if let Some(stop) = stop {
+                assert_eq!(send(&rig.core, Some(id), stop)["outcome"], "done");
+            }
+            refused_then_done(control, &|| send(&rig.core, bot, control));
+            assert_eq!(states(&rig.core), [after], "{fault:?} {control}");
+        }
+    }
+}
+
+/// F06: a stop does not wait for the disk, and a restart does not undo it.
+#[test]
+fn a_stop_holds_even_when_it_cannot_be_saved() {
+    for fault in SAVE_FAULTS {
+        for (control, one_bot, state) in [
+            ("pause", true, "paused"),
+            ("halt", true, "halted"),
+            ("stop", true, "stopped"),
+            ("pause", false, "paused"),
+        ] {
+            let rig = Rig::new("stop-first");
+            let list = RegistryFile::beside_ledger(&rig.store());
+            let id = running_bot(&rig.core).to_string();
+            fault.begin(&list);
+            let reply = send(&rig.core, one_bot.then_some(id.as_str()), control);
+            assert_eq!(reply["outcome"], "done", "{fault:?} {control}: {reply}");
+            for said in [&reply["data"]["warning"], &reply["text"]] {
+                assert!(said.to_string().contains("could not be saved"), "{reply}");
+            }
+            assert_eq!(states(&rig.core), [state], "{fault:?} {control}");
+            rig.core.look(now_ms());
+            assert!(
+                listed(&rig.core).contains(&"Bot list not saved".to_owned()),
+                "{fault:?} {control}: {:?}",
+                listed(&rig.core)
+            );
+
+            // The daemon dies before it can try again, and its list says RUNNING.
+            fault.end(&list);
+            let text = std::fs::read_to_string(list.path()).unwrap();
+            assert!(text.contains("RUNNING"), "{text}");
+            let next = open_core(&rig.root, false);
+            assert_eq!(states(&next), [state], "{fault:?} {control} came back");
+            let text = std::fs::read_to_string(list.path()).unwrap();
+            assert!(!text.contains("RUNNING"), "{fault:?} {control}: {text}");
+            assert!(!note_path(&list).exists(), "the list has it now");
+        }
+    }
+}
+
+/// F06: with neither the list nor the note of the stop on disk, the reply must
+/// not look like a success, and a restart on that disk must not trade.
+#[test]
+fn a_stop_that_is_nowhere_on_disk_is_an_error_until_it_is_saved() {
+    let rig = Rig::new("stop-nowhere");
+    let list = RegistryFile::beside_ledger(&rig.store());
+    let id = running_bot(&rig.core).to_string();
+    SaveFault::Write.begin(&list);
+    block(&note_path(&list));
+    for attempt in ["first", "second"] {
+        let reply = send(&rig.core, Some(&id), "stop");
+        assert_eq!(reply["outcome"], "failure", "{attempt}: {reply}");
+        for part in ["is stopped", "do not restart the daemon"] {
+            assert!(reply.to_string().contains(part), "{part}: {reply}");
+        }
+        assert_eq!(states(&rig.core), ["stopped"], "{attempt}");
+    }
+    let next = open_core(&rig.root, false);
+    assert_eq!(states(&next), ["halted"], "nobody knows whether it may run");
+    let mut told = titles_after(&next, 1);
+    told.sort();
+    assert_eq!(told, ["Bot halted", "Bot list not saved"]);
+
+    // The trading loop goes on, and tries again on every tick.
+    rig.core.tick_once(now_ms());
+    assert_eq!(rig.core.health_json()["pumpErrors"], 0);
+    rig.core.look(now_ms());
+    assert_eq!(listed(&rig.core), ["Bot list not saved"]);
+    SaveFault::Write.end(&list);
+    std::fs::remove_dir_all(note_path(&list)).unwrap();
+    rig.core.tick_once(now_ms());
+    rig.core.look(now_ms());
+    assert!(listed(&rig.core).is_empty(), "{:?}", listed(&rig.core));
+    assert_eq!(send(&rig.core, Some(&id), "stop")["outcome"], "done");
+    assert_eq!(states(&open_core(&rig.root, false)), ["stopped"]);
+}
+
+/// F06: a bot that the engine halts by itself has nobody waiting for a reply.
+#[test]
+fn a_halt_by_the_engine_survives_a_restart_without_a_save() {
+    let temp = TempDir::new("engine-halt");
+    let store = temp.store();
+    let list = RegistryFile::beside_ledger(&store);
+    // An order of less than one lot cannot be placed, which halts the bot.
+    let mut bot = persisted_bot(1);
+    bot.spec.timeframe = ap_core::enums::Timeframe::M1;
+    bot.spec.size = BotSize::Fixed {
+        qty: "0.00000001".parse().unwrap(),
+    };
+    list.save(&[bot]).unwrap();
+    let core = open_core(temp.path(), true);
+    SaveFault::Write.begin(&list);
+    let start = now_ms();
+    for minute in 0..120 {
+        let price = if minute < 60 {
+            60_000 - 100 * minute
+        } else {
+            54_000 + 100 * (minute - 60)
+        };
+        let price = price.to_string().parse().unwrap();
+        let at = later(start, minute * 60_000);
+        core.ingest_trade("BTC/USD", price, "1".parse().unwrap(), at);
+        if states(&core) != ["running"] {
+            break;
+        }
+    }
+    assert_eq!(states(&core), ["halted"]);
+    core.look(now_ms());
+    let mut alerts = listed(&core);
+    alerts.sort();
+    assert_eq!(alerts, ["Bot halted", "Bot list not saved"]);
+    assert_eq!(core.health_json()["pumpErrors"], 0, "trading goes on");
+
+    SaveFault::Write.end(&list);
+    assert_eq!(states(&open_core(temp.path(), false)), ["halted"]);
+}
+
+/// F06: the reply to a request can be lost, so its sender repeats it.
+#[test]
+fn a_control_that_is_repeated_changes_nothing_and_succeeds() {
+    let rig = Rig::new("repeated");
+    let created = create_trend_bot(&rig.core);
+    let id = created["data"]["bot"]["id"].as_str().unwrap();
+    for (control, state) in [
+        ("start", "running"),
+        ("pause", "paused"),
+        ("resume", "running"),
+        ("halt", "halted"),
+        ("clear_halt", "paused"),
+        ("stop", "stopped"),
+    ] {
+        let first = send(&rig.core, Some(id), control);
+        assert_eq!(first["outcome"], "done", "{control}: {first}");
+        let params = json!({ "id": id, "control": control, "reason": "another reason" });
+        let again = rig.core.bots_control(&params);
+        assert_eq!(again["outcome"], "done", "{control}: {again}");
+        assert_eq!(again["data"], first["data"], "{control}");
+        assert!(again["text"].to_string().contains("already"), "{again}");
+        assert_eq!(states(&rig.core), [state]);
+    }
+    // Only the state that was asked for makes it a repetition.
+    let reply = send(&rig.core, Some(id), "start");
+    assert_eq!(reply["outcome"], "failure", "a stopped bot: {reply}");
+    create_trend_bot(&rig.core);
+    let bots = rig.core.bots_list()["data"]["bots"].clone();
+    let fresh = bots.as_array().unwrap().iter();
+    let mut fresh = fresh.filter(|bot| bot["state"] == "created");
+    let fresh = fresh.next().unwrap()["id"].as_str().unwrap();
+    let reply = send(&rig.core, Some(fresh), "pause");
+    assert_eq!(reply["outcome"], "failure", "a created bot: {reply}");
+}
+
+/// F06: the process can end between any two steps of a save.
+#[test]
+fn a_daemon_that_dies_during_a_save_starts_with_the_safer_list() {
+    let rig = Rig::new("save-dies");
+    let list = RegistryFile::beside_ledger(&rig.store());
+    let note = note_path(&list);
+    let restarted = || states(&open_core(&rig.root, false));
+    let created = create_trend_bot(&rig.core);
+    let id = created["data"]["bot"]["id"].as_str().unwrap();
+
+    // A start: its new list was half written, or it had replaced the old one.
+    std::fs::write(list.path().with_extension("json.tmp"), "{ \"version\"").unwrap();
+    assert_eq!(restarted(), ["created"]);
+    let mut started = list.load().unwrap();
+    started[0].state = BotState::Running;
+    list.save(&started).unwrap();
+    assert_eq!(restarted(), ["running"]);
+    let running = std::fs::read(list.path()).unwrap();
+
+    // A stop: it was noted, or the list had it before the note was gone.
+    assert_eq!(send(&rig.core, Some(id), "start")["outcome"], "done");
+    assert_eq!(send(&rig.core, Some(id), "pause")["outcome"], "done");
+    let paused = std::fs::read(list.path()).unwrap();
+    for (listed, noted) in [(&running, &paused), (&paused, &running)] {
+        std::fs::write(list.path(), listed).unwrap();
+        std::fs::write(&note, noted).unwrap();
+        assert_eq!(restarted(), ["paused"]);
+        assert!(!note.exists());
+    }
+
+    // The note was half written.
+    std::fs::write(list.path(), &running).unwrap();
+    std::fs::write(&note, "{ \"version\"").unwrap();
+    assert_eq!(restarted(), ["halted"]);
+}
+
 fn later(now: Timestamp, millis: i64) -> Timestamp {
     now.checked_add(SignedDuration::from_millis(millis))
         .unwrap()

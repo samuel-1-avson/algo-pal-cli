@@ -712,12 +712,17 @@ pub struct BotCreateParams {
     pub shadow: Vec<String>,
 }
 
-/// Result of [`METHOD_BOTS_CREATE`] and [`METHOD_BOTS_INFO`].
+/// Result of [`METHOD_BOTS_CREATE`], [`METHOD_BOTS_INFO`] and
+/// [`METHOD_BOTS_CONTROL`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotResponse {
     /// The bot.
     pub bot: BotView,
+    /// What the caller has to know about a stop that worked but could not be
+    /// saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// Parameters of [`METHOD_BOTS_INFO`].
@@ -790,6 +795,10 @@ pub struct EngineControlParams {
 pub struct EngineControlResponse {
     /// Ids the control changed.
     pub changed: Vec<String>,
+    /// What the caller has to know about a pause that worked but could not be
+    /// saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[cfg(test)]
@@ -828,7 +837,9 @@ mod tests {
             last_bar_at: Some("2026-12-10T12:34:00Z".to_owned()),
             halt_reason: None,
         };
-        let value = serde_json::to_value(BotResponse { bot }).expect("serializes");
+        let warning = None;
+        let value = serde_json::to_value(BotResponse { bot, warning }).expect("serializes");
+        assert!(value.get("warning").is_none(), "{value}");
         assert_eq!(value["bot"]["windowBars"], json!(2_000));
         assert_eq!(value["bot"]["barsSeen"], json!(7));
         assert_eq!(value["bot"]["lastBarAt"], json!("2026-12-10T12:34:00Z"));

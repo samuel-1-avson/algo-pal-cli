@@ -66,6 +66,8 @@ pub(super) enum Topic {
     Drawdown,
     /// The blackout window, when no calendar can check it.
     Blackout,
+    /// The bot list, when it cannot be saved.
+    BotList,
 }
 
 impl Topic {
@@ -79,6 +81,7 @@ impl Topic {
             Self::DailyLoss => "daily_loss".to_owned(),
             Self::Drawdown => "drawdown".to_owned(),
             Self::Blackout => "blackout".to_owned(),
+            Self::BotList => "bot_list".to_owned(),
         }
     }
 
@@ -121,7 +124,7 @@ impl Look {
         match topic {
             Topic::Bot(_) => self.bots_seen,
             Topic::DailyLoss | Topic::Drawdown | Topic::Blackout => self.account_seen,
-            Topic::Loop | Topic::Fault | Topic::Feed | Topic::History => true,
+            Topic::Loop | Topic::Fault | Topic::Feed | Topic::History | Topic::BotList => true,
         }
     }
 }
@@ -331,9 +334,9 @@ pub(super) fn blackout(risk: &RiskStatusResponse) -> Option<Condition> {
     })
 }
 
-/// What is wrong with the trading loop and the market feed. `stands_still` is the
-/// answer of [`Alerts::stands_still`], and `heard` is when the feed last brought
-/// anything.
+/// What is wrong with the trading loop, the market feed and the bot list on disk.
+/// `stands_still` is the answer of [`Alerts::stands_still`], and `heard` is when
+/// the feed last brought anything.
 pub(super) fn trouble(
     health: &Health,
     stands_still: bool,
@@ -391,6 +394,15 @@ pub(super) fn trouble(
             false,
             HISTORY_MISSING,
             title,
+            problem.clone(),
+        );
+    }
+    if let Some(problem) = &health.unsaved {
+        add(
+            Topic::BotList,
+            true,
+            1,
+            "Bot list not saved",
             problem.clone(),
         );
     }

@@ -271,6 +271,30 @@ warnings, or an expected price/webhook notification that never arrived.
    confirm a new event appears with the expected `webhookStatus` and
    `triggerCount` increments once per cooldown window.
 
+### R5 — The bot list cannot be saved
+
+Signals: the alert `Bot list not saved` (`bot_list`) in `daemon status` or
+`daemon health`, a `warning` in the reply to a stop, a pause or a halt, or a
+start that is refused with `the bot list could not be saved`.
+
+The daemon keeps its bots in `<ledger>.bots.json`. A stop, pause or halt works
+even when that file cannot be written. Nothing starts until it can.
+
+1. Read the alert text. It says which of the two cases you have:
+   - **A note keeps every stop.** The stops are in `<ledger>.bots.json.unsaved`
+     and hold after a restart.
+   - **Neither file could be written.** **Do not restart the daemon.** The stop
+     holds only while this process lives. If the disk recovers during a restart,
+     a stopped bot could trade again.
+2. Fix the cause: a full disk, a read-only folder, or another program that holds
+   the file. The daemon tries again on every tick, and the alert ends by itself.
+3. Repeat the stop if you are not sure that it arrived. Repeating is safe.
+4. After a restart, look at `algopal bots list`. A bot that the daemon was not
+   sure about is `halted`, with the reason in `algopal bots info <id>`. Use
+   `bots clear-halt` and then `bots resume` once you know that it should trade.
+5. Never delete the `.unsaved` file by hand. It is what keeps a stopped bot
+   stopped. The next save that works removes it.
+
 ---
 
 ## 3. Dry-run verification checklist
@@ -283,6 +307,7 @@ Run these against an isolated sandbox before relying on the runbooks:
 | R2 | `algopal daemon health --json` includes `feedLagS`, `http429Count`, `pumpFailing`, `lastPumpError`, `lastPumpErrorAt`, `ledger.appendP95UpperMs`; stop + start daemon keeps all keys. |
 | R3 | `algopal backup create --out <scratch>/bak`; `algopal backup restore --from <scratch>/bak --to <scratch>/restored`; `algopal audit verify --store <scratch>/restored/ledger.sqlite` exits `0`. |
 | R4 | `algopal alerts add` / `list` / `disable` / `enable` / `remove` / `events` round-trip; `doctor --json` lists `tokens.orphanedCount`; a sandbox daemon price alert fires exactly once per cooldown and records `webhookStatus: "DISABLED"` when webhooks are off. |
+| R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |
 
 Automated regression coverage lives in `crates/ap-cli/tests/doctor.rs`,
 `crates/ap-cli/tests/daemon_health.rs`, `crates/ap-cli/tests/price_alerts.rs`

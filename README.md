@@ -97,7 +97,7 @@ algopal bots start <BOT_ID> --store ./practice.sqlite
 algopal bots compare <BOT_ID> --store ./practice.sqlite
 ```
 
-The daemon pumps the paper venue every 250 ms, so paper orders fill only while a daemon (or the `engine`) owns the ledger. A `--store` path writes `<ledger>`, `<ledger>.bots.json`, `<ledger>.daemon.json`, and `<ledger>.daemon.out` beside the file you name.
+The daemon pumps the paper venue every 250 ms, so paper orders fill only while a daemon (or the `engine`) owns the ledger. A `--store` path writes `<ledger>`, `<ledger>.bots.json`, `<ledger>.daemon.json`, and `<ledger>.daemon.out` beside the file you name. While the bot list cannot be saved, there is also a `<ledger>.bots.json.unsaved`, which keeps stopped bots stopped over a restart.
 
 ## TUI preview
 

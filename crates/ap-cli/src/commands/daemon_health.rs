@@ -40,6 +40,9 @@ pub(super) struct Health {
     /// Which running bots lack bars from before they started or from a gap since,
     /// and why, for as long as they do.
     pub(super) history: Option<String>,
+    /// Why the bot list on disk is not the one the daemon runs, for as long as it
+    /// is not.
+    pub(super) unsaved: Option<String>,
     /// When the pump last completed a tick, the daemon's own liveness stamp.
     pub(super) last_tick_at: Option<Timestamp>,
 }
@@ -108,6 +111,21 @@ impl Health {
             }
         }
         self.history = problem;
+    }
+
+    /// Records whether the bot list could be saved, and logs a change.
+    ///
+    /// Like the history this is not a fault of a tick: the bots trade, or stand
+    /// still, as they should.
+    pub(super) fn unsaved(&mut self, problem: Option<String>) {
+        if self.unsaved != problem {
+            if let Some(reason) = &problem {
+                tracing::error!(%reason, "bot list");
+            } else {
+                tracing::info!("bot list saved again");
+            }
+        }
+        self.unsaved = problem;
     }
 }
 
