@@ -231,6 +231,7 @@ fn correlation_of(event: &LedgerEvent) -> Option<CorrelationId> {
         | LedgerEvent::IntentExpired { intent_id } => intent_id.as_ulid(),
         LedgerEvent::OrderSubmitted { order, .. } => order.id.as_ulid(),
         LedgerEvent::OrderAccepted { order_id, .. }
+        | LedgerEvent::OrderProgressed { order_id, .. }
         | LedgerEvent::OrderRejected { order_id, .. }
         | LedgerEvent::OrderCancelRequested { order_id, .. }
         | LedgerEvent::OrderCanceled { order_id }

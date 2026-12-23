@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use ap_core::enums::{Actor, OperationalMode, OrderSide, OrderType, TimeInForce};
-use ap_core::ledger::{BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel};
+use ap_core::ledger::{BookId, Budget, BudgetSubject, Epoch, KillSwitchLevel, OrderProgress};
 use ap_core::money::{Currency, Price, Qty};
 use ap_core::types::{Order, OrderIntent, RiskPolicy};
 use ap_core::{FillId, IntentId, OrderId};
@@ -435,6 +435,10 @@ pub struct OrderState {
     pub cancel_requested: bool,
     /// The venue's identifier, from `ORDER_ACCEPTED`.
     pub venue_order_id: Option<String>,
+    /// How far the order has come at the venue, from the last
+    /// `ORDER_PROGRESSED`. `None` when no entry said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<OrderProgress>,
     /// When the order was submitted.
     pub submitted_at: Timestamp,
     /// When the order last changed.

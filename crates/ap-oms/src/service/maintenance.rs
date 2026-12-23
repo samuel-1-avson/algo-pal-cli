@@ -221,11 +221,17 @@ impl OmsService {
 impl OmsService {
     /// Run the same venue-vs-ledger reconciliation as startup, on demand.
     ///
+    /// A print fills an order at once, and the next pump records the fill. What
+    /// the venue has reported is therefore recorded first; otherwise the ledger
+    /// would only be behind, not wrong.
+    ///
     /// # Errors
     ///
     /// The errors of the private reconcile: [`OmsError::Unreconciled`] when
-    /// the venue and ledger disagree, or store/projection read failures.
-    pub fn reconcile_now(&self) -> Result<(), OmsError> {
+    /// the venue and ledger disagree, or store/projection read failures; and
+    /// those of recording an event.
+    pub fn reconcile_now(&mut self) -> Result<(), OmsError> {
+        self.record_venue_events()?;
         self.reconcile()
     }
 

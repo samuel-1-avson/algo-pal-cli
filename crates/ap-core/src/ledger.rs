@@ -35,7 +35,7 @@ use crate::{
     enums::Actor,
     error::CoreError,
     ids::{AccountId, AgentId, BotId, CorrelationId, FillId, IntentId, OrderId},
-    money::{Currency, Money, Price},
+    money::{Currency, Money, Price, Qty},
     types::{Fill, Order, OrderIntent, RiskPolicy},
 };
 
@@ -266,6 +266,26 @@ pub struct Budget {
     pub expires_at: Option<Timestamp>,
 }
 
+/// How far a resting order has come at its venue, beyond what its fills say.
+///
+/// The paper venue is in memory. Without this record a restart would forget it,
+/// and the order would then trade elsewhere, or later, than it would have (F13).
+/// An absent field is one that the venue has not established.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderProgress {
+    /// Whether the stop has triggered. What is left of a stop-limit order then
+    /// works at its limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_triggered: bool,
+    /// The highest (sell) or lowest (buy) price since a trailing stop was placed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_extreme: Option<Price>,
+    /// The estimated quantity ahead of the order at its limit price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_ahead: Option<Qty>,
+}
+
 /// One fact about an account's trading state.
 ///
 /// The enum is `#[non_exhaustive]`: P5b adds bot-lifecycle and alert events.
@@ -387,6 +407,14 @@ pub enum LedgerEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         venue_order_id: Option<String>,
     },
+    /// A resting order came further without a fill: its stop triggered, its
+    /// trailing price moved, or its place in the queue did.
+    OrderProgressed {
+        /// The resting order.
+        order_id: OrderId,
+        /// How far it has come. This replaces what an earlier entry said.
+        progress: OrderProgress,
+    },
     /// The venue rejected the order.
     OrderRejected {
         /// Rejected order.
@@ -480,6 +508,7 @@ impl LedgerEvent {
             Self::IntentExpired { .. } => "INTENT_EXPIRED",
             Self::OrderSubmitted { .. } => "ORDER_SUBMITTED",
             Self::OrderAccepted { .. } => "ORDER_ACCEPTED",
+            Self::OrderProgressed { .. } => "ORDER_PROGRESSED",
             Self::OrderRejected { .. } => "ORDER_REJECTED",
             Self::OrderCancelRequested { .. } => "ORDER_CANCEL_REQUESTED",
             Self::OrderCanceled { .. } => "ORDER_CANCELED",
@@ -749,6 +778,18 @@ mod tests {
                 order_id,
                 venue_order_id: None,
             },
+            LedgerEvent::OrderProgressed {
+                order_id,
+                progress: OrderProgress {
+                    stop_triggered: true,
+                    trailing_extreme: Some("101000.5".parse().unwrap()),
+                    queue_ahead: Some("0.25".parse().unwrap()),
+                },
+            },
+            LedgerEvent::OrderProgressed {
+                order_id,
+                progress: OrderProgress::default(),
+            },
             LedgerEvent::OrderRejected {
                 order_id,
                 reason: "post-only would cross".to_owned(),
@@ -793,7 +834,7 @@ mod tests {
         let mut kinds: Vec<&str> = samples.iter().map(LedgerEvent::kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        assert_eq!(kinds.len(), 25, "one sample per variant");
+        assert_eq!(kinds.len(), 26, "one sample per variant");
 
         for event in samples {
             let json = serde_json::to_value(&event).unwrap();
@@ -826,6 +867,25 @@ mod tests {
         .unwrap();
         assert_eq!(rolled["tradingDay"], "2026-03-08");
         assert_eq!(rolled["startOfDayEquity"]["amount"], "1");
+    }
+
+    #[test]
+    fn order_progress_only_carries_what_is_known() {
+        let event = |progress| LedgerEvent::OrderProgressed {
+            order_id: OrderId::from_parts(2, 2).unwrap(),
+            progress,
+        };
+        let known = serde_json::to_value(event(OrderProgress {
+            trailing_extreme: Some("66000".parse().unwrap()),
+            ..OrderProgress::default()
+        }))
+        .unwrap();
+        assert_eq!(
+            known["progress"],
+            serde_json::json!({"trailingExtreme": "66000"})
+        );
+        let unknown = serde_json::to_value(event(OrderProgress::default())).unwrap();
+        assert_eq!(unknown["progress"], serde_json::json!({}));
     }
 
     #[test]

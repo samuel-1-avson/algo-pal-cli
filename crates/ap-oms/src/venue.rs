@@ -255,8 +255,11 @@ pub struct OpenOrder {
     pub symbol: String,
     /// Direction of the order.
     pub side: OrderSide,
-    /// Execution instruction.
+    /// Execution instruction. A stop-limit order whose stop has triggered is a
+    /// limit order; see [`stop_triggered`](Self::stop_triggered).
     pub order_type: OrderType,
+    /// Whether this is a stop-limit order whose stop has triggered.
+    pub stop_triggered: bool,
     /// The submitted quantity; never changes.
     pub qty: Qty,
     /// Quantity filled so far.

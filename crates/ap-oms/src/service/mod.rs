@@ -19,6 +19,7 @@
 //! confirm  -> TTL check -> fresh quote and book -> rebuilt portfolio
 //!          -> risk re-check -> INTENT_CONFIRMED -> venue submit -> ORDER_SUBMITTED
 //! pump     -> ORDER_ACCEPTED / ORDER_FILLED + FEE_CHARGED / ORDER_CANCELED / ORDER_EXPIRED
+//!          -> ORDER_PROGRESSED for what else a resting order must not forget (F13)
 //! ```
 //!
 //! `confirm` never reuses the preview's quote or risk evaluation: a price that

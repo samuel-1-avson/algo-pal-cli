@@ -191,6 +191,7 @@ fn check_ledger(account: AccountId, ledger: &EpochState) -> Result<(), ValidateE
             });
         }
         check_order_quantities(account, *order_id, order)?;
+        check_order_progress(account, *order_id, order)?;
     }
     Ok(())
 }
@@ -232,5 +233,32 @@ fn check_order_quantities(
             book: order.book,
             what,
         })
+    })
+}
+
+/// Requires a positive trailing price and a queue that is not negative, as
+/// `ORDER_PROGRESSED` does.
+fn check_order_progress(
+    account: AccountId,
+    order_id: OrderId,
+    order: &OrderState,
+) -> Result<(), ValidateError> {
+    let Some(progress) = order.progress else {
+        return Ok(());
+    };
+    let what = if progress
+        .trailing_extreme
+        .is_some_and(|extreme| !extreme.is_positive())
+    {
+        format!("order {order_id} has a trailing price that is not positive")
+    } else if progress.queue_ahead.is_some_and(|qty| qty.is_negative()) {
+        format!("order {order_id} has a negative quantity ahead of it")
+    } else {
+        return Ok(());
+    };
+    Err(ValidateError::Ledger {
+        account,
+        book: order.book,
+        what,
     })
 }

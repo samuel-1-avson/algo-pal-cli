@@ -500,7 +500,7 @@ async fn governance(core: Arc<Core>) {
 /// Execute one cycle of the governance jobs and emit their metrics.
 fn run_governance(core: &Core) {
     run_governance_job(core, "daily_reconciliation", |core| {
-        let service = core
+        let mut service = core
             .service
             .lock()
             .map_err(|_| "the ledger lock is poisoned".to_owned())?;

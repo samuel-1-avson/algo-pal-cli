@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use ap_config::secrets::SecretStore;
-use ap_core::{Clock, LedgerEvent, WallClock};
+use ap_core::{Clock, LedgerEvent, OrderProgress, WallClock};
 use ap_store::export::{
     AUDIT_SIGNING_KEY_NAME, BundleError, export_audit_bundle, parse_signing_key,
 };
@@ -419,6 +419,9 @@ fn summary(event: &LedgerEvent) -> String {
             fill.id, fill.order_id, fill.symbol, fill.qty, fill.fill_price, fill.fee_usd
         ),
         LedgerEvent::OrderAccepted { order_id, .. } => format!("order {order_id} accepted"),
+        LedgerEvent::OrderProgressed { order_id, progress } => {
+            format!("order {order_id} {}", progress_words(progress))
+        }
         LedgerEvent::OrderRejected { order_id, reason } => {
             format!("order {order_id} rejected: {reason}")
         }
@@ -451,6 +454,27 @@ fn summary(event: &LedgerEvent) -> String {
         }
         LedgerEvent::IntentApproved { intent_id } => format!("intent {intent_id} approved"),
         _ => event.kind().to_owned(),
+    }
+}
+
+/// What an `ORDER_PROGRESSED` entry says about its order.
+fn progress_words(progress: &OrderProgress) -> String {
+    let facts: Vec<String> = [
+        progress.stop_triggered.then(|| "stop triggered".to_owned()),
+        progress
+            .trailing_extreme
+            .map(|price| format!("best price {price}")),
+        progress
+            .queue_ahead
+            .map(|qty| format!("{qty} ahead in the queue")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if facts.is_empty() {
+        "resting".to_owned()
+    } else {
+        facts.join(", ")
     }
 }
 

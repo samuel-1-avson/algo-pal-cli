@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use ap_core::enums::{Actor, OperationalMode, OrderSide};
 use ap_core::ledger::{
     BookId, Budget, BudgetSubject, Epoch, INTENT_TTL_MS, KillSwitchLevel, LedgerEntry, LedgerEvent,
+    OrderProgress,
 };
 use ap_core::money::{Currency, MAX_PRICE_SCALE, Money, Price, Qty};
 use ap_core::types::{Fill, Order, OrderIntent, RiskPolicy};
@@ -303,6 +304,8 @@ enum IntentStep {
 enum OrderStep {
     /// `ORDER_ACCEPTED`, with the venue's id.
     Accept(Option<String>),
+    /// `ORDER_PROGRESSED`.
+    Progress(OrderProgress),
     /// `ORDER_REJECTED`.
     Reject,
     /// `ORDER_CANCEL_REQUESTED`.
@@ -375,6 +378,10 @@ impl<'a> Planner<'a> {
                 order_id,
                 venue_order_id,
             } => self.order_step(*order_id, OrderStep::Accept(venue_order_id.clone())),
+            LedgerEvent::OrderProgressed { order_id, progress } => {
+                self.progress_amounts(progress)?;
+                self.order_step(*order_id, OrderStep::Progress(*progress))
+            }
             LedgerEvent::OrderRejected { order_id, .. } => {
                 self.order_step(*order_id, OrderStep::Reject)
             }
@@ -1017,11 +1024,27 @@ impl<'a> Planner<'a> {
             phase: OrderPhase::Submitted,
             cancel_requested: false,
             venue_order_id: None,
+            progress: None,
             submitted_at: self.entry.at,
             updated_at: self.entry.at,
             origin: intent.created_by.or(Some(self.entry.actor)),
         };
         Ok(vec![Change::Order(order.id, Box::new(state))])
+    }
+
+    /// Requires a positive trailing price and a queue that is not negative.
+    fn progress_amounts(&self, progress: &OrderProgress) -> Result<(), ProjectionError> {
+        if let Some(extreme) = progress.trailing_extreme
+            && !extreme.is_positive()
+        {
+            return Err(ProjectionError::NonPositivePrice {
+                seq: self.seq(),
+                what: "progress.trailing_extreme",
+                price: extreme.amount(),
+            });
+        }
+        let queue = progress.queue_ahead.map_or(Decimal::ZERO, Qty::amount);
+        self.not_negative("progress.queue_ahead", queue)
     }
 
     /// Plans every order event except submission and fills.
@@ -1046,6 +1069,11 @@ impl<'a> Planner<'a> {
             OrderStep::Accept(venue_order_id) if from == OrderPhase::Submitted => {
                 next.phase = OrderPhase::Accepted;
                 next.venue_order_id = venue_order_id;
+            }
+            OrderStep::Progress(progress)
+                if from.accepts_fills() && goes_on(order.side, order.progress, progress) =>
+            {
+                next.progress = Some(progress);
             }
             // A venue refusal before any fill, before or after acceptance (B-55 (a)).
             OrderStep::Reject if matches!(from, OrderPhase::Submitted | OrderPhase::Accepted) => {
@@ -1286,4 +1314,19 @@ impl<'a> Planner<'a> {
             Change::Fill(fill_id, Box::new(next)),
         ])
     }
+}
+
+/// Whether `next` can follow `known` for an order on `side`: a stop that has
+/// triggered stays triggered, and a trailing price only gets better.
+fn goes_on(side: OrderSide, known: Option<OrderProgress>, next: OrderProgress) -> bool {
+    let Some(known) = known else {
+        return true;
+    };
+    let no_worse = match (known.trailing_extreme, next.trailing_extreme) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(best), Some(price)) if side == OrderSide::Buy => price <= best,
+        (Some(best), Some(price)) => price >= best,
+    };
+    no_worse && (next.stop_triggered || !known.stop_triggered)
 }

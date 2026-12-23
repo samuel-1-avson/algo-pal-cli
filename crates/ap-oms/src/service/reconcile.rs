@@ -3,11 +3,13 @@
 //! Rehydration puts every still-live ledger order back at the venue. This step
 //! then proves the two agree before the service is handed to callers: every
 //! order the venue holds must match the ledger's record of it, and every order
-//! the ledger calls resting must be at the venue. Any disagreement is a typed
+//! the ledger calls live must be at the venue. Any disagreement is a typed
 //! [`OmsError::Unreconciled`] refusal — the service does not open on drift.
+//!
+//! An order that was executing when the last process ended is at the venue again,
+//! but on its way: the venue shows it once it is accepted.
 
-use std::collections::BTreeSet;
-
+use ap_core::Price;
 use ap_core::enums::{OrderType, TimeInForce};
 use ap_core::types::Order;
 use ap_store::projection::OrderState;
@@ -23,18 +25,15 @@ impl OmsService {
     ///
     /// # Errors
     ///
-    /// [`OmsError::Unreconciled`] listing every mismatch, or a store error
-    /// when the ledger cannot be read.
+    /// [`OmsError::Unreconciled`] listing every mismatch, or
+    /// [`OmsError::AccountNotOpen`].
     pub(super) fn reconcile(&self) -> Result<(), OmsError> {
         let account = self.account_state()?;
-        let submitted = self.submitted_orders()?;
         let open = self.venue.open_orders();
         let mut drift = Vec::new();
-        let mut seen = BTreeSet::new();
 
         for venue_order in &open {
-            seen.insert(venue_order.order_id);
-            let Some(order) = submitted.get(&venue_order.order_id) else {
+            let Some(order) = self.orders.get(&venue_order.order_id) else {
                 drift.push(Drift {
                     order_id: venue_order.order_id,
                     detail: "the venue holds an order the ledger has no submission for".to_owned(),
@@ -58,7 +57,10 @@ impl OmsService {
         }
 
         for (order_id, state) in &account.ledger.orders {
-            if state.phase.accepts_fills() && !state.cancel_requested && !seen.contains(order_id) {
+            if state.phase.accepts_fills()
+                && !state.cancel_requested
+                && !self.venue.holds(*order_id)
+            {
                 drift.push(Drift {
                     order_id: *order_id,
                     detail: "the ledger calls the order live but the venue does not hold it"
@@ -107,10 +109,11 @@ fn identity_issues(venue_order: &OpenOrder, order: &Order, state: &OrderState) -
             venue_order.side, order.side
         ));
     }
-    if venue_order.order_type != order.order_type {
+    let (expected_type, _) = working_terms(venue_order, order);
+    if venue_order.order_type != expected_type {
         issues.push(format!(
-            "order type is {:?} but the ledger says {:?}",
-            venue_order.order_type, order.order_type
+            "order type is {:?} but the ledger says {expected_type:?}",
+            venue_order.order_type
         ));
     }
     if venue_order.client_order_id != order.client_order_id {
@@ -120,6 +123,16 @@ fn identity_issues(venue_order: &OpenOrder, order: &Order, state: &OrderState) -
         ));
     }
     issues
+}
+
+/// The type and the stop price the venue must show for `order`: those it was
+/// submitted with, or those of a limit order once its stop has triggered.
+fn working_terms(venue_order: &OpenOrder, order: &Order) -> (OrderType, Option<Price>) {
+    if venue_order.stop_triggered && order.order_type == OrderType::StopLimit {
+        (OrderType::Limit, None)
+    } else {
+        (order.order_type, order.stop_price)
+    }
 }
 
 /// The execution terms and remaining quantity of an order.
@@ -163,13 +176,14 @@ fn terms_issues(
             venue_order.trailing_distance_bps, order.trailing_distance_bps
         ));
     }
+    let (_, expected_stop) = working_terms(venue_order, order);
     if order.trailing_distance_bps.is_none()
         && matches!(order.order_type, OrderType::StopLoss | OrderType::StopLimit)
-        && venue_order.stop_price != order.stop_price
+        && venue_order.stop_price != expected_stop
     {
         issues.push(format!(
-            "stop price is {:?} but the ledger says {:?}",
-            venue_order.stop_price, order.stop_price
+            "stop price is {:?} but the ledger says {expected_stop:?}",
+            venue_order.stop_price
         ));
     }
     // Ledger state counts fills from the whole life of the order, including

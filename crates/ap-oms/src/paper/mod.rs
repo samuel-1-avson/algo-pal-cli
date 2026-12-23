@@ -77,7 +77,7 @@ use std::collections::BTreeMap;
 
 use ap_core::OrderId;
 use ap_core::enums::{OrderSide, OrderType, TimeInForce};
-use ap_core::ledger::BookId;
+use ap_core::ledger::{BookId, OrderProgress};
 use ap_core::money::{Money, Price, Qty};
 use jiff::Timestamp;
 
@@ -131,6 +131,8 @@ struct RestingOrder {
     /// The trigger and trailing extreme of an armed stop; `None` for every
     /// other order and after the stop triggers.
     stop: Option<stops::StopState>,
+    /// Whether this was a stop-limit order until its stop triggered.
+    stop_triggered: bool,
     /// When a requested cancel becomes effective, if any.
     cancel_at: Option<Timestamp>,
     /// A replacement waiting for its effective instant, if any.
@@ -221,6 +223,12 @@ impl PaperVenue {
         pending || open
     }
 
+    /// Whether the venue still has the order: waiting for acceptance, or resting.
+    #[must_use]
+    pub fn holds(&self, order_id: OrderId) -> bool {
+        self.pending.contains_key(&order_id) || self.open.contains_key(&order_id)
+    }
+
     /// Replaces what the venue believes each book holds, by book and symbol.
     ///
     /// Only reduce-only orders read it: they fill up to the position and no
@@ -291,6 +299,12 @@ impl PaperVenue {
     /// would have if nothing had restarted (AP-009). `request.qty` is the
     /// quantity still unfilled.
     ///
+    /// `progress` is how far the order had come (F13): whether its stop had
+    /// triggered, its trailing price and its place in the queue. Without a known
+    /// place the order goes behind what the book shows at its limit now. A `GTD`
+    /// order that ran out in the meantime is taken back as well, and ends on the
+    /// next [`advance`](Self::advance), at `at`.
+    ///
     /// # Errors
     ///
     /// The validation errors of [`submit`](ExecutionVenue::submit);
@@ -299,21 +313,27 @@ impl PaperVenue {
     /// [`VenueError::DuplicateClientOrderId`].
     pub fn restore(
         &mut self,
-        request: SubmitRequest,
+        mut request: SubmitRequest,
         order_id: OrderId,
+        progress: OrderProgress,
         at: Timestamp,
     ) -> Result<(), VenueError> {
-        validate_request(&request, at)?;
+        validate_request(&request, request.expires_at.map_or(at, |end| end.min(at)))?;
         self.refuse_duplicate(&request, order_id)?;
+        let stop_triggered = progress.stop_triggered && request.order_type == OrderType::StopLimit;
+        if stop_triggered {
+            request.order_type = OrderType::Limit;
+            request.stop_price = None;
+        }
         let stop = if stops::is_stop(request.order_type) {
-            Some(stops::arm(&request)?)
+            Some(stops::resume(&request, progress.trailing_extreme)?)
         } else {
             None
         };
         let queue_ahead = match request.limit_price {
-            Some(price) if stop.is_none() => {
-                self.book.level_qty(&request.symbol, request.side, price)
-            }
+            Some(price) if stop.is_none() => progress
+                .queue_ahead
+                .unwrap_or_else(|| self.book.level_qty(&request.symbol, request.side, price)),
             None if stop.is_none() => {
                 return Err(VenueError::InvalidOrder {
                     reason: "an order without a limit or a trigger cannot rest",
@@ -333,6 +353,7 @@ impl PaperVenue {
                 filled_qty: Qty::ZERO,
                 queue_ahead,
                 stop,
+                stop_triggered,
                 cancel_at: None,
                 amend: None,
             },
@@ -605,7 +626,10 @@ impl PaperVenue {
             if tif::gtd_due(order.request.expires_at, now)
                 && let Some(expires_at) = order.request.expires_at
             {
-                consider(expires_at, *order_id, ActionKind::Expire);
+                // An order taken back after a restart may have run out before it.
+                // It ends when the venue has it again, not earlier (AP-009).
+                let due_at = expires_at.max(order.accepted_at);
+                consider(due_at, *order_id, ActionKind::Expire);
             }
         }
         best
@@ -630,6 +654,7 @@ impl PaperVenue {
             filled_qty: Qty::ZERO,
             queue_ahead: Qty::ZERO,
             stop: None,
+            stop_triggered: false,
             cancel_at: pending.cancel_at,
             amend: pending.amend,
         };
@@ -664,6 +689,7 @@ impl PaperVenue {
         order.remaining = remaining;
         order.queue_ahead = Qty::ZERO;
         order.stop = None;
+        order.stop_triggered = false;
         self.activate(&mut order, at)
     }
 
@@ -906,6 +932,7 @@ impl PaperVenue {
             _ => &book.bids,
         };
         if was_stop_limit {
+            order.stop_triggered = true;
             order.request.order_type = OrderType::Limit;
             let Some(limit) = order.request.limit_price else {
                 return Err(VenueError::InvalidOrder {
@@ -1106,6 +1133,7 @@ impl ExecutionVenue for PaperVenue {
                 symbol: order.request.symbol.clone(),
                 side: order.request.side,
                 order_type: order.request.order_type,
+                stop_triggered: order.stop_triggered,
                 qty: order.request.qty,
                 filled_qty: order.filled_qty,
                 remaining: order.remaining,

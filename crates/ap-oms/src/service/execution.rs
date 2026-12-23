@@ -2,15 +2,17 @@
 //! mapping of venue events to ledger entries.
 
 use ap_core::OrderId;
-use ap_core::enums::Actor;
-use ap_core::ledger::LedgerEvent;
+use ap_core::enums::{Actor, OrderType};
+use ap_core::ledger::{LedgerEvent, OrderProgress};
 use ap_core::types::Fill;
 use ap_store::projection::OrderPhase;
 
 use jiff::Timestamp;
 use rust_decimal::Decimal;
 
-use crate::venue::{ExecutionVenue, FillDraft, L2Book, TradePrint, VenueError, VenueEvent};
+use crate::venue::{
+    ExecutionVenue, FillDraft, L2Book, OpenOrder, TradePrint, VenueError, VenueEvent,
+};
 
 use super::OmsService;
 use super::commit::{book_of, check_actor_book, truncate};
@@ -193,6 +195,9 @@ impl OmsService {
     /// of a partly filled order is recorded as a cancel.
     /// Each entry's `at` is the venue event's own instant, never `now`.
     ///
+    /// What the prints since the last call did to an order without filling it
+    /// follows as `ORDER_PROGRESSED`, at `now`: at most one for each order.
+    ///
     /// # Errors
     ///
     /// [`OmsError::Venue`] when `advance` fails; the append errors of the private
@@ -205,7 +210,47 @@ impl OmsService {
         self.venue.advance(now)?;
         let events = self.record_venue_events()?;
         self.release_finished_flattens();
+        self.record_progress(now)?;
         Ok(events)
+    }
+
+    /// Records how far each resting order has come, where the ledger does not say
+    /// so yet (F13).
+    ///
+    /// The venue is in memory. A process that ends without this record would lose
+    /// a trailing price, a trigger or a place in the queue, and the next one would
+    /// trade the order elsewhere or later. An order that a cancel was requested
+    /// for does not come back, so nothing about it is recorded.
+    fn record_progress(&mut self, now: Timestamp) -> Result<(), OmsError> {
+        let account = self.account_state()?;
+        let mut entries = Vec::new();
+        for resting in self.venue.open_orders() {
+            let Some(state) = account.ledger.orders.get(&resting.order_id) else {
+                continue;
+            };
+            let progress = progress_of(&resting);
+            let recorded = state.progress.map_or_else(
+                || progress == OrderProgress::default(),
+                |known| known == progress,
+            );
+            if recorded || state.cancel_requested || !state.phase.accepts_fills() {
+                continue;
+            }
+            entries.push(self.prepare(
+                Actor::System,
+                state.book,
+                LedgerEvent::OrderProgressed {
+                    order_id: resting.order_id,
+                    progress,
+                },
+                None,
+                now,
+            )?);
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.commit_batch(&entries)
     }
 
     /// Tells the venue what every book holds, so that it can stop a reduce-only
@@ -241,7 +286,7 @@ impl OmsService {
     /// loses a fill (AP-006). An event the ledger itself refuses would be
     /// refused again every time, so it is dropped and reported instead of
     /// holding back the events behind it.
-    fn record_venue_events(&mut self) -> Result<Vec<VenueEvent>, OmsError> {
+    pub(super) fn record_venue_events(&mut self) -> Result<Vec<VenueEvent>, OmsError> {
         self.outbox.extend(self.venue.drain());
         let mut recorded = Vec::new();
         let mut refused = None;
@@ -425,6 +470,15 @@ impl OmsService {
             )?);
         }
         self.commit_batch(&entries)
+    }
+}
+
+/// How far a resting order has come. An armed stop is in no queue.
+fn progress_of(resting: &OpenOrder) -> OrderProgress {
+    OrderProgress {
+        stop_triggered: resting.stop_triggered,
+        trailing_extreme: resting.trailing_extreme,
+        queue_ahead: (resting.order_type == OrderType::Limit).then_some(resting.queue_ahead),
     }
 }
 

@@ -197,6 +197,33 @@ fn an_order_filled_beyond_its_quantity_is_rejected() {
 }
 
 #[test]
+fn an_order_that_came_an_impossible_way_is_rejected() {
+    for (progress, reason) in [
+        (json!({"trailingExtreme": "0"}), "not positive"),
+        (json!({"queueAhead": "-1"}), "ahead of it"),
+    ] {
+        let mut value = healthy();
+        let order = open_order(&value);
+        account_state_mut(&mut value)["ledger"]["orders"][&order]["progress"] = progress;
+        let shown = rejection(value).to_string();
+        assert!(shown.contains(&order) && shown.contains(reason), "{shown}");
+    }
+}
+
+/// A snapshot from before the field existed has no `progress`, and none is written
+/// for an order that has made none, so its bytes do not change either.
+#[test]
+fn an_order_without_progress_looks_as_it_always_did() {
+    let value = healthy();
+    let order = open_order(&value);
+    let stored = &account_state(&value)["ledger"]["orders"][&order];
+    assert!(stored.get("progress").is_none(), "{stored}");
+    deserialize(value)
+        .validate()
+        .expect("an older snapshot stays valid");
+}
+
+#[test]
 fn an_order_for_an_unknown_book_is_rejected() {
     let mut value = healthy();
     let order = open_order(&value);

@@ -20,5 +20,6 @@ pub use ids::{
 };
 pub use ledger::{
     BookId, Budget, BudgetSubject, Epoch, INTENT_TTL_MS, KillSwitchLevel, LedgerEntry, LedgerEvent,
+    OrderProgress,
 };
 pub use money::{Currency, Money, Price, Qty};

@@ -7,13 +7,16 @@
 //! never be cancelled — the projection says it is working while the venue
 //! holds nothing.
 //!
-//! Rehydration reads the terms from the `ORDER_SUBMITTED` payload (the
-//! projection carries no order terms), and the book and authoritative phase
-//! from the restored projection. What happens next depends on how far the order
+//! Rehydration takes the terms from the `ORDER_SUBMITTED` payload (the
+//! projection carries no order terms), which the service has indexed by then, and
+//! the book and authoritative phase from the restored projection. What happens next depends on how far the order
 //! had come (AP-009):
 //!
-//! - an order the venue had accepted and that was resting is put back as resting;
-//! - any other order was still on its way, and is submitted again.
+//! - an order the venue had accepted and that was resting is put back as resting,
+//!   where `ORDER_PROGRESSED` says it was (F13);
+//! - any other order was still on its way, or was executing, and is submitted
+//!   again. A stop that has filled in part has fired: the rest of it is a market
+//!   order now, whatever the price has done since.
 //!
 //! Both happen at the resume instant: the clock the caller opened with, and never
 //! before the last entry in the log. An order keeps its original submission time
@@ -27,17 +30,23 @@
 //! # Persisted order terms
 //!
 //! `ORDER_SUBMITTED` stores a trailing stop's distance and a `GTD` order's
-//! expiry (T-03), so both come back with their recorded terms. A trailing stop
-//! resumes from the first print after the restart (its prior extreme is not
-//! persisted). A GTD order from an older log written before the expiry was
-//! persisted cannot be rebuilt without guessing and is skipped with a reason.
-
-use std::collections::BTreeMap;
+//! expiry (T-03), so both come back with their recorded terms. A GTD order that
+//! ran out while no process was there comes back too, and expires at the resume
+//! instant. One from an older log written before the expiry was persisted cannot
+//! be rebuilt without guessing and is skipped with a reason.
+//!
+//! # What is not known
+//!
+//! A log from before `ORDER_PROGRESSED` does not say how far a resting order had
+//! come. Such a trailing stop resumes from the first print after the restart, and
+//! such a limit order goes behind what the book shows at its price. The same holds
+//! for the prints that a process saw after its last pump: at most a quarter of a
+//! second of them at the daemon's pace.
 
 use ap_core::OrderId;
 use ap_core::Qty;
 use ap_core::enums::{OrderType, TimeInForce};
-use ap_core::ledger::{BookId, LedgerEvent};
+use ap_core::ledger::{BookId, OrderProgress};
 use ap_core::types::Order;
 
 use ap_store::projection::OrderState;
@@ -48,9 +57,6 @@ use super::OmsService;
 use super::commit::truncate;
 use super::error::OmsError;
 use crate::venue::{ExecutionVenue, SubmitRequest, TrailingStop};
-
-/// How many log rows [`OmsService::rehydrate`] reads per page.
-const PAGE: usize = 1024;
 
 /// One still-live order that a reopened service could not re-register.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,10 +83,9 @@ pub struct SkippedOrder {
 /// # Persisted terms
 ///
 /// A trailing stop's distance and a `GTD` order's expiry are persisted on
-/// `ORDER_SUBMITTED` (T-03), so both restore with their recorded terms. A
-/// trailing stop starts its extreme from the first print after the restart; a
-/// `GTD` order from a legacy log with no persisted expiry is still skipped
-/// rather than guessed.
+/// `ORDER_SUBMITTED` (T-03), so both restore with their recorded terms, and
+/// `ORDER_PROGRESSED` says how far an order had come (F13). A `GTD` order from a
+/// legacy log with no persisted expiry is still skipped rather than guessed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rehydrated {
     /// The orders the venue took back, in id order.
@@ -93,25 +98,23 @@ impl OmsService {
     /// Re-registers every order the restored projection calls live with the
     /// venue.
     ///
-    /// The log is the source of terms: the first `ORDER_SUBMITTED` for an order
-    /// id wins, which makes a repeated submission idempotent. The projection is
-    /// the source of the book and the authoritative phase, so a terminal order
+    /// The index of submitted orders is the source of terms. An order id has one
+    /// submission: the projection refuses a log with a second one. The projection
+    /// is the source of the book and the authoritative phase, so a terminal order
     /// is never re-registered. A venue refusal becomes a [`SkippedOrder`]; only
-    /// a store failure aborts the reopen.
+    /// an account that is not open aborts the reopen.
     pub(super) fn rehydrate(&mut self) -> Result<Rehydrated, OmsError> {
-        let submitted = self.submitted_orders()?;
-        let mut live = Vec::new();
-        {
-            let account = self.account_state()?;
-            for (order_id, order) in submitted {
-                let Some(state) = account.ledger.orders.get(&order_id) else {
-                    continue;
-                };
-                if state.phase.is_open() {
-                    live.push((order_id, state.clone(), order));
-                }
-            }
-        }
+        let live: Vec<_> = self
+            .account_state()?
+            .ledger
+            .orders
+            .iter()
+            .filter(|(_, state)| state.phase.is_open())
+            .filter_map(|(order_id, state)| {
+                let order = self.orders.get(order_id)?;
+                Some((*order_id, state.clone(), order.clone()))
+            })
+            .collect();
 
         let resumed_at = self.resumed_at()?;
         let mut rehydrated = Rehydrated::default();
@@ -125,13 +128,21 @@ impl OmsService {
                 });
                 continue;
             }
-            let request = match submit_request(state.book, &order, state.filled_qty) {
+            let mut request = match submit_request(state.book, &order, state.filled_qty) {
                 Ok(request) => request,
                 Err(reason) => {
                     rehydrated.skipped.push(SkippedOrder { order_id, reason });
                     continue;
                 }
             };
+            let progress = progress_of(&state, &order);
+            if progress.stop_triggered && request.order_type == OrderType::StopLoss {
+                request.order_type = OrderType::Market;
+                request.stop_price = None;
+                request.trailing = None;
+                request.time_in_force = TimeInForce::Gtc;
+                request.expires_at = None;
+            }
             // The venue holds no book after a restart; feed the latest one the
             // quote source has, exactly as `confirm` does. A source with no
             // book for the symbol leaves the venue to refuse with `NoBook`.
@@ -143,7 +154,7 @@ impl OmsService {
                 continue;
             }
             let returned = if was_resting(&state, &request) {
-                self.venue.restore(request, order_id, resumed_at)
+                self.venue.restore(request, order_id, progress, resumed_at)
             } else {
                 self.venue.submit(request, order_id, resumed_at).map(drop)
             };
@@ -167,37 +178,19 @@ impl OmsService {
             .opened_at
             .map_or(last, |opened| truncate(opened).max(last)))
     }
+}
 
-    /// Every order id with its first `ORDER_SUBMITTED` payload in the log.
-    ///
-    /// The first submission wins: a repeated id is the same order, so later
-    /// entries must not overwrite the terms the projection was built from.
-    pub(super) fn submitted_orders(&self) -> Result<BTreeMap<OrderId, Order>, OmsError> {
-        let mut orders = BTreeMap::new();
-        let mut from = 1_u64;
-        loop {
-            let page = self.store.read_range(from, PAGE)?;
-            if page.is_empty() {
-                break;
-            }
-            let last = page.last().map_or(from, |stored| stored.seq);
-            let count = page.len();
-            for stored in &page {
-                if let LedgerEvent::OrderSubmitted { order, .. } = &stored.entry.event {
-                    orders
-                        .entry(order.id)
-                        .or_insert_with(|| order.as_ref().clone());
-                }
-            }
-            from = last.checked_add(1).ok_or(OmsError::Overflow {
-                what: "rehydration cursor",
-            })?;
-            if count < PAGE {
-                break;
-            }
-        }
-        Ok(orders)
+/// How far the order had come when the last process ended.
+///
+/// Only a stop that has triggered fills. The process may have ended between that
+/// fill and the entry that names the trigger, so the fill counts as well.
+fn progress_of(state: &OrderState, order: &Order) -> OrderProgress {
+    let mut progress = state.progress.unwrap_or_default();
+    let is_stop = matches!(order.order_type, OrderType::StopLoss | OrderType::StopLimit);
+    if is_stop && state.filled_qty.is_positive() {
+        progress.stop_triggered = true;
     }
+    progress
 }
 
 /// Whether the order was waiting at the venue when the last process ended.

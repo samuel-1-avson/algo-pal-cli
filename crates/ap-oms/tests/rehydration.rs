@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ap_core::enums::{Actor, OrderSide, OrderType, TimeInForce};
 use ap_core::instruments::InstrumentRegistry;
-use ap_core::ledger::BookId;
+use ap_core::ledger::{BookId, OrderProgress};
 use ap_core::money::{Price, Qty};
 use ap_core::types::{MarketQuote, RiskPolicy};
 use ap_core::{AccountId, IntentId, OrderId};
@@ -592,6 +592,7 @@ fn g_an_open_venue_order_missing_from_the_ledger_refuses_to_open() {
                 reduce_only: false,
             },
             ghost,
+            OrderProgress::default(),
             ts(50),
         )
         .expect("restore ghost");
@@ -637,6 +638,7 @@ fn h_a_venue_order_that_disagrees_with_the_ledger_refuses_to_open() {
                 reduce_only: false,
             },
             order_id,
+            OrderProgress::default(),
             ts(60),
         )
         .expect("restore mismatched order");

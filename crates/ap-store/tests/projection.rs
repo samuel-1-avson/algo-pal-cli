@@ -9,7 +9,7 @@
 mod common;
 
 use ap_core::enums::{Actor, OperationalMode, OrderSide};
-use ap_core::ledger::{BookId, Epoch, LedgerEvent};
+use ap_core::ledger::{BookId, Epoch, LedgerEvent, OrderProgress};
 use ap_core::money::{Currency, Money};
 use ap_store::projection::{
     IntentPhase, OrderPhase, Projection, ProjectionError, Valuation, ValuationKind,
@@ -1424,6 +1424,104 @@ fn r7_a_cancel_request_keeps_the_order_fillable_until_canceled() {
     let order = &h.state().ledger.orders[&ticket.order_id];
     assert_eq!(order.phase, OrderPhase::Canceled);
     assert_eq!(order.filled_qty, qty("1"));
+}
+
+/// `ORDER_PROGRESSED` for `ticket`.
+fn progressed(ticket: &common::kit::Ticket, progress: OrderProgress) -> LedgerEvent {
+    LedgerEvent::OrderProgressed {
+        order_id: ticket.order_id,
+        progress,
+    }
+}
+
+fn best_price(at: &str) -> OrderProgress {
+    OrderProgress {
+        trailing_extreme: Some(price(at)),
+        ..OrderProgress::default()
+    }
+}
+
+#[test]
+fn r7_progress_belongs_to_a_resting_order() {
+    let mut h = Harness::opened("1000");
+    let ticket = h.ticket(BookId::Manual, SPOT, OrderSide::Buy, "2");
+    h.submit(&ticket);
+    assert_rejects!(
+        h.reject(Actor::System, progressed(&ticket, best_price("10"))),
+        ProjectionError::InvalidOrderTransition {
+            from: OrderPhase::Submitted,
+            ..
+        }
+    );
+    h.accept(&ticket);
+    assert_eq!(h.state().ledger.orders[&ticket.order_id].progress, None);
+    h.ok(progressed(&ticket, best_price("10")));
+    h.fill(&ticket, "1", "10", "0");
+    let order = &h.state().ledger.orders[&ticket.order_id];
+    assert_eq!(order.progress, Some(best_price("10")));
+    assert_eq!(order.phase, OrderPhase::PartiallyFilled);
+    h.ok(progressed(&ticket, best_price("9")));
+    h.fill(&ticket, "1", "10", "0");
+    assert_rejects!(
+        h.reject(Actor::System, progressed(&ticket, best_price("8"))),
+        ProjectionError::InvalidOrderTransition {
+            from: OrderPhase::Filled,
+            ..
+        }
+    );
+}
+
+#[test]
+fn r7_progress_never_goes_back() {
+    for (side, first, better, worse) in [
+        (OrderSide::Buy, "10", "9", "9.5"),
+        (OrderSide::Sell, "10", "11", "10.5"),
+    ] {
+        let mut h = Harness::opened("1000");
+        let ticket = h.place(BookId::Manual, SPOT, side, "1");
+        h.ok(progressed(&ticket, best_price(first)));
+        h.ok(progressed(&ticket, best_price(better)));
+        for back in [best_price(worse), OrderProgress::default()] {
+            assert_rejects!(
+                h.reject(Actor::System, progressed(&ticket, back)),
+                ProjectionError::InvalidOrderTransition { .. }
+            );
+        }
+        let order = &h.state().ledger.orders[&ticket.order_id];
+        assert_eq!(order.progress, Some(best_price(better)), "{side:?}");
+    }
+
+    let mut h = Harness::opened("1000");
+    let ticket = h.place(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    let queued = |stop_triggered, ahead: &str| OrderProgress {
+        stop_triggered,
+        queue_ahead: Some(qty(ahead)),
+        ..OrderProgress::default()
+    };
+    h.ok(progressed(&ticket, queued(true, "3")));
+    h.ok(progressed(&ticket, queued(true, "0")));
+    assert_rejects!(
+        h.reject(Actor::System, progressed(&ticket, queued(false, "0"))),
+        ProjectionError::InvalidOrderTransition { .. }
+    );
+}
+
+#[test]
+fn r7_progress_needs_amounts_that_can_exist() {
+    let mut h = Harness::opened("1000");
+    let ticket = h.place(BookId::Manual, SPOT, OrderSide::Buy, "1");
+    assert_rejects!(
+        h.reject(Actor::System, progressed(&ticket, best_price("0"))),
+        ProjectionError::NonPositivePrice { .. }
+    );
+    let behind = OrderProgress {
+        queue_ahead: Some(qty("-1")),
+        ..OrderProgress::default()
+    };
+    assert_rejects!(
+        h.reject(Actor::System, progressed(&ticket, behind)),
+        ProjectionError::NegativeAmount { .. }
+    );
 }
 
 // --- requirement 8: fills ------------------------------------------------------

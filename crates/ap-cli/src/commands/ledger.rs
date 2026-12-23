@@ -355,9 +355,9 @@ pub fn refuse_while_daemon_owns(context: &LedgerContext) -> Result<(), CliError>
 /// The daemon calls this after it has bound its endpoint, and keeps the quote
 /// source so that marks it writes are visible to the next preview.
 ///
-/// The store's parent directory is created, the projection is restored once to
-/// seed [`StoreQuotes`] from the account's latest marks, and the service is
-/// opened with the configured risk policy and a [`PaperVenue`]. `override_quote`
+/// The store's parent directory is created, the projection is restored, its
+/// latest marks seed [`StoreQuotes`], and the service is opened on it with the
+/// configured risk policy and a [`PaperVenue`]. `override_quote`
 /// replaces one symbol's quote for this opening only, which is how
 /// `order preview --price` supplies a caller-chosen reference price.
 ///
@@ -365,7 +365,7 @@ pub fn refuse_while_daemon_owns(context: &LedgerContext) -> Result<(), CliError>
 ///
 /// Returns a [`CliError`] when the parent directory cannot be created, the
 /// registry or store cannot be read, the projection rejects the log, or
-/// [`OmsService::open`] refuses the account, snapshot cadence or history.
+/// [`OmsService::open_restored`] refuses the account, snapshot cadence or history.
 pub fn open_service_with_quotes(
     context: &LedgerContext,
     override_quote: Option<(&str, Price)>,
@@ -376,11 +376,8 @@ pub fn open_service_with_quotes(
     })?;
     let specs = registry_specs(&registry)?;
 
-    let read_store = EventStore::open(&context.store_path).map_err(store_error)?;
-    let restored = read_store
-        .restore(specs.clone())
-        .map_err(projection_error)?;
-    drop(read_store);
+    let store = EventStore::open(&context.store_path).map_err(store_error)?;
+    let restored = store.restore(specs).map_err(projection_error)?;
     let quotes = Arc::new(StoreQuotes::from_projection(
         &restored.projection,
         context.account,
@@ -390,9 +387,9 @@ pub fn open_service_with_quotes(
     ));
 
     let policy = context.policy_for(None);
-    let mut service = OmsService::open(
-        EventStore::open(&context.store_path).map_err(store_error)?,
-        specs,
+    let mut service = OmsService::open_restored(
+        store,
+        restored,
         registry,
         policy,
         PaperVenue::default(),

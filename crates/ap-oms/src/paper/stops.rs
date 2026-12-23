@@ -86,6 +86,24 @@ pub(crate) fn arm(request: &SubmitRequest) -> Result<StopState, VenueError> {
     })
 }
 
+/// [`arm`], for a stop whose venue restarted: a trailing stop goes on from the
+/// `extreme` it had seen.
+///
+/// # Errors
+///
+/// The errors of [`arm`] and of [`trigger_for`].
+pub(crate) fn resume(
+    request: &SubmitRequest,
+    extreme: Option<Price>,
+) -> Result<StopState, VenueError> {
+    let mut state = arm(request)?;
+    if let (Some(trailing), Some(extreme)) = (request.trailing, extreme) {
+        state.trigger = Some(trigger_for(request.side, extreme, trailing.distance_bps)?);
+        state.extreme = Some(extreme);
+    }
+    Ok(state)
+}
+
 /// Applies one print to one armed stop and reports whether it triggers.
 ///
 /// The extreme is updated before the trigger is tested, but a print that is a

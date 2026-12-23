@@ -9,7 +9,7 @@ use ap_core::ledger::{Epoch, LedgerEntry, LedgerEvent};
 use ap_core::money::{Currency, Money};
 use ap_core::types::RiskPolicy;
 use ap_core::{FillId, IntentId, OrderId};
-use ap_store::{EventStore, InstrumentSpec};
+use ap_store::{EventStore, InstrumentSpec, Restored};
 
 use jiff::{SignedDuration, Timestamp};
 
@@ -75,6 +75,29 @@ impl OmsService {
         quotes: Arc<dyn QuoteSource>,
         config: OmsConfig,
     ) -> Result<Self, OmsError> {
+        let restored = store.restore(specs)?;
+        Self::open_restored(store, restored, instruments, policy, venue, quotes, config)
+    }
+
+    /// [`open`](Self::open) for a caller that has restored `store` already, for
+    /// example to take its marks as prices. A long log is not replayed again.
+    ///
+    /// `restored` must come from this `store`, with the specs of every instrument.
+    /// The log can have grown since: the service then refuses its first write, as
+    /// it does whenever somebody else writes (AP-007).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`open`](Self::open), except those of the restore.
+    pub fn open_restored(
+        store: EventStore,
+        restored: Restored,
+        instruments: InstrumentRegistry,
+        policy: RiskPolicy,
+        venue: PaperVenue,
+        quotes: Arc<dyn QuoteSource>,
+        config: OmsConfig,
+    ) -> Result<Self, OmsError> {
         if config.snapshot_every == Some(0) {
             return Err(OmsError::InvalidOrder {
                 reason: "the snapshot cadence must be positive".to_owned(),
@@ -85,7 +108,6 @@ impl OmsService {
         policy.validate().map_err(|error| OmsError::InvalidOrder {
             reason: format!("the risk policy is not valid: {error}"),
         })?;
-        let restored = store.restore(specs)?;
         let mut service = Self {
             store,
             projection: restored.projection,

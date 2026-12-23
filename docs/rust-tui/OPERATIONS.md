@@ -220,7 +220,8 @@ missing ledger.
      that do not load. The answer also has the age of the backup and the time that
      the restore took (`ageMs` and `tookMs` with `--json`).
    - A ledger in an older format is converted while it is restored. The backup
-     itself keeps its format, so an older build can still use it.
+     itself keeps its format, so a build from the time of the backup can still
+     use it.
 5. Point the daemon at the restored ledger:
    `algopal daemon run --store <fresh-dir>/ledger.sqlite`, then verify
    `algopal daemon health --json` and `algopal doctor --json` (with
@@ -390,6 +391,35 @@ The task needs somebody to be signed in. To start a run before that, the task ha
 be registered with administrator rights; without them Windows refused it (`B-78`).
 The supervisor has not been tried with a real scheduled task yet.
 
+### R7 — A restart while orders are open
+
+A daemon that starts again takes back every open order of its ledger. You need not
+do anything, also not after a crash.
+
+| What | After the restart |
+| --- | --- |
+| What is left of a partly filled order | The same |
+| A stop that has triggered | Stays triggered. A stop-loss sells the rest at the market |
+| The best price of a trailing stop | The same, so the stop does not move away |
+| The place of a limit order in the queue | The same |
+| A cancel that was on its way | Is confirmed at the start |
+| An order that ran out in the meantime | Expires at the start, with that time |
+| A market order that had not filled yet | Fills at the price after the start, once |
+
+**What a restart cannot know.** Nobody watches the market while no daemon runs. A stop
+whose price was reached in that time triggers only if the market still trades there
+after the start. Look at `algopal orders` and at the price after a long pause.
+
+**Going back to an older build.** Since 2026-12-23 the ledger holds a new entry,
+`ORDER_PROGRESSED`. A build from before that date refuses such a ledger with exit `1`
+and `payload is not a ledger entry`. The ledger is not damaged, and nothing was
+changed: use the newer build again. To go back for good, restore a backup from before
+the update (R3).
+
+**How long the start takes.** The whole ledger is read once. Measured with a release
+build: 16 ms for 1,000 events, 1 s for 100,000 and 22 s for 1,000,000, with 9, 49 and
+361 MB of memory. A seven-day run with five bots had 6,182 events.
+
 ---
 
 ## 3. Dry-run verification checklist
@@ -404,6 +434,7 @@ Run these against an isolated sandbox before relying on the runbooks:
 | R4 | `algopal alerts add` / `list` / `disable` / `enable` / `remove` / `events` round-trip; `doctor --json` lists `tokens.orphanedCount`; a sandbox daemon price alert fires exactly once per cooldown and records `webhookStatus: "DISABLED"` when webhooks are off. |
 | R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |
 | R6 | In a sandbox only, with `no-feed`: end the daemon with `taskkill /F /PID <pid>`, run the supervisor, and `daemon status` answers again. After `daemon stop` the supervisor exits `0` and starts nothing. Without arguments it exits `64`. |
+| R7 | In a sandbox only: with a limit order open, end the daemon with `taskkill /F /PID <pid>` and start it again. `algopal orders` still shows the order, and `algopal audit tail` shows no second `ORDER_ACCEPTED`. |
 
 Automated regression coverage lives in `crates/ap-cli/tests/doctor.rs`,
 `crates/ap-cli/tests/daemon_health.rs`, `crates/ap-cli/tests/price_alerts.rs`
