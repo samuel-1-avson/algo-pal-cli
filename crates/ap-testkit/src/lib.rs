@@ -17,6 +17,7 @@
 
 mod fixtures;
 mod ownership;
+mod series;
 
 pub use fixtures::{
     CandleDataset, DATASET_IDS, DatasetFixtures, DatasetManifest, DatasetManifestEntry,
@@ -24,3 +25,4 @@ pub use fixtures::{
     GOLDEN_SOURCE_COMMIT, GOLDEN_SOURCE_TAG, GoldenFixtures, ParsedFixture, deserialize_value,
 };
 pub use ownership::{FixtureProducer, GoldenManifest};
+pub use series::mirrored;

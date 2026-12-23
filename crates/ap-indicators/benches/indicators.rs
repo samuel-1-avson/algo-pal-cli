@@ -1,29 +1,45 @@
-//! Criterion smoke benchmarks for the indicator batch functions.
+//! Speed of the indicator batch functions over 3,000 bars (`V-06`).
+//!
+//! One sample is one call. That the numbers are right is checked elsewhere, by
+//! the golden files of `ap-indicators/tests`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::hint::black_box;
+use std::time::Duration;
 
 use ap_indicators::{momentum, trend};
 use ap_testkit::DatasetFixtures;
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
 
-fn benchmark_indicators(c: &mut Criterion) {
-    let Ok(dataset) = DatasetFixtures::new().load("btc_1h") else {
-        return;
-    };
-    let closes: Vec<f64> = dataset
+fn indicators(c: &mut Criterion) {
+    let closes: Vec<f64> = DatasetFixtures::new()
+        .load("btc_1h")
+        .expect("the frozen BTC bars are there")
         .candles
         .iter()
-        .map(|candle| candle.close.to_string().parse().unwrap_or(f64::NAN))
+        .map(|candle| candle.close.to_string().parse().unwrap())
         .collect();
+    assert_eq!(closes.len(), 3_000);
 
-    c.bench_function("sma_20_3000", |b| {
+    let mut group = c.benchmark_group("indicators");
+    group
+        .sampling_mode(SamplingMode::Flat)
+        .measurement_time(Duration::from_nanos(1))
+        .sample_size(100_000)
+        .nresamples(1_001)
+        .throughput(Throughput::Elements(3_000));
+    group.bench_function("sma_20_3000", |b| {
         b.iter(|| trend::sma(black_box(&closes), black_box(20)));
     });
-    c.bench_function("ema_20_3000", |b| {
+    group.bench_function("ema_20_3000", |b| {
         b.iter(|| trend::ema(black_box(&closes), black_box(20)));
     });
-    c.bench_function("rsi_14_3000", |b| {
+    group.bench_function("rsi_14_3000", |b| {
         b.iter(|| momentum::rsi(black_box(&closes), black_box(14)));
     });
+    group.finish();
 }
 
-criterion_group!(benches, benchmark_indicators);
+criterion_group!(benches, indicators);
 criterion_main!(benches);

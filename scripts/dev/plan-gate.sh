@@ -6,6 +6,7 @@
 #   bash scripts/dev/plan-gate.sh status
 #   bash scripts/dev/plan-gate.sh test <crate> [nextest-args...]
 #   bash scripts/dev/plan-gate.sh full [--no-cleanup]
+#   bash scripts/dev/plan-gate.sh bench [runs] [check_bench_regression.py args...]
 #   bash scripts/dev/plan-gate.sh cleanup [--dry-run|--auto|--apply|--prune-pdbs]
 set -euo pipefail
 
@@ -121,12 +122,38 @@ case "$CMD" in
         echo "[plan-gate] FULL GATE PASSED."
         ;;
 
+    bench)
+        # V-06, see docs/rust-tui/benchmarks/README.md.
+        RUNS="${1:-5}"
+        shift || true
+        if [[ ! "$RUNS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Usage: plan-gate.sh bench [runs] [check_bench_regression.py args...]" >&2
+            exit 2
+        fi
+        OUT="$SANDBOX_ROOT/bench/$(date -u +%Y%m%dT%H%M%SZ)"
+        mkdir -p "$OUT"
+        export CRITERION_HOME="$OUT/criterion"
+        NAMES=""
+        for RUN in $(seq 1 "$RUNS"); do
+            check_free_disk
+            if ! bash scripts/dev/bench.sh "run$RUN" > "$OUT/run$RUN.log" 2>&1; then
+                echo "[plan-gate] bench: run $RUN failed, see $OUT/run$RUN.log" >&2
+                exit 2
+            fi
+            echo "[plan-gate] bench: run $RUN of $RUNS done"
+            NAMES="${NAMES:+$NAMES,}run$RUN"
+        done
+        # pipefail keeps the exit code of the check.
+        py -3 -B scripts/dev/check_bench_regression.py --runs "$NAMES" \
+            --write "$OUT/record.json" "$@" 2>&1 | tee "$OUT/check.log"
+        ;;
+
     cleanup)
         bash scripts/dev/cargo-cleanup.sh --target "$CARGO_TARGET_DIR" "$@"
         ;;
 
     *)
-        echo "Unknown command: $CMD (expected: status | test | full | cleanup)" >&2
+        echo "Unknown command: $CMD (expected: status | test | full | bench | cleanup)" >&2
         exit 2
         ;;
 esac

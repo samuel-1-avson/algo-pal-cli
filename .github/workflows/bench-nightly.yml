@@ -1,0 +1,93 @@
+name: Bench nightly
+
+# V-06: is this code more than 10% slower than the reviewed baseline?
+# A hosted runner is another computer than the one that measured
+# docs/rust-tui/benchmarks/baseline.json, and can be another one every night. So
+# the job takes only the revision from that file, and measures that revision and
+# this one on the same runner, in turns.
+# Actions are pinned to full commit SHAs (D-123). Hosted runs currently wait for
+# the owner to clear the GitHub Actions billing lock (DEC-01).
+
+on:
+  schedule:
+    - cron: "47 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+# Named, because only then a failure on the left of a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench:
+    name: speed against the baseline revision
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      RUNS: run1,run2,run3,run4,run5
+      # Empty: a slowdown fails the job. A reason in this repository variable
+      # turns the failure into a warning that names the reason.
+      BENCH_NOISY_RUNNER: ${{ vars.BENCH_NOISY_RUNNER }}
+    steps:
+      - name: Check out this revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: now
+          persist-credentials: false
+      - name: Test the comparator
+        run: python3 now/scripts/dev/test_check_bench_regression.py
+      - name: Read the baseline revision
+        id: baseline
+        run: |
+          revision="$(python3 -c 'import json; print(json.load(open("now/docs/rust-tui/benchmarks/baseline.json"))["revision"])')"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out the baseline revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.baseline.outputs.revision }}
+          path: before
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Measure both, in turns
+        run: |
+          mkdir results
+          for run in ${RUNS//,/ }; do
+            for side in before now; do
+              CARGO_TARGET_DIR="$PWD/target-$side" CRITERION_HOME="$PWD/results/$side" \
+                bash "$side/scripts/dev/bench.sh" "$run" 2>&1 | tee "results/$side-$run.log"
+            done
+          done
+      - name: Compare
+        run: |
+          # Code 1 here is a budget that the old revision breaks on this runner.
+          # The comparison below checks the budgets of the new one.
+          python3 before/scripts/dev/check_bench_regression.py --collect \
+            --criterion results/before --runs "$RUNS" --write results/before.json || [[ $? -eq 1 ]]
+          code=0
+          python3 now/scripts/dev/check_bench_regression.py --max-pct 10 \
+            --criterion results/now --runs "$RUNS" --write results/now.json \
+            --baseline results/before.json > results/check.log 2>&1 || code=$?
+          cat results/check.log
+          sed -n 's/^WARNING: /::warning::/p' results/check.log
+          exit "$code"
+      - name: Keep both inputs and the log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bench-nightly
+          path: |
+            results/*.json
+            results/*.log
+          if-no-files-found: warn
+          retention-days: 90

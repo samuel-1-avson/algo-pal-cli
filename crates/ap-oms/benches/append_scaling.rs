@@ -2,6 +2,10 @@
 //! records. The projection is primed with that many accounts and the measured
 //! closure is the exact validation + durable append + apply sequence used by
 //! `OmsService::commit_batch`.
+//!
+//! One sample is one append of one event, with the flush to disk that makes it
+//! durable. The number in the name is the history before it, not the size of a
+//! batch. Warm-up and samples add some thousand events to that history.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,13 +17,16 @@
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use ap_core::enums::Actor;
 use ap_core::ids::AccountId;
 use ap_core::ledger::{BookId, Epoch, LedgerEntry, LedgerEvent};
 use ap_core::money::{Currency, Money};
 use ap_store::{EventStore, InstrumentSpec, Projection};
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkId, Criterion, SamplingMode, Throughput, criterion_group, criterion_main,
+};
 use jiff::Timestamp;
 
 const OPEN_MS: i64 = 1_767_225_600_000;
@@ -76,6 +83,12 @@ impl Drop for Scratch {
 fn bench_append(c: &mut Criterion) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut group = c.benchmark_group("append_scaling");
+    group
+        .sampling_mode(SamplingMode::Flat)
+        .measurement_time(Duration::from_nanos(1))
+        .sample_size(5_000)
+        .nresamples(2_000)
+        .throughput(Throughput::Elements(1));
     for history in [1_000_u32, 100_000_u32] {
         let dir = std::env::temp_dir().join(format!(
             "algopal-append-bench-{}-{}",

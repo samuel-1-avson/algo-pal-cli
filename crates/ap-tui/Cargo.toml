@@ -27,7 +27,12 @@ toml.workspace = true
 
 [dev-dependencies]
 ap-testkit = { path = "../ap-testkit" }
+criterion.workspace = true
 insta.workspace = true
+
+[[bench]]
+name = "frame"
+harness = false
 
 [lints]
 workspace = true

@@ -16,8 +16,13 @@ thiserror.workspace = true
 
 [dev-dependencies]
 ap-testkit = { path = "../ap-testkit" }
+criterion.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
+
+[[bench]]
+name = "pre_trade"
+harness = false
 
 [lints]
 workspace = true
