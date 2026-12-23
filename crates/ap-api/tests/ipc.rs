@@ -8,7 +8,7 @@ use std::time::Duration;
 use ap_api::ipc::{
     BUSY, Client, DOMAIN_ERROR, Endpoint, Handler, INVALID_REQUEST, IpcError, Limits,
     METHOD_NOT_FOUND, PARSE_ERROR, RpcError, UNAUTHORIZED, bind, call, call_as, call_blocking,
-    is_live, serve,
+    is_live, request_rotation, serve,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -334,23 +334,98 @@ async fn an_app_key_removed_while_serving_is_reissued_as_the_app() {
     assert_eq!(who, json!("app"));
 }
 
-/// A stale app key left on disk by a crashed daemon must not lock the app out:
-/// when the server refuses it, the app retries once with the shared key.
+/// F05 / B-76: a key file that holds the wrong key is repaired by the daemon,
+/// and its client comes back as itself. It never borrows another client's key.
 #[tokio::test]
-async fn a_stale_app_token_falls_back_to_the_shared_key() {
+async fn a_wrong_key_file_is_repaired_and_its_client_stays_itself() {
     let endpoint = endpoint("stale-call");
     start(&endpoint).await;
-    std::fs::write(endpoint.token_path_for(Client::App), b"stale-token").unwrap();
-    let who = call_as(&endpoint, Client::App, "who", Value::Null)
-        .await
-        .unwrap_or_else(|error| {
-            panic!("a stale app key must fall back to the shared key: {error:?}")
-        });
-    assert_eq!(
-        who,
-        json!("cli"),
-        "the shared key identifies the caller as the command line"
+    for (client, name) in [(Client::App, "app"), (Client::CommandLine, "cli")] {
+        let path = endpoint.token_path_for(client);
+        let before = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, b"stale-token").unwrap();
+        let who = call_as(&endpoint, client, "who", Value::Null)
+            .await
+            .unwrap_or_else(|error| panic!("the {client} key was not repaired: {error:?}"));
+        assert_eq!(who, json!(name), "a stale key must not change who calls");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "the daemon writes the key it already knows"
+        );
+    }
+}
+
+/// Keys that a cleaner deleted come back within a second. A rotation asked for
+/// in that second is done, and does not report a daemon that stopped.
+#[tokio::test]
+async fn a_rotation_waits_for_keys_that_were_just_deleted() {
+    let endpoint = endpoint("rotate-deleted");
+    start(&endpoint).await;
+    let before = std::fs::read_to_string(endpoint.token_path()).unwrap();
+    for client in Client::ALL {
+        std::fs::remove_file(endpoint.token_path_for(client)).unwrap();
+    }
+    request_rotation(&endpoint).await.unwrap();
+    let after = std::fs::read_to_string(endpoint.token_path()).unwrap();
+    assert_ne!(after, before, "repaired is not rotated");
+    for (client, name) in [(Client::App, "app"), (Client::CommandLine, "cli")] {
+        let who = call_as(&endpoint, client, "who", Value::Null).await;
+        assert_eq!(who.unwrap(), json!(name));
+    }
+}
+
+/// Without a daemon there is nothing to rotate, and no request is left behind
+/// for the next one.
+#[tokio::test]
+async fn a_rotation_without_a_daemon_says_so() {
+    let endpoint = endpoint("rotate-nobody");
+    let answer = request_rotation(&endpoint).await;
+    assert!(
+        matches!(answer, Err(IpcError::NotRunning { .. })),
+        "{answer:?}"
     );
+    assert!(!endpoint.rotate_request_path().exists());
+}
+
+/// F05: an app whose key cannot be read is told so, and the daemon hears
+/// nothing: neither from the app nor from "the command line".
+#[tokio::test]
+async fn an_app_without_a_key_is_told_so_and_sends_nothing() {
+    let endpoint = endpoint("no-app-key");
+    let calls = Arc::new(Callers::default());
+    let listener = bind(&endpoint).unwrap();
+    let served = Arc::clone(&calls);
+    tokio::spawn(async move { listener.run(served).await });
+
+    // A folder in its place cannot be read, and the daemon cannot replace it.
+    let path = endpoint.token_path_for(Client::App);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let answer = call_as(&endpoint, Client::App, "who", Value::Null).await;
+    std::fs::remove_dir(&path).unwrap();
+
+    match answer {
+        Err(IpcError::NoKey { client, message }) => {
+            assert_eq!(client, Client::App);
+            assert!(message.contains("terminal app has no key"), "{message}");
+            assert!(message.contains("older version"), "{message}");
+            assert!(message.contains(".app.token"), "{message}");
+        }
+        other => panic!("expected no key, got {other:?}"),
+    }
+    assert_eq!(*calls.0.lock().unwrap(), [], "nothing may reach the daemon");
+}
+
+/// Names every client that reached the handler.
+#[derive(Default)]
+struct Callers(std::sync::Mutex<Vec<Client>>);
+
+impl Handler for Callers {
+    fn handle(&self, caller: Client, _: &str, _: Value) -> Result<Value, RpcError> {
+        self.0.lock().unwrap().push(caller);
+        Ok(json!(caller.as_str()))
+    }
 }
 
 /// A stale app key present before the daemon binds is replaced with a fresh
@@ -511,20 +586,6 @@ async fn a_token_deleted_while_the_daemon_runs_is_republished_and_clients_recove
             .unwrap(),
         json!("app")
     );
-}
-
-/// The legacy per-client fallback must not hide a real authentication failure:
-/// when both keys are wrong, the call still fails with UNAUTHORIZED.
-#[tokio::test]
-async fn a_stale_app_token_and_a_bad_shared_key_still_fail_unauthorized() {
-    let endpoint = endpoint("both-wrong");
-    start(&endpoint).await;
-    std::fs::write(endpoint.token_path_for(Client::App), b"stale-token").unwrap();
-    std::fs::write(endpoint.token_path(), b"also-stale").unwrap();
-    match call_as(&endpoint, Client::App, "who", Value::Null).await {
-        Err(IpcError::Rpc(error)) => assert_eq!(error.code, UNAUTHORIZED),
-        other => panic!("expected unauthorized, got {other:?}"),
-    }
 }
 
 /// A stale key that cannot be removed fails the bind instead of being

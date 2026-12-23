@@ -33,8 +33,12 @@ pub fn render_pane_content(
     let width = usize::from(area.width);
     let scroll = pane.scroll;
     let lines = match pane.title {
-        "Risk Policy" => daemon_panes::limits(state, width, theme)
-            .unwrap_or_else(|| risk_policy_lines(width, theme)),
+        "Risk Policy" => daemon_panes::limits(state, width, theme).unwrap_or_else(|| {
+            let mut lines = risk_policy_lines(width, theme);
+            // Below the commands, which must stay in sight on a small screen.
+            lines.extend(daemon_panes::no_connection(state, width, theme));
+            lines
+        }),
         "Audit" => audit_lines(state, width, theme),
         "Health" => health_lines(state, width, theme),
         _ => vec![Line::styled(
@@ -155,6 +159,14 @@ fn health_lines(state: &AppState, width: usize, theme: &ResolvedTheme) -> Vec<Li
             theme.bright_style(),
         ),
         Line::default(),
+    ];
+    let mut daemon = daemon_panes::health(state, width, theme);
+    // Without a connection the daemon comes first: some layouts give this pane
+    // few rows, and what to do about it is at the end of the reason.
+    if state.daemon_link().live().is_none() {
+        lines.append(&mut daemon);
+    }
+    lines.extend([
         kv_colored(
             "API Endpoint",
             status.connection.label(),
@@ -179,8 +191,8 @@ fn health_lines(state: &AppState, width: usize, theme: &ResolvedTheme) -> Vec<Li
         ),
         kv_plain("Render Cap", "30 fps (dirty-flag gated)", width, theme),
         Line::default(),
-    ];
-    lines.extend(daemon_panes::health(state, width, theme));
+    ]);
+    lines.append(&mut daemon);
     lines.push(Line::styled(
         elide("MARKET FEEDS", width),
         theme.style(ColorRole::Accent).add_modifier(Modifier::BOLD),

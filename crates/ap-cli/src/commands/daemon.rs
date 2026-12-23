@@ -890,6 +890,8 @@ impl Core {
     fn protect_positions(&self, now: Timestamp) -> Result<(), String> {
         let mut engine = self.lock_engine().map_err(|error| error.message)?;
         let mut service = self.lock_service().map_err(|error| error.message)?;
+        // A request may have written since the tick that began this look.
+        service.set_caller_client(Some("engine"));
         let mut fault = None;
         for (bot, placed) in engine.protect(&mut service, now) {
             match placed {
@@ -1299,10 +1301,11 @@ impl Core {
         Ok(envelope(&capture, result))
     }
 
-    fn order_preview(&self, params: &Value) -> Result<Value, RpcError> {
+    fn order_preview(&self, params: &Value, caller: &str) -> Result<Value, RpcError> {
         let input = PreviewInput::from_wire(params)
             .map_err(|error| RpcError::invalid_params(error.to_string()))?;
         let mut service = self.lock_service()?;
+        service.set_caller_client(Some(caller));
         let capture = Capture::default();
         let mut out = capture.output();
         // `--price` replaces the quote for this preview only. Set it under the
@@ -1977,7 +1980,7 @@ impl Handler for Core {
         match method {
             METHOD_SYSTEM_HEALTH => Ok(self.health_json()),
             METHOD_MARK_SET => self.mark_set(&params, caller.as_str()),
-            METHOD_ORDER_PREVIEW => self.order_preview(&params),
+            METHOD_ORDER_PREVIEW => self.order_preview(&params, caller.as_str()),
             METHOD_ORDER_CONFIRM => self.order_confirm(&params, caller.as_str()),
             METHOD_ORDER_CANCEL => self.order_cancel(&params, caller.as_str()),
             METHOD_ACCOUNT_POSITIONS => self.account_list(Listing::Positions, &params),

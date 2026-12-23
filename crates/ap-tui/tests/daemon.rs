@@ -10,9 +10,9 @@ use ap_api::{
 use ap_core::types::RiskPolicy;
 use ap_tui::widgets::status::kill_switch_area;
 use ap_tui::{
-    Action, AppState, ColorCapability, Effect, Keymap, ResolveOptions, Theme, ThemeName, Viewport,
-    WatchedLedger, Workspace, action_for_input_event, kill_confirm_action, reduce, render_plain,
-    render_with_theme, resolve as resolve_theme,
+    Action, AppState, ColorCapability, Effect, Keymap, LayoutPreset, ResolveOptions, Theme,
+    ThemeName, Viewport, WatchedLedger, Workspace, action_for_input_event, kill_confirm_action,
+    reduce, render_plain, render_with_theme, resolve as resolve_theme,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -435,6 +435,41 @@ fn what_an_older_daemon_cannot_say_is_unknown_and_not_a_default() {
         Workspace::Intelligence,
         &["btc-trend", "Net PnL unknown"],
     );
+}
+
+/// F05: a daemon from before the app had a key of its own is not read. What to do
+/// about it is at the end of the reason, so the reason is shown in full. After a
+/// daemon that did answer, a small screen keeps its room for the last values.
+#[test]
+fn the_reason_for_no_connection_is_not_cut_off() {
+    let why = "the terminal app has no key for this daemon, so nothing was sent. If the daemon \
+               is from an older version, stop it with the version that started it, then start it \
+               with this one.";
+    let (default, ops) = (LayoutPreset::Default, LayoutPreset::OpsMonitor);
+    for (answered, layout, width, height) in [
+        (false, default, 80, 24),
+        (false, default, 120, 30),
+        (false, default, 200, 60),
+        (true, default, 120, 30),
+        (true, default, 200, 60),
+        (false, ops, 120, 30),
+        (false, ops, 200, 60),
+        (true, ops, 120, 30),
+        (true, ops, 200, 60),
+    ] {
+        let mut state = if answered { connected() } else { watching() };
+        let _ = reduce(&mut state, Action::ApplyLayoutPreset(layout));
+        let _ = reduce(&mut state, Action::DaemonMissed(why.into()));
+        let terminal = draw(&state, Workspace::Governance, width, height);
+        let text = terminal.backend().to_string();
+        let mut rest = text.as_str();
+        for word in why.split(' ') {
+            let at = rest.find(word).unwrap_or_else(|| {
+                panic!("{word:?} is missing at {width}x{height}, {layout}:\n{text}")
+            });
+            rest = &rest[at + word.len()..];
+        }
+    }
 }
 
 #[test]

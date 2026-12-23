@@ -31,7 +31,8 @@ pub enum KillAnswer {
     },
     /// The daemon answered and did not set the switch, for this reason.
     Refused(String),
-    /// No daemon could be reached, so nothing was sent.
+    /// No daemon could be reached, or the app has no key for it, so nothing was
+    /// sent.
     Unreachable(String),
     /// Whether the switch was set is not known, for this reason.
     Unknown(String),
@@ -50,6 +51,7 @@ pub async fn halt_trading(store: &Path, within: Duration) -> KillAnswer {
         Ok(Err(IpcError::NotRunning { .. })) => {
             KillAnswer::Unreachable("no daemon runs on this ledger".to_owned())
         }
+        Ok(Err(IpcError::NoKey { message, .. })) => KillAnswer::Unreachable(message),
         // The request may have reached the daemon before the connection failed.
         Ok(Err(error)) => KillAnswer::Unknown(error.to_string()),
     }
@@ -84,7 +86,8 @@ pub enum TicketAnswer {
     Blocked(Value),
     /// The daemon answered with an error (validation, unknown intent, denied).
     Refused(String),
-    /// No daemon could be reached, so nothing was sent.
+    /// No daemon could be reached, or the app has no key for it, so nothing was
+    /// sent.
     Unreachable(String),
     /// Whether the daemon acted is not known, for this reason.
     Unknown(String),
@@ -101,6 +104,7 @@ async fn ticket_call(store: &Path, method: &str, params: Value, within: Duration
         Ok(Err(IpcError::NotRunning { .. })) => {
             TicketAnswer::Unreachable("no daemon runs on this ledger".to_owned())
         }
+        Ok(Err(IpcError::NoKey { message, .. })) => TicketAnswer::Unreachable(message),
         // The request may have reached the daemon before the connection failed.
         Ok(Err(error)) => TicketAnswer::Unknown(error.to_string()),
     }

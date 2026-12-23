@@ -53,10 +53,13 @@ impl Rig {
     fn trade(&self, side: &str, order_type: &str, qty: &str, price: Option<&str>) -> String {
         let preview = self
             .core
-            .order_preview(&json!({
-                "book": "MANUAL", "symbol": "BTC/USD", "side": side,
-                "orderType": order_type, "qty": qty, "price": price, "reduceOnly": false,
-            }))
+            .order_preview(
+                &json!({
+                    "book": "MANUAL", "symbol": "BTC/USD", "side": side,
+                    "orderType": order_type, "qty": qty, "price": price, "reduceOnly": false,
+                }),
+                "app",
+            )
             .unwrap();
         assert_eq!(preview["outcome"], "done", "{preview}");
         let intent = preview["data"]["intentId"].as_str().unwrap().to_owned();
@@ -97,6 +100,95 @@ fn daemon_rpc_names_the_caller_on_new_entries_schema_v3() {
     let last = entries.last().unwrap();
     assert_eq!(last.entry.caller_client.as_deref(), Some("cli"), "{last:?}");
     assert!(service.store().verify().unwrap().is_intact());
+}
+
+/// The kind and the client of every entry after `seq`, and the new last `seq`.
+fn written_after(core: &Core, seq: u64) -> (Vec<(String, String)>, u64) {
+    let service = core.lock_service().unwrap();
+    let entries = service.store().read_range(seq + 1, 1_000).unwrap();
+    let last = entries.last().map_or(seq, |entry| entry.seq);
+    let named = entries.iter().map(|stored| {
+        let client = stored.entry.caller_client.as_deref().unwrap_or("unknown");
+        (stored.entry.event.kind().to_owned(), client.to_owned())
+    });
+    (named.collect(), last)
+}
+
+/// T-04: every entry an order request writes carries the client that sent it,
+/// also when the daemon wrote for itself just before.
+#[test]
+fn every_order_request_is_recorded_under_the_client_that_sent_it() {
+    let rig = Rig::new("order-callers");
+    rig.mark("60000");
+    let mut seq = 0;
+    for client in Client::ALL {
+        let mut ask = |method: &str, params: Value| {
+            rig.core.tick_once(now_ms());
+            (_, seq) = written_after(&rig.core, seq);
+            let reply = rig.core.handle(client, method, params).unwrap();
+            assert_eq!(reply["outcome"], "done", "{method}: {reply}");
+            let (written, last) = written_after(&rig.core, seq);
+            seq = last;
+            assert!(!written.is_empty(), "{method} wrote nothing");
+            for (kind, named) in written {
+                assert_eq!(named, client.as_str(), "{kind} of {method}");
+            }
+            reply
+        };
+        // Far below the market, so that it rests until it is cancelled.
+        let preview = ask(
+            METHOD_ORDER_PREVIEW,
+            json!({
+                "book": "MANUAL", "symbol": "BTC/USD", "side": "buy", "orderType": "limit",
+                "qty": "0.01", "price": "59000", "reduceOnly": false,
+            }),
+        );
+        let intent = &preview["data"]["intentId"];
+        let confirm = ask(METHOD_ORDER_CONFIRM, json!({ "intentId": intent }));
+        let order = &confirm["data"]["orderId"];
+        ask(METHOD_ORDER_CANCEL, json!({ "orderId": order }));
+    }
+}
+
+/// T-04: the daemon places a bot's stop on its own account. A request that
+/// arrives between the tick and the stop must not be named as its author.
+#[test]
+fn a_bots_stop_is_recorded_as_the_engines_whoever_called_last() {
+    let rig = Rig::with_feed("stop-caller", true);
+    let bot = running_bot(&rig.core);
+    let start = now_ms();
+    let mut seq = 0;
+    for minute in 0..110 {
+        let at = later(start, minute * 60_000);
+        let price = 50_000 + 100 * (minute - 60).abs();
+        rig.core.ingest_trade(
+            "BTC/USD",
+            price.to_string().parse().unwrap(),
+            "1".parse().unwrap(),
+            at,
+        );
+        for millis in [250, 500, 750] {
+            let now = later(at, millis);
+            {
+                let mut service = rig.core.lock_service().unwrap();
+                service.set_caller_client(Some("engine"));
+                service.tick(now).unwrap();
+                service.set_caller_client(Some("app"));
+            }
+            (_, seq) = written_after(&rig.core, seq);
+            rig.core.protect_positions(now).unwrap();
+            let (written, _) = written_after(&rig.core, seq);
+            if written.is_empty() {
+                continue;
+            }
+            assert_eq!(bot_book(&rig.core, bot).working.len(), 1, "one stop");
+            for (kind, named) in written {
+                assert_eq!(named, "engine", "{kind} of the stop");
+            }
+            return;
+        }
+    }
+    panic!("the bot never needed a stop");
 }
 
 impl Drop for Rig {
@@ -881,10 +973,13 @@ fn a_market_that_is_too_wide_is_refused_by_the_spread_check() {
         .ingest_mark("BTC/USD", "60000".parse().unwrap(), now_ms());
     let preview = rig
         .core
-        .order_preview(&json!({
-            "book": "MANUAL", "symbol": "BTC/USD", "side": "buy",
-            "orderType": "market", "qty": "0.01", "price": null, "reduceOnly": false,
-        }))
+        .order_preview(
+            &json!({
+                "book": "MANUAL", "symbol": "BTC/USD", "side": "buy",
+                "orderType": "market", "qty": "0.01", "price": null, "reduceOnly": false,
+            }),
+            "app",
+        )
         .unwrap();
     assert_eq!(preview["outcome"], "blocked", "{preview}");
     let blocked: Vec<&str> = preview["data"]["checks"]
@@ -1618,10 +1713,13 @@ fn a_loss_near_its_limit_is_an_alert_while_orders_are_still_taken() {
     // Of $100,000, 1.6% is 80% of what one day may lose.
     let preview = || {
         rig.core
-            .order_preview(&json!({
-                "book": "MANUAL", "symbol": "BTC/USD", "side": "buy",
-                "orderType": "market", "qty": "0.01", "reduceOnly": false,
-            }))
+            .order_preview(
+                &json!({
+                    "book": "MANUAL", "symbol": "BTC/USD", "side": "buy",
+                    "orderType": "market", "qty": "0.01", "reduceOnly": false,
+                }),
+                "app",
+            )
             .unwrap()
     };
     rig.mark("27900");

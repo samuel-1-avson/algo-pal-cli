@@ -13,11 +13,13 @@
 //! IPC v1 is frozen. A request envelope has exactly `jsonrpc`,
 //! `schema_version`, `id`, `method`, `params` and `auth`; a response envelope
 //! has exactly `jsonrpc`, `schema_version`, `id` and one of `result` or
-//! `error`. Unknown members are refused. Versionless frames are still accepted
-//! during the 1.0 deprecation window (one minor release) and logged as a
-//! deprecated `ipc.schema_mismatch`; any other `schema_version` is refused and
-//! logged as `ipc.schema_mismatch`. Golden fixtures live in `tests/golden/`
-//! and are checked by `tests/contract_goldens.rs`.
+//! `error`. Unknown members are refused. Frames without a `schema_version`, as
+//! version 0.1.0 sends them, are accepted up to version 0.2 and logged as a
+//! deprecated `ipc.schema_mismatch` (D-194); any other `schema_version` is
+//! refused and logged as `ipc.schema_mismatch`. That is about the form of a
+//! message only: with or without a version, it needs a valid key. Golden
+//! fixtures live in `tests/golden/` and are checked by
+//! `tests/contract_goldens.rs`; `tests/peers.rs` covers older programs.
 //!
 //! # Endpoint
 //!
@@ -44,11 +46,11 @@
 //!   dropped. Every request object must carry one as `auth`; a missing or
 //!   unknown value is refused with [`UNAUTHORIZED`] and the connection is
 //!   closed. The key tells the [`Handler`] which client called (AP-023).
-//!   [`call`] and [`call_blocking`] present the command line's key, the file
-//!   every client read before keys were per client; [`call_as`] presents its
-//!   client's own and falls back to that file for an older server or when its
-//!   own key is refused. A missing file fails closed. Keys are never logged
-//!   or included in error messages.
+//!   [`call`] and [`call_blocking`] present the command line's key; [`call_as`]
+//!   presents its client's own. No call ever presents another client's key: a
+//!   key that stays missing or refused fails closed (D-193). The daemon keeps
+//!   the files in order while it runs, so a call waits a moment for its key.
+//!   Keys are never logged or included in error messages.
 //! - **Limits.** [`Limits`] bounds a request line, the time a connection has
 //!   to send a request with a valid key, and the connections served at once.
 //!   A longer line is refused with [`INVALID_REQUEST`] before it ends and
@@ -70,7 +72,7 @@
 //! A frame `serde_json` cannot parse gets [`PARSE_ERROR`]. A parsed frame that
 //! is not an object, has an unknown envelope field, whose `jsonrpc` is not
 //! `"2.0"`, whose `schema_version` is neither [`IPC_SCHEMA_VERSION`] nor
-//! absent during the deprecation window, whose `id` is absent, or whose
+//! absent (see above), whose `id` is absent, or whose
 //! `method` is not a string gets [`INVALID_REQUEST`]. A request without the
 //! right `auth` token gets [`UNAUTHORIZED`]. Method dispatch then answers with
 //! [`INVALID_PARAMS`], [`METHOD_NOT_FOUND`], [`DOMAIN_ERROR`], or
@@ -247,6 +249,14 @@ pub enum IpcError {
         /// The endpoint that was tried.
         endpoint: String,
     },
+    /// The client has no key of its own for this daemon, so nothing was sent.
+    #[error("{message}")]
+    NoKey {
+        /// The client that called.
+        client: Client,
+        /// What is missing, and what a person can do about it.
+        message: String,
+    },
     /// The socket or pipe failed.
     #[error("ipc i/o failed: {message}")]
     Io {
@@ -376,10 +386,10 @@ impl Endpoint {
 
     /// The key file of one kind of client.
     ///
-    /// The command line's is [`Endpoint::token_path`], the file every client
-    /// read before keys were issued per client, so older programs keep working
-    /// and are taken for the command line. The app's sits beside it, ending in
-    /// `.app.token`.
+    /// The command line's is [`Endpoint::token_path`], the only file there was
+    /// before keys were issued per client. A program from then that reads it is
+    /// taken for the command line, whatever it is; the daemon cannot tell. The
+    /// app's sits beside it, ending in `.app.token`.
     #[must_use]
     pub fn token_path_for(&self, client: Client) -> PathBuf {
         let shared = self.token_path();
@@ -486,7 +496,7 @@ pub const AUTH_ROTATION_GRACE: Duration = Duration::from_secs(30);
 /// How often a running daemon checks for a rotation request.
 const ROTATION_POLL: Duration = Duration::from_millis(50);
 
-/// How often a running daemon checks that its current key files still exist.
+/// How often a running daemon checks that its files still hold its keys.
 const TOKEN_SELF_HEAL_INTERVAL: Duration = Duration::from_secs(1);
 
 type ProofSet = Arc<[(Client, Proof)]>;
@@ -541,29 +551,44 @@ impl Keys {
             .collect()
     }
 
-    /// Replaces every key file atomically and keeps the old set for the grace
-    /// period. Files are all written before the in-memory swap, so a failed
-    /// write leaves the listener accepting the old keys and the next rotation
-    /// can retry.
+    /// Replaces every key and its file, and keeps the old set for the grace
+    /// period.
+    ///
+    /// The daemon knows the new keys before a file holds one, so a client that
+    /// reads a file at once is not refused. When a file cannot be written, the
+    /// old keys stay. The new ones, some of which are on disk by then, are
+    /// accepted for the grace period, and [`Self::repair_files`] writes the old
+    /// ones back.
     fn rotate(&self, endpoint: &Endpoint) -> Result<(), IpcError> {
         let fresh = Self::fresh();
+        let old = self.replace(Arc::clone(&fresh))?;
         for (client, proof) in fresh.iter() {
-            write_token(&endpoint.token_path_for(*client), proof.expose())?;
+            if let Err(error) = write_token(&endpoint.token_path_for(*client), proof.expose()) {
+                self.replace(old)?;
+                return Err(error);
+            }
         }
-        let mut state = self.0.write().map_err(|_| IpcError::Io {
-            message: "the auth key lock is poisoned".to_owned(),
-        })?;
-        let old = std::mem::replace(&mut state.current, fresh);
-        state.previous = Some((old, Instant::now() + AUTH_ROTATION_GRACE));
         Ok(())
     }
 
-    /// Repairs any current key file that was removed or emptied while the
-    /// listener is running. The existing in-memory key is written again, so
-    /// clients that already read it are not locked out and the next caller
-    /// recovers without restarting the daemon. A write failure is logged and
-    /// retried on the next check; it never takes down the serving loop.
-    fn republish_missing(&self, endpoint: &Endpoint) {
+    /// Makes `next` the current keys and returns the ones before, which stay
+    /// accepted for the grace period.
+    fn replace(&self, next: ProofSet) -> Result<ProofSet, IpcError> {
+        let mut state = self.0.write().map_err(|_| IpcError::Io {
+            message: "the auth key lock is poisoned".to_owned(),
+        })?;
+        let old = std::mem::replace(&mut state.current, next);
+        state.previous = Some((Arc::clone(&old), Instant::now() + AUTH_ROTATION_GRACE));
+        Ok(old)
+    }
+
+    /// Repairs any key file that does not hold its client's current key while
+    /// the listener is running: removed, emptied or overwritten. The existing
+    /// in-memory key is written again, so clients that already read it are not
+    /// locked out and the next caller recovers without restarting the daemon. A
+    /// write failure is logged and retried on the next check; it never takes
+    /// down the serving loop.
+    fn repair_files(&self, endpoint: &Endpoint) {
         let Ok(state) = self.0.read() else {
             return;
         };
@@ -571,9 +596,8 @@ impl Keys {
         drop(state);
         for (client, proof) in current.iter() {
             let path = endpoint.token_path_for(*client);
-            let present = std::fs::metadata(&path)
-                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0);
-            if present {
+            let right = std::fs::read_to_string(&path).is_ok_and(|key| key == proof.expose());
+            if right {
                 continue;
             }
             if let Err(error) = write_token(&path, proof.expose()) {
@@ -639,20 +663,32 @@ fn identify_in(keys: &[(Client, Proof)], presented: &str) -> Option<Client> {
 /// [`AUTH_ROTATION_GRACE`], letting calls already in flight finish before they
 /// are refused.
 ///
+/// Only the command line asks for this, so it needs the command line's key and
+/// waits for it as a call does.
+///
 /// # Errors
 ///
+/// [`IpcError::NotRunning`] when nothing serves `endpoint`, [`IpcError::NoKey`]
+/// when the daemon there keeps no key where this version looks for it, and
 /// [`IpcError::Io`] when the request cannot be published or the daemon does not
 /// rotate before the client gives up.
 pub async fn request_rotation(endpoint: &Endpoint) -> Result<(), IpcError> {
-    let before: Vec<Option<Vec<u8>>> = Client::ALL
-        .iter()
-        .map(|client| std::fs::read(endpoint.token_path_for(*client)).ok())
-        .collect();
-    if before.iter().all(Option::is_none) {
+    if !is_live(endpoint) {
         return Err(IpcError::NotRunning {
             endpoint: endpoint.as_str().to_owned(),
         });
     }
+    let until = Instant::now() + KEY_WAIT;
+    while let Err(error) = read_key(endpoint, Client::CommandLine) {
+        if Instant::now() >= until {
+            return Err(error);
+        }
+        tokio::time::sleep(KEY_POLL).await;
+    }
+    let before: Vec<Option<Vec<u8>>> = Client::ALL
+        .iter()
+        .map(|client| std::fs::read(endpoint.token_path_for(*client)).ok())
+        .collect();
     let marker = endpoint.rotate_request_path();
     write_token(&marker, "rotate")?;
 
@@ -671,7 +707,7 @@ pub async fn request_rotation(endpoint: &Endpoint) -> Result<(), IpcError> {
             let _ = std::fs::remove_file(&marker);
             return Err(IpcError::Io {
                 message: format!(
-                    "the daemon serving {} did not rotate its keys in time",
+                    "the daemon serving {} did not rotate its keys in time. {KEY_ADVICE}",
                     endpoint.as_str()
                 ),
             });
@@ -681,9 +717,9 @@ pub async fn request_rotation(endpoint: &Endpoint) -> Result<(), IpcError> {
 }
 
 /// Watches for the rotation marker while a listener serves and applies a
-/// rotation when it appears. It also republishes any current key file that
-/// disappears while the daemon runs, so the process cannot stay alive but
-/// unreachable when a temp cleaner or an operator removes a key. Runs until
+/// rotation when it appears. It also repairs any key file that is lost or
+/// changed while the daemon runs, so the process cannot stay alive but
+/// unreachable when a temp cleaner or an operator touches a key. Runs until
 /// aborted with the listener.
 async fn watch_auth_rotation(endpoint: Endpoint, keys: Keys) {
     let marker = endpoint.rotate_request_path();
@@ -721,7 +757,7 @@ async fn watch_auth_rotation(endpoint: Endpoint, keys: Keys) {
         }
         if Instant::now() >= next_token_check {
             next_token_check = Instant::now() + TOKEN_SELF_HEAL_INTERVAL;
-            keys.republish_missing(&endpoint);
+            keys.repair_files(&endpoint);
         }
     }
 }
@@ -966,19 +1002,25 @@ fn schema_mismatch_record(side: &str, method: Option<&str>, got: &Value) -> Valu
         "event": "ipc.schema_mismatch",
         "side": side,
         "expected": IPC_SCHEMA_VERSION,
-        "got": bounded_field(got),
+        "got": bounded(got.as_str().unwrap_or(&got.to_string())),
     });
     if let (Some(method), Some(object)) = (method, record.as_object_mut()) {
-        object.insert("method".to_owned(), json!(method));
+        object.insert("method".to_owned(), json!(bounded(method)));
     }
     record
 }
 
+/// The version from which frames without a `schema_version` are refused.
+///
+/// Version 0.1.0 had no such member, so 0.2 is the one minor release that still
+/// accepts them (D-194). `tests/contract_goldens.rs` fails once it is reached.
+const VERSIONLESS_REFUSED_FROM: &str = "0.3.0";
+
 /// Builds the structured `ipc.schema_mismatch` deprecation warning.
 ///
-/// Emitted when a frame omits `schema_version`, which stays accepted for one
-/// minor release after the v1 contract freeze. `got` is null and `deprecated`
-/// is true so a log reader can tell the tolerated case from a refusal.
+/// Emitted when a frame omits `schema_version`, which stays accepted until
+/// [`VERSIONLESS_REFUSED_FROM`]. `got` is null and `deprecated` is true so a log
+/// reader can tell the tolerated case from a refusal.
 fn schema_version_missing_record(side: &str, method: Option<&str>) -> Value {
     let mut record = json!({
         "level": "WARN",
@@ -987,9 +1029,10 @@ fn schema_version_missing_record(side: &str, method: Option<&str>) -> Value {
         "expected": IPC_SCHEMA_VERSION,
         "got": Value::Null,
         "deprecated": true,
+        "refused_from": VERSIONLESS_REFUSED_FROM,
     });
     if let (Some(method), Some(object)) = (method, record.as_object_mut()) {
-        object.insert("method".to_owned(), json!(method));
+        object.insert("method".to_owned(), json!(bounded(method)));
     }
     record
 }
@@ -1007,17 +1050,13 @@ fn oversize_record(max_line_bytes: usize, authenticated: bool) -> Value {
     })
 }
 
-/// Renders a version field for a log record: short, bounded, and text-only.
-fn bounded_field(value: &Value) -> String {
-    let text = value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned);
-    if text.chars().count() <= 64 {
-        return text;
+/// The beginning of `text`, which came with a request that nobody has checked.
+/// Without the bound, one such frame could put a mebibyte in the log.
+fn bounded(text: &str) -> String {
+    match text.char_indices().nth(64) {
+        None => text.to_owned(),
+        Some((end, _)) => format!("{}...", &text[..end]),
     }
-    let mut bounded: String = text.chars().take(64).collect();
-    bounded.push_str("...");
-    bounded
 }
 
 /// Answers one request. Implementations must be cheap to call from any thread:
@@ -1400,84 +1439,140 @@ pub async fn call(endpoint: &Endpoint, method: &str, params: Value) -> Result<Va
 
 /// Calls one method on a daemon as `client`, with that client's key.
 ///
-/// A daemon from before keys per client wrote only the command line's key.
-/// When `client`'s own key file is absent, its call uses that one, and the
-/// daemon takes it for the command line. When its own key file is present but
-/// stale and the daemon refuses it with [`UNAUTHORIZED`], the call is retried
-/// once with that shared key on a fresh connection, so a stale key left on
-/// disk does not lock the client out. If the retry also fails, its error is
-/// returned.
+/// `client` is never taken for another one: no other key is tried when its own
+/// is missing or refused (D-193). A running daemon puts a lost or wrong key
+/// file right within a second, so the call tries its own key again for two
+/// seconds before it gives up. That cannot carry a request out twice: a daemon
+/// that refuses the key does nothing with the request.
 ///
 /// # Errors
 ///
-/// The same errors as [`call`].
+/// [`IpcError::NoKey`] when `client` has no key to present. When the daemon
+/// refuses the key, [`IpcError::Rpc`] with [`UNAUTHORIZED`]. Otherwise the same
+/// errors as [`call`].
 pub async fn call_as(
     endpoint: &Endpoint,
     client: Client,
     method: &str,
     params: Value,
 ) -> Result<Value, IpcError> {
-    let own = endpoint.token_path_for(client);
-    let shared = endpoint.token_path();
-    if own == shared || !own.exists() {
-        return call_with_token(endpoint, &shared, method, &params).await;
-    }
-    match call_with_token(endpoint, &own, method, &params).await {
-        Err(IpcError::Rpc(error)) if error.code == UNAUTHORIZED => {
-            call_with_token(endpoint, &shared, method, &params).await
+    let until = Instant::now() + KEY_WAIT;
+    loop {
+        match call_once(endpoint, client, method, &params).await {
+            Err(error) if wants_a_key(&error) && Instant::now() < until => {
+                tokio::time::sleep(KEY_POLL).await;
+            }
+            outcome => return outcome.map_err(|error| explained(error, client)),
         }
-        result => result,
     }
 }
 
-/// Opens a fresh connection, presents the key at `token_path`, and returns the
-/// parsed response.
-async fn call_with_token(
+/// How long a call waits for a key that the daemon accepts. It is longer than
+/// [`TOKEN_SELF_HEAL_INTERVAL`] and shorter than any caller waits for an answer.
+const KEY_WAIT: Duration = Duration::from_secs(2);
+
+/// The pause before a key is read and tried again.
+const KEY_POLL: Duration = Duration::from_millis(50);
+
+/// Whether `error` says that the daemon did nothing for want of the right key.
+fn wants_a_key(error: &IpcError) -> bool {
+    match error {
+        IpcError::NoKey { .. } => true,
+        IpcError::Rpc(error) => error.code == UNAUTHORIZED,
+        _ => false,
+    }
+}
+
+/// What a person can do when a daemon and a client do not agree on a key.
+const KEY_ADVICE: &str = "If the daemon is from an older version, stop it with the version that \
+                          started it, then start it with this one";
+
+/// `error`, or in place of a bare refusal of `client`'s key what it means.
+fn explained(error: IpcError, client: Client) -> IpcError {
+    match error {
+        IpcError::Rpc(error) if error.code == UNAUTHORIZED => IpcError::Rpc(RpcError::new(
+            UNAUTHORIZED,
+            format!(
+                "the daemon refused the key of the {}, so nothing was done. {KEY_ADVICE}",
+                caller_words(client)
+            ),
+        )),
+        other => other,
+    }
+}
+
+/// Opens a fresh connection and makes one call with `client`'s key.
+///
+/// It connects first: without a daemon the answer is that, and not a missing key.
+async fn call_once(
     endpoint: &Endpoint,
-    token_path: &Path,
+    client: Client,
     method: &str,
     params: &Value,
 ) -> Result<Value, IpcError> {
     let stream = connect(endpoint).await?;
-    let presented = read_token_at(endpoint, token_path)?;
-    let frame = request_frame(method, params, &presented)?;
+    let key = read_key(endpoint, client)?;
+    call_on(stream, &key, method, params).await
+}
+
+/// Makes one call with `key` on `stream` and returns the parsed response.
+async fn call_on<S>(stream: S, key: &str, method: &str, params: &Value) -> Result<Value, IpcError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let frame = request_frame(method, params, key)?;
     let line = exchange_on(stream, &frame).await?;
     parse_response(&line)
 }
 
-/// Calls one method on a daemon from synchronous code.
+/// Calls one method on a daemon from synchronous code, as the command line.
 ///
 /// The ledger commands are synchronous, so they use this instead of [`call`].
 ///
 /// # Errors
 ///
 /// The same errors as [`call`].
-#[cfg(unix)]
 pub fn call_blocking(endpoint: &Endpoint, method: &str, params: &Value) -> Result<Value, IpcError> {
+    let until = Instant::now() + KEY_WAIT;
+    loop {
+        match call_blocking_once(endpoint, method, params) {
+            Err(error) if wants_a_key(&error) && Instant::now() < until => {
+                std::thread::sleep(KEY_POLL);
+            }
+            outcome => return outcome.map_err(|error| explained(error, Client::CommandLine)),
+        }
+    }
+}
+
+/// [`call_once`] for the command line, from synchronous code.
+#[cfg(unix)]
+fn call_blocking_once(
+    endpoint: &Endpoint,
+    method: &str,
+    params: &Value,
+) -> Result<Value, IpcError> {
     let mut stream = std::os::unix::net::UnixStream::connect(endpoint.path()).map_err(|_| {
         IpcError::NotRunning {
             endpoint: endpoint.as_str().to_owned(),
         }
     })?;
-    let presented = read_token(endpoint)?;
-    let frame = request_frame(method, params, &presented)?;
+    let key = read_key(endpoint, Client::CommandLine)?;
+    let frame = request_frame(method, params, &key)?;
     std::io::Write::write_all(&mut stream, &frame)?;
     let line = read_line_blocking(&stream)?;
     parse_response(&line)
 }
 
-/// Calls one method on a daemon from synchronous code.
-///
-/// The ledger commands are synchronous, so they use this instead of [`call`].
-///
-/// # Errors
-///
-/// The same errors as [`call`].
+/// [`call_once`] for the command line, from synchronous code.
 #[cfg(windows)]
-pub fn call_blocking(endpoint: &Endpoint, method: &str, params: &Value) -> Result<Value, IpcError> {
+fn call_blocking_once(
+    endpoint: &Endpoint,
+    method: &str,
+    params: &Value,
+) -> Result<Value, IpcError> {
     let mut pipe = open_pipe_blocking(endpoint)?;
-    let presented = read_token(endpoint)?;
-    let frame = request_frame(method, params, &presented)?;
+    let key = read_key(endpoint, Client::CommandLine)?;
+    let frame = request_frame(method, params, &key)?;
     std::io::Write::write_all(&mut pipe, &frame)?;
     let line = read_line_blocking(&pipe)?;
     parse_response(&line)
@@ -1540,27 +1635,23 @@ fn request_frame(method: &str, params: &Value, proof: &str) -> Result<Vec<u8>, I
     Ok(frame)
 }
 
-/// Reads the endpoint's shared secret, failing closed when the file is absent.
-fn read_token(endpoint: &Endpoint) -> Result<String, IpcError> {
-    read_token_at(endpoint, &endpoint.token_path())
-}
-
-/// Reads the key at `path`, failing closed when the file is absent.
-fn read_token_at(endpoint: &Endpoint, path: &Path) -> Result<String, IpcError> {
-    let presented = std::fs::read_to_string(path).map_err(|error| IpcError::Io {
+/// Reads `client`'s own key, failing closed when there is none.
+fn read_key(endpoint: &Endpoint, client: Client) -> Result<String, IpcError> {
+    let path = endpoint.token_path_for(client);
+    let why = match std::fs::read_to_string(&path) {
+        Ok(key) if !key.trim().is_empty() => return Ok(key.trim().to_owned()),
+        Ok(_) => "the file is empty".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    Err(IpcError::NoKey {
+        client,
         message: format!(
-            "the endpoint auth file at {} is not readable ({error}); is a daemon serving {}?",
-            path.display(),
-            endpoint.as_str()
+            "the {} has no key for this daemon, so nothing was sent. {KEY_ADVICE}. \
+             The key belongs in {}: {why}",
+            caller_words(client),
+            path.display()
         ),
-    })?;
-    let presented = presented.trim().to_owned();
-    if presented.is_empty() {
-        return Err(IpcError::Io {
-            message: format!("the endpoint auth file at {} is empty", path.display()),
-        });
-    }
-    Ok(presented)
+    })
 }
 
 /// Reads a response line and returns its `result`, or the error it carries.
@@ -1829,7 +1920,7 @@ fn parse_request_fields(line: &str, emit_log: bool) -> Result<ParsedRequest, (Va
         return Err((
             error_reply(
                 &id,
-                &RpcError::invalid_request(format!("unknown request field `{unknown}`")),
+                &RpcError::invalid_request(format!("unknown request field `{}`", bounded(unknown))),
             ),
             Next::Malformed,
         ));
@@ -1847,13 +1938,14 @@ fn parse_request_fields(line: &str, emit_log: bool) -> Result<ParsedRequest, (Va
                 error_reply(
                     &id,
                     &RpcError::invalid_request(format!(
-                        "unsupported schema_version {version}; this endpoint speaks {IPC_SCHEMA_VERSION:?}"
+                        "unsupported schema_version {}; this endpoint speaks {IPC_SCHEMA_VERSION:?}",
+                        bounded(&version.to_string())
                     )),
                 ),
                 Next::Malformed,
             ));
         }
-        // Deprecated: versionless frames stay accepted for one minor release.
+        // Deprecated: accepted until `VERSIONLESS_REFUSED_FROM`.
         None => {
             if emit_log {
                 eprintln!(
@@ -1967,28 +2059,31 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::{
-        Client, Endpoint, Handler, IpcError, Keys, Line, RpcError, bind, call, call_with_token,
-        parse_response, read_line, read_token_at, request_frame, request_rotation, write_token,
+        Client, Endpoint, Handler, IpcError, Keys, Line, RpcError, bind, call, call_on, connect,
+        parse_response, read_key, read_line, request_frame, request_rotation, write_token,
     };
 
+    /// A key file that is missing or empty is no key, and the error names the
+    /// client and the file.
     #[test]
     fn a_missing_auth_file_fails_closed() {
-        let dir = std::env::temp_dir().join(format!("algopal-ipc-missing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let endpoint = Endpoint::for_store(&dir.join("ledger.sqlite"));
-        let missing = dir.join("missing.token");
-
-        let error = read_token_at(&endpoint, &missing);
-        assert!(
-            matches!(error, Err(IpcError::Io { .. })),
-            "expected a fail-closed io error, got {error:?}"
-        );
-        let Err(IpcError::Io { message }) = error else {
-            return;
-        };
-        assert!(message.contains("not readable"), "got: {message}");
-        assert!(message.contains("missing.token"), "got: {message}");
+        let (dir, endpoint) = rotation_endpoint("missing");
+        for client in Client::ALL {
+            let path = endpoint.token_path_for(client);
+            let missing = read_key(&endpoint, client).expect_err("no file, no key");
+            write_token(&path, " \n").expect("an empty key file");
+            let empty = read_key(&endpoint, client).expect_err("an empty file is no key");
+            std::fs::remove_file(&path).expect("remove the key file");
+            for error in [missing, empty] {
+                let text = error.to_string();
+                assert!(
+                    matches!(error, IpcError::NoKey { client: who, .. } if who == client),
+                    "{client}: {text}"
+                );
+                assert!(text.contains(&path.display().to_string()), "{text}");
+                assert!(text.contains("nothing was sent"), "{text}");
+            }
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2196,6 +2291,7 @@ mod tests {
         assert_eq!(record["side"], "request");
         assert_eq!(record["expected"], "1.0");
         assert_eq!(record["deprecated"], true);
+        assert_eq!(record["refused_from"], "0.3.0");
         assert_eq!(record["method"], "echo");
     }
 
@@ -2272,8 +2368,6 @@ mod tests {
         let server = tokio::spawn(listener.run(Arc::new(HealthHandler)));
         let old_cli = std::fs::read_to_string(endpoint.token_path_for(Client::CommandLine))
             .expect("read old cli key");
-        let old_path = dir.join("old-cli.token");
-        write_token(&old_path, &old_cli).expect("write old key fixture");
 
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -2297,21 +2391,77 @@ mod tests {
                 .expect("new key works"),
             serde_json::json!({ "ok": true })
         );
+        let stream = connect(&endpoint).await.expect("connect");
         assert_eq!(
-            call_with_token(
-                &endpoint,
-                &old_path,
-                "system.health",
-                &serde_json::json!({})
-            )
-            .await
-            .expect("old key still drains inside the grace period"),
+            call_on(stream, &old_cli, "system.health", &serde_json::json!({}))
+                .await
+                .expect("old key still drains inside the grace period"),
             serde_json::json!({ "ok": true })
         );
 
         server.abort();
         let _ = server.await;
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The key a client finds in its file.
+    fn key_in(path: &std::path::Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+
+    /// V-04: a client may read a new key as soon as its file is there, so the
+    /// daemon must know the key before it writes the file. When only some files
+    /// could be written, every key on disk still works, and the files are
+    /// repaired with the keys that stay.
+    #[test]
+    fn a_rotation_that_fails_halfway_locks_nobody_out() {
+        let (dir, endpoint) = rotation_endpoint("halfway");
+        let keys = Keys::generate();
+        let guards = keys.publish(&endpoint).expect("publish keys");
+        let cli = endpoint.token_path_for(Client::CommandLine);
+        let app = endpoint.token_path_for(Client::App);
+        let (old_cli, old_app) = (key_in(&cli).expect("cli"), key_in(&app).expect("app"));
+
+        // A folder in the place of the app's file: only the first write works.
+        std::fs::remove_file(&app).expect("remove the app key");
+        std::fs::create_dir(&app).expect("block the app key");
+        keys.rotate(&endpoint)
+            .expect_err("the app key cannot be written");
+        std::fs::remove_dir(&app).expect("unblock the app key");
+
+        let on_disk = key_in(&cli).expect("the command line's file");
+        assert_eq!(keys.identify(&on_disk), Some(Client::CommandLine));
+        assert_eq!(keys.identify(&old_cli), Some(Client::CommandLine));
+        assert_eq!(keys.identify(&old_app), Some(Client::App));
+
+        keys.repair_files(&endpoint);
+        assert_eq!(key_in(&cli), Some(old_cli), "the key that stays is back");
+        assert_eq!(key_in(&app), Some(old_app), "the key that stays is back");
+        drop(guards);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// V-04: a frame is up to 1 MiB and is answered before its key is checked,
+    /// so what it says about itself is shortened in the log and in the answer.
+    #[test]
+    fn what_a_stranger_sends_is_not_repeated_at_length() {
+        let long = "x".repeat(100_000);
+        let named = serde_json::json!("2.0");
+        for record in [
+            super::schema_mismatch_record("request", Some(&long), &named),
+            super::schema_version_missing_record("request", Some(&long)),
+        ] {
+            assert!(record.to_string().len() < 400, "a log line of {long:.8}...");
+        }
+        for frame in [
+            format!(r#"{{"jsonrpc":"2.0","schema_version":"1.0","id":1,"{long}":1}}"#),
+            format!(r#"{{"jsonrpc":"2.0","schema_version":"{long}","id":1}}"#),
+        ] {
+            let Err((reply, _)) = super::parse_request_fields(&frame, false) else {
+                unreachable!("both frames are invalid");
+            };
+            assert!(reply.to_string().len() < 400, "an answer of {long:.8}...");
+        }
     }
 
     #[test]

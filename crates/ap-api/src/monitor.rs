@@ -20,6 +20,10 @@
 //! which reads the whole log while it holds the ledger's lock. The monitor then
 //! waits [`KILL_REST`] times as long as that read took before it asks again, so
 //! watching a daemon never takes more than one percent of its time.
+//!
+//! A daemon from before the app had a key of its own, such as version 0.1.0, is
+//! not read. It would take the app for the command line (D-193). The error says
+//! to start it again with this version.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -122,7 +126,7 @@ impl Monitor {
     ///
     /// [`IpcError::NotRunning`] when no daemon owns the ledger,
     /// [`IpcError::Io`] when it does not answer within [`READ_LIMIT`], and the
-    /// transport errors of [`ipc::call`].
+    /// errors of [`ipc::call_as`].
     pub async fn read(&mut self) -> Result<DaemonSnapshot, IpcError> {
         // The name is derived again for every look: a ledger whose folder did not
         // exist yet resolves differently once a daemon has created it.

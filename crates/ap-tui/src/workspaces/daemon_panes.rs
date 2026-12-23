@@ -580,6 +580,25 @@ fn risk_lines(view: &mut Pane<'_>, risk: &RiskStatusResponse) {
     }
 }
 
+/// Why there is no connection to the daemon, after an empty line. Empty until the
+/// app has looked for one.
+pub(super) fn no_connection(
+    state: &AppState,
+    width: usize,
+    theme: &ResolvedTheme,
+) -> Vec<Line<'static>> {
+    let mut view = Pane {
+        width,
+        theme,
+        lines: Vec::new(),
+    };
+    if let Some(why) = state.daemon().problem() {
+        view.say("", ColorRole::Fg);
+        view.paragraph(why, ColorRole::Warn);
+    }
+    view.lines
+}
+
 /// The daemon's own state, for the Health pane. Empty when no ledger is watched.
 pub(super) fn health(state: &AppState, width: usize, theme: &ResolvedTheme) -> Vec<Line<'static>> {
     let Some(ledger) = state.daemon().ledger() else {
@@ -598,13 +617,16 @@ pub(super) fn health(state: &AppState, width: usize, theme: &ResolvedTheme) -> V
     match &link {
         DaemonLink::Live(_) => view.pair("State", "running", ColorRole::Up),
         DaemonLink::Lost { why, .. } => {
-            view.pair("State", &format!("LOST: {why}"), ColorRole::Danger);
+            view.pair("State", "LOST", ColorRole::Danger);
+            view.paragraph(why, ColorRole::Danger);
         }
-        DaemonLink::Absent => view.pair(
-            "State",
-            state.daemon().problem().unwrap_or("not asked yet"),
-            ColorRole::Warn,
-        ),
+        DaemonLink::Absent => match state.daemon().problem() {
+            Some(why) => {
+                view.pair("State", "not connected", ColorRole::Warn);
+                view.paragraph(why, ColorRole::Warn);
+            }
+            None => view.pair("State", "not asked yet", ColorRole::Warn),
+        },
     }
     if let DaemonLink::Live(daemon) | DaemonLink::Lost { last: daemon, .. } = link {
         let health = &daemon.health;

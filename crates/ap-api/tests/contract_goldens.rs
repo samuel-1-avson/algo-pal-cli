@@ -595,42 +595,49 @@ async fn lines_over_one_mebibyte_are_rejected_and_closed() {
     assert_eq!(echoed, json!("alive"));
 }
 
-/// V-04 guard: the pre-D-111 shared-key fallback stays until Run 4 ends
-/// (2026-12-21T03:30Z), and it must never mask a real authentication failure.
-/// Remove this test with the fallback in the package that deletes it.
+/// F05 / B-76: the file that every client read before keys were per client is
+/// the command line's alone. A usable copy of it never makes the app the
+/// command line: the app comes back as itself, or not at all.
 #[tokio::test]
-async fn pre_d111_shared_key_fallback_is_covered_and_bad_keys_still_fail() {
+async fn the_shared_key_never_stands_in_for_the_apps_own() {
     let endpoint = endpoint("legacy-shared-key");
     start_golden(&endpoint).await;
+    let app_key = endpoint.token_path_for(Client::App);
 
-    // An app key that was deleted now gets self-healed by the live daemon;
-    // wait for it so this test checks the stale-key fallback deterministically.
-    let _ = std::fs::remove_file(endpoint.token_path_for(Client::App));
-    let reissued = endpoint.token_path_for(Client::App);
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !reissued.exists() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the app key was not reissued"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
+    // Wrong: the daemon puts the right one back, and the caller is the app.
+    std::fs::write(&app_key, b"stale-app").unwrap();
+    let who = call_as(&endpoint, Client::App, "who", Value::Null).await;
+    assert_eq!(who.unwrap(), json!("app"));
 
-    // A stale app key falls back to the shared key, as a client from before
-    // per-client keys does.
-    std::fs::write(endpoint.token_path_for(Client::App), b"stale-app").unwrap();
-    let who = call_as(&endpoint, Client::App, "who", Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(who, json!("cli"));
+    // Missing, and the daemon cannot write it: refused, with the reason.
+    std::fs::remove_file(&app_key).unwrap();
+    std::fs::create_dir(&app_key).unwrap();
+    let who = call_as(&endpoint, Client::App, "who", Value::Null).await;
+    std::fs::remove_dir(&app_key).unwrap();
+    assert!(
+        matches!(&who, Err(IpcError::NoKey { client, .. }) if *client == Client::App),
+        "an app without a key must be refused, got {who:?}"
+    );
+    let who = call(&endpoint, "who", Value::Null).await;
+    assert_eq!(who.unwrap(), json!("cli"), "the shared key itself works");
+}
 
-    // When neither key works, the call is still rejected.
-    std::fs::write(endpoint.token_path_for(Client::App), b"stale-app").unwrap();
-    std::fs::write(endpoint.token_path(), b"stale-shared").unwrap();
-    match call_as(&endpoint, Client::App, "who", Value::Null).await {
-        Err(IpcError::Rpc(error)) => assert_eq!(error.code, UNAUTHORIZED),
-        other => panic!("bad shared key must fail UNAUTHORIZED, got {other:?}"),
-    }
+/// The end of the time in which frames without a `schema_version` are accepted.
+///
+/// Version 0.1.0 was tagged before the contract had one, so 0.2 still accepts
+/// them: one minor release (D-194). When this test fails, the version has
+/// reached 0.3: refuse such frames in `ipc.rs` and turn the dual-accept tests
+/// into refusals. Do not move the limit without a decision.
+#[test]
+fn versionless_frames_are_refused_from_version_0_3() {
+    let mut version = env!("CARGO_PKG_VERSION").split('.').map(str::parse::<u32>);
+    let (Some(Ok(major)), Some(Ok(minor))) = (version.next(), version.next()) else {
+        panic!("the package version is not major.minor.patch");
+    };
+    assert!(
+        (major, minor) < (0, 3),
+        "the time for frames without a schema_version is over"
+    );
 }
 
 /// Breaking-change detection: any envelope shape change is refused by the

@@ -360,6 +360,66 @@ fn the_app_order_ticket_previews_confirms_and_asks_to_cancel() {
         ),
         other => panic!("cancel must be answered or refused by state, not transport: {other:?}"),
     }
+
+    // The ledger names the app for what the app asked for (T-04).
+    let (output, tail) = sandbox.json(&["audit", "tail", "-n", "50", "--store", store]);
+    assert!(output.status.success(), "{}", text(&output));
+    let entries = tail["data"]["events"].as_array().unwrap();
+    let clients = |kind: &str| -> Vec<&str> {
+        let of_kind = entries.iter().filter(|entry| entry["kind"] == kind);
+        of_kind
+            .map(|entry| entry["client"].as_str().unwrap())
+            .collect()
+    };
+    assert_eq!(clients("MARK_UPDATED"), ["cli"], "{tail}");
+    assert_eq!(clients("INTENT_CREATED"), ["app"], "{tail}");
+    assert_eq!(clients("ORDER_SUBMITTED"), ["app"], "{tail}");
+}
+
+/// F05: an app whose key file holds a wrong key stays the app. It must not
+/// reach the daemon with the command line's key and be allowed everything.
+#[test]
+fn an_app_with_a_wrong_key_is_never_taken_for_the_command_line() {
+    let sandbox = Sandbox::new("app-stale-key");
+    let store = sandbox.store_arg();
+    let _daemon = sandbox.start_daemon();
+    let endpoint = Endpoint::for_store(&sandbox.store);
+    let app_key = endpoint.token_path_for(ipc::Client::App);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mark = serde_json::json!({ "symbol": "BTC", "price": "60000" });
+    let off = serde_json::json!({ "level": "off", "reason": "app" });
+    for (method, params) in [
+        (ap_api::METHOD_DAEMON_STOP, serde_json::json!({})),
+        (ap_api::METHOD_MARK_SET, mark),
+        (ap_api::METHOD_KILL_SET, off),
+    ] {
+        std::fs::write(&app_key, "0123456789abcdef0123456789abcdef").unwrap();
+        let call = ipc::call_as(&endpoint, ipc::Client::App, method, params);
+        match runtime.block_on(call) {
+            Err(ipc::IpcError::Rpc(error)) => {
+                assert_eq!(error.code, ipc::FORBIDDEN, "{method}: {error:?}");
+                assert!(error.message.contains("terminal app"), "{error:?}");
+            }
+            other => panic!("the app may not call {method}, got {other:?}"),
+        }
+    }
+
+    // The stop from the app needs its own key too, and gets it back in time.
+    std::fs::write(&app_key, "0123456789abcdef0123456789abcdef").unwrap();
+    let halt = ap_api::halt_trading(&sandbox.store, Duration::from_secs(5));
+    match runtime.block_on(halt) {
+        ap_api::KillAnswer::Set { level, .. } => assert_eq!(level, "halt"),
+        other => panic!("the app may halt trading, got {other:?}"),
+    }
+    let (output, tail) = sandbox.json(&["audit", "tail", "-n", "50", "--store", store]);
+    assert!(output.status.success(), "{}", text(&output));
+    let entries = tail["data"]["events"].as_array().unwrap();
+    let last = entries.last().unwrap();
+    assert_eq!(last["kind"], "KILL_SWITCH_SET", "{tail}");
+    assert_eq!(last["client"], "app", "{tail}");
 }
 
 /// A daemon applies the limits it started with. Editing the file does not change

@@ -316,9 +316,8 @@ warnings, or an expected price/webhook notification that never arrived.
    rotate the environment value, add a replacement rule with the new
    `--webhook-ref` if the name changed, and remove the old rule. Tokens are
    never printed by `alerts list`/`events`; if a URL was ever written inline,
-   treat the token as compromised and revoke it at the provider. For
-   device/token authentication issues with the app tier, rotate the app token
-   with `algopal daemon rotate-auth` while the daemon is stopped.
+   treat the token as compromised and revoke it at the provider. The keys
+   between the app and the daemon are another matter; see R8.
 6. Verify recovery: send a known trigger by adding a rule near the current
    mark, `algopal mark set <SYMBOL> <PRICE>` in the sandbox (paper only), and
    confirm a new event appears with the expected `webhookStatus` and
@@ -467,6 +466,50 @@ the update (R3).
 build: 16 ms for 1,000 events, 1 s for 100,000 and 22 s for 1,000,000, with 9, 49 and
 361 MB of memory. A seven-day run with five bots had 6,182 events.
 
+### R8 — A program and the daemon do not agree on a key, or have different versions
+
+Signals: `has no key for this daemon, so nothing was sent`, `the daemon refused the
+key of …, so nothing was done`, or `State  not connected` in the Health pane of the
+app.
+
+A running daemon has one key for the command line and one for the app. The app may
+read, stop trading and send paper orders. Only the command line may do the rest.
+**Neither program ever uses the key of the other one.** When its own key is missing or
+refused, the program does nothing and says so.
+
+You need not repair key files. A running daemon checks them every second and writes a
+lost or changed one again, with the same key. A command waits up to 2 seconds for that.
+
+**After an update, start the daemon again.** It keeps running with the old program
+until you do:
+
+1. Stop it with the version that started it: `algopal daemon stop`. If you no longer
+   have that version, end the process in the Task Manager or with `kill`. Look at its
+   command line first, so that you end the right one. The ledger survives this (R7).
+2. Make a backup (R3).
+3. Start the daemon with the new version, and close app windows from before the update.
+
+| Daemon | Program | What happens |
+| --- | --- | --- |
+| This version | This version, or a build since 2026-12-15 | Works |
+| This version | A build from before 2026-12-15, on Windows | It finds no key and does nothing. Those builds look in the temp folder |
+| This version | Version 0.1.0, on Linux and macOS | The command line works. The log has a warning, `ipc.schema_mismatch` |
+| A build from before 2026-12-15, on Windows | This version | It finds no key and does nothing |
+| Version 0.1.0, on Linux and macOS | This version | The command line works. The app shows `not connected` and does nothing |
+
+The rows for Linux and macOS were tried on Windows with all keys in one folder, not on
+those systems.
+
+**Close old app windows.** App builds from before 2026-12-24 can present the key of the
+command line. The daemon cannot see that an app is behind it, so it allows everything.
+The app of version 0.1.0 does not talk to a daemon.
+
+**Messages without a version.** Version 0.1.0 sends no `schema_version`. Such messages
+are accepted up to version 0.2 and refused from 0.3.0. They always need a valid key.
+
+**New keys.** `algopal daemon rotate-auth` replaces both keys while the daemon runs. The
+old ones work for 30 more seconds. A new start of the daemon also makes new keys.
+
 ---
 
 ## 3. Dry-run verification checklist
@@ -482,10 +525,12 @@ Run these against an isolated sandbox before relying on the runbooks:
 | R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |
 | R6 | In a sandbox only, with `no-feed`: end the daemon with `taskkill /F /PID <pid>`, run the supervisor, and `daemon status` answers again. After `daemon stop` the supervisor exits `0` and starts nothing. Without arguments it exits `64`. |
 | R7 | In a sandbox only: with a limit order open, end the daemon with `taskkill /F /PID <pid>` and start it again. `algopal orders` still shows the order, and `algopal audit tail` shows no second `ORDER_ACCEPTED`. |
+| R8 | In a sandbox only: delete both key files of a running daemon (on Windows in `%LOCALAPPDATA%\algopal\run`, elsewhere beside the socket; the names begin with the last part of the endpoint that `daemon status` shows). `algopal daemon status` still answers within 2 seconds, and the output of the daemon has `ipc.token_republished` twice. `algopal daemon rotate-auth` exits `0`, and `daemon status` answers again. |
 
 Automated regression coverage lives in `crates/ap-cli/tests/doctor.rs`,
 `crates/ap-cli/tests/daemon_health.rs`, `crates/ap-cli/tests/price_alerts.rs`
 (including the mock webhook delivery unit test in
 `crates/ap-cli/src/commands/alerts.rs`), `crates/ap-cli/tests/backup_commands.rs`,
-`crates/ap-cli/tests/supervisor.rs` (Windows), and
-`crates/ap-cli/tests/ledger_commands.rs`.
+`crates/ap-cli/tests/supervisor.rs` (Windows),
+`crates/ap-cli/tests/ledger_commands.rs`, and, for R8,
+`crates/ap-api/tests/peers.rs` and `crates/ap-api/tests/ipc.rs`.

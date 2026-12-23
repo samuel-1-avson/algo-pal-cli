@@ -124,14 +124,14 @@ async fn the_monitor_calls_as_the_app() {
     );
 }
 
-/// A daemon from before keys per client wrote only the command line's key,
-/// and the app must still read it, as it reads run 4's.
+/// When the app's key file is gone, the monitor waits for the daemon to write
+/// it again. It never reads with the command line's key meanwhile (F05).
 #[tokio::test]
-async fn the_monitor_reads_a_daemon_that_has_only_the_shared_key() {
-    let store = store("shared-key");
+async fn the_monitor_waits_for_the_apps_key_and_stays_the_app() {
+    let store = store("key-gone");
     let endpoint = Endpoint::for_store(&store);
     let listener = ipc::bind(&endpoint).unwrap();
-    let _ = std::fs::remove_file(endpoint.token_path_for(Client::App));
+    std::fs::remove_file(endpoint.token_path_for(Client::App)).unwrap();
     let daemon = Arc::new(Scripted {
         script: older,
         asked: Mutex::default(),
@@ -143,6 +143,11 @@ async fn the_monitor_reads_a_daemon_that_has_only_the_shared_key() {
     let look = Monitor::new(store).read().await.unwrap();
     assert_eq!(look.health.pid, 7);
     assert_eq!(look.positions, Ok(Vec::new()));
+    let callers = daemon.callers.lock().unwrap().clone();
+    assert!(
+        callers.iter().all(|caller| *caller == Client::App),
+        "every call is the app's: {callers:?}"
+    );
 }
 
 #[tokio::test]
