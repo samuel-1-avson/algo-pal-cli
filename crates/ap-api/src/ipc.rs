@@ -328,6 +328,7 @@ impl Endpoint {
     /// Unix the socket lives in the per-user runtime directory, or the temporary
     /// directory, not beside the store: a socket path is capped at about 104
     /// bytes on macOS, and a store path under the data directory can exceed that.
+    /// A runtime directory that is too long itself is passed over.
     #[must_use]
     pub fn for_store(store: &Path) -> Self {
         let key = format!("{:016x}", fnv1a(&store_key(store)));
@@ -337,8 +338,7 @@ impl Endpoint {
             }
         } else {
             Self {
-                raw: socket_dir()
-                    .join(format!("algopal-{key}.sock"))
+                raw: socket_path(&socket_dirs(), &format!("algopal-{key}.sock"))
                     .to_string_lossy()
                     .into_owned(),
             }
@@ -426,12 +426,32 @@ fn token_dir() -> PathBuf {
     base.join("algopal").join("run")
 }
 
-/// The directory for Unix sockets: `$XDG_RUNTIME_DIR` when the system sets one
-/// (per user, mode `0700`), otherwise the temporary directory (per user on macOS).
-fn socket_dir() -> PathBuf {
+/// The longest socket path that every Unix takes: macOS has room for 104 bytes,
+/// and the last one is a zero. Linux takes four more.
+const MAX_SOCKET_PATH: usize = 103;
+
+/// The directories for Unix sockets, best first: `$XDG_RUNTIME_DIR` when the
+/// system sets one (per user, mode `0700`), the temporary directory (per user on
+/// macOS), and the one temporary directory that is short everywhere.
+fn socket_dirs() -> Vec<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|dir| !dir.is_empty())
-        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .map(PathBuf::from)
+        .into_iter()
+        .chain([std::env::temp_dir(), PathBuf::from("/tmp")])
+        .collect()
+}
+
+/// Where the socket `name` goes: in the first of `dirs` where its path is short
+/// enough. Without one, in the first, so that the system's refusal names it.
+fn socket_path(dirs: &[PathBuf], name: &str) -> PathBuf {
+    dirs.iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.as_os_str().len() <= MAX_SOCKET_PATH)
+        .unwrap_or_else(|| {
+            dirs.first()
+                .map_or_else(|| name.into(), |dir| dir.join(name))
+        })
 }
 
 /// 64-bit FNV-1a, enough to tell store paths apart in an endpoint name.
@@ -2058,9 +2078,12 @@ fn error_reply(id: &Value, error: &RpcError) -> Value {
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use std::path::PathBuf;
+
     use super::{
-        Client, Endpoint, Handler, IpcError, Keys, Line, RpcError, bind, call, call_on, connect,
-        parse_response, read_key, read_line, request_frame, request_rotation, write_token,
+        Client, Endpoint, Handler, IpcError, Keys, Line, MAX_SOCKET_PATH, RpcError, bind, call,
+        call_on, connect, parse_response, read_key, read_line, request_frame, request_rotation,
+        socket_dirs, socket_path, write_token,
     };
 
     /// A key file that is missing or empty is no key, and the error names the
@@ -2111,6 +2134,39 @@ mod tests {
             "the same file must name the same daemon"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// macOS refuses a socket path of more than 103 bytes, and its temporary
+    /// directory alone takes 48. The socket of `algopal tour` came to 115.
+    #[test]
+    fn a_socket_goes_where_its_path_is_short_enough() {
+        let name = format!("algopal-{:016x}.sock", 0);
+        let length = |dir: &PathBuf| dir.join(&name).as_os_str().len();
+        let temp = PathBuf::from("/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T");
+        let tour = temp.join("algopal-tour-12345-1798054800000/run");
+        assert!(length(&tour) > MAX_SOCKET_PATH);
+
+        let dirs = [tour, temp.clone(), PathBuf::from("/tmp")];
+        assert_eq!(socket_path(&dirs, &name), temp.join(&name));
+        // The first one that fits, also when a shorter one follows.
+        assert_eq!(socket_path(&dirs[1..], &name), temp.join(&name));
+        // One byte decides.
+        for (bytes, fits) in [(MAX_SOCKET_PATH, true), (MAX_SOCKET_PATH + 1, false)] {
+            let dir = PathBuf::from(format!("/{}", "d".repeat(bytes - name.len() - 2)));
+            assert_eq!(length(&dir), bytes);
+            let chosen = socket_path(&[dir.clone(), "/tmp".into()], &name);
+            assert_eq!(chosen.starts_with(&dir), fits, "{bytes}");
+        }
+        // Where nothing fits, the refusal names the folder that was asked for.
+        let long = PathBuf::from(format!("/{}", "d".repeat(200)));
+        assert_eq!(
+            socket_path(std::slice::from_ref(&long), &name),
+            long.join(&name)
+        );
+        // No user meets that: the last place is short on every computer.
+        let dirs = socket_dirs();
+        assert!(length(dirs.last().expect("a place")) <= MAX_SOCKET_PATH);
+        assert_eq!(dirs.last(), Some(&PathBuf::from("/tmp")));
     }
 
     #[test]

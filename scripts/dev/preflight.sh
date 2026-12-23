@@ -4,7 +4,8 @@
 # POSIX twin of scripts/dev/preflight.ps1: format check, clippy with warnings
 # denied, the workspace test suite, parity, doctests, cargo deny and cargo
 # audit. With --stamp it also writes target/preflight-stamp.json describing
-# the commit SHA, every gate's state/duration and the test counts.
+# the commit SHA, the system and its tools, every gate's state/duration and the
+# test counts.
 #
 # Usage:
 #   bash scripts/dev/preflight.sh [--quick] [--stamp] [--no-coverage]
@@ -41,7 +42,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "preflight: unknown argument: $1" >&2; exit 2 ;;
@@ -67,6 +68,10 @@ case "$SANDBOX_ROOT" in
         ;;
 esac
 mkdir -p "$SANDBOX_ROOT"/{config,data,cache,logs,history}
+
+# The program takes every ALGOPAL_* variable for a setting. The name above is not
+# one, and a setting of this account must not change what is tested.
+for name in $(compgen -v ALGOPAL_ || true); do unset "$name"; done
 
 export PATH="$HOME/.cargo/bin:/c/Users/samue/.cargo/bin:/c/Program Files/Git/cmd:$PATH"
 export ALGOPAL_ALERTS__DESKTOP=false
@@ -111,6 +116,11 @@ json_escape() {
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
     printf '%s' "$s"
+}
+
+# The first line that a command prints, as JSON text. Empty if it cannot run.
+first_line() {
+    json_escape "$({ "$@" 2>/dev/null || true; } | sed -n 1p)"
 }
 
 # Stage guard: never let a .env file reach a commit.
@@ -228,8 +238,14 @@ if [[ "$STAMP" -eq 1 ]]; then
     NOW_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     {
         printf '{\n'
-        printf '  "schema_version": "1.0",\n'
+        printf '  "schema_version": "1.1",\n'
         printf '  "generated_at": "%s",\n' "$NOW_UTC"
+        # The image is the one of a hosted runner; empty on a computer of ours.
+        printf '  "platform": { "system": "%s", "image": "%s" },\n' \
+            "$(first_line uname -srm)" "$(first_line echo "${ImageOS:-}${ImageVersion:+ $ImageVersion}")"
+        printf '  "tools": { "rustc": "%s", "cargo": "%s", "nextest": "%s" },\n' \
+            "$(first_line rustc --version)" "$(first_line cargo --version)" \
+            "$(first_line cargo nextest --version)"
         printf '  "commit_sha": "%s",\n' "$(json_escape "$COMMIT_SHA")"
         printf '  "branch": "%s",\n' "$(json_escape "$BRANCH")"
         printf '  "working_tree_dirty": %s,\n' "$([[ "$DIRTY_COUNT" -gt 0 ]] && echo true || echo false)"

@@ -91,6 +91,7 @@ The web reference commands remain available for fixture regeneration and parity 
 | Config | `cargo run -p ap-cli -- config path` · `cargo run -p ap-cli -- config validate` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format check | `cargo fmt --all --check` |
+| Does it compile and lint for Linux and macOS (runs nothing there) | `bash scripts/dev/plan-gate.sh cross` |
 | Dependency policy | `cargo deny check` |
 | Security advisories | `cargo audit` |
 | TUI snapshots | `cargo insta review` |

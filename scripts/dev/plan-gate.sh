@@ -7,6 +7,7 @@
 #   bash scripts/dev/plan-gate.sh test <crate> [nextest-args...]
 #   bash scripts/dev/plan-gate.sh full [--no-cleanup]
 #   bash scripts/dev/plan-gate.sh bench [runs] [check_bench_regression.py args...]
+#   bash scripts/dev/plan-gate.sh cross   (does it compile for Linux and macOS?)
 #   bash scripts/dev/plan-gate.sh cleanup [--dry-run|--auto|--apply|--prune-pdbs]
 set -euo pipefail
 
@@ -153,12 +154,17 @@ case "$CMD" in
             --write "$OUT/record.json" "$@" 2>&1 | tee "$OUT/check.log"
         ;;
 
+    cross)
+        check_free_disk
+        exec bash scripts/dev/cross-check.sh "$SANDBOX_ROOT/logs"
+        ;;
+
     cleanup)
         bash scripts/dev/cargo-cleanup.sh --target "$CARGO_TARGET_DIR" "$@"
         ;;
 
     *)
-        echo "Unknown command: $CMD (expected: status | test | full | bench | cleanup)" >&2
+        echo "Unknown command: $CMD (expected: status | test | full | bench | cross | cleanup)" >&2
         exit 2
         ;;
 esac

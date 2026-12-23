@@ -17,15 +17,18 @@ jobs:
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # Three separate builds (tests, coverage, benchmarks), each with DuckDB's C++,
+    # which alone takes 25 to 30 minutes on the owner's computer.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       # Every third-party action is pinned to a full commit SHA (V-02). The
-      # trailing comment names the release the SHA was resolved from.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # trailing comment names the release the SHA was resolved from. The releases
+      # are made for Node 24: since 2.339 the runners have no Node 20 any more.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
@@ -44,29 +47,33 @@ jobs:
 
       # The hash-stamped preflight gate (V-01) runs fmt, clippy -D warnings,
       # nextest, parity, doctests, cargo deny, cargo audit and coverage on
-      # every OS and leaves target/preflight-stamp.json with the commit SHA,
-      # counts and coverage.
-      - name: Preflight gate (Linux)
-        if: runner.os == 'Linux'
+      # every OS. Its stamp has the commit SHA, the system, the versions of the
+      # tools, the counts and the coverage.
+      - name: Preflight gate (Linux, macOS)
+        if: runner.os != 'Windows'
         shell: bash
-        run: bash scripts/dev/preflight.sh --stamp
-
-      - name: Preflight gate (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: bash scripts/dev/preflight.sh --stamp
+        env:
+          ALGOPAL_PREFLIGHT_SANDBOX: ${{ runner.temp }}/algopal-preflight
+        run: bash scripts/dev/preflight.sh --stamp --stamp-path "$ALGOPAL_PREFLIGHT_SANDBOX/preflight-stamp.json"
 
       - name: Preflight gate (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/dev/preflight.ps1 -Stamp
+        env:
+          ALGOPAL_PREFLIGHT_SANDBOX: ${{ runner.temp }}/algopal-preflight
+        run: ./scripts/dev/preflight.ps1 -Stamp -StampPath "$env:ALGOPAL_PREFLIGHT_SANDBOX/preflight-stamp.json"
 
       - name: Benchmarks compile
         run: cargo bench --workspace --no-run
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      # A failure on a system that nobody here has is only as useful as its logs.
+      - name: Keep the stamp and the logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: preflight-stamp-${{ matrix.os }}
-          path: target/preflight-stamp.json
+          name: preflight-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/algopal-preflight/preflight-stamp.json
+            ${{ runner.temp }}/algopal-preflight/logs/
           if-no-files-found: error
           retention-days: 30

@@ -6,8 +6,8 @@
     Matches scripts/dev/preflight.sh: format check, clippy with warnings
     denied, workspace tests, parity, doctests, cargo deny, cargo audit and
     cargo llvm-cov coverage. With -Stamp it also writes
-    target/preflight-stamp.json with the commit SHA, every gate's state and
-    duration, test counts and coverage state.
+    target/preflight-stamp.json with the commit SHA, the system and its tools,
+    every gate's state and duration, test counts and coverage state.
 
     All ALGOPAL_* directories point at an isolated preflight sandbox; Run 4
     (~/.algopal/soak-e07c) is never touched.
@@ -72,12 +72,10 @@ try {
         }
     }
     $env:CARGO_TARGET_DIR = $targetDir
-    $env:ALGOPAL_ALERTS__DESKTOP = 'false'
     if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
     $env:CARGO_INCREMENTAL = '0'
     $env:CARGO_TERM_COLOR = 'never'
     if (-not $env:INSTA_UPDATE) { $env:INSTA_UPDATE = 'no' }
-    Remove-Item Env:ALGOPAL_GATE_SANDBOX -ErrorAction SilentlyContinue
     Remove-Item Env:GATE_SANDBOX -ErrorAction SilentlyContinue
     $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
     if ((Test-Path -LiteralPath $cargoBin) -and ($env:PATH -notlike "*$cargoBin*")) {
@@ -89,6 +87,10 @@ try {
     foreach ($name in @('config', 'data', 'cache', 'logs', 'history')) {
         New-Item -ItemType Directory -Force -Path (Join-Path $sandbox $name) | Out-Null
     }
+    # The program takes every ALGOPAL_* variable for a setting. The name above is
+    # not one, and a setting of this account must not change what is tested.
+    Get-ChildItem Env:ALGOPAL_* | Remove-Item
+    $env:ALGOPAL_ALERTS__DESKTOP = 'false'
     $env:ALGOPAL_CONFIG_DIR = Join-Path $sandbox 'config'
     $env:ALGOPAL_DATA_DIR = Join-Path $sandbox 'data'
     $env:ALGOPAL_CACHE_DIR = Join-Path $sandbox 'cache'
@@ -167,6 +169,14 @@ try {
         return $counts
     }
 
+    # The first line that a command prints. Empty if it cannot run.
+    function Get-FirstLine {
+        param([string]$Command, [string[]]$Arguments)
+        $old = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { "$(& $Command @Arguments 2>$null | Select-Object -First 1)" } catch { '' } finally { $ErrorActionPreference = $old }
+    }
+
     $testsCounts = $null
     $parityCounts = $null
     $coverageState = 'SKIPPED'
@@ -239,8 +249,18 @@ try {
             New-Item -ItemType Directory -Force -Path $stampDir | Out-Null
         }
         $stampDoc = [ordered]@{
-            schema_version     = '1.0'
+            schema_version     = '1.1'
             generated_at       = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+            # The image is the one of a hosted runner; empty on a computer of ours.
+            platform           = [ordered]@{
+                system = '{0} {1}' -f [System.Runtime.InteropServices.RuntimeInformation]::OSDescription.Trim(), [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+                image  = "$($env:ImageOS) $($env:ImageVersion)".Trim()
+            }
+            tools              = [ordered]@{
+                rustc   = Get-FirstLine 'rustc' @('--version')
+                cargo   = Get-FirstLine 'cargo' @('--version')
+                nextest = Get-FirstLine 'cargo' @('nextest', '--version')
+            }
             commit_sha         = $commitSha
             branch             = $branch
             working_tree_dirty = ($dirtyCount -gt 0)
