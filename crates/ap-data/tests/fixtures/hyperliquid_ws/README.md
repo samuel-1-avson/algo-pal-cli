@@ -49,6 +49,11 @@ mid feed is `fastAssetCtxs` (below) and `allMids` is an explicit opt-in.
 - Channel `trades`, captured 22:56:29Z.
 - `data` is an **array of 30 prints**, each
   `{coin, side, px, sz, time, hash, tid, users}`.
+- It is the **first** message after the subscription, and so not news: the venue
+  answers with the last 30 prints of the coin. Measured on 2026-12-23 for 8
+  coins on 2 connections each, those reached back 4 seconds (`BTC`) to 1 hour 53
+  minutes (`GMT`), and after a reconnect 26 to 30 of the 30 had been sent
+  before. The parser reads them; a session leaves them out.
 - `side` is `"B"` or `"A"` (buy / sell aggressor). `px` and `sz` are strings;
   `time` is epoch **milliseconds**; `tid` is a 50-bit integer.
 - All 30 items share only three distinct `hash` values: one block's fills share

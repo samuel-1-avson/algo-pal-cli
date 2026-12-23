@@ -145,6 +145,13 @@ fn base64_standard(bytes: &[u8]) -> String {
     out
 }
 
+/// A `trades` message with one print, in the shape of the recorded ones.
+fn trades_message(coin: &str, px: &str, time_ms: i64, tid: u64) -> String {
+    format!(
+        r#"{{"channel":"trades","data":[{{"coin":"{coin}","side":"A","px":"{px}","sz":"0.5","time":{time_ms},"hash":"0x{tid:x}","tid":{tid},"users":["0x0","0x0"]}}]}}"#
+    )
+}
+
 /// The recorded book message with `data.time` replaced, as a full envelope.
 fn book_message_at(time_ms: i64) -> String {
     let mut value: Value = serde_json::from_str(BOOK_FIXTURE).expect("book fixture is JSON");
@@ -979,10 +986,15 @@ async fn local_server_asserts_the_subscribe_frames_forwards_a_trade_and_exits_on
             .expect("accept");
         let mut socket = accept_async(stream).await.expect("server handshake");
         let frames = read_frames(&mut socket, 3).await;
-        socket
-            .send(Message::text(TRADES_FIXTURE))
-            .await
-            .expect("send the recorded trades message");
+        for message in [
+            trades_message("BTC", "43000.0", CLOCK_MS - 60_000, 1),
+            TRADES_FIXTURE.to_owned(),
+        ] {
+            socket
+                .send(Message::text(message))
+                .await
+                .expect("send a trades message");
+        }
         let closed = drain_until_close(&mut socket).await;
         (frames, closed)
     });
@@ -1029,6 +1041,149 @@ async fn local_server_asserts_the_subscribe_frames_forwards_a_trade_and_exits_on
         ],
         "the adapter must send the documented payloads byte for byte"
     );
+}
+
+/// Collects `count` events, or fewer when nothing more comes.
+async fn collect_events(
+    events: &mut mpsc::Receiver<MarketEvent>,
+    count: usize,
+) -> Vec<(String, String)> {
+    let mut heard = Vec::new();
+    while heard.len() < count {
+        match timeout(Duration::from_secs(5), events.recv()).await {
+            Ok(Some(MarketEvent::Trade(trade))) => {
+                heard.push((trade.symbol, trade.price.to_string()));
+            }
+            Ok(Some(other)) => panic!("expected a trade, got {other:?}"),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    heard
+}
+
+#[tokio::test]
+async fn trades_from_before_the_subscription_are_not_published_as_new_ones() {
+    // The first `trades` message of every coin is its last 30 prints, however old
+    // they are: on a quiet market nearly two hours (measured 2026-12-23).
+    let (listener, url) = local_listener().await;
+    let server = tokio::spawn(async move {
+        let (stream, _) = timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .expect("a client connected within 10 s")
+            .expect("accept");
+        let mut socket = accept_async(stream).await.expect("server handshake");
+        let _ = read_frames(&mut socket, 2).await;
+        for message in [
+            TRADES_FIXTURE.to_owned(),
+            trades_message("BTC", "43300.0", CLOCK_MS, 101),
+            trades_message("ETH", "1200.0", CLOCK_MS - 7_200_000, 102),
+            trades_message("ETH", "1325.0", CLOCK_MS, 103),
+        ] {
+            socket
+                .send(Message::text(message))
+                .await
+                .expect("send a trades message");
+        }
+        let _ = drain_until_close(&mut socket).await;
+    });
+
+    let ws = HyperliquidWs::with_url(url)
+        .with_channels(WsChannels::empty().with(WsChannel::Trades))
+        .with_clock(Arc::new(SimClock::fixed(instant(CLOCK_MS))))
+        .with_ping_interval(Duration::ZERO);
+    let (sink, mut events) = mpsc::channel(64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        ws.subscribe(
+            &["BTC/USD".to_owned(), "ETH/USD".to_owned()],
+            sink,
+            shutdown_rx,
+        )
+        .await
+    });
+
+    assert_eq!(
+        collect_events(&mut events, 2).await,
+        [
+            ("BTC/USD".to_owned(), "43300.0".to_owned()),
+            ("ETH/USD".to_owned(), "1325.0".to_owned()),
+        ],
+        "only what traded after the subscription is new"
+    );
+
+    shutdown_tx.send(true).expect("signal shutdown");
+    let result = timeout(Duration::from_secs(5), task)
+        .await
+        .expect("subscribe returned within 5 s")
+        .expect("no panic");
+    assert!(result.is_ok());
+    join_server(server).await;
+}
+
+#[tokio::test]
+async fn a_reconnect_does_not_publish_the_same_trades_again() {
+    let (listener, url) = local_listener().await;
+    let server = tokio::spawn(async move {
+        let sessions = [
+            [
+                TRADES_FIXTURE.to_owned(),
+                trades_message("BTC", "43300.0", CLOCK_MS, 101),
+            ],
+            [
+                trades_message("BTC", "43300.0", CLOCK_MS, 101),
+                trades_message("BTC", "43310.0", CLOCK_MS + 1_000, 102),
+            ],
+        ];
+        for (session, last) in sessions.into_iter().zip([false, true]) {
+            let (stream, _) = timeout(Duration::from_secs(10), listener.accept())
+                .await
+                .expect("a client connected within 10 s")
+                .expect("accept");
+            let mut socket = accept_async(stream).await.expect("server handshake");
+            let _ = read_frames(&mut socket, 1).await;
+            for message in session {
+                socket
+                    .send(Message::text(message))
+                    .await
+                    .expect("send a trades message");
+            }
+            if last {
+                let _ = drain_until_close(&mut socket).await;
+            } else {
+                socket.close(None).await.expect("the venue hangs up");
+            }
+        }
+    });
+
+    let policy = ReconnectPolicy::new(Duration::from_millis(5), Duration::from_millis(20), 0.0);
+    let ws = HyperliquidWs::with_url(url)
+        .with_channels(WsChannels::empty().with(WsChannel::Trades))
+        .with_reconnect_policy(policy)
+        .with_clock(Arc::new(SimClock::fixed(instant(CLOCK_MS))))
+        .with_ping_interval(Duration::ZERO);
+    let (sink, mut events) = mpsc::channel(64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        ws.subscribe(&["BTC/USD".to_owned()], sink, shutdown_rx)
+            .await
+    });
+
+    assert_eq!(
+        collect_events(&mut events, 2).await,
+        [
+            ("BTC/USD".to_owned(), "43300.0".to_owned()),
+            ("BTC/USD".to_owned(), "43310.0".to_owned()),
+        ],
+        "each trade is published once"
+    );
+
+    shutdown_tx.send(true).expect("signal shutdown");
+    let result = timeout(Duration::from_secs(5), task)
+        .await
+        .expect("subscribe returned within 5 s")
+        .expect("no panic");
+    assert!(result.is_ok());
+    join_server(server).await;
 }
 
 #[tokio::test]

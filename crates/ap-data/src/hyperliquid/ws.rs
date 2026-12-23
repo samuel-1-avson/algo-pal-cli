@@ -37,6 +37,12 @@
 //!   reconnect. When a REST adapter is injected, a fresh `l2Book` snapshot is
 //!   fetched for every symbol on each connect and published before any WebSocket
 //!   image is trusted; images stamped older than the REST snapshot are dropped.
+//! - The first `trades` message of a coin on a connection is its last 30 prints,
+//!   however old they are: on a quiet market nearly two hours, and after a
+//!   reconnect mostly prints that were published before (measured 2026-12-23).
+//!   A consumer prices, fills and builds bars with a [`Trade`] as it arrives, so
+//!   that message is left out. What traded while there was no connection is not
+//!   published, as on Kraken, where the adapter asks for no snapshot.
 //! - Candle messages carry the forming bar as well as closed ones. Hyperliquid
 //!   never re-sends an interval once it has moved on, so a [`Bar`] is published
 //!   when the venue's next interval starts (the stored bar is then final) or when
@@ -555,6 +561,7 @@ impl HyperliquidWs {
         Exchange {
             parser,
             books,
+            tape: TapeState::default(),
             sink,
             shutdown,
             ping_interval: self.ping_interval,
@@ -740,6 +747,7 @@ impl MarketDataSource for HyperliquidWs {
 struct Exchange<'a> {
     parser: &'a WsMessageParser,
     books: BookState,
+    tape: TapeState,
     sink: &'a mpsc::Sender<MarketEvent>,
     shutdown: &'a mut watch::Receiver<bool>,
     ping_interval: Option<Duration>,
@@ -747,7 +755,7 @@ struct Exchange<'a> {
 
 impl Exchange<'_> {
     /// Reads, pings, and publishes until the connection or the caller ends.
-    async fn run<W, R>(self, writer: &mut W, mut reader: R) -> SessionEnd
+    async fn run<W, R>(mut self, writer: &mut W, mut reader: R) -> SessionEnd
     where
         W: Sink<Message, Error = WsError> + Unpin,
         R: Stream<Item = Result<Message, WsError>> + Unpin,
@@ -800,7 +808,7 @@ impl Exchange<'_> {
                                 Message::Text(text) => {
                                     match self.parser.parse(text.as_str()) {
                                         Ok(events) => {
-                                            for event in events {
+                                            for event in self.tape.without_backlog(events) {
                                                 if let MarketEvent::BookSnapshot(book) = &event
                                                     && !self.books.accepts(book)
                                                 {
@@ -878,6 +886,45 @@ impl BookState {
                 .is_some_and(|venue_time| venue_time.as_millisecond() >= *floor),
             None => true,
         }
+    }
+}
+
+/// Which coins have had their first `trades` message on one connection.
+#[derive(Debug, Default)]
+struct TapeState {
+    /// Symbols whose backlog has arrived; their next trades are new.
+    started: HashSet<String>,
+}
+
+impl TapeState {
+    /// `events` of one message, without the prints from before the subscription.
+    ///
+    /// The venue does not mark them. It sends them once per coin, right after it
+    /// has acknowledged the subscription and before any new print. A coin that
+    /// has never traded has none, and loses its very first print here.
+    fn without_backlog(&mut self, mut events: Vec<MarketEvent>) -> Vec<MarketEvent> {
+        let mut first = HashSet::new();
+        for event in &events {
+            if let MarketEvent::Trade(trade) = event
+                && !self.started.contains(&trade.symbol)
+            {
+                first.insert(trade.symbol.clone());
+            }
+        }
+        if first.is_empty() {
+            return events;
+        }
+        let before = events.len();
+        events.retain(
+            |event| !matches!(event, MarketEvent::Trade(trade) if first.contains(&trade.symbol)),
+        );
+        debug!(
+            symbols = ?first,
+            trades = before - events.len(),
+            "leaving out trades from before the hyperliquid subscription"
+        );
+        self.started.extend(first);
+        events
     }
 }
 
