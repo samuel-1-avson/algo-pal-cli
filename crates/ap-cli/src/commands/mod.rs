@@ -31,6 +31,7 @@
 //! falling back to another venue.
 
 mod account;
+mod alert_file;
 mod alerts;
 mod audit;
 mod backtest;

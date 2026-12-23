@@ -38,6 +38,10 @@ const FEED_DOWN: u32 = 60;
 /// minute.
 const HISTORY_MISSING: u32 = 120;
 
+/// The same for the file of the price alerts. A command that changes a rule can
+/// hold it for a moment.
+const PRICE_ALERTS_STUCK: u32 = 10;
+
 /// How long an open connection may bring nothing before it counts as silent.
 const SILENCE: SignedDuration = SignedDuration::from_secs(60);
 
@@ -68,6 +72,8 @@ pub(super) enum Topic {
     Blackout,
     /// The bot list, when it cannot be saved.
     BotList,
+    /// The price alerts, when their file cannot be used.
+    PriceAlerts,
 }
 
 impl Topic {
@@ -82,6 +88,7 @@ impl Topic {
             Self::Drawdown => "drawdown".to_owned(),
             Self::Blackout => "blackout".to_owned(),
             Self::BotList => "bot_list".to_owned(),
+            Self::PriceAlerts => "price_alerts".to_owned(),
         }
     }
 
@@ -124,7 +131,12 @@ impl Look {
         match topic {
             Topic::Bot(_) => self.bots_seen,
             Topic::DailyLoss | Topic::Drawdown | Topic::Blackout => self.account_seen,
-            Topic::Loop | Topic::Fault | Topic::Feed | Topic::History | Topic::BotList => true,
+            Topic::Loop
+            | Topic::Fault
+            | Topic::Feed
+            | Topic::History
+            | Topic::BotList
+            | Topic::PriceAlerts => true,
         }
     }
 }
@@ -334,7 +346,8 @@ pub(super) fn blackout(risk: &RiskStatusResponse) -> Option<Condition> {
     })
 }
 
-/// What is wrong with the trading loop, the market feed and the bot list on disk.
+/// What is wrong with the trading loop, the market feed, the bot list on disk and
+/// the price alerts.
 /// `stands_still` is the answer of [`Alerts::stands_still`], and `heard` is when
 /// the feed last brought anything.
 pub(super) fn trouble(
@@ -403,6 +416,15 @@ pub(super) fn trouble(
             true,
             1,
             "Bot list not saved",
+            problem.clone(),
+        );
+    }
+    if let Some(problem) = &health.price_alerts {
+        add(
+            Topic::PriceAlerts,
+            false,
+            PRICE_ALERTS_STUCK,
+            "Price alerts not working",
             problem.clone(),
         );
     }
@@ -704,5 +726,18 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].topic, found[0].critical), (Topic::History, false));
         assert!(found[0].message.contains("BTC/USD 1m"), "{found:?}");
+    }
+
+    #[test]
+    fn price_alerts_that_do_not_work_are_trouble_until_they_do() {
+        let mut health = Health::default();
+        health.price_alerts(Some("no price alert is checked: no"));
+        let found = trouble(&health, false, at(0), at(0));
+        assert_eq!(found.len(), 1, "{found:?}");
+        let topic = (found[0].topic, found[0].critical, found[0].patience);
+        assert_eq!(topic, (Topic::PriceAlerts, false, PRICE_ALERTS_STUCK));
+        assert!(found[0].message.contains("is checked"), "{found:?}");
+        health.price_alerts(None);
+        assert!(trouble(&health, false, at(0), at(0)).is_empty());
     }
 }

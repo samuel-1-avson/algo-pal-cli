@@ -712,14 +712,8 @@ impl Core {
             live = parts.live,
             "configured live bar source"
         );
-        let alerts_directory = parts
-            .context
-            .store_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("alerts");
         let price_alerts = super::alerts::AlertHub::new(
-            alerts_directory,
+            &parts.context.store_path,
             parts.context.config.alerts.webhooks_enabled,
         );
         let core = Self {
@@ -846,6 +840,7 @@ impl Core {
         });
         if let Ok(mut hub) = self.price_alerts.lock() {
             hub.evaluate(now.as_millisecond(), quote, drawdown_pct);
+            lock_health(&self.health).price_alerts(hub.problem());
         }
     }
 

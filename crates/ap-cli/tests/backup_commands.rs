@@ -1054,8 +1054,9 @@ fn a_restore_names_the_bots_that_will_trade_again() {
 fn a_backup_says_what_it_leaves_out() {
     let (sandbox, _) = moved_on("left-out");
     let data = sandbox.root.join("data");
+    let alerts = "ledger.sqlite.alerts.json";
     for (folder, file) in [
-        (data.join("alerts"), "rules.json"),
+        (data.clone(), alerts),
         (data.join("strategies").join("drafts"), "mine.yaml"),
         (sandbox.root.join("config"), "calendar_overrides.toml"),
     ] {
@@ -1069,10 +1070,10 @@ fn a_backup_says_what_it_leaves_out() {
         .map(|path| Path::new(path.as_str().unwrap()))
         .map(|path| path.file_name().unwrap().to_str().unwrap())
         .collect();
-    let all = ["history", "alerts", "strategies", "calendar_overrides.toml"];
+    let all = ["history", alerts, "strategies", "calendar_overrides.toml"];
     assert_eq!(names, all);
 
-    fs::remove_dir_all(data.join("alerts")).unwrap();
+    fs::remove_file(data.join(alerts)).unwrap();
     let value = create_backup(&sandbox, &sandbox.root.join("third"));
     let left_out = value["data"]["notIncluded"].to_string();
     assert!(!left_out.contains("alerts"), "{left_out}");

@@ -232,7 +232,7 @@ pub struct AlertsArgs {
     /// Alert action to run.
     #[command(subcommand)]
     pub command: AlertCommand,
-    /// Ledger file whose data directory holds alert rules and events.
+    /// Ledger whose alerts these are (defaults to the configured data directory).
     #[arg(long, global = true)]
     pub store: Option<PathBuf>,
 }
@@ -749,6 +749,12 @@ pub struct ImportWebSqliteArgs {
     /// Path to the old `.quant-os-data/quant-os.sqlite` file (read-only).
     #[arg(value_name = "PATH")]
     pub path: PathBuf,
+    /// Report what the import would do, and write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Ledger that gets the alert rules (defaults to the configured data directory).
+    #[arg(long)]
+    pub store: Option<PathBuf>,
 }
 
 /// `algopal scan <symbol>`.
@@ -1906,6 +1912,7 @@ mod tests {
             &["paper", "withdraw", "100.25", "--book", "manual"],
             &["paper", "reset", "--yes", "--amount", "25000"],
             &["import", "web-sqlite", "old.sqlite"],
+            &["import", "web-sqlite", "old.sqlite", "--dry-run"],
             &["kill", "status"],
             &["kill", "halt"],
             &[

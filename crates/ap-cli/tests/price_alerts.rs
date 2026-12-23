@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -90,8 +90,14 @@ impl Sandbox {
 
     /// Starts `daemon run` as a child and waits until it answers.
     fn start(&mut self) {
+        self.start_on("ledger.sqlite");
+    }
+
+    /// The same for the ledger with this name in the data directory.
+    fn start_on(&mut self, ledger: &str) {
+        let store = self.store(ledger);
         let child = self
-            .command(&["daemon", "run"])
+            .command(&["daemon", "run", "--store", &store])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -99,8 +105,35 @@ impl Sandbox {
             .unwrap();
         self.daemon = Some(child);
         wait_for("a daemon that answers", || {
-            self.run(&["daemon", "status"]).status.success()
+            self.run(&["daemon", "status", "--store", &store])
+                .status
+                .success()
         });
+    }
+
+    /// The path of the ledger with this name in the data directory.
+    fn store(&self, ledger: &str) -> String {
+        let path = self.data_dir().join(ledger);
+        path.to_str().unwrap().to_owned()
+    }
+
+    /// The file with the alert rules and events of the ledger with this name.
+    fn alert_file(&self, ledger: &str) -> PathBuf {
+        self.data_dir().join(format!("{ledger}.alerts.json"))
+    }
+
+    /// The rules of the ledger with this name, as `alerts list` shows them.
+    fn rules(&self, ledger: &str) -> Vec<Value> {
+        let listed = self.json(&["alerts", "list", "--store", &self.store(ledger)]);
+        listed["data"]["rules"].as_array().unwrap().clone()
+    }
+
+    /// Adds a rule on `BTC/USD` above `price` to the ledger with this name.
+    fn add(&self, ledger: &str, price: &str) -> String {
+        let store = self.store(ledger);
+        let args = ["alerts", "add", "BTC", "price_above", price];
+        let added = self.json(&[&args[..], &["--store", &store]].concat());
+        added["data"]["rule"]["id"].as_str().unwrap().to_owned()
     }
 
     fn kill(&mut self) {
@@ -202,8 +235,7 @@ fn alerts_cli_roundtrip_validates_and_never_prints_webhooks() {
     assert!(!output_text.contains("webhookUrl"), "{output_text}");
     assert!(!output_text.contains("https://"), "{output_text}");
 
-    let rules_path = sandbox.data_dir().join("alerts").join("rules.json");
-    let rules_file = std::fs::read_to_string(&rules_path).expect("rules.json");
+    let rules_file = std::fs::read_to_string(sandbox.alert_file("ledger.sqlite")).unwrap();
     assert!(rules_file.contains("env:AP_ALERT_WEBHOOK"));
     assert!(!rules_file.contains("webhookUrl"), "{rules_file}");
 
@@ -321,9 +353,9 @@ fn daemon_triggers_price_alert_once_respects_cooldown_and_reports_health() {
     assert!(event["triggeredAt"].as_i64().unwrap() > 1_700_000_000_000);
     assert!(event.get("webhookStatus").is_none(), "{event}");
 
-    let events_file = sandbox.data_dir().join("alerts").join("events.json");
-    let stored = std::fs::read_to_string(&events_file).expect("events.json");
-    assert!(stored.contains(&id), "{stored}");
+    let stored = std::fs::read(sandbox.alert_file("ledger.sqlite")).unwrap();
+    let stored: Value = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(stored["events"][0]["ruleId"], id.as_str(), "{stored}");
 
     let listed = sandbox.json(&["alerts", "list"]);
     let rule = &listed["data"]["rules"][0];
@@ -348,6 +380,141 @@ fn daemon_triggers_price_alert_once_respects_cooldown_and_reports_health() {
         1,
         "cooldown did not suppress repeat"
     );
+}
+
+/// F14: a daemon used to fire the rules of every ledger in its folder.
+#[test]
+fn ledgers_in_one_folder_have_their_own_alerts() {
+    let mut sandbox = Sandbox::new("siblings");
+    let id = sandbox.add("first.sqlite", "65000");
+    assert!(sandbox.rules("second.sqlite").is_empty());
+
+    sandbox.start_on("second.sqlite");
+    let second = sandbox.store("second.sqlite");
+    let own = sandbox.add("second.sqlite", "60000");
+    let mark = sandbox.run(&["mark", "set", "BTC/USD", "66000", "--store", &second]);
+    assert!(mark.status.success(), "{}", text(&mark));
+    wait_for("the second ledger's own alert", || {
+        sandbox.rules("second.sqlite")[0]["triggerCount"] == 1
+    });
+    let told = sandbox.json(&["alerts", "events", "--store", &second]);
+    let told = told["data"]["events"].as_array().unwrap();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["ruleId"], own.as_str());
+    let first = sandbox.rules("first.sqlite");
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0]["id"], id.as_str());
+    assert_eq!(first[0]["triggerCount"], 0);
+}
+
+/// F14: each command read the whole list, changed it and wrote it back, so two of
+/// them at once kept only one of the changes.
+#[test]
+fn rules_added_at_the_same_time_are_all_kept() {
+    let sandbox = Sandbox::new("together");
+    let prices: Vec<String> = (1..=16).map(|price| price.to_string()).collect();
+    let started: Vec<Child> = prices
+        .iter()
+        .map(|price| {
+            sandbox
+                .command(&["alerts", "add", "BTC", "price_above", price])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut command in started {
+        assert!(command.wait().unwrap().success());
+    }
+    let rules = sandbox.rules("ledger.sqlite");
+    let mut kept: Vec<&str> = rules
+        .iter()
+        .map(|rule| rule["threshold"].as_str().unwrap())
+        .collect();
+    kept.sort_unstable_by_key(|price| price.parse::<u32>().unwrap());
+    assert_eq!(kept, prices);
+}
+
+/// The names in a folder, sorted.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// F14: earlier builds had one `alerts` folder for all ledgers beside it.
+#[test]
+fn shared_alert_files_go_to_the_first_ledger_that_changes_them() {
+    const RULE: &str = "01KCQ2M5T8ZV6H1Y9B3N4P7QRS";
+    let sandbox = Sandbox::new("adopt");
+    let shared = sandbox.data_dir().join("alerts");
+    std::fs::create_dir_all(&shared).unwrap();
+    let rules = format!(
+        r#"[{{"id":"{RULE}","symbol":"BTC/USD","condition":"PRICE_ABOVE","threshold":"65000",
+            "severity":"WARN","cooldownSec":300,"webhookRef":"env:AP_ALERT_WEBHOOK","enabled":true,
+            "lastTriggeredAt":1766000000000,"triggerCount":1,"createdAt":1765000000000}}]"#
+    );
+    let events = format!(
+        r#"[{{"id":"AEV-1","ruleId":"{RULE}","symbol":"BTC/USD","condition":"PRICE_ABOVE",
+            "severity":"WARN","threshold":"65000","observedValue":66000.0,
+            "message":"BTC/USD PRICE ABOVE 65000 (observed 66000.0000)",
+            "triggeredAt":1766000000000,"webhookStatus":"SENT_204"}}]"#
+    );
+    std::fs::write(shared.join("rules.json"), rules).unwrap();
+    std::fs::write(shared.join("events.json"), events).unwrap();
+
+    // Looking at them moves nothing: the ledger can be an archive.
+    for ledger in ["first.sqlite", "second.sqlite"] {
+        assert_eq!(sandbox.rules(ledger)[0]["id"], RULE);
+    }
+    assert_eq!(names(&sandbox.data_dir()), ["alerts"]);
+    assert_eq!(names(&shared), ["events.json", "rules.json"]);
+
+    let first = sandbox.store("first.sqlite");
+    let changed = sandbox.run(&["alerts", "disable", RULE, "--store", &first]);
+    assert!(changed.status.success(), "{}", text(&changed));
+    assert!(text(&changed).contains("moved"), "{}", text(&changed));
+    assert!(sandbox.rules("second.sqlite").is_empty());
+    let rules = sandbox.rules("first.sqlite");
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0]["enabled"], false);
+    assert_eq!(rules[0]["triggerCount"], 1);
+    assert_eq!(rules[0]["webhookConfigured"], true);
+    let told = sandbox.json(&["alerts", "events", "--store", &first]);
+    assert_eq!(told["data"]["events"][0]["webhookStatus"], "SENT_204");
+    // The old files stay, under a name that says where their content is now.
+    assert_eq!(
+        names(&shared),
+        ["events.json", "rules.json"]
+            .map(|name| format!("{name}.moved-to.first.sqlite.alerts.json"))
+    );
+}
+
+/// F14: the daemon only wrote this to its log, so no alert came and nobody knew.
+#[test]
+fn alerts_that_cannot_be_read_are_an_alert_themselves() {
+    const BROKEN: &str = "{\"version\": 1, \"ru";
+    let mut sandbox = Sandbox::new("unreadable");
+    let file = sandbox.alert_file("ledger.sqlite");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, BROKEN).unwrap();
+    let refused = sandbox.run(&["alerts", "add", "BTC", "price_above", "65000"]);
+    assert!(!refused.status.success());
+    let name = file.file_name().unwrap().to_str().unwrap();
+    assert!(text(&refused).contains(name), "{}", text(&refused));
+
+    sandbox.start();
+    wait_for("an alert about the alerts", || {
+        let health = sandbox.json(&["daemon", "health"]);
+        let alerts = health["data"]["alerts"].as_array().unwrap();
+        alerts.iter().any(|alert| {
+            alert["id"] == "price_alerts" && alert["message"].as_str().unwrap().contains(name)
+        })
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), BROKEN);
 }
 
 #[test]
@@ -407,12 +574,9 @@ fn webhook_delivery_is_disabled_by_default_and_ssrf_blocked_when_enabled() {
             .is_some_and(|event| event["webhookStatus"] == "BLOCKED_INVALID_HOST")
     });
 
-    let rules_file =
-        std::fs::read_to_string(enabled.data_dir().join("alerts").join("rules.json")).unwrap();
-    let events_file =
-        std::fs::read_to_string(enabled.data_dir().join("alerts").join("events.json")).unwrap();
-    assert!(!rules_file.contains(&secret), "{rules_file}");
-    assert!(!events_file.contains(&secret), "{events_file}");
+    let file = std::fs::read_to_string(enabled.alert_file("ledger.sqlite")).unwrap();
+    assert!(file.contains("BLOCKED_INVALID_HOST"), "{file}");
+    assert!(!file.contains(&secret), "{file}");
     let logs = enabled.root.join("logs");
     if let Ok(entries) = std::fs::read_dir(&logs) {
         for entry in entries.flatten() {

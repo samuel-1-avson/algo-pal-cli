@@ -1,23 +1,32 @@
-//! `algopal alerts ...`: price alert rules, triggered events and their storage.
+//! `algopal alerts ...`: price alert rules, triggered events and webhook delivery.
 //!
-//! Rules live in `<data dir>/alerts/rules.json` as `AlertRule` records; events
-//! live beside them in `<data dir>/alerts/events.json`. The daemon owns
-//! evaluation and webhook delivery (it holds a lock per data directory), while
-//! these commands edit rules and read events. No command here places an order.
+//! The rules and events of a ledger are in the [`AlertFile`] beside it. The daemon
+//! owns evaluation and webhook delivery, while these commands edit rules and read
+//! events. No command here places an order.
 //!
 //! A rule stores only a webhook *secret reference* (`env:NAME` or
 //! `keyring:name`), never a URL and never a secret value. Outputs therefore
 //! carry `webhookConfigured` and never the destination.
+//!
+//! # Delivery
+//!
+//! A trigger is saved before its message is sent, and it is sent at most once
+//! (D-186). One thread sends the messages one after the other, so a slow receiver
+//! delays other messages and nothing else. At most [`MAX_WAITING`] messages wait;
+//! more are recorded as [`NOT_SENT`]. A message whose result was unknown when the
+//! daemon ended is recorded as [`INTERRUPTED`] by the next one, which does not
+//! repeat it: it may have arrived, and by then the price is an old one.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ap_api::AlertView;
 use ap_core::AlertRuleId;
-use ap_core::enums::AlertConditionType;
+use ap_core::enums::{AlertConditionType, AlertSeverity};
 use ap_core::types::AlertRule;
 use ap_engine::alerts::{
     AlertEvent, Evaluation, Observation, RsiTracker, condition_from_str, condition_wire,
@@ -34,6 +43,7 @@ use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
 use super::Outcome;
+use super::alert_file::{AlertBook, AlertFile, Edit, KEPT_EVENTS, MAX_RULES};
 use super::ledger::{LedgerContext, now_ms, path_text};
 
 /// Default cooldown for a new rule, in seconds.
@@ -42,8 +52,6 @@ const DEFAULT_COOLDOWN_SEC: u32 = 300;
 const MIN_COOLDOWN_SEC: u32 = 30;
 /// Largest allowed cooldown, in seconds (one day).
 const MAX_COOLDOWN_SEC: u32 = 86_400;
-/// Largest number of events a single query returns.
-const MAX_EVENT_LIMIT: usize = 1_000;
 
 /// Run an `alerts` subcommand.
 ///
@@ -53,148 +61,28 @@ const MAX_EVENT_LIMIT: usize = 1_000;
 /// or corrupt alert files.
 pub fn run(args: &AlertsArgs, out: &mut Output) -> Result<Outcome, CliError> {
     let context = LedgerContext::resolve(args.store.as_deref())?;
-    let directory = alerts_dir(&context);
-    let outcome = match &args.command {
-        AlertCommand::List => list(&directory, out)?,
-        AlertCommand::Add(args) => add(&directory, args, out)?,
-        AlertCommand::Enable(args) => set_enabled(&directory, &args.id, true, out)?,
-        AlertCommand::Disable(args) => set_enabled(&directory, &args.id, false, out)?,
-        AlertCommand::Remove(args) => remove(&directory, &args.id, out)?,
-        AlertCommand::Events(args) => events(&directory, args.limit, out)?,
-    };
-    Ok(outcome)
-}
-
-/// Directory that holds `rules.json` and `events.json`, beside the ledger.
-pub(super) fn alerts_dir(context: &LedgerContext) -> PathBuf {
-    alerts_beside(&context.store_path)
-}
-
-/// The alert directory of the ledger at `store`.
-pub(super) fn alerts_beside(store: &Path) -> PathBuf {
-    store
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("alerts")
-}
-
-/// Loads persisted rules, treating a missing file as no rules.
-pub(super) fn load_rules(directory: &Path) -> Result<Vec<AlertRule>, CliError> {
-    let path = directory.join("rules.json");
-    if !path.exists() {
-        return Ok(Vec::new());
+    let file = AlertFile::beside_ledger(&context.store_path);
+    match &args.command {
+        AlertCommand::List => list(&file, &context.store_path, out),
+        AlertCommand::Add(args) => add(&file, args, out),
+        AlertCommand::Enable(args) => set_enabled(&file, &args.id, true, out),
+        AlertCommand::Disable(args) => set_enabled(&file, &args.id, false, out),
+        AlertCommand::Remove(args) => remove(&file, &args.id, out),
+        AlertCommand::Events(args) => events(&file, args.limit, out),
     }
-    let body = std::fs::read_to_string(&path).map_err(|error| {
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not read alert rules {}: {error}", path_text(&path)),
-        )
-    })?;
-    let mut values: Value = serde_json::from_str(&body).map_err(|error| {
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not parse alert rules {}: {error}", path_text(&path)),
-        )
-    })?;
-    if let Some(rules) = values.as_array_mut() {
-        for rule in rules {
-            if let Some(object) = rule.as_object_mut()
-                && let Some(reference) = object.remove("webhookRef")
-            {
-                object.insert("webhookUrl".to_owned(), reference);
-            }
-        }
-    }
-    serde_json::from_value(values).map_err(|error| {
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not parse alert rules {}: {error}", path_text(&path)),
-        )
-    })
 }
 
-/// Writes `rules.json` through a temporary file and rename.
-///
-/// The stored document names the destination field `webhookRef` so the file
-/// makes clear that the value is a secret reference rather than a URL.
-pub(super) fn write_rules(directory: &Path, rules: &[AlertRule]) -> Result<(), CliError> {
-    let mut values = serde_json::to_value(rules).map_err(|error| {
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not serialize alert rules: {error}"),
-        )
-    })?;
-    if let Some(entries) = values.as_array_mut() {
-        for entry in entries {
-            if let Some(object) = entry.as_object_mut()
-                && let Some(reference) = object.remove("webhookUrl")
-            {
-                object.insert("webhookRef".to_owned(), reference);
-            }
-        }
+/// Saves the change of a command, and says where an earlier build's files went.
+fn save(edit: &mut Edit, out: &mut Output) -> Result<(), CliError> {
+    if let Some(note) = edit.save()? {
+        out.text(&format!("note: {note}"))
+            .map_err(|error| output_error(&error))?;
     }
-    write_json_atomic(&directory.join("rules.json"), &values)
-}
-
-/// Loads persisted events, treating a missing file as no events.
-pub(super) fn load_events(directory: &Path) -> Result<Vec<AlertEvent>, CliError> {
-    let path = directory.join("events.json");
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let body = std::fs::read_to_string(&path).map_err(|error| {
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not read alert events {}: {error}", path_text(&path)),
-        )
-    })?;
-    serde_json::from_str(&body).map_err(|error| {
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not parse alert events {}: {error}", path_text(&path)),
-        )
-    })
-}
-
-/// Writes `events.json` through a temporary file and rename.
-pub(super) fn write_events(directory: &Path, events: &[AlertEvent]) -> Result<(), CliError> {
-    write_json_atomic(&directory.join("events.json"), &json!(events))
-}
-
-/// Serializes `value` to `path` via a sibling temporary file and rename.
-fn write_json_atomic(path: &Path, value: &Value) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            CliError::new(
-                ErrorKind::Config,
-                format!("could not create {}: {error}", path_text(parent)),
-            )
-        })?;
-    }
-    let body = serde_json::to_string_pretty(value).map_err(|error| {
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not serialize {}: {error}", path_text(path)),
-        )
-    })?;
-    let temporary = path.with_extension(format!("json.{}.tmp", ulid::Ulid::new()));
-    std::fs::write(&temporary, body).map_err(|error| {
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not write {}: {error}", path_text(&temporary)),
-        )
-    })?;
-    std::fs::rename(&temporary, path).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        CliError::new(
-            ErrorKind::Config,
-            format!("could not replace {}: {error}", path_text(path)),
-        )
-    })
+    Ok(())
 }
 
 /// Public JSON shape of a rule; never includes the webhook destination.
-pub(super) fn rule_view(rule: &AlertRule) -> Value {
+fn rule_view(rule: &AlertRule) -> Value {
     json!({
         "id": rule.id.to_string(),
         "symbol": rule.symbol,
@@ -210,108 +98,94 @@ pub(super) fn rule_view(rule: &AlertRule) -> Value {
     })
 }
 
-/// Lists all rules.
-fn list(directory: &Path, out: &mut Output) -> Result<Outcome, CliError> {
-    let rules = load_rules(directory)?;
+/// Lists all rules, and what an import could not use.
+fn list(file: &AlertFile, ledger: &Path, out: &mut Output) -> Result<Outcome, CliError> {
+    let AlertBook {
+        rules, quarantined, ..
+    } = file.read()?;
     let views: Vec<Value> = rules.iter().map(rule_view).collect();
+    let data = json!({
+        "ledger": path_text(ledger),
+        "file": path_text(file.path()),
+        "rules": views,
+        "quarantined": quarantined,
+    });
     if out.is_json() {
-        return Ok(Outcome::Done {
-            data: json!({ "rules": views }),
-        });
+        return Ok(Outcome::Done { data });
     }
     if rules.is_empty() {
-        out.text(
-            "No alert rules. Add one with `algopal alerts add <SYMBOL> <CONDITION> <THRESHOLD>`.",
-        )
+        out.text(&format!(
+            "No alert rules for {}. Add one with `algopal alerts add <SYMBOL> <CONDITION> <THRESHOLD>`.",
+            path_text(ledger)
+        ))
         .map_err(|error| output_error(&error))?;
-        return Ok(Outcome::Done {
-            data: json!({ "rules": views }),
-        });
+    } else {
+        let header = [
+            "ID",
+            "SYMBOL",
+            "CONDITION",
+            "THRESHOLD",
+            "SEVERITY",
+            "STATE",
+            "COOLDOWN",
+            "TRIGGERS",
+        ];
+        let rows: Vec<[String; 8]> = rules
+            .iter()
+            .map(|rule| {
+                [
+                    rule.id.to_string(),
+                    rule.symbol.clone(),
+                    condition_wire(rule.condition).to_owned(),
+                    rule.threshold.to_string(),
+                    severity_wire(rule.severity).to_owned(),
+                    if rule.enabled { "enabled" } else { "disabled" }.to_owned(),
+                    format!("{}s", rule.cooldown_sec),
+                    rule.trigger_count.to_string(),
+                ]
+            })
+            .collect();
+        write_table(out, &header, &rows)?;
     }
-    let header = [
-        "ID",
-        "SYMBOL",
-        "CONDITION",
-        "THRESHOLD",
-        "SEVERITY",
-        "STATE",
-        "COOLDOWN",
-        "TRIGGERS",
-    ];
-    let rows: Vec<[String; 8]> = rules
-        .iter()
-        .map(|rule| {
-            [
-                rule.id.to_string(),
-                rule.symbol.clone(),
-                condition_wire(rule.condition).to_owned(),
-                rule.threshold.to_string(),
-                severity_wire(rule.severity).to_owned(),
-                if rule.enabled { "enabled" } else { "disabled" }.to_owned(),
-                format!("{}s", rule.cooldown_sec),
-                rule.trigger_count.to_string(),
-            ]
-        })
-        .collect();
-    write_table(out, &header, &rows)?;
-    Ok(Outcome::Done {
-        data: json!({ "rules": views }),
-    })
+    for rule in &quarantined {
+        out.text(&format!(
+            "not usable since an import: {} ({})",
+            rule.id, rule.reason
+        ))
+        .map_err(|error| output_error(&error))?;
+    }
+    Ok(Outcome::Done { data })
 }
 
 /// Builds, validates and stores a new rule.
-fn add(directory: &Path, args: &AlertsAddArgs, out: &mut Output) -> Result<Outcome, CliError> {
+fn add(file: &AlertFile, args: &AlertsAddArgs, out: &mut Output) -> Result<Outcome, CliError> {
     let symbol = normalize_symbol(&args.symbol)?;
-    let condition = condition_from_str(&args.condition).ok_or_else(|| {
-        CliError::validation(
-            "condition",
-            format!(
-                "unknown alert condition `{}` (expected price_above, price_below, rsi_above, rsi_below or drawdown_above)",
-                args.condition.trim()
-            ),
-        )
-    })?;
+    let condition = parse_condition(&args.condition)?;
     let threshold = parse_threshold(condition, &args.threshold)?;
-    let severity = severity_from_str(&args.severity).ok_or_else(|| {
-        CliError::validation(
-            "severity",
-            format!(
-                "unknown severity `{}` (expected info, warn or critical)",
-                args.severity.trim()
-            ),
-        )
-    })?;
-    let cooldown_sec = match args.cooldown {
-        Some(seconds) => seconds.clamp(MIN_COOLDOWN_SEC, MAX_COOLDOWN_SEC),
-        None => DEFAULT_COOLDOWN_SEC,
-    };
+    let severity = parse_severity(&args.severity)?;
     let webhook_url = match &args.webhook_ref {
         Some(reference) => Some(validate_secret_ref(reference)?),
         None => None,
     };
-    let created_at = now_ms();
     let rule = AlertRule {
         id: AlertRuleId::from_ulid(ulid::Ulid::new()),
         symbol,
         condition,
         threshold,
         severity,
-        cooldown_sec,
+        cooldown_sec: args.cooldown.map_or(DEFAULT_COOLDOWN_SEC, clamp_cooldown),
         webhook_url,
         enabled: true,
         last_triggered_at: None,
         trigger_count: 0,
-        created_at,
+        created_at: now_ms(),
     };
-    let mut rules = load_rules(directory)?;
-    if rules.len() >= 1_000 {
-        return Err(CliError::validation(
-            "rules",
-            "at most 1000 alert rules are allowed",
-        ));
+    let mut edit = file.change()?;
+    if edit.book.rules.len() >= MAX_RULES {
+        return Err(too_many_rules());
     }
-    rules.push(rule.clone());
-    write_rules(directory, &rules)?;
+    edit.book.rules.push(rule.clone());
+    save(&mut edit, out)?;
     let view = rule_view(&rule);
     if !out.is_json() {
         out.text(&format!(
@@ -337,23 +211,25 @@ fn add(directory: &Path, args: &AlertsAddArgs, out: &mut Output) -> Result<Outco
 
 /// Enables or disables one rule by id.
 fn set_enabled(
-    directory: &Path,
+    file: &AlertFile,
     id: &str,
     enabled: bool,
     out: &mut Output,
 ) -> Result<Outcome, CliError> {
-    let mut rules = load_rules(directory)?;
-    let rule = rules
+    let mut edit = file.change()?;
+    let rule = edit
+        .book
+        .rules
         .iter_mut()
         .find(|rule| rule.id.to_string() == id.trim())
         .ok_or_else(|| unknown_rule(id))?;
     rule.enabled = enabled;
     let view = rule_view(rule);
-    let id_text = rule.id.to_string();
-    write_rules(directory, &rules)?;
+    save(&mut edit, out)?;
     if !out.is_json() {
         out.text(&format!(
-            "Alert rule {id_text} {}",
+            "Alert rule {} {}",
+            id.trim(),
             if enabled { "enabled" } else { "disabled" }
         ))
         .map_err(|error| output_error(&error))?;
@@ -363,18 +239,24 @@ fn set_enabled(
     })
 }
 
-/// Deletes one rule by id; recorded events stay.
-fn remove(directory: &Path, id: &str, out: &mut Output) -> Result<Outcome, CliError> {
-    let mut rules = load_rules(directory)?;
-    let index = rules
-        .iter()
-        .position(|rule| rule.id.to_string() == id.trim())
-        .ok_or_else(|| unknown_rule(id))?;
-    let removed = rules.remove(index);
-    write_rules(directory, &rules)?;
-    let view = rule_view(&removed);
+/// Deletes one rule by id, or one that an import could not use; recorded events
+/// stay.
+fn remove(file: &AlertFile, id: &str, out: &mut Output) -> Result<Outcome, CliError> {
+    let id = id.trim();
+    let mut edit = file.change()?;
+    let AlertBook {
+        rules, quarantined, ..
+    } = &mut edit.book;
+    let view = if let Some(index) = rules.iter().position(|rule| rule.id.to_string() == id) {
+        rule_view(&rules.remove(index))
+    } else if let Some(index) = quarantined.iter().position(|rule| rule.id == id) {
+        json!(quarantined.remove(index))
+    } else {
+        return Err(unknown_rule(id));
+    };
+    save(&mut edit, out)?;
     if !out.is_json() {
-        out.text(&format!("Removed alert rule {}", removed.id))
+        out.text(&format!("Removed alert rule {id}"))
             .map_err(|error| output_error(&error))?;
     }
     Ok(Outcome::Done {
@@ -383,17 +265,17 @@ fn remove(directory: &Path, id: &str, out: &mut Output) -> Result<Outcome, CliEr
 }
 
 /// Prints recorded trigger events, newest first.
-fn events(directory: &Path, limit: usize, out: &mut Output) -> Result<Outcome, CliError> {
+fn events(file: &AlertFile, limit: usize, out: &mut Output) -> Result<Outcome, CliError> {
     if limit == 0 {
         return Err(CliError::validation("limit", "limit must be at least 1"));
     }
-    if limit > MAX_EVENT_LIMIT {
+    if limit > KEPT_EVENTS {
         return Err(CliError::validation(
             "limit",
-            format!("limit must be at most {MAX_EVENT_LIMIT}"),
+            format!("limit must be at most {KEPT_EVENTS}"),
         ));
     }
-    let mut events = load_events(directory)?;
+    let mut events = file.read()?.events;
     events.reverse();
     events.truncate(limit);
     let views: Vec<Value> = events
@@ -425,8 +307,47 @@ fn events(directory: &Path, limit: usize, out: &mut Output) -> Result<Outcome, C
     })
 }
 
+/// The refusal of a rule that would be one too many.
+pub(super) fn too_many_rules() -> CliError {
+    CliError::validation(
+        "rules",
+        format!("at most {MAX_RULES} alert rules are allowed"),
+    )
+}
+
+/// Parses a condition by its command or its wire name.
+pub(super) fn parse_condition(raw: &str) -> Result<AlertConditionType, CliError> {
+    condition_from_str(raw).ok_or_else(|| {
+        CliError::validation(
+            "condition",
+            format!(
+                "unknown alert condition `{}` (expected price_above, price_below, rsi_above, rsi_below or drawdown_above)",
+                raw.trim()
+            ),
+        )
+    })
+}
+
+/// Parses a severity by its command or its wire name.
+pub(super) fn parse_severity(raw: &str) -> Result<AlertSeverity, CliError> {
+    severity_from_str(raw).ok_or_else(|| {
+        CliError::validation(
+            "severity",
+            format!(
+                "unknown severity `{}` (expected info, warn or critical)",
+                raw.trim()
+            ),
+        )
+    })
+}
+
+/// The nearest cooldown that a rule can have.
+pub(super) fn clamp_cooldown(seconds: u32) -> u32 {
+    seconds.clamp(MIN_COOLDOWN_SEC, MAX_COOLDOWN_SEC)
+}
+
 /// Normalizes `BTC` to `BTC/USD` and rejects malformed symbols.
-fn normalize_symbol(raw: &str) -> Result<String, CliError> {
+pub(super) fn normalize_symbol(raw: &str) -> Result<String, CliError> {
     let trimmed = raw.trim().to_ascii_uppercase();
     let (base, quote) = match trimmed.split_once('/') {
         Some((base, quote)) => (base, quote),
@@ -445,7 +366,10 @@ fn normalize_symbol(raw: &str) -> Result<String, CliError> {
 }
 
 /// Parses and bounds a threshold for the chosen condition.
-fn parse_threshold(condition: AlertConditionType, raw: &str) -> Result<Decimal, CliError> {
+pub(super) fn parse_threshold(
+    condition: AlertConditionType,
+    raw: &str,
+) -> Result<Decimal, CliError> {
     let threshold = Decimal::from_str(raw.trim()).map_err(|_| {
         CliError::validation(
             "threshold",
@@ -514,46 +438,67 @@ fn unknown_rule(id: &str) -> CliError {
 
 /// Price alert evaluation state owned by one running daemon.
 ///
-/// The hub reads rules from disk on each evaluation so rules added through
-/// `algopal alerts add` while the daemon runs take effect without a restart.
-/// All writes to `rules.json` and `events.json` made by the daemon (including
-/// background webhook result updates) are serialized through `files`.
+/// The hub reads the rules from disk on each evaluation, so rules added through
+/// `algopal alerts add` while the daemon runs take effect without a restart. It is
+/// the only one in the daemon that writes the file: the thread that sends webhooks
+/// hands its results back.
 #[derive(Debug)]
 pub(super) struct AlertHub {
-    directory: PathBuf,
+    file: AlertFile,
     webhooks_enabled: bool,
+    post: Post,
     tracker: RsiTracker,
     previous_rsi: BTreeMap<String, f64>,
     previous_drawdown_pct: Option<f64>,
     last_evaluated_at: Option<i64>,
+    /// Since when another program is changing the file.
+    busy_since: Option<i64>,
     recent: Vec<AlertView>,
-    files: Arc<Mutex<()>>,
+    /// Triggers that the file lacks because it could not be saved.
+    unsaved: Vec<AlertEvent>,
+    /// Webhook results that the file lacks, by event.
+    results: BTreeMap<String, String>,
+    problem: Option<String>,
 }
 
 /// Minimum time between evaluations, in milliseconds.
 const EVAL_INTERVAL_MS: i64 = 1_000;
+/// How long another program may keep the file before that is a problem.
+const BUSY_MS: i64 = 5_000;
 /// Most recent triggered alerts kept for `daemon health`.
 const RECENT_VISIBLE: usize = 32;
 
-/// A webhook delivery queued for a background thread.
-struct DispatchJob {
-    event_id: String,
-    reference: String,
-    message: String,
+/// The status of a message that is on its way.
+const PENDING: &str = "PENDING";
+/// The status of a message that was left out, because too many others wait.
+const NOT_SENT: &str = "NOT_SENT";
+/// The status of a message whose result the daemon did not learn before it ended.
+const INTERRUPTED: &str = "INTERRUPTED";
+/// The status of a message that did not reach its receiver.
+const DELIVERY_FAILED: &str = "DELIVERY_FAILED";
+
+/// A rule that fired, and where its message goes.
+struct Fired {
+    event: AlertEvent,
+    reference: Option<String>,
 }
 
 impl AlertHub {
-    /// Creates a hub for `directory`; `webhooks_enabled` mirrors config.
-    pub(super) fn new(directory: PathBuf, webhooks_enabled: bool) -> Self {
+    /// Creates a hub for `ledger`; `webhooks_enabled` mirrors config.
+    pub(super) fn new(ledger: &Path, webhooks_enabled: bool) -> Self {
         Self {
-            directory,
+            file: AlertFile::beside_ledger(ledger),
             webhooks_enabled,
+            post: Post::new(deliver),
             tracker: RsiTracker::default(),
             previous_rsi: BTreeMap::new(),
             previous_drawdown_pct: None,
             last_evaluated_at: None,
+            busy_since: None,
             recent: Vec::new(),
-            files: Arc::new(Mutex::new(())),
+            unsaved: Vec::new(),
+            results: BTreeMap::new(),
+            problem: None,
         }
     }
 
@@ -562,13 +507,19 @@ impl AlertHub {
         self.recent.clone()
     }
 
+    /// Why price alerts do not work as they should, for as long as they do not.
+    pub(super) fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
     /// Evaluates every persisted rule at most once per [`EVAL_INTERVAL_MS`].
     ///
     /// `quote` returns the latest marked price for a symbol; `drawdown_pct` is
-    /// the account drawdown when the ledger was readable. Triggers update the
-    /// rules and events files, refresh the recent view, and spawn one detached
-    /// delivery thread per rule that has a webhook secret reference.
-    #[allow(clippy::too_many_lines)]
+    /// the account drawdown when the ledger was readable. Triggers are saved,
+    /// shown in the recent view, and sent when their rule has a webhook.
+    ///
+    /// The trading loop calls this, so it waits for nobody: when another program
+    /// is changing the rules, the next call looks again.
     pub(super) fn evaluate(
         &mut self,
         now_ms: i64,
@@ -581,129 +532,299 @@ impl AlertHub {
         {
             return;
         }
-        self.last_evaluated_at = Some(now_ms);
-        let guard = self
-            .files
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut rules = match load_rules(&self.directory) {
-            Ok(rules) => rules,
-            Err(error) => {
-                tracing::warn!(%error, "price alert rules are unreadable");
-                return;
-            }
-        };
-        if rules.is_empty() {
+        self.results.extend(self.post.results());
+        let busy_since = self.busy_since.take();
+        if self.file.in_use().is_empty() {
+            // Nobody has rules here, or somebody took them away.
+            self.unsaved.clear();
+            self.results.clear();
+            self.problem = None;
             return;
         }
-        let mut events = match load_events(&self.directory) {
-            Ok(events) => events,
+        let mut edit = match self.file.edit(Duration::ZERO) {
+            Ok(Some(edit)) => edit,
+            Ok(None) => {
+                let since = *self.busy_since.insert(busy_since.unwrap_or(now_ms));
+                if now_ms.saturating_sub(since) >= BUSY_MS {
+                    self.problem = Some(format!(
+                        "no price alert is checked, because another program is changing {}",
+                        path_text(self.file.path())
+                    ));
+                }
+                return;
+            }
             Err(error) => {
-                tracing::warn!(%error, "price alert events are unreadable");
+                self.last_evaluated_at = Some(now_ms);
+                self.problem = Some(format!("no price alert is checked: {error}"));
                 return;
             }
         };
-        let mut changed = false;
-        let mut views = Vec::new();
-        let mut jobs = Vec::new();
+        self.last_evaluated_at = Some(now_ms);
+        let mut changed = self.catch_up(&mut edit.book) || edit.takes_over();
+        let fired = self.fire(&edit.book.rules, now_ms, quote, drawdown_pct);
+        for Fired { event, .. } in &fired {
+            edit.book.record(event);
+            changed = true;
+        }
+        // Without a change this only ends the last problem.
+        let saved = if changed { edit.save() } else { Ok(None) };
+        drop(edit);
+        match saved {
+            Ok(note) => {
+                if let Some(note) = note {
+                    tracing::warn!("{note}");
+                }
+                self.unsaved.clear();
+                self.results.clear();
+                self.problem = None;
+            }
+            Err(error) => {
+                self.problem = Some(format!(
+                    "price alerts go on, but what they did cannot be saved: {error}"
+                ));
+                self.unsaved.extend(fired.iter().map(|it| it.event.clone()));
+                let excess = self.unsaved.len().saturating_sub(KEPT_EVENTS);
+                self.unsaved.drain(..excess);
+            }
+        }
+        self.tell(fired);
+    }
+
+    /// Adds what the file lacks. Returns whether that changed anything.
+    fn catch_up(&self, book: &mut AlertBook) -> bool {
+        for event in &self.unsaved {
+            book.record(event);
+        }
+        let mut changed = !(self.unsaved.is_empty() && self.results.is_empty());
+        for event in &mut book.events {
+            if event.webhook_status.as_deref() != Some(PENDING) {
+                continue;
+            }
+            let status = match self.results.get(&event.id) {
+                Some(result) => result.as_str(),
+                None if self.post.carries(&event.id) => continue,
+                // The daemon that had it is gone.
+                None => INTERRUPTED,
+            };
+            event.webhook_status = Some(status.to_owned());
+            changed = true;
+        }
+        changed
+    }
+
+    /// The rules that fire now.
+    fn fire(
+        &mut self,
+        rules: &[AlertRule],
+        now_ms: i64,
+        quote: impl Fn(&str) -> Option<Decimal>,
+        drawdown_pct: Option<f64>,
+    ) -> Vec<Fired> {
+        let mut fired = Vec::new();
         let previous_drawdown = self.previous_drawdown_pct;
-        let symbols: std::collections::BTreeSet<String> =
-            rules.iter().map(|rule| rule.symbol.clone()).collect();
+        let symbols: BTreeSet<&str> = rules.iter().map(|rule| rule.symbol.as_str()).collect();
         for symbol in symbols {
-            let price = quote(&symbol);
+            let price = quote(symbol);
             if let Some(amount) = price
                 && let Ok(amount_f64) = amount.to_string().parse::<f64>()
             {
-                self.tracker.observe(&symbol, amount_f64, now_ms);
+                self.tracker.observe(symbol, amount_f64, now_ms);
             }
-            let rsi = self.tracker.rsi(&symbol);
+            let rsi = self.tracker.rsi(symbol);
             let observation = Observation {
                 price,
                 rsi,
                 previous_rsi: if rsi.is_some() {
-                    self.previous_rsi.get(&symbol).copied()
+                    self.previous_rsi.get(symbol).copied()
                 } else {
                     None
                 },
                 drawdown_pct,
                 previous_drawdown_pct: previous_drawdown,
             };
-            let indices: Vec<usize> = rules
-                .iter()
-                .enumerate()
-                .filter(|(_, rule)| rule.symbol == symbol)
-                .map(|(index, _)| index)
-                .collect();
-            for index in indices {
+            for rule in rules.iter().filter(|rule| rule.symbol == symbol) {
                 let Evaluation::Triggered {
                     observed_value,
                     message,
-                } = evaluate_periodic(&rules[index], &observation, now_ms)
+                } = evaluate_periodic(rule, &observation, now_ms)
                 else {
                     continue;
                 };
-                let rule = &mut rules[index];
-                rule.trigger_count = rule.trigger_count.saturating_add(1);
-                rule.last_triggered_at = Timestamp::from_millisecond(now_ms).ok();
-                let event_id = format!("AEV-{}", ulid::Ulid::new());
-                let webhook_status = rule.webhook_url.as_ref().map(|_| "PENDING".to_owned());
-                events.push(AlertEvent {
-                    id: event_id.clone(),
-                    rule_id: rule.id.to_string(),
-                    symbol: rule.symbol.clone(),
-                    condition: condition_wire(rule.condition).to_owned(),
-                    severity: severity_wire(rule.severity).to_owned(),
-                    threshold: rule.threshold.to_string(),
-                    observed_value,
-                    message: message.clone(),
-                    triggered_at: now_ms,
-                    webhook_status,
+                let id = format!("AEV-{}", ulid::Ulid::new());
+                let webhook_status = rule.webhook_url.as_ref().map(|_| {
+                    let status = if !self.webhooks_enabled {
+                        "DISABLED"
+                    } else if self.post.reserve(&id) {
+                        PENDING
+                    } else {
+                        NOT_SENT
+                    };
+                    status.to_owned()
                 });
-                views.push(AlertView {
-                    id: format!("price-alert:{}", rule.id),
-                    critical: severity_wire(rule.severity) == "CRITICAL",
-                    title: format!("Price alert: {}", rule.symbol),
-                    message: message.clone(),
-                    since: now_ms,
-                });
-                if let Some(reference) = rule.webhook_url.clone() {
-                    jobs.push(DispatchJob {
-                        event_id,
-                        reference,
+                fired.push(Fired {
+                    event: AlertEvent {
+                        id,
+                        rule_id: rule.id.to_string(),
+                        symbol: rule.symbol.clone(),
+                        condition: condition_wire(rule.condition).to_owned(),
+                        severity: severity_wire(rule.severity).to_owned(),
+                        threshold: rule.threshold.to_string(),
+                        observed_value,
                         message,
-                    });
-                }
-                changed = true;
+                        triggered_at: now_ms,
+                        webhook_status,
+                    },
+                    reference: rule.webhook_url.clone(),
+                });
             }
             if let Some(value) = rsi {
-                self.previous_rsi.insert(symbol, value);
+                self.previous_rsi.insert(symbol.to_owned(), value);
             }
         }
         if let Some(value) = drawdown_pct {
             self.previous_drawdown_pct = Some(value);
         }
-        if changed {
-            if let Err(error) = write_rules(&self.directory, &rules) {
-                tracing::warn!(%error, "could not save price alert rules");
-            }
-            if let Err(error) = write_events(&self.directory, &events) {
-                tracing::warn!(%error, "could not save price alert events");
-            }
-            self.recent.extend(views);
-            if self.recent.len() > RECENT_VISIBLE {
-                let excess = self.recent.len() - RECENT_VISIBLE;
-                self.recent.drain(..excess);
+        fired
+    }
+
+    /// Shows what fired in `daemon health`, and sends the messages that have a place.
+    fn tell(&mut self, fired: Vec<Fired>) {
+        for Fired { event, reference } in fired {
+            self.recent.push(AlertView {
+                id: format!("price-alert:{}", event.rule_id),
+                critical: event.severity == "CRITICAL",
+                title: format!("Price alert: {}", event.symbol),
+                message: event.message.clone(),
+                since: event.triggered_at,
+            });
+            if let Some(reference) = reference
+                && event.webhook_status.as_deref() == Some(PENDING)
+            {
+                let job = DispatchJob {
+                    event_id: event.id,
+                    reference,
+                    message: event.message,
+                };
+                if let Err(job) = self.post.send(job) {
+                    self.results
+                        .insert(job.event_id, DELIVERY_FAILED.to_owned());
+                }
             }
         }
-        drop(guard);
-        for job in jobs {
-            spawn_webhook(
-                job,
-                self.directory.clone(),
-                self.webhooks_enabled,
-                Arc::clone(&self.files),
-            );
+        let excess = self.recent.len().saturating_sub(RECENT_VISIBLE);
+        self.recent.drain(..excess);
+    }
+}
+
+/// How many messages can be on their way at once. The last of them waits about two
+/// minutes when the receiver of each lets its time run out.
+const MAX_WAITING: usize = 32;
+
+/// A webhook message for the thread that sends them.
+#[derive(Debug)]
+struct DispatchJob {
+    event_id: String,
+    reference: String,
+    message: String,
+}
+
+/// Sends a message and returns the status for its event.
+type Deliver = fn(&DispatchJob) -> String;
+
+/// Sends webhook messages one after the other, on a thread that starts with the
+/// first of them.
+#[derive(Debug)]
+struct Post {
+    deliver: Deliver,
+    line: Option<Line>,
+    /// The events whose messages have a place in the line.
+    waiting: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+struct Line {
+    jobs: mpsc::Sender<DispatchJob>,
+    results: mpsc::Receiver<(String, String)>,
+    thread: JoinHandle<()>,
+}
+
+impl Post {
+    const fn new(deliver: Deliver) -> Self {
+        Self {
+            deliver,
+            line: None,
+            waiting: BTreeSet::new(),
         }
+    }
+
+    /// Takes a place in the line for the message of `event`, if there is one.
+    fn reserve(&mut self, event: &str) -> bool {
+        self.waiting.len() < MAX_WAITING && self.waiting.insert(event.to_owned())
+    }
+
+    fn carries(&self, event: &str) -> bool {
+        self.waiting.contains(event)
+    }
+
+    /// Hands over a message that has a place, or gives it back when nothing can
+    /// send it.
+    fn send(&mut self, job: DispatchJob) -> Result<(), DispatchJob> {
+        if self.line.is_none() {
+            self.line = Line::start(self.deliver)
+                .inspect_err(|error| tracing::warn!(%error, "webhooks cannot be sent"))
+                .ok();
+        }
+        let refused = match &self.line {
+            Some(line) => line.jobs.send(job).err().map(|error| error.0),
+            None => Some(job),
+        };
+        match refused {
+            Some(job) => {
+                self.waiting.remove(&job.event_id);
+                Err(job)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The results since the last call, by event. Their places are free again.
+    fn results(&mut self) -> Vec<(String, String)> {
+        let Some(line) = &self.line else {
+            return Vec::new();
+        };
+        // Asked first: a thread that ends after this has said all it had to.
+        let over = line.thread.is_finished();
+        let results: Vec<(String, String)> = line.results.try_iter().collect();
+        for (event, _) in &results {
+            self.waiting.remove(event);
+        }
+        if over {
+            self.line = None;
+            self.waiting.clear();
+        }
+        results
+    }
+}
+
+impl Line {
+    fn start(deliver: Deliver) -> std::io::Result<Self> {
+        let (jobs, queue) = mpsc::channel::<DispatchJob>();
+        let (done, results) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("alert-webhooks".to_owned())
+            .spawn(move || {
+                for job in queue {
+                    let status = deliver(&job);
+                    if done.send((job.event_id, status)).is_err() {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self {
+            jobs,
+            results,
+            thread,
+        })
     }
 }
 
@@ -723,36 +844,16 @@ fn resolve_secret_reference(reference: &str) -> Option<secrecy::SecretString> {
     None
 }
 
-/// Delivers one webhook on a detached thread and records its outcome.
-fn spawn_webhook(
-    job: DispatchJob,
-    directory: PathBuf,
-    webhooks_enabled: bool,
-    files: Arc<Mutex<()>>,
-) {
-    std::thread::spawn(move || {
-        let status = if webhooks_enabled {
-            match resolve_secret_reference(&job.reference) {
-                None => "SECRET_UNAVAILABLE".to_owned(),
-                Some(secret) => {
-                    let raw = secret.expose_secret();
-                    match validate_webhook_destination(raw) {
-                        Err(_) => "BLOCKED_INVALID_HOST".to_owned(),
-                        Ok(host) => post_webhook(raw, host, &job.message),
-                    }
-                }
-            }
-        } else {
-            "DISABLED".to_owned()
-        };
-        let guard = files
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Err(error) = update_event_status(&directory, &job.event_id, &status) {
-            tracing::warn!(%error, "could not record price alert webhook result");
-        }
-        drop(guard);
-    });
+/// Resolves the destination of one message, checks it, and sends the message.
+fn deliver(job: &DispatchJob) -> String {
+    let Some(secret) = resolve_secret_reference(&job.reference) else {
+        return "SECRET_UNAVAILABLE".to_owned();
+    };
+    let raw = secret.expose_secret();
+    match validate_webhook_destination(raw) {
+        Err(_) => "BLOCKED_INVALID_HOST".to_owned(),
+        Ok(host) => post_webhook(raw, host, &job.message),
+    }
 }
 
 /// Sends one HTTPS POST with a strict timeout and no redirects or proxies.
@@ -770,25 +871,15 @@ fn deliver_webhook(url: &str, payload: &Value) -> String {
         .no_proxy()
         .build()
     else {
-        return "DELIVERY_FAILED".to_owned();
+        return DELIVERY_FAILED.to_owned();
     };
     match client.post(url).json(payload).send() {
         Ok(response) => {
             let code = response.status().as_u16();
             delivery_status(response.status().is_success(), code)
         }
-        Err(_) => "DELIVERY_FAILED".to_owned(),
+        Err(_) => DELIVERY_FAILED.to_owned(),
     }
-}
-
-/// Rewrites one event's `webhookStatus` in place.
-fn update_event_status(directory: &Path, event_id: &str, status: &str) -> Result<(), CliError> {
-    let mut events = load_events(directory)?;
-    let Some(event) = events.iter_mut().rev().find(|event| event.id == event_id) else {
-        return Ok(());
-    };
-    event.webhook_status = Some(status.to_owned());
-    write_events(directory, &events)
 }
 
 /// Renders aligned plain columns for human output.
@@ -839,6 +930,218 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::time::Instant;
+
+    /// A ledger's folder with `rules` rules that fire above 1 and have a webhook.
+    struct Place(PathBuf);
+
+    impl Place {
+        fn new(tag: &str, rules: usize) -> Self {
+            let place = Self(
+                std::env::temp_dir()
+                    .join(format!("algopal-alert-hub-{tag}-{}", std::process::id())),
+            );
+            let _ = std::fs::remove_dir_all(&place.0);
+            let mut edit = place.file().change().unwrap();
+            for _ in 0..rules {
+                edit.book.rules.push(AlertRule {
+                    id: AlertRuleId::from_ulid(ulid::Ulid::new()),
+                    symbol: "BTC/USD".to_owned(),
+                    condition: AlertConditionType::PriceAbove,
+                    threshold: Decimal::ONE,
+                    severity: AlertSeverity::Warn,
+                    cooldown_sec: DEFAULT_COOLDOWN_SEC,
+                    webhook_url: Some("env:NOT_SET".to_owned()),
+                    enabled: true,
+                    last_triggered_at: None,
+                    trigger_count: 0,
+                    created_at: Timestamp::UNIX_EPOCH,
+                });
+            }
+            edit.save().unwrap();
+            drop(edit);
+            place
+        }
+
+        fn file(&self) -> AlertFile {
+            AlertFile::beside_ledger(&self.0.join("ledger.sqlite"))
+        }
+
+        /// A hub whose messages go to `deliver` and never leave this computer.
+        fn hub(&self, deliver: Deliver) -> AlertHub {
+            let mut hub = AlertHub::new(&self.0.join("ledger.sqlite"), true);
+            hub.post = Post::new(deliver);
+            hub
+        }
+
+        /// How many events have this webhook status.
+        fn with_status(&self, status: &str) -> usize {
+            let events = self.file().read().unwrap().events;
+            events
+                .iter()
+                .filter(|event| event.webhook_status.as_deref() == Some(status))
+                .count()
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Looks at the rules `second` seconds after the first look, at a price of 2.
+    fn look(hub: &mut AlertHub, second: i64) {
+        hub.evaluate(second * 1_000, |_| Some(Decimal::TWO), None);
+    }
+
+    fn locked(gate: &Mutex<()>) -> MutexGuard<'_, ()> {
+        gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Looks once a second until `done`, without waiting that long.
+    fn look_until(hub: &mut AlertHub, from: i64, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        for second in from.. {
+            look(hub, second);
+            if done() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "too late");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// F14: a rule fired again each second, and sent a message each time, for as long
+    /// as the files could not be written.
+    #[test]
+    fn a_trigger_that_cannot_be_saved_is_sent_once_and_saved_later() {
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        let place = Place::new("unsaved", 1);
+        let mut hub = place.hub(|_| {
+            SENT.fetch_add(1, Ordering::SeqCst);
+            "SENT_204".to_owned()
+        });
+        // Nothing can be saved: the temporary file is a folder.
+        let blocked = place.file().path().with_extension("json.tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
+        for second in 0..5 {
+            look(&mut hub, second);
+        }
+        let problem = hub.problem().expect("a problem").to_owned();
+        assert!(problem.contains("cannot be saved"), "{problem}");
+        assert!(place.file().read().unwrap().events.is_empty());
+        assert_eq!(hub.recent_alerts().len(), 1);
+
+        std::fs::remove_dir_all(&blocked).unwrap();
+        look_until(&mut hub, 5, || place.with_status("SENT_204") == 1);
+        assert_eq!(hub.problem(), None);
+        assert_eq!(SENT.load(Ordering::SeqCst), 1, "messages sent");
+        let book = place.file().read().unwrap();
+        assert_eq!(book.events.len(), 1);
+        assert_eq!(book.rules[0].trigger_count, 1);
+        assert_eq!(book.rules[0].last_triggered_at, Some(Timestamp::UNIX_EPOCH));
+    }
+
+    /// F14: each message had a thread of its own, however many there were.
+    #[test]
+    fn a_slow_receiver_delays_only_the_messages() {
+        static GATE: Mutex<()> = Mutex::new(());
+        static UNDER_WAY: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let place = Place::new("slow", MAX_WAITING + 8);
+        let mut hub = place.hub(|_| {
+            MOST.fetch_max(
+                UNDER_WAY.fetch_add(1, Ordering::SeqCst) + 1,
+                Ordering::SeqCst,
+            );
+            drop(locked(&GATE));
+            UNDER_WAY.fetch_sub(1, Ordering::SeqCst);
+            "SENT_204".to_owned()
+        });
+        let receiver = locked(&GATE);
+        look(&mut hub, 0);
+        look(&mut hub, 1);
+        assert_eq!(place.with_status(PENDING), MAX_WAITING);
+        assert_eq!(place.with_status(NOT_SENT), 8);
+        drop(receiver);
+        look_until(&mut hub, 2, || place.with_status("SENT_204") == MAX_WAITING);
+        assert_eq!(MOST.load(Ordering::SeqCst), 1, "messages under way at once");
+        // Their places are free again.
+        assert!(hub.post.waiting.is_empty());
+    }
+
+    /// F14: such a message was `PENDING` for ever.
+    #[test]
+    fn a_message_cut_off_by_a_restart_is_not_pending_for_ever() {
+        static GATE: Mutex<()> = Mutex::new(());
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        let place = Place::new("restart", 1);
+        let receiver = locked(&GATE);
+        let mut before = place.hub(|_| {
+            drop(locked(&GATE));
+            "SENT_204".to_owned()
+        });
+        look(&mut before, 0);
+        assert_eq!(place.with_status(PENDING), 1);
+        drop(before);
+        let mut after = place.hub(|_| {
+            SENT.fetch_add(1, Ordering::SeqCst);
+            "SENT_204".to_owned()
+        });
+        look(&mut after, 1);
+        look(&mut after, 2);
+        assert_eq!(place.with_status(INTERRUPTED), 1);
+        assert_eq!(SENT.load(Ordering::SeqCst), 0, "messages repeated");
+        drop(receiver);
+    }
+
+    /// The trading loop makes these looks, so none may wait for another program.
+    #[test]
+    fn a_look_does_not_wait_for_another_program() {
+        let place = Place::new("busy", 1);
+        let mut hub = place.hub(|_| "SENT_204".to_owned());
+        let other = place.file().change().unwrap();
+        let began = Instant::now();
+        look(&mut hub, 0);
+        look(&mut hub, 4);
+        assert_eq!(hub.problem(), None);
+        look(&mut hub, 5);
+        assert!(began.elapsed() < Duration::from_secs(2));
+        let problem = hub.problem().expect("a problem").to_owned();
+        assert!(problem.contains("another program"), "{problem}");
+        drop(other);
+        look(&mut hub, 6);
+        assert_eq!(hub.problem(), None);
+        assert_eq!(place.file().read().unwrap().events.len(), 1);
+    }
+
+    /// F14: the daemon wrote back the rules that it had read before the look, so a
+    /// rule that was turned off meanwhile was on again.
+    #[test]
+    fn a_rule_turned_off_during_a_look_stays_off() {
+        let place = Place::new("turned-off", 1);
+        let mut hub = place.hub(|_| "SENT_204".to_owned());
+        let owner = Mutex::new(None);
+        let quote = |_: &str| {
+            let file = place.file();
+            *owner.lock().unwrap() = Some(std::thread::spawn(move || {
+                let mut edit = file.change().unwrap();
+                edit.book.rules[0].enabled = false;
+                edit.save().unwrap();
+            }));
+            std::thread::sleep(Duration::from_millis(100));
+            Some(Decimal::TWO)
+        };
+        hub.evaluate(0, quote, None);
+        owner.into_inner().unwrap().unwrap().join().unwrap();
+        let book = place.file().read().unwrap();
+        assert!(!book.rules[0].enabled, "it is on again");
+        assert_eq!((book.rules[0].trigger_count, book.events.len()), (1, 1));
+    }
 
     /// Starts a one-shot local HTTP server and returns its URL plus the
     /// captured request text once the handler thread finishes.

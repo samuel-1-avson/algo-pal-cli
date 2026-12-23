@@ -43,6 +43,8 @@ pub(super) struct Health {
     /// Why the bot list on disk is not the one the daemon runs, for as long as it
     /// is not.
     pub(super) unsaved: Option<String>,
+    /// Why price alerts do not work as they should, for as long as they do not.
+    pub(super) price_alerts: Option<String>,
     /// When the pump last completed a tick, the daemon's own liveness stamp.
     pub(super) last_tick_at: Option<Timestamp>,
 }
@@ -126,6 +128,19 @@ impl Health {
             }
         }
         self.unsaved = problem;
+    }
+
+    /// Records whether price alerts work, and logs a change. The bots do not depend
+    /// on them.
+    pub(super) fn price_alerts(&mut self, problem: Option<&str>) {
+        if self.price_alerts.as_deref() != problem {
+            if let Some(reason) = problem {
+                tracing::warn!(%reason, "price alerts");
+            } else {
+                tracing::info!("price alerts work again");
+            }
+            self.price_alerts = problem.map(str::to_owned);
+        }
     }
 }
 

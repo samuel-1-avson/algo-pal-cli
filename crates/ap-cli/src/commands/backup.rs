@@ -43,7 +43,7 @@ use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
 use super::Dispatched;
-use super::alerts::alerts_beside;
+use super::alert_file::AlertFile;
 use super::audit::EXIT_BROKEN;
 use super::calendar::OVERRIDES_FILE;
 use super::ledger::{now_ms, path_text, resolve_store_path, settle_restore, store_error};
@@ -165,12 +165,10 @@ fn create(args: &BackupCreateArgs, out: &mut Output) -> Result<Dispatched, CliEr
 /// What the owner made or fetched that a backup does not contain (B-83). The
 /// candle files are at least listed in its manifest.
 fn left_out(paths: &AppPaths, ledger: &Path) -> Vec<PathBuf> {
-    let mut found = vec![
-        paths.history_dir.clone(),
-        alerts_beside(ledger),
-        paths.data_dir.join("strategies"),
-        paths.config_dir.join(OVERRIDES_FILE),
-    ];
+    let mut found = vec![paths.history_dir.clone()];
+    found.extend(AlertFile::beside_ledger(ledger).in_use());
+    found.push(paths.data_dir.join("strategies"));
+    found.push(paths.config_dir.join(OVERRIDES_FILE));
     found.retain(|path| path.exists());
     found
 }

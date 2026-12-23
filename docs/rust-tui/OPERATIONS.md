@@ -98,7 +98,7 @@ a zeroed document.
 | `pumpFailing` | boolean | `true` when the latest pump is failing continuously. |
 | `feed` | object\|null | Live feed snapshot; `null` when no live feed is configured. |
 | `history` | object\|null | History backfill snapshot; `null` when not applicable. |
-| `alerts` | array | Active daemon operational alerts (`[]` when healthy). |
+| `alerts` | array | Active daemon operational alerts, and the price alerts that fired since the start (`price-alert:<rule>`). `[]` when there are none. |
 
 Human text: `daemon running on ...`, `uptime`, `heartbeat N ms ago`, `kill
 switch off`, `open orders N`, `alerts N`.
@@ -257,7 +257,7 @@ where.
 | `config.toml` | Yes | As above. If the backup has none, the existing file stays |
 | Candle files (`history/`) | Only a list with checksums | The restore says how many are missing. Fetch them again with `algopal data backfill` |
 | Strategies and their drafts (`strategies/`) | **No** | Copy the folder yourself |
-| Alert rules and events (`alerts/`) | **No** | Copy the folder yourself |
+| Alert rules and events (`<ledger>.alerts.json`) | **No** | Copy the file yourself, while no daemon runs |
 | `calendar_overrides.toml` | **No** | Copy the file yourself |
 | Logs, daemon records | **No** | Not needed |
 | Keys, tokens and other secrets | **Never** | The daemon makes new keys; secrets stay in the OS keyring |
@@ -273,9 +273,11 @@ warnings, or an expected price/webhook notification that never arrived.
 1. Inspect current alerts: `algopal daemon health --json` `data.alerts`, and
    `algopal alerts events --json` (newest first; includes each event's
    `webhookStatus`). Operational alerts are logged by the daemon and queued in
-   `alerts.jsonl`; price alert rules and events live under the same data
-   directory.
-2. Manage price alert rules (paper analysis only; no orders are placed):
+   `alerts.jsonl`. Price alert rules and events belong to one ledger. They are in
+   `<ledger>.alerts.json` beside it, so another ledger in the same folder has
+   its own; `algopal alerts list --store <ledger>` names the file it reads.
+2. Manage price alert rules (paper analysis only; no orders are placed). This
+   works with and without a daemon, and several commands at once are safe:
    - `algopal alerts list --json`
    - `algopal alerts add BTC/USD price_above 65000 --severity warn --webhook-ref env:AP_ALERT_WEBHOOK`
      (conditions: `price_above`, `price_below`, `rsi_above`, `rsi_below`,
@@ -291,12 +293,16 @@ warnings, or an expected price/webhook notification that never arrived.
    - `keyring:<name>` reads the OS keyring entry `<name>` via the configured
      secret store (`ALGOPAL_SECRET_<NAME>` env fallback applies).
    Rules store only the reference. Never put a URL containing a token in
-   `rules.json`, chat, logs, or `OPERATIONS.md`.
+   `<ledger>.alerts.json`, chat, logs, or `OPERATIONS.md`.
 4. Delivery outcomes appear in each event's `webhookStatus`:
-   `PENDING` (dispatch worker in flight), `SENT_200` (2xx), `HTTP_<code>`,
+   `PENDING` (on its way), `SENT_200` (2xx), `HTTP_<code>`,
    `DELIVERY_FAILED` (timeout/connection, 4 s timeout, **no retries**),
-   `DISABLED`, `SECRET_UNAVAILABLE` (missing env/keyring entry), or
-   `BLOCKED_INVALID_HOST` (destination not allow-listed or not HTTPS).
+   `DISABLED`, `SECRET_UNAVAILABLE` (missing env/keyring entry),
+   `BLOCKED_INVALID_HOST` (destination not allow-listed or not HTTPS),
+   `NOT_SENT` (32 messages were already waiting), or `INTERRUPTED` (the daemon
+   ended before it knew the result; the message may have arrived and is not
+   sent again). Messages go out one after the other, so a slow receiver delays
+   the others, but never the trading loop.
    Allowed hosts: `discord.com`, `discordapp.com`, `api.telegram.org`,
    `hooks.slack.com`; HTTP, credentials in URL, and other ports are refused.
 5. If a webhook secret is missing or leaked: recreate the keyring entry or
@@ -310,6 +316,40 @@ warnings, or an expected price/webhook notification that never arrived.
    mark, `algopal mark set <SYMBOL> <PRICE>` in the sandbox (paper only), and
    confirm a new event appears with the expected `webhookStatus` and
    `triggerCount` increments once per cooldown window.
+
+**`Price alerts not working`** (`price_alerts` in `daemon status` or `daemon
+health`) means that the daemon cannot use `<ledger>.alerts.json`. The bots and
+their stops do not depend on it. The text says which case you have:
+
+- **No price alert is checked:** the file cannot be read, a newer build wrote it,
+  or another program holds its lock. Close that program, or move a broken file
+  away and add the rules again.
+- **What they did cannot be saved:** alerts still fire and each message is sent
+  once. Fix the cause, usually a full disk or a read-only folder. The daemon
+  saves the events later and the alert ends by itself. Events that are not saved
+  are lost if the daemon ends before that.
+
+**After an update from a build before 2026-12-23.** All ledgers in a folder used
+`alerts/rules.json` together. The first ledger that gets a daemon or a changed
+rule takes these files over and says so. The other ledgers then have no rules:
+add them again where you want them. The old files stay in `alerts/` with
+`.moved-to.<file>` at the end of their name.
+
+**Rules from the web app.** Look first, then import:
+
+```
+algopal import web-sqlite <quant-os.sqlite> --dry-run
+algopal import web-sqlite <quant-os.sqlite>
+algopal alerts list
+algopal alerts enable <id>
+```
+
+Imported rules are **off** until you enable them, and they have no webhook: add
+the rule again with `--webhook-ref` if you need one. A rule that cannot be used is
+quarantined; `alerts list` shows the reason, and `alerts remove <id>` clears it.
+The report counts what is `validated`, `imported`, `skipped` (there already),
+`quarantined` and `active` (on, because you enabled it). An import that fails
+changes nothing. Repeating one is safe.
 
 ### R5 — The bot list cannot be saved
 
@@ -431,7 +471,7 @@ Run these against an isolated sandbox before relying on the runbooks:
 | R1 | `algopal kill halt --reason "drill"` → `algopal daemon health --json` shows `killSwitch == "halt"`; `algopal kill off --reason "drill done"` restores `"off"`. |
 | R2 | `algopal daemon health --json` includes `feedLagS`, `http429Count`, `pumpFailing`, `lastPumpError`, `lastPumpErrorAt`, `ledger.appendP95UpperMs`; stop + start daemon keeps all keys. |
 | R3 | `algopal backup create --out <scratch>/bak`; `algopal backup restore --from <scratch>/bak --to <scratch>/restored`; `algopal audit verify --store <scratch>/restored/ledger.sqlite` exits `0`. Restore again with `--force`: the first files are in `before-restore-<time>`. |
-| R4 | `algopal alerts add` / `list` / `disable` / `enable` / `remove` / `events` round-trip; `doctor --json` lists `tokens.orphanedCount`; a sandbox daemon price alert fires exactly once per cooldown and records `webhookStatus: "DISABLED"` when webhooks are off. |
+| R4 | `algopal alerts add` / `list` / `disable` / `enable` / `remove` / `events` round-trip; `doctor --json` lists `tokens.orphanedCount`; a sandbox daemon price alert fires exactly once per cooldown and records `webhookStatus: "DISABLED"` when webhooks are off. In a sandbox only: with a daemon and one rule, create a folder named `<ledger>.alerts.json.tmp` and let the rule fire. `daemon status` shows `ALERT Price alerts not working`. Remove the folder, and the event is saved within seconds. |
 | R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |
 | R6 | In a sandbox only, with `no-feed`: end the daemon with `taskkill /F /PID <pid>`, run the supervisor, and `daemon status` answers again. After `daemon stop` the supervisor exits `0` and starts nothing. Without arguments it exits `64`. |
 | R7 | In a sandbox only: with a limit order open, end the daemon with `taskkill /F /PID <pid>` and start it again. `algopal orders` still shows the order, and `algopal audit tail` shows no second `ORDER_ACCEPTED`. |
