@@ -21,10 +21,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_algopal");
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The exact top-level keys of the `daemon health` data document (sorted).
-const HEALTH_KEYS: [&str; 28] = [
+const HEALTH_KEYS: [&str; 29] = [
     "account",
     "alerts",
     "barSource",
+    "books",
     "endpoint",
     "events",
     "feed",
@@ -203,6 +204,7 @@ fn daemon_health_json_golden_schema_heartbeat_and_risk_fields() {
     assert!(data["pumps"].as_u64().unwrap() > 0);
     assert_eq!(data["pumpFailing"], false);
     assert_eq!(data["feed"], Value::Null);
+    assert_eq!(data["books"], serde_json::json!([]));
     assert_eq!(data["feedLagS"], Value::Null);
     assert_eq!(data["history"], Value::Null);
     assert_eq!(data["lastPumpError"], Value::Null);

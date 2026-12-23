@@ -431,12 +431,30 @@ pub struct StoreQuotes {
     table: RwLock<QuoteTable>,
 }
 
+/// What an order in one instrument trades against now, for the health reply.
+#[derive(Debug)]
+pub struct BookState {
+    pub symbol: String,
+    /// Whether the book is assumed, because the venue published none or its last
+    /// one is too old.
+    pub assumed: bool,
+    /// When the venue last published its book, if it ever did.
+    pub published_at: Option<Timestamp>,
+}
+
+/// A book that orders trade against.
+#[derive(Debug)]
+struct TradedBook {
+    book: L2Book,
+    assumed: bool,
+}
+
 /// The quotes, books and overrides behind [`StoreQuotes`].
 #[derive(Debug, Default)]
 struct QuoteTable {
     quotes: BTreeMap<String, MarketQuote>,
     /// What an order trades against: published depth, or an assumed book.
-    books: BTreeMap<String, L2Book>,
+    books: BTreeMap<String, TradedBook>,
     /// The books a live feed publishes, as they stand.
     depths: BTreeMap<String, Depth>,
     overrides: BTreeMap<String, (MarketQuote, L2Book)>,
@@ -445,17 +463,19 @@ struct QuoteTable {
 impl QuoteTable {
     /// Sets the quote and the book of `instrument` for a mark of `price`.
     fn mark(&mut self, instrument: &Instrument, price: Price, at: Timestamp) {
-        let book = self
+        let published = self
             .depths
             .get(&instrument.symbol)
             .and_then(|depth| depth.tradable(at))
-            .cloned()
-            .unwrap_or_else(|| assumed_book(instrument, price, at));
+            .cloned();
+        let assumed = published.is_none();
+        let book = published.unwrap_or_else(|| assumed_book(instrument, price, at));
         self.quotes.insert(
             instrument.symbol.clone(),
             market_quote(instrument, price, at, &book),
         );
-        self.books.insert(instrument.symbol.clone(), book);
+        self.books
+            .insert(instrument.symbol.clone(), TradedBook { book, assumed });
     }
 
     /// Trades `symbol` against the depth just published, if it has a price. One
@@ -467,7 +487,11 @@ impl QuoteTable {
         if let Some(quote) = self.quotes.get_mut(symbol) {
             quote.bid = book.bids.first().map(|level| level.price);
             quote.ask = book.asks.first().map(|level| level.price);
-            self.books.insert(symbol.to_owned(), book.clone());
+            let traded = TradedBook {
+                book: book.clone(),
+                assumed: false,
+            };
+            self.books.insert(symbol.to_owned(), traded);
         }
     }
 }
@@ -529,6 +553,20 @@ impl StoreQuotes {
         }
     }
 
+    /// What an order trades against in every instrument that has a price.
+    pub fn book_states(&self) -> Vec<BookState> {
+        let table = read_table(&self.table);
+        table
+            .books
+            .iter()
+            .map(|(symbol, traded)| BookState {
+                symbol: symbol.clone(),
+                assumed: traded.assumed,
+                published_at: table.depths.get(symbol).map(Depth::published_at),
+            })
+            .collect()
+    }
+
     /// Replace the quote of `instrument` with `price`, stamped at `at`, until
     /// [`clear_override`](Self::clear_override) removes it.
     pub fn set_override(&self, instrument: &Instrument, price: Price, at: Timestamp) {
@@ -560,7 +598,7 @@ impl QuoteSource for StoreQuotes {
             .overrides
             .get(symbol)
             .map(|(_, book)| book.clone())
-            .or_else(|| table.books.get(symbol).cloned()))
+            .or_else(|| table.books.get(symbol).map(|traded| traded.book.clone())))
     }
 }
 

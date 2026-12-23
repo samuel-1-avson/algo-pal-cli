@@ -26,7 +26,9 @@ use ap_data::hyperliquid::ws::{
     Backoff, HYPERLIQUID_WS_MAINNET, HYPERLIQUID_WS_TESTNET, HyperliquidWs,
     MAX_FAST_ASSET_CTXS_BYTES, ReconnectPolicy, WsChannel, WsChannels, WsMessageParser,
 };
-use ap_data::{BackfillRequest, Capability, DataError, MarketDataSource, MarketEvent};
+use ap_data::{
+    BackfillRequest, BookSnapshot, Capability, DataError, MarketDataSource, MarketEvent,
+};
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 use futures::{SinkExt, StreamExt};
@@ -56,6 +58,10 @@ const TRADES_FIXTURE: &str = include_str!("fixtures/hyperliquid_ws/trades_btc.js
 
 /// Recorded `l2Book` message for BTC: 20 levels per side.
 const BOOK_FIXTURE: &str = include_str!("fixtures/hyperliquid_ws/l2_book_btc.json");
+
+/// Recorded `l2` and `l2Book` messages for ATOM, one frame a line: an image, 33
+/// changes and 4 full books in 40 seconds.
+const L2_SESSION: &str = include_str!("fixtures/hyperliquid_ws/l2_session_atom.jsonl");
 
 /// Recorded `candle` message for BTC 1h: the bar that was forming at capture.
 const CANDLE_FIXTURE: &str = include_str!("fixtures/hyperliquid_ws/candle_btc_1h.json");
@@ -625,6 +631,394 @@ fn drops_a_crossed_or_one_sided_book_image() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// The book kept from `l2` changes (B-85)
+// ---------------------------------------------------------------------------
+
+/// Venue time of the image that [`l2_image`] sends.
+const IMAGE_MS: i64 = 1_798_011_861_314;
+
+/// Prices and quantities of one side, as text.
+type Side<'a> = &'a [(&'a str, &'a str)];
+
+/// The books in `events`, which hold nothing else.
+fn books_in(events: Vec<MarketEvent>) -> Vec<BookSnapshot> {
+    events
+        .into_iter()
+        .map(|event| match event {
+            MarketEvent::BookSnapshot(book) => book,
+            other => panic!("expected a book, got {other:?}"),
+        })
+        .collect()
+}
+
+/// Price and quantity of every level, bids first. A change has no order counts.
+fn sides(book: &BookSnapshot) -> [Vec<(Price, Qty)>; 2] {
+    [&book.bids, &book.asks].map(|side| side.iter().map(|level| (level.price, level.qty)).collect())
+}
+
+/// The same from text, to compare with.
+fn levels(bids: Side, asks: Side) -> [Vec<(Price, Qty)>; 2] {
+    [bids, asks].map(|side| side.iter().map(|(p, q)| (price(p), qty(q))).collect())
+}
+
+/// A full book as both channels write it.
+fn full_book(time_ms: i64, bids: Side, asks: Side) -> Value {
+    let [bids, asks] = [bids, asks].map(|side| {
+        side.iter()
+            .map(|(px, sz)| json!({ "px": px, "sz": sz, "n": 1 }))
+            .collect::<Vec<_>>()
+    });
+    json!({ "coin": "BTC", "time": time_ms, "levels": [bids, asks] })
+}
+
+/// The first `l2` message: bids 100, 99 and 98, asks 101, 102 and 103.
+fn l2_image(time_ms: i64) -> String {
+    let book = full_book(
+        time_ms,
+        &[("100", "1"), ("99", "2"), ("98", "3")],
+        &[("101", "1"), ("102", "2"), ("103", "3")],
+    );
+    json!({ "channel": "l2", "data": { "s": book } }).to_string()
+}
+
+/// A later `l2` message. `removed` holds positions in the book before it.
+fn l2_change(time_ms: i64, removed: [&[usize]; 2], set: [Side; 2]) -> String {
+    let set = set.map(|side| {
+        side.iter()
+            .map(|(p, s)| json!({ "p": p, "s": s }))
+            .collect::<Vec<_>>()
+    });
+    json!({ "channel": "l2", "data": { "u": { "c": "BTC", "t": time_ms, "l": set, "r": removed } } })
+        .to_string()
+}
+
+/// An `l2Book` message.
+fn l2_book(time_ms: i64, bids: Side, asks: Side) -> String {
+    json!({ "channel": "l2Book", "data": full_book(time_ms, bids, asks) }).to_string()
+}
+
+#[test]
+fn recorded_changes_keep_the_book_the_venue_publishes_in_full() {
+    let atom = || parser_at(&["ATOM/USD"], &WsChannels::defaults(), CLOCK_MS);
+    let parser = atom();
+    let (mut kept, mut full) = (Vec::new(), Vec::new());
+    for frame in L2_SESSION.lines() {
+        let books = books_in(parser.parse(frame).expect("a recorded frame"));
+        if frame.starts_with(r#"{"channel":"l2Book""#) {
+            // What the venue says, read without any book to compare it with.
+            full.extend(books_in(atom().parse(frame).expect("a recorded l2Book")));
+        } else {
+            assert_eq!(books.len(), 1, "every l2 message says what the book is now");
+            kept.extend(books);
+        }
+    }
+    assert_eq!((kept.len(), full.len()), (34, 4));
+    for book in &kept {
+        assert_eq!(book.symbol, "ATOM/USD");
+        assert!(book.is_ordered());
+        assert_eq!((book.bid_depth(), book.ask_depth()), (20, 20));
+    }
+    for truth in &full {
+        let then = kept
+            .iter()
+            .rfind(|book| book.venue_time <= truth.venue_time)
+            .expect("the image comes first");
+        assert_eq!(sides(then), sides(truth), "at {:?}", truth.venue_time);
+    }
+    assert_eq!(
+        kept.last().expect("changes").venue_time,
+        full.last().expect("full books").venue_time,
+        "the session ends with a full book and the change that leads to it"
+    );
+}
+
+#[test]
+fn a_change_names_the_levels_it_removes_by_their_old_position() {
+    let parser = btc_parser(CLOCK_MS);
+    parser.parse(&l2_image(IMAGE_MS)).expect("an image");
+    let change = l2_change(
+        IMAGE_MS + 500,
+        [&[2, 0], &[1]],
+        [&[("99.5", "4"), ("99", "5")], &[("104", "9")]],
+    );
+    let books = books_in(parser.parse(&change).expect("a change"));
+    assert_eq!(books.len(), 1);
+    assert_eq!(
+        sides(&books[0]),
+        levels(
+            &[("99.5", "4"), ("99", "5")],
+            &[("101", "1"), ("103", "3"), ("104", "9")]
+        )
+    );
+    assert_eq!(books[0].venue_time, Some(instant(IMAGE_MS + 500)));
+    assert_eq!(books[0].received_at, instant(CLOCK_MS));
+}
+
+#[test]
+fn a_change_that_cannot_be_right_gives_the_book_up_until_the_next_image() {
+    let at = IMAGE_MS + 500;
+    let bad = [
+        ("no such level", l2_change(at, [&[3], &[]], [&[], &[]])),
+        (
+            "from the past",
+            l2_change(IMAGE_MS - 1, [&[], &[]], [&[], &[]]),
+        ),
+        (
+            "no quantity",
+            l2_change(at, [&[], &[]], [&[("99", "0")], &[]]),
+        ),
+        ("no price", l2_change(at, [&[], &[]], [&[("-1", "1")], &[]])),
+        (
+            "unreadable",
+            r#"{"channel":"l2","data":{"c":"not base64"}}"#.to_owned(),
+        ),
+    ];
+    for (why, message) in bad {
+        let parser = btc_parser(CLOCK_MS);
+        parser.parse(&l2_image(IMAGE_MS)).expect("an image");
+        let events = parser.parse(&message).unwrap_or_default();
+        assert!(events.is_empty(), "{why}: {events:?}");
+
+        let next = l2_change(at + 500, [&[], &[]], [&[("99", "7")], &[]]);
+        let events = parser.parse(&next).expect("a change");
+        assert!(events.is_empty(), "{why}: changes a book that is wrong");
+
+        for message in [
+            l2_image(at + 1_000),
+            l2_change(at + 1_500, [&[0], &[]], [&[], &[]]),
+        ] {
+            let events = parser.parse(&message).expect("a good message");
+            assert_eq!(books_in(events).len(), 1, "{why}: a new image starts again");
+        }
+    }
+}
+
+#[test]
+fn a_missed_change_shows_at_the_next_full_book() {
+    // Nothing in `l2` says that a message is missing. Here ask 101 is gone, and
+    // the change that said so never came.
+    let parser = btc_parser(CLOCK_MS);
+    parser.parse(&l2_image(IMAGE_MS)).expect("an image");
+    let bids: Side = &[("100", "1"), ("99", "7"), ("98", "3")];
+    let asks: Side = &[("102", "2"), ("103", "3")];
+
+    let truth = parser
+        .parse(&l2_book(IMAGE_MS + 1_000, bids, asks))
+        .expect("a full book");
+    assert_eq!(
+        sides(&books_in(truth)[0]),
+        levels(bids, asks),
+        "a later full book is the best that is known"
+    );
+    let same_block = l2_change(IMAGE_MS + 1_000, [&[], &[]], [&[("99", "7")], &[]]);
+    let events = parser.parse(&same_block).expect("a change");
+    assert!(events.is_empty(), "still offers at 101: {events:?}");
+
+    let image = parser.parse(&l2_image(IMAGE_MS + 1_500)).expect("an image");
+    assert_eq!(books_in(image).len(), 1, "a new image starts again");
+}
+
+#[test]
+fn a_full_book_ahead_of_its_change_is_not_a_missed_change() {
+    let clock = Arc::new(SimClock::fixed(instant(CLOCK_MS)));
+    let parser = WsMessageParser::new(
+        &["BTC/USD".to_owned()],
+        &WsChannels::defaults(),
+        clock.clone(),
+    )
+    .expect("a parser");
+    parser.parse(&l2_image(IMAGE_MS)).expect("an image");
+    let bids: Side = &[("100", "1"), ("99", "7"), ("98", "3")];
+    let asks: Side = &[("101", "1"), ("102", "2"), ("103", "3")];
+    let full = parser.parse(&l2_book(IMAGE_MS + 1_000, bids, asks));
+    assert_eq!(books_in(full.expect("a full book")).len(), 1);
+    let change = l2_change(IMAGE_MS + 1_000, [&[], &[]], [&[("99", "7")], &[]]);
+    let kept = books_in(parser.parse(&change).expect("a change"));
+    assert_eq!(kept.len(), 1, "the change explains the full book");
+    assert_eq!(sides(&kept[0]), levels(bids, asks));
+
+    // Eighteen quiet seconds later the venue says that nothing has changed.
+    let _ = clock.set(instant(CLOCK_MS + 18_000));
+    let full = parser.parse(&l2_book(IMAGE_MS + 19_000, bids, asks));
+    let confirmed = books_in(full.expect("a full book"));
+    assert_eq!(confirmed[0].received_at, instant(CLOCK_MS + 18_000));
+    let change = l2_change(IMAGE_MS + 20_000, [&[0], &[]], [&[], &[]]);
+    let kept = books_in(parser.parse(&change).expect("a change"));
+    assert_eq!(kept[0].best_bid(), Some(price("99")));
+}
+
+#[test]
+fn a_change_of_another_coin_or_before_the_image_says_nothing() {
+    let parser = btc_parser(CLOCK_MS);
+    let change = l2_change(IMAGE_MS, [&[0], &[]], [&[], &[]]);
+    assert!(parser.parse(&change).expect("no image yet").is_empty());
+
+    parser.parse(&l2_image(IMAGE_MS)).expect("an image");
+    let eth = l2_change(IMAGE_MS + 500, [&[9], &[]], [&[], &[]]).replace("BTC", "ETH");
+    assert!(parser.parse(&eth).expect("not requested").is_empty());
+    let change = l2_change(IMAGE_MS + 500, [&[0], &[]], [&[], &[]]);
+    let kept = books_in(parser.parse(&change).expect("a change"));
+    assert_eq!(kept[0].best_bid(), Some(price("99")));
+}
+
+/// Collects `count` books as best bid and best ask, or fewer when none comes.
+async fn collect_tops(events: &mut mpsc::Receiver<MarketEvent>, count: usize) -> Vec<String> {
+    let mut tops = Vec::new();
+    while tops.len() < count {
+        let Ok(Some(event)) = timeout(Duration::from_secs(2), events.recv()).await else {
+            break;
+        };
+        for book in books_in(vec![event]) {
+            let [bids, asks] = sides(&book);
+            tops.push(format!("{} / {}", bids[0].0, asks[0].0));
+        }
+    }
+    tops
+}
+
+/// Runs the book channel against `url` until it has published `count` books.
+async fn tops_from(url: String, count: usize) -> Vec<String> {
+    let policy = ReconnectPolicy::new(Duration::from_millis(5), Duration::from_millis(20), 0.0);
+    let ws = HyperliquidWs::with_url(url)
+        .with_channels(WsChannels::empty().with(WsChannel::Book))
+        .with_reconnect_policy(policy)
+        .with_clock(Arc::new(SimClock::fixed(instant(CLOCK_MS))))
+        .with_ping_interval(Duration::ZERO);
+    let (sink, mut events) = mpsc::channel(64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        ws.subscribe(&["BTC/USD".to_owned()], sink, shutdown_rx)
+            .await
+    });
+    let tops = collect_tops(&mut events, count).await;
+    shutdown_tx.send(true).expect("signal shutdown");
+    let result = timeout(Duration::from_secs(5), task)
+        .await
+        .expect("subscribe returned within 5 s")
+        .expect("no panic");
+    assert!(result.is_ok());
+    tops
+}
+
+#[tokio::test]
+async fn a_book_that_was_given_up_is_asked_for_again_on_the_same_connection() {
+    let (listener, url) = local_listener().await;
+    let server = tokio::spawn(async move {
+        let (stream, _) = timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .expect("a client connected within 10 s")
+            .expect("accept");
+        let mut socket = accept_async(stream).await.expect("server handshake");
+        let _ = read_frames(&mut socket, 2).await;
+        for message in [
+            l2_image(IMAGE_MS),
+            l2_change(IMAGE_MS + 500, [&[9], &[]], [&[], &[]]),
+            // Already on its way when the client asks again.
+            l2_change(IMAGE_MS + 1_000, [&[0], &[]], [&[], &[]]),
+        ] {
+            socket.send(Message::text(message)).await.expect("send");
+        }
+        let again = timeout(Duration::from_secs(2), read_frames(&mut socket, 2))
+            .await
+            .unwrap_or_default();
+        for message in [
+            l2_image(IMAGE_MS + 1_500),
+            l2_change(IMAGE_MS + 2_000, [&[0], &[]], [&[], &[]]),
+        ] {
+            socket.send(Message::text(message)).await.expect("send");
+        }
+        let _ = drain_until_close(&mut socket).await;
+        again
+    });
+
+    let tops = tops_from(url, 3).await;
+    assert_eq!(tops, ["100 / 101", "100 / 101", "99 / 101"]);
+    assert_eq!(
+        join_server(server).await,
+        [
+            r#"{"method":"unsubscribe","subscription":{"type":"l2","c":"BTC"}}"#,
+            r#"{"method":"subscribe","subscription":{"type":"l2","c":"BTC"}}"#,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_image_that_never_comes_is_asked_for_again_with_every_full_book() {
+    let (listener, url) = local_listener().await;
+    let server = tokio::spawn(async move {
+        let (stream, _) = timeout(Duration::from_secs(10), listener.accept())
+            .await
+            .expect("a client connected within 10 s")
+            .expect("accept");
+        let mut socket = accept_async(stream).await.expect("server handshake");
+        let _ = read_frames(&mut socket, 2).await;
+        let bad = || l2_change(IMAGE_MS + 500, [&[9], &[]], [&[], &[]]);
+        let full = || l2_book(IMAGE_MS + 1_000, &[("100", "1")], &[("101", "1")]);
+        let mut asked = Vec::new();
+        for messages in [
+            vec![l2_image(IMAGE_MS), bad(), bad()],
+            vec![full()],
+            // The image comes, and the next change is wrong again.
+            vec![l2_image(IMAGE_MS + 1_500), bad()],
+            vec![full()],
+        ] {
+            for message in messages {
+                socket.send(Message::text(message)).await.expect("send");
+            }
+            let mut frames = 0;
+            while let Ok(Some(Ok(_))) = timeout(Duration::from_millis(400), socket.next()).await {
+                frames += 1;
+            }
+            asked.push(frames);
+        }
+        let _ = drain_until_close(&mut socket).await;
+        asked
+    });
+
+    let _ = tops_from(url, 5).await;
+    assert_eq!(
+        join_server(server).await,
+        [2, 2, 0, 2],
+        "one unsubscribe and one subscribe for each full book, and no more"
+    );
+}
+
+#[tokio::test]
+async fn a_change_on_a_new_connection_does_not_alter_the_book_of_the_last_one() {
+    let (listener, url) = local_listener().await;
+    let server = tokio::spawn(async move {
+        let sessions = [
+            vec![l2_image(IMAGE_MS)],
+            vec![
+                l2_change(IMAGE_MS + 5_000, [&[0], &[]], [&[], &[]]),
+                l2_image(IMAGE_MS + 5_500),
+                l2_change(IMAGE_MS + 6_000, [&[0, 1], &[]], [&[], &[]]),
+            ],
+        ];
+        for (session, last) in sessions.into_iter().zip([false, true]) {
+            let (stream, _) = timeout(Duration::from_secs(10), listener.accept())
+                .await
+                .expect("a client connected within 10 s")
+                .expect("accept");
+            let mut socket = accept_async(stream).await.expect("server handshake");
+            let _ = read_frames(&mut socket, 2).await;
+            for message in session {
+                socket.send(Message::text(message)).await.expect("send");
+            }
+            if last {
+                let _ = drain_until_close(&mut socket).await;
+            } else {
+                socket.close(None).await.expect("the venue hangs up");
+            }
+        }
+    });
+
+    let tops = tops_from(url, 3).await;
+    assert_eq!(tops, ["100 / 101", "100 / 101", "98 / 101"]);
+    join_server(server).await;
+}
+
 #[test]
 fn emits_a_recorded_candle_only_once_it_has_closed() {
     let channels = WsChannels::empty().with_candle(Timeframe::H1);
@@ -756,7 +1150,7 @@ fn ignores_acks_pongs_errors_and_unknown_channels() {
         r#"{"channel":"pong"}"#,
         r#"{"channel":"error","data":"Unknown subscription"}"#,
         r#"{"channel":"activeAssetCtx","data":{"coin":"BTC","ctx":[1,2,3]}}"#,
-        r#"{"channel":"l2","data":{"coin":"BTC"}}"#,
+        r#"{"channel":"bbo","data":{"coin":"BTC"}}"#,
     ] {
         let events = parser
             .parse(message)
@@ -780,6 +1174,9 @@ fn malformed_known_channel_payloads_fail_closed() {
         r#"{"channel":"l2Book","data":{"coin":"BTC","time":1796511389541}}"#,
         r#"{"channel":"l2Book","data":{"coin":"BTC","time":1796511389541,"levels":[[{"px":"0","sz":"1","n":1}],[{"px":"2","sz":"1","n":1}]]}}"#,
         r#"{"channel":"l2Book","data":{"coin":"BTC","time":1,"levels":[[{"px":"1","sz":"1","n":1}],[{"px":"2","sz":"1","n":1}]]}}"#,
+        r#"{"channel":"l2","data":{"coin":"BTC"}}"#,
+        r#"{"channel":"l2","data":{"c":"AAAA","u":{"c":"BTC","t":1796511389541,"l":[[],[]],"r":[[],[]]}}}"#,
+        r#"{"channel":"l2","data":{"u":{"c":"BTC","t":1796511389541,"l":[[],[]],"r":[[-1],[]]}}}"#,
         r#"{"channel":"candle","data":"not a candle"}"#,
     ];
 
@@ -985,7 +1382,7 @@ async fn local_server_asserts_the_subscribe_frames_forwards_a_trade_and_exits_on
             .expect("a client connected within 10 s")
             .expect("accept");
         let mut socket = accept_async(stream).await.expect("server handshake");
-        let frames = read_frames(&mut socket, 3).await;
+        let frames = read_frames(&mut socket, 4).await;
         for message in [
             trades_message("BTC", "43000.0", CLOCK_MS - 60_000, 1),
             TRADES_FIXTURE.to_owned(),
@@ -1037,6 +1434,7 @@ async fn local_server_asserts_the_subscribe_frames_forwards_a_trade_and_exits_on
         vec![
             r#"{"method":"subscribe","subscription":{"type":"fastAssetCtxs"}}"#.to_owned(),
             r#"{"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}"#.to_owned(),
+            r#"{"method":"subscribe","subscription":{"type":"l2","c":"BTC"}}"#.to_owned(),
             r#"{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}}"#.to_owned(),
         ],
         "the adapter must send the documented payloads byte for byte"
@@ -1452,7 +1850,7 @@ async fn rest_resync_publishes_a_fresh_book_and_drops_older_websocket_images() {
             .expect("a client connected within 10 s")
             .expect("accept");
         let mut socket = accept_async(stream).await.expect("server handshake");
-        let frames = read_frames(&mut socket, 1).await;
+        let frames = read_frames(&mut socket, 2).await;
         socket
             .send(Message::text(stale))
             .await
@@ -1519,7 +1917,10 @@ async fn rest_resync_publishes_a_fresh_book_and_drops_older_websocket_images() {
     let frames = join_server(server).await;
     assert_eq!(
         frames,
-        vec![r#"{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}}"#.to_owned()]
+        [
+            r#"{"method":"subscribe","subscription":{"type":"l2","c":"BTC"}}"#,
+            r#"{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}}"#,
+        ]
     );
 }
 

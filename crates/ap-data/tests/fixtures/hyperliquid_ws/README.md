@@ -28,9 +28,10 @@ capture. These files are the wire evidence the P2-T03 parser tests run against.
 
 Each was acknowledged with a separate
 `{"channel":"subscriptionResponse","data":{...}}` frame, which is not stored
-here: it carries no market data. The adapter sends exactly these four payloads
-(see `subscribe_frames` in `src/hyperliquid/ws.rs`); since `B-07` its default
-mid feed is `fastAssetCtxs` (below) and `allMids` is an explicit opt-in.
+here: it carries no market data. The adapter sends exactly these payloads (see
+`subscribe_frames` in `src/hyperliquid/ws.rs`); since `B-07` its default mid feed
+is `fastAssetCtxs` (below) and `allMids` is an explicit opt-in, and since `B-85`
+it also subscribes `l2` (below) with every `l2Book`.
 
 ## `all_mids.json`
 
@@ -73,8 +74,41 @@ mid feed is `fastAssetCtxs` (below) and `allMids` is an explicit opt-in.
 - `time = 1796511390275` (epoch milliseconds), best bid `43199.0` × `0.18335`,
   best ask `43200.0` × `28.42926`.
 - The venue pushes a **full image** on this channel, not deltas: one message
-  replaces the book. There is therefore no sequence bookkeeping to do, and
-  nothing is ever merged across a reconnect.
+  replaces the book. Measured on 2026-12-23 it does so only every 18 seconds,
+  for every coin, which is why the adapter also follows `l2` (below).
+
+## `l2_session_atom.jsonl` (`B-85`)
+
+- Channels `l2` and `l2Book` for `ATOM`, recorded on 2026-12-23 from 07:44:19Z
+  to 07:44:58Z (UTC) on one connection of the mainnet endpoint, with
+  `{"method":"subscribe","subscription":{"type":"l2","c":"ATOM"}}` and
+  `{"method":"subscribe","subscription":{"type":"l2Book","coin":"ATOM"}}`. One
+  server frame a line, each exactly as received, in the order of arrival. Frames
+  of other coins on the same connection were left out.
+- **38 frames:** one `l2` image, 33 `l2` changes (13 compressed, 20 plain) and
+  4 full `l2Book` books.
+- `l2` data is one of three objects:
+  - `{"s": book}`: the first message, a full image like `l2Book`;
+  - `{"u": change}`: a change;
+  - `{"c": "<text>"}`: the same change as base64 of raw deflate, like
+    `fastAssetCtxs`.
+- A change is `{c, t, l, r}`: coin, venue time in milliseconds, levels to set
+  (`l`, bids then asks, each `{p, s}` with text values and no order count) and
+  levels to remove (`r`, bids then asks). **`r` holds positions in the book before
+  the change, not prices.** Remove first, then set.
+- A change has **no sequence number and no checksum**. The full books take their
+  place: the last frame, a change of `1798011901221`, leads to exactly the
+  `l2Book` book of that time in the frame before it. In a recording of three
+  minutes and five coins, 308 of 308 full books (`l2Book` and REST) were the kept
+  book of the same time, and every side had 20 levels after each of 1,195 changes.
+- When nothing changes, `l2` is silent: up to 14 seconds for `ATOM` and 27 for
+  `MINA`. The full book that comes every 18 seconds then says that the book still
+  stands, as the second and third do here.
+- `fuzz/corpus/fuzz_hyperliquid/ws_l2_session_btc.jsonl` is the start of the same
+  recording for `BTC`, the only coin that the fuzz target asks for.
+- The channel `bbo` (best bid and ask, about every 0.2 seconds) was recorded too
+  and is not used: the best price kept from `l2` was the same 84 to 98 % of the
+  time and otherwise about one basis point away (`D-188`).
 
 ## `candle_btc_1h.json`
 

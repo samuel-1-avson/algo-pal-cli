@@ -1194,6 +1194,19 @@ impl Core {
         let heard = self.heard_at.load(Ordering::Relaxed);
         let feed_lag_s = self.live.then(|| lag_seconds((now - heard).max(0)));
         let appends = ap_store::append_metrics();
+        let books: Vec<Value> = self
+            .quotes
+            .book_states()
+            .into_iter()
+            .map(|book| {
+                let age = |at: Timestamp| (now - at.as_millisecond()).max(0);
+                json!({
+                    "symbol": book.symbol,
+                    "assumed": book.assumed,
+                    "ageMs": book.published_at.map(age),
+                })
+            })
+            .collect();
         json!({
             "schemaVersion": 1,
             "ok": true,
@@ -1221,6 +1234,7 @@ impl Core {
             "pumpErrors": health.faults,
             "pumpFailing": health.failing,
             "feed": health.feed,
+            "books": books,
             "history": health.history,
             "alerts": alerts,
         })
@@ -2096,6 +2110,7 @@ fn health(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
         "lastPumpErrorAt": health["lastPumpErrorAt"],
         "feed": health["feed"],
         "feedLagS": health["feedLagS"],
+        "books": health["books"],
         "history": health["history"],
         "barSource": health["barSource"],
         "http429Count": health["http429Count"],
@@ -2114,7 +2129,23 @@ fn health(args: &DaemonStoreArgs, out: &mut Output) -> Result<Dispatched, CliErr
     out.text(&format!(
         "heartbeat {heartbeat_age_ms} ms ago  kill switch {kill_switch}  open orders {open_orders}  alerts {alert_count}"
     ))?;
+    for book in health["books"].as_array().into_iter().flatten() {
+        out.text(&book_text(book))?;
+    }
     Ok(Dispatched::done(data))
+}
+
+/// What an order in one instrument trades against, in words.
+fn book_text(book: &Value) -> String {
+    let symbol = book["symbol"].as_str().unwrap_or("?");
+    let age = book["ageMs"].as_i64().map(lag_seconds);
+    match (book["assumed"].as_bool(), age) {
+        (Some(false), Some(age)) => format!("book {symbol} published {age} s ago"),
+        (_, Some(age)) => {
+            format!("book {symbol} assumed from the price; the last published one is {age} s old")
+        }
+        (_, None) => format!("book {symbol} assumed from the price; none was published"),
+    }
 }
 
 /// Seconds from a non-negative millisecond count.

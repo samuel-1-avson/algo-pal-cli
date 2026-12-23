@@ -12,7 +12,8 @@
 //! | `allMids` | [`Tick`] | Mid price only; `bid`/`ask` stay `None`; opt-in, being deprecated |
 //! | `fastAssetCtxs` | [`Tick`] | Mid price only, from base64 raw deflate; the default mid feed |
 //! | `trades` | [`Trade`] | One event per print, exact `px`/`sz` |
-//! | `l2Book` | [`BookSnapshot`] | 20 levels per side, a full image per push |
+//! | `l2` | [`BookSnapshot`] | 20 levels per side, kept from an image and its changes, about twice a second |
+//! | `l2Book` | [`BookSnapshot`] | The same book in full, every 18 s |
 //! | `candle` | [`Bar`] | The venue's last frame for an interval, once that interval has closed |
 //!
 //! No credentials are involved: market data is public, the handshake carries no
@@ -32,11 +33,13 @@
 //!   ([`MAX_FAST_ASSET_CTXS_BYTES`]) so a small compressed frame cannot exhaust
 //!   memory. Only its `midPx` becomes a price: `markPx` is the venue's funding
 //!   and liquidation price, not a quote, so a mark-only entry yields no tick.
-//! - `l2Book` is a snapshot feed, not a delta stream: one message replaces the
-//!   book. The adapter never merges book state across messages or across a
-//!   reconnect. When a REST adapter is injected, a fresh `l2Book` snapshot is
-//!   fetched for every symbol on each connect and published before any WebSocket
-//!   image is trusted; images stamped older than the REST snapshot are dropped.
+//! - A consumer always gets whole books, never a change to one. The adapter keeps
+//!   the book of `l2` itself and checks it against every full one of `l2Book`; a
+//!   book that is wrong is given up and asked for again on the same connection.
+//!   Nothing is kept across a reconnect. When a REST adapter is injected, a fresh
+//!   `l2Book` snapshot is fetched for every symbol on each connect and published
+//!   before any WebSocket image is trusted; images stamped older than the REST
+//!   snapshot are dropped.
 //! - The first `trades` message of a coin on a connection is its last 30 prints,
 //!   however old they are: on a quiet market nearly two hours, and after a
 //!   reconnect mostly prints that were published before (measured 2026-12-23).
@@ -100,6 +103,7 @@ use crate::types::{
     BackfillRequest, Bar, BookLevel, BookSnapshot, Capabilities, MarketEvent, Tick, Trade,
 };
 
+use super::book::{BookChange, KeptBooks};
 use super::rest::{HyperliquidRest, MIN_VENUE_MILLIS};
 
 /// WebSocket endpoint of Hyperliquid mainnet.
@@ -123,7 +127,8 @@ pub const WS_BOOK_DEPTH: usize = 20;
 /// gigabytes. Full snapshots measured on 2026-12-16 inflated to about 98 KB on
 /// mainnet (2206 coins) and 189 KB on testnet (4399 coins); 4 MiB leaves over
 /// 20x headroom for either universe to grow while bounding memory. A payload
-/// past the cap fails closed instead of inflating on.
+/// past the cap fails closed instead of inflating on. A compressed `l2` change,
+/// which is far smaller, has the same cap.
 pub const MAX_FAST_ASSET_CTXS_BYTES: usize = 4 * 1024 * 1024;
 
 /// Ping payload. The venue closes a connection that has been silent for 60 s and
@@ -140,7 +145,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Cap on how much of a transport error is carried into [`DataError`].
 const MAX_ERROR_SNIPPET_CHARS: usize = 200;
 
-/// One Hyperliquid WebSocket subscription.
+/// One kind of data to subscribe to.
 ///
 /// The channel name is isolated here so the venue's deprecation of `allMids` in
 /// favour of `fastAssetCtxs` stayed a one-variant change rather than a rewrite
@@ -159,7 +164,9 @@ pub enum WsChannel {
     FastAssetCtxs,
     /// `trades`: executed prints for one coin. Normalized one [`Trade`] per item.
     Trades,
-    /// `l2Book`: a full 20-level image per side for one coin. Normalized to
+    /// `l2` and `l2Book`: the book of one coin, 20 levels per side. The first
+    /// sends an image and then every change, the second the full book every 18
+    /// seconds, which is what the changes are checked against. Normalized to
     /// [`BookSnapshot`].
     Book,
     /// `candle`: the forming and just-closed bar for one interval. Normalized to
@@ -168,7 +175,8 @@ pub enum WsChannel {
 }
 
 impl WsChannel {
-    /// The venue channel name, as it appears in the envelope and in logs.
+    /// The venue channel name, as it appears in the envelope and in logs. A
+    /// [`WsChannel::Book`] goes by the one that has the full book.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -180,7 +188,7 @@ impl WsChannel {
         }
     }
 
-    /// Whether the subscription is sent once per coin.
+    /// Whether every coin has a subscription of its own.
     ///
     /// `allMids` and `fastAssetCtxs` are single global subscriptions; every other
     /// channel names one coin.
@@ -207,7 +215,7 @@ impl fmt::Display for WsChannel {
 
 /// The set of channels a [`HyperliquidWs`] subscribes to.
 ///
-/// [`WsChannels::defaults`] is `fastAssetCtxs` + `trades` + `l2Book`, which is
+/// [`WsChannels::defaults`] is `fastAssetCtxs` + `trades` + the book, which is
 /// what the engine wants for live quotes; a candle channel is opt-in because
 /// each one is an extra subscription and an extra bar stream to deduplicate.
 ///
@@ -227,7 +235,7 @@ impl WsChannels {
         }
     }
 
-    /// `fastAssetCtxs` + `trades` + `l2Book`.
+    /// `fastAssetCtxs` + `trades` + the book (`l2` + `l2Book`).
     ///
     /// `fastAssetCtxs` replaced `allMids` here (`B-07`): the venue is
     /// deprecating `allMids`, and a 30 s mainnet probe saw `fastAssetCtxs` push
@@ -547,6 +555,8 @@ impl HyperliquidWs {
         );
 
         let (mut writer, reader) = socket.split();
+        // A change on this connection says nothing about a book of the last one.
+        *parser.kept_books() = KeptBooks::default();
         for frame in frames {
             if let Err(error) = write_frame(&mut writer, Message::text(frame.clone())).await {
                 return SessionEnd::failed(error);
@@ -572,7 +582,7 @@ impl HyperliquidWs {
 
     /// Replaces any book state from a previous connection with a REST snapshot.
     ///
-    /// The venue's `l2Book` push is a full image, so there is nothing to merge;
+    /// Both book channels start with a full image, so there is nothing to merge;
     /// but an image from the socket can still be older than reality, so this
     /// fetches a snapshot per symbol and records its venue time as a floor.
     /// Images stamped before the floor are dropped. A failed snapshot withholds
@@ -589,8 +599,7 @@ impl HyperliquidWs {
             ..BookState::default()
         };
         if !state.gated {
-            // Without a REST adapter every `l2Book` message is already a full
-            // image; there is no delta state to distrust.
+            // Without a REST adapter the first image of the socket is the book.
             return Ok(state);
         }
         let Some(rest) = self.rest.as_ref() else {
@@ -625,7 +634,7 @@ impl HyperliquidWs {
                 Err(error) => warn!(
                     symbol = %symbol,
                     error = %error,
-                    "hyperliquid book resync failed; l2Book images are withheld for this symbol \
+                    "hyperliquid book resync failed; the book is withheld for this symbol \
                      until the next reconnect"
                 ),
             }
@@ -806,29 +815,15 @@ impl Exchange<'_> {
                             delivered = true;
                             match message {
                                 Message::Text(text) => {
-                                    match self.parser.parse(text.as_str()) {
-                                        Ok(events) => {
-                                            for event in self.tape.without_backlog(events) {
-                                                if let MarketEvent::BookSnapshot(book) = &event
-                                                    && !self.books.accepts(book)
-                                                {
-                                                    debug!(
-                                                        symbol = %book.symbol,
-                                                        "dropping an l2Book image older than the REST resync"
-                                                    );
-                                                    continue;
-                                                }
-                                                match send_event(self.sink, self.shutdown, event).await {
-                                                    SendOutcome::Sent => {}
-                                                    SendOutcome::Closed => return SessionEnd::SinkClosed,
-                                                    SendOutcome::Shutdown => return SessionEnd::Shutdown,
-                                                }
-                                            }
+                                    if let Err(end) = self.publish(text.as_str()).await {
+                                        return end;
+                                    }
+                                    for frame in self.parser.image_requests() {
+                                        if let Err(error) =
+                                            write_frame(writer, Message::text(frame)).await
+                                        {
+                                            return SessionEnd::Failed { error, delivered };
                                         }
-                                        Err(error) => warn!(
-                                            error = %error,
-                                            "dropping a malformed hyperliquid websocket message"
-                                        ),
                                     }
                                 }
                                 Message::Binary(payload) => debug!(
@@ -859,6 +854,31 @@ impl Exchange<'_> {
             }
         }
     }
+
+    /// Publishes what one text message says, or tells why the session is over.
+    async fn publish(&mut self, text: &str) -> Result<(), SessionEnd> {
+        let events = match self.parser.parse(text) {
+            Ok(events) => events,
+            Err(error) => {
+                warn!(error = %error, "dropping a malformed hyperliquid websocket message");
+                return Ok(());
+            }
+        };
+        for event in self.tape.without_backlog(events) {
+            if let MarketEvent::BookSnapshot(book) = &event
+                && !self.books.accepts(book)
+            {
+                debug!(symbol = %book.symbol, "dropping a book older than the REST resync");
+                continue;
+            }
+            match send_event(self.sink, self.shutdown, event).await {
+                SendOutcome::Sent => {}
+                SendOutcome::Closed => return Err(SessionEnd::SinkClosed),
+                SendOutcome::Shutdown => return Err(SessionEnd::Shutdown),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Book state for one connection: what may be trusted, and since when.
@@ -873,7 +893,7 @@ struct BookState {
 }
 
 impl BookState {
-    /// Whether an `l2Book` image may be published.
+    /// Whether a book of the socket may be published.
     fn accepts(&self, book: &BookSnapshot) -> bool {
         if self.gated && !self.ready.contains(&book.symbol) {
             return false;
@@ -1041,6 +1061,9 @@ fn subscribe_frames(symbols: &[String], channels: &WsChannels) -> Result<Vec<Str
                 let kind = channel.as_str();
                 for symbol in symbols {
                     let coin = HyperliquidRest::coin_for_symbol(symbol)?;
+                    if *channel == WsChannel::Book {
+                        frames.push(l2_frame("subscribe", coin));
+                    }
                     frames.push(format!(
                         r#"{{"method":"subscribe","subscription":{{"type":"{kind}","coin":{coin}}}}}"#,
                         coin = quoted(coin)
@@ -1065,6 +1088,15 @@ fn subscribe_frames(symbols: &[String], channels: &WsChannels) -> Result<Vec<Str
         }
     }
     Ok(frames)
+}
+
+/// The frame that starts or ends the `l2` channel of `coin`. The venue answers a
+/// new subscription with a full image.
+fn l2_frame(method: &str, coin: &str) -> String {
+    format!(
+        r#"{{"method":"{method}","subscription":{{"type":"l2","c":{coin}}}}}"#,
+        coin = quoted(coin)
+    )
 }
 
 /// Removes duplicate symbols while preserving the caller's order.
@@ -1145,11 +1177,11 @@ fn protocol(message: impl Into<String>) -> DataError {
 /// Decodes standard, padded base64 (RFC 4648 section 4) strictly: a length that
 /// is not a multiple of four, a byte outside the alphabet, or padding anywhere
 /// but the end of the last group is a protocol error.
-fn decode_base64(encoded: &str) -> Result<Vec<u8>, DataError> {
+fn decode_base64(encoded: &str, channel: &str) -> Result<Vec<u8>, DataError> {
     let bytes = encoded.as_bytes();
     if !bytes.len().is_multiple_of(4) {
         return Err(protocol(format!(
-            "fastAssetCtxs data is not padded base64 (length {})",
+            "{channel} data is not padded base64 (length {})",
             bytes.len()
         )));
     }
@@ -1158,12 +1190,14 @@ fn decode_base64(encoded: &str) -> Result<Vec<u8>, DataError> {
     for (index, group) in groups.iter().enumerate() {
         let padding = group.iter().rev().take_while(|byte| **byte == b'=').count();
         if padding > 2 || (padding > 0 && index + 1 != groups.len()) {
-            return Err(protocol("fastAssetCtxs data has misplaced base64 padding"));
+            return Err(protocol(format!(
+                "{channel} data has misplaced base64 padding"
+            )));
         }
         let mut bits = 0_u32;
         for (slot, byte) in group.iter().take(4 - padding).enumerate() {
             let Some(value) = base64_value(*byte) else {
-                return Err(protocol("fastAssetCtxs data is not base64"));
+                return Err(protocol(format!("{channel} data is not base64")));
             };
             bits |= u32::from(value) << (18 - 6 * slot);
         }
@@ -1185,21 +1219,22 @@ const fn base64_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Inflates a raw-deflate `fastAssetCtxs` payload, refusing to grow past
-/// [`MAX_FAST_ASSET_CTXS_BYTES`] so a tiny frame cannot exhaust memory.
-fn inflate_fast_asset_ctxs(compressed: &[u8]) -> Result<Vec<u8>, DataError> {
+/// Unpacks the raw-deflate payload that `channel` sends as base64, refusing to
+/// grow past [`MAX_FAST_ASSET_CTXS_BYTES`] so a tiny frame cannot exhaust memory.
+fn inflate(encoded: &str, channel: &str) -> Result<Vec<u8>, DataError> {
+    let compressed = decode_base64(encoded, channel)?;
     // Read one byte past the cap so "exactly the cap" and "over it" differ.
     let limit = u64::try_from(MAX_FAST_ASSET_CTXS_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
     let mut body = Vec::new();
-    DeflateDecoder::new(compressed)
+    DeflateDecoder::new(compressed.as_slice())
         .take(limit)
         .read_to_end(&mut body)
-        .map_err(|error| protocol(format!("fastAssetCtxs data is not raw deflate: {error}")))?;
+        .map_err(|error| protocol(format!("{channel} data is not raw deflate: {error}")))?;
     if body.len() > MAX_FAST_ASSET_CTXS_BYTES {
         return Err(protocol(format!(
-            "fastAssetCtxs payload inflates past {MAX_FAST_ASSET_CTXS_BYTES} bytes"
+            "{channel} payload inflates past {MAX_FAST_ASSET_CTXS_BYTES} bytes"
         )));
     }
     Ok(body)
@@ -1256,14 +1291,15 @@ struct WireEnvelope {
 /// Converts Hyperliquid WebSocket envelopes into normalized events.
 ///
 /// The parser is the testable seam: it holds the coin-to-symbol map, the candle
-/// targets, and the clock, and performs no I/O. [`HyperliquidWs::subscribe`]
-/// builds one per call and uses it for every message.
+/// targets, the books kept from `l2`, and the clock, and performs no I/O.
+/// [`HyperliquidWs::subscribe`] builds one per call and uses it for every message.
 #[derive(Debug)]
 pub struct WsMessageParser {
     clock: Arc<dyn Clock>,
     symbol_by_coin: BTreeMap<String, String>,
     candle_targets: Vec<CandleTarget>,
     candles: Mutex<CandleState>,
+    books: Mutex<KeptBooks>,
 }
 
 /// The forming candle per `(symbol, timeframe)`, and the open time of the last
@@ -1320,7 +1356,26 @@ impl WsMessageParser {
             symbol_by_coin,
             candle_targets,
             candles: Mutex::new(CandleState::default()),
+            books: Mutex::new(KeptBooks::default()),
         })
+    }
+
+    /// The books kept from `l2`, tolerating a poisoned lock like
+    /// [`candle_state`](Self::candle_state).
+    fn kept_books(&self) -> MutexGuard<'_, KeptBooks> {
+        self.books
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The frames that ask the venue for a new image of every book given up.
+    fn image_requests(&self) -> Vec<String> {
+        self.kept_books()
+            .take_wanted()
+            .iter()
+            .filter_map(|symbol| HyperliquidRest::coin_for_symbol(symbol).ok())
+            .flat_map(|coin| ["unsubscribe", "subscribe"].map(|method| l2_frame(method, coin)))
+            .collect()
     }
 
     /// The candle state, tolerating a poisoned lock.
@@ -1355,6 +1410,7 @@ impl WsMessageParser {
             "allMids" => self.parse_all_mids(&envelope.data),
             "fastAssetCtxs" => self.parse_fast_asset_ctxs(&envelope.data),
             "trades" => self.parse_trades(&envelope.data),
+            "l2" => self.parse_l2(&envelope.data),
             "l2Book" => self.parse_book(&envelope.data),
             "candle" => self.parse_candles(&envelope.data),
             "subscriptionResponse" | "pong" => Ok(Vec::new()),
@@ -1424,7 +1480,7 @@ impl WsMessageParser {
         let Some(encoded) = data.as_str() else {
             return Err(protocol("fastAssetCtxs data is not a base64 string"));
         };
-        let body = inflate_fast_asset_ctxs(&decode_base64(encoded)?)?;
+        let body = inflate(encoded, "fastAssetCtxs")?;
         let contexts = match serde_json::from_slice::<Value>(&body) {
             Ok(Value::Object(contexts)) => contexts,
             Ok(_) => return Err(protocol("fastAssetCtxs payload is not a JSON object")),
@@ -1509,55 +1565,99 @@ impl WsMessageParser {
         Ok(events)
     }
 
+    /// One `l2` message -> the [`BookSnapshot`] that it leads to.
+    ///
+    /// `{"s":...}` is a full image, `{"u":...}` a change to the book and
+    /// `{"c":"<base64 raw deflate>"}` a compressed one. A message that cannot be
+    /// read may have changed any book, so every book is given up.
+    fn parse_l2(&self, data: &Value) -> Result<Vec<MarketEvent>, DataError> {
+        let message = match self.read_l2(data) {
+            Ok(message) => message,
+            Err(error) => {
+                self.kept_books().give_up_all();
+                return Err(error);
+            }
+        };
+        let book = match message {
+            None => None,
+            Some(L2Message::Image(image)) => {
+                self.kept_books().start(image.clone());
+                Some(image)
+            }
+            Some(L2Message::Change(symbol, change)) => self
+                .kept_books()
+                .change(&symbol, change, self.clock.now())
+                .map_err(|reason| protocol(format!("{symbol}: {reason}")))?,
+        };
+        Ok(book.and_then(publishable).into_iter().collect())
+    }
+
+    /// What an `l2` message says, or `None` for a coin that was not requested.
+    fn read_l2(&self, data: &Value) -> Result<Option<L2Message>, DataError> {
+        let wire: WireL2 = parse_into(data, "l2")?;
+        let change: WireL2Change = match (wire.s, wire.u, wire.c) {
+            (Some(image), None, None) => {
+                return Ok(self.read_book(image, "l2")?.map(L2Message::Image));
+            }
+            (None, Some(change), None) => change,
+            (None, None, Some(encoded)) => serde_json::from_slice(&inflate(&encoded, "l2")?)
+                .map_err(|error| protocol(format!("l2 change: {error}")))?,
+            _ => return Err(protocol("l2 data is not one image or one change")),
+        };
+        let Some(symbol) = self.symbol_by_coin.get(&change.c) else {
+            return Ok(None);
+        };
+        let [bids, asks] = change.l;
+        let set = |side: Vec<WireL2Level>, name| {
+            side.into_iter()
+                .map(|level| book_level(&level.p, &level.s, None, "l2", name))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Some(L2Message::Change(
+            symbol.clone(),
+            BookChange {
+                time: venue_instant(change.t, "l2.t")?,
+                removed: change.r,
+                set: [set(bids, "bid")?, set(asks, "ask")?],
+            },
+        )))
+    }
+
     /// `{"coin":"BTC","time":...,"levels":[[bids],[asks]]}` -> [`BookSnapshot`].
     fn parse_book(&self, data: &Value) -> Result<Vec<MarketEvent>, DataError> {
-        let wire: WireBook = parse_into(data, "l2Book")?;
-        let Some(symbol) = self.symbol_by_coin.get(&wire.coin) else {
+        let Some(full) = self.read_book(parse_into(data, "l2Book")?, "l2Book")? else {
             return Ok(Vec::new());
         };
-        let venue_time = venue_instant(wire.time, "l2Book.time")?;
-        let [bid_levels, ask_levels] = wire.levels;
-        let bids = bid_levels
-            .into_iter()
-            .map(|level| level.into_book_level("bid"))
-            .collect::<Result<Vec<_>, _>>()?;
-        let asks = ask_levels
-            .into_iter()
-            .map(|level| level.into_book_level("ask"))
-            .collect::<Result<Vec<_>, _>>()?;
+        let news = self.kept_books().check(&full);
+        Ok(publishable(full).filter(|_| news).into_iter().collect())
+    }
 
-        if bids.is_empty() || asks.is_empty() {
-            debug!(
-                coin = %wire.coin,
-                "dropping an l2Book image with an empty side; an empty book is not a quote"
-            );
-            return Ok(Vec::new());
-        }
-
-        let mut book = BookSnapshot::new(
+    /// A full book as `channel` writes it, or `None` for a coin that was not
+    /// requested.
+    fn read_book(
+        &self,
+        wire: WireBook,
+        channel: &'static str,
+    ) -> Result<Option<BookSnapshot>, DataError> {
+        let Some(symbol) = self.symbol_by_coin.get(&wire.coin) else {
+            return Ok(None);
+        };
+        let venue_time = venue_instant(wire.time, "book time")?;
+        let [bids, asks] = wire.levels;
+        let levels = |side: Vec<WireLevel>, name| {
+            side.into_iter()
+                .map(|level| book_level(&level.px, &level.sz, level.n, channel, name))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Some(BookSnapshot::new(
             symbol.clone(),
             ProviderId::Hyperliquid,
-            bids,
-            asks,
+            levels(bids, "bid")?,
+            levels(asks, "ask")?,
             Some(venue_time),
             self.clock.now(),
             None,
-        );
-        book.bids.truncate(WS_BOOK_DEPTH);
-        book.asks.truncate(WS_BOOK_DEPTH);
-
-        if let (Some(bid), Some(ask)) = (book.best_bid(), book.best_ask())
-            && bid >= ask
-        {
-            debug!(
-                coin = %wire.coin,
-                %bid,
-                %ask,
-                "dropping a crossed l2Book image"
-            );
-            return Ok(Vec::new());
-        }
-        Ok(vec![MarketEvent::BookSnapshot(book)])
+        )))
     }
 
     /// `{"t":...,"s":"BTC","i":"1h","o":...}` (or an array of those) -> closed
@@ -1647,6 +1747,27 @@ impl WsMessageParser {
     }
 }
 
+/// What an `l2` message of a requested coin says.
+enum L2Message {
+    /// The book in full.
+    Image(BookSnapshot),
+    /// What changed in the book of a symbol.
+    Change(String, BookChange),
+}
+
+/// The event for `book`, or `None` when it is no quote: one side is empty, or the
+/// best bid is not below the best ask.
+fn publishable(mut book: BookSnapshot) -> Option<MarketEvent> {
+    let quote = book.best_bid().zip(book.best_ask());
+    if quote.is_none_or(|(bid, ask)| bid >= ask) {
+        debug!(symbol = %book.symbol, ?quote, "dropping a one-sided or crossed book");
+        return None;
+    }
+    book.bids.truncate(WS_BOOK_DEPTH);
+    book.asks.truncate(WS_BOOK_DEPTH);
+    Some(MarketEvent::BookSnapshot(book))
+}
+
 /// Publishes one closed bar and records it as final for its interval.
 fn publish_bar(
     state: &mut CandleState,
@@ -1684,7 +1805,42 @@ struct WireTrade {
     tid: u64,
 }
 
-/// `l2Book` payload.
+/// `l2` payload: exactly one of the three.
+#[derive(Debug, Deserialize)]
+struct WireL2 {
+    /// A full image, the first message of a subscription.
+    #[serde(default)]
+    s: Option<WireBook>,
+    /// A change.
+    #[serde(default)]
+    u: Option<WireL2Change>,
+    /// A [`WireL2Change`] as base64 of raw deflate, which the venue uses when
+    /// that is shorter.
+    #[serde(default)]
+    c: Option<String>,
+}
+
+/// What an `l2` message changes, bids first.
+#[derive(Debug, Deserialize)]
+struct WireL2Change {
+    /// The coin.
+    c: String,
+    /// Venue time, epoch milliseconds.
+    t: i64,
+    /// Levels that are new or have another size.
+    l: [Vec<WireL2Level>; 2],
+    /// Positions of the removed levels in the book before this change.
+    r: [Vec<usize>; 2],
+}
+
+/// One `{p, s}` level of a change.
+#[derive(Debug, Deserialize)]
+struct WireL2Level {
+    p: String,
+    s: String,
+}
+
+/// `l2Book` payload, and the image that starts `l2`.
 #[derive(Debug, Deserialize)]
 struct WireBook {
     coin: String,
@@ -1704,23 +1860,27 @@ struct WireLevel {
     n: Option<u32>,
 }
 
-impl WireLevel {
-    /// Converts one venue level, rejecting non-positive prices and sizes.
-    fn into_book_level(self, side: &'static str) -> Result<BookLevel, DataError> {
-        let price = Price::try_from(self.px.as_str())
-            .map_err(|error| protocol(format!("l2Book {side} level price: {error}")))?;
-        let qty = Qty::try_from(self.sz.as_str())
-            .map_err(|error| protocol(format!("l2Book {side} level size: {error}")))?;
-        if !price.is_positive() || !qty.is_positive() {
-            return Err(protocol(format!(
-                "l2Book {side} level is not positive: {price} @ {qty}"
-            )));
-        }
-        Ok(match self.n {
-            Some(orders) => BookLevel::with_orders(price, qty, orders),
-            None => BookLevel::new(price, qty),
-        })
+/// Converts one venue level, rejecting non-positive prices and sizes.
+fn book_level(
+    price: &str,
+    qty: &str,
+    orders: Option<u32>,
+    channel: &str,
+    side: &str,
+) -> Result<BookLevel, DataError> {
+    let price = Price::try_from(price)
+        .map_err(|error| protocol(format!("{channel} {side} level price: {error}")))?;
+    let qty = Qty::try_from(qty)
+        .map_err(|error| protocol(format!("{channel} {side} level size: {error}")))?;
+    if !price.is_positive() || !qty.is_positive() {
+        return Err(protocol(format!(
+            "{channel} {side} level is not positive: {price} @ {qty}"
+        )));
     }
+    Ok(match orders {
+        Some(orders) => BookLevel::with_orders(price, qty, orders),
+        None => BookLevel::new(price, qty),
+    })
 }
 
 /// One `candle` element: `{t,T,s,i,o,c,h,l,v,n}`.
@@ -1797,7 +1957,7 @@ fn non_negative_qty(raw: &str, field: &'static str) -> Result<Qty, DataError> {
 ///
 /// Compiled only with the off-by-default `fuzz-parsers` feature. The wrapper
 /// subscribes to `BTC/USD` on the default channels (`fastAssetCtxs`, `trades`,
-/// `l2Book`) and the `1h` candle channel, and feeds one frame (`text` without
+/// `l2`, `l2Book`) and the `1h` candle channel, and feeds one frame (`text` without
 /// newlines) or a sequence of newline-separated frames through a single parser
 /// instance so stateful candle and book paths are exercised deterministically.
 #[cfg(feature = "fuzz-parsers")]

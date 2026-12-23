@@ -62,7 +62,7 @@ paths, and a token that belongs to a running daemon is never touched. Only run
 it after confirming `daemon.running` is false or that the listed files are from
 a crashed process.
 
-### 1.2 `algopal daemon health --json` (28 keys)
+### 1.2 `algopal daemon health --json` (29 keys)
 
 `algopal daemon health` connects to the running daemon, queries its live
 self-snapshot, `account`, `risk` (`killSwitch`) and `orders`, and merges them
@@ -97,11 +97,14 @@ a zeroed document.
 | `pumpErrors` | number | Total pump errors since start. |
 | `pumpFailing` | boolean | `true` when the latest pump is failing continuously. |
 | `feed` | object\|null | Live feed snapshot; `null` when no live feed is configured. |
+| `books` | array | What a new order trades against, for every instrument with a price: `{ symbol, assumed, ageMs }`. `assumed: false` is the order book that the venue published `ageMs` milliseconds ago. `assumed: true` is a book made up from the price, with 1,000,000 units a side: fills and places in the queue then say little about the real market. This happens when the venue published no book (`ageMs: null`) or none in the last 30 seconds. `[]` when there is no price. |
 | `history` | object\|null | History backfill snapshot; `null` when not applicable. |
 | `alerts` | array | Active daemon operational alerts, and the price alerts that fired since the start (`price-alert:<rule>`). `[]` when there are none. |
 
 Human text: `daemon running on ...`, `uptime`, `heartbeat N ms ago`, `kill
-switch off`, `open orders N`, `alerts N`.
+switch off`, `open orders N`, `alerts N`, then one line for each book, such as
+`book BTC/USD published 0.3 s ago` or `book BTC/USD assumed from the price; none
+was published`.
 
 ### 1.3 Alert thresholds (monitoring checklist)
 
@@ -111,6 +114,7 @@ switch off`, `open orders N`, `alerts N`.
 | Memory | `doctor` `memory.availableBytes` / `rssBytes` | available < 20% of total, RSS > 350 MB | available < 10%, RSS > 500 MB |
 | Disk | `doctor` `disk.freeBytes` / `walBytes` growth | free < 1 GiB | free < 100 MiB |
 | Feed | `feedLagS` | above 2× bar cadence | above 5× bar cadence or `feed` error |
+| Order book | `books` (with a live feed) | `ageMs` above 20,000 (a quiet Hyperliquid market repeats its book every 18 s) | `assumed: true` in two reads a minute apart |
 | Venue throttling | `http429Count` | any increase | sustained increase or retries exhausted (`lastPumpError`) |
 | Risk | `killSwitch` / `openOrders` | `halt` set intentionally | kill switch set by ghost/automatic path |
 | Ledger | `ledger.appendP95UpperMs` / `chainIntact` | p95 creeping up | `chainIntact: false`, audit verify exit `2` |
@@ -175,10 +179,13 @@ breached.
 ### R2 — Broker / feed degradation
 
 Signals: `feedLagS` above its threshold, `http429Count` growing, `feed` errors,
-`pumpFailing: true`, or repeated `lastPumpError`.
+`pumpFailing: true`, repeated `lastPumpError`, or `assumed: true` in `books`.
 
 1. Read `algopal daemon health --json` and record `feedLagS`, `http429Count`,
-   `pumpErrors`, `lastPumpError` (redacted) and `lastPumpErrorAt`.
+   `books`, `pumpErrors`, `lastPumpError` (redacted) and `lastPumpErrorAt`. A
+   Hyperliquid book that turns out to be wrong is given up and asked for again on
+   the same connection; the log then says `waiting for a new image`. No action is
+   needed if `books` is up to date a minute later.
 2. Check venue pacing: `http429Count > 0` means the token bucket is retrying
    with backoff (`ap-data::pacing` honours `Retry-After`). **Do not restart in a
    tight loop** — each restart resets the bucket and can extend a venue ban.
@@ -469,7 +476,7 @@ Run these against an isolated sandbox before relying on the runbooks:
 | Runbook | Dry-run check |
 | --- | --- |
 | R1 | `algopal kill halt --reason "drill"` → `algopal daemon health --json` shows `killSwitch == "halt"`; `algopal kill off --reason "drill done"` restores `"off"`. |
-| R2 | `algopal daemon health --json` includes `feedLagS`, `http429Count`, `pumpFailing`, `lastPumpError`, `lastPumpErrorAt`, `ledger.appendP95UpperMs`; stop + start daemon keeps all keys. |
+| R2 | `algopal daemon health --json` includes `feedLagS`, `books`, `http429Count`, `pumpFailing`, `lastPumpError`, `lastPumpErrorAt`, `ledger.appendP95UpperMs`; stop + start daemon keeps all keys. |
 | R3 | `algopal backup create --out <scratch>/bak`; `algopal backup restore --from <scratch>/bak --to <scratch>/restored`; `algopal audit verify --store <scratch>/restored/ledger.sqlite` exits `0`. Restore again with `--force`: the first files are in `before-restore-<time>`. |
 | R4 | `algopal alerts add` / `list` / `disable` / `enable` / `remove` / `events` round-trip; `doctor --json` lists `tokens.orphanedCount`; a sandbox daemon price alert fires exactly once per cooldown and records `webhookStatus: "DISABLED"` when webhooks are off. In a sandbox only: with a daemon and one rule, create a folder named `<ledger>.alerts.json.tmp` and let the rule fire. `daemon status` shows `ALERT Price alerts not working`. Remove the folder, and the event is saved within seconds. |
 | R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |

@@ -923,6 +923,46 @@ fn a_change_to_the_book_moves_the_price_an_order_pays() {
     assert_eq!(fills(&rig.core), [fill("Buy", "0.01", "60007")]);
 }
 
+#[test]
+fn health_says_how_old_each_book_is_and_whether_it_is_assumed() {
+    let rig = Rig::with_feed("book-health", true);
+    assert_eq!(rig.core.health_json()["books"], json!([]), "no price yet");
+
+    let now = now_ms();
+    let price = || "60000".parse().unwrap();
+    rig.core.ingest_mark("BTC/USD", price(), now);
+    assert_eq!(
+        rig.core.health_json()["books"],
+        json!([{ "symbol": "BTC/USD", "assumed": true, "ageMs": null }]),
+        "a price without depth"
+    );
+
+    let book_after = |age_ms: i64| {
+        feed::deliver(&rig.core, &image("59999", "60001", later(now, -age_ms)));
+        rig.core.ingest_mark("BTC/USD", price(), now);
+        let books = rig.core.health_json()["books"].clone();
+        assert_eq!(books.as_array().unwrap().len(), 1, "{books}");
+        let age = books[0]["ageMs"].as_i64().unwrap();
+        assert!((age_ms..age_ms + 10_000).contains(&age), "{books}");
+        books[0]["assumed"].as_bool().unwrap()
+    };
+    assert!(!book_after(2_000), "a book of two seconds ago is used");
+    assert!(book_after(60_000), "one of a minute ago is not");
+
+    let said = |assumed: bool, age_ms: Option<i64>| {
+        book_text(&json!({ "symbol": "BTC/USD", "assumed": assumed, "ageMs": age_ms }))
+    };
+    assert_eq!(said(false, Some(300)), "book BTC/USD published 0.3 s ago");
+    assert_eq!(
+        said(true, Some(60_000)),
+        "book BTC/USD assumed from the price; the last published one is 60 s old"
+    );
+    assert_eq!(
+        said(true, None),
+        "book BTC/USD assumed from the price; none was published"
+    );
+}
+
 /// One bot's position, its working orders and its fills, as text.
 struct BotBook {
     held: String,

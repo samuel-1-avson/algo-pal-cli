@@ -1,6 +1,6 @@
 //! The order book a venue publishes, kept for the paper venue (AP-016).
 //!
-//! Hyperliquid sends a whole image each time. Kraken sends one image and then
+//! From Hyperliquid comes a whole image each time. Kraken sends one image and then
 //! only what changed. [`Depth`] turns both into the [`L2Book`] the paper venue
 //! trades against.
 
@@ -10,9 +10,11 @@ use jiff::{SignedDuration, Timestamp};
 
 /// How long a published book stands for the market.
 ///
-/// Venues send several a second. A book older than this comes from before a gap
-/// in the feed, and filling against it would trade in a market that has gone.
-const MAX_AGE: SignedDuration = SignedDuration::from_secs(10);
+/// A venue sends a book that changes about twice a second, and says nothing about
+/// one that does not: Hyperliquid repeats it every 18 seconds. A book older than
+/// this comes from before a gap in the feed, and filling against it would trade in
+/// a market that has gone.
+const MAX_AGE: SignedDuration = SignedDuration::from_secs(30);
 
 /// The latest book of one instrument.
 #[derive(Debug, Clone)]
@@ -51,6 +53,12 @@ impl Depth {
         apply_side(&mut self.book.asks, asks, false);
         self.book.bids.truncate(self.levels);
         self.book.asks.truncate(self.levels);
+    }
+
+    /// When the venue last said what the book is.
+    #[must_use]
+    pub const fn published_at(&self) -> Timestamp {
+        self.book.at
     }
 
     /// The book, if an order at `now` can trade against it: recent, with both
@@ -169,8 +177,10 @@ mod tests {
     #[test]
     fn an_old_one_sided_or_crossed_book_is_not_tradable() {
         let mut depth = Depth::from_image(&image(vec![level("99", "1")], vec![level("101", "1")]));
-        assert!(depth.tradable(instant(10_000)).is_some());
-        assert!(depth.tradable(instant(10_001)).is_none(), "too old");
+        // Hyperliquid repeats the book of a quiet market every 18.6 s at most.
+        assert!(depth.tradable(instant(18_600)).is_some(), "unchanged");
+        assert!(depth.tradable(instant(30_000)).is_some());
+        assert!(depth.tradable(instant(30_001)).is_none(), "too old");
 
         depth.apply(&change(vec![level("101", "1")], Vec::new(), 100));
         assert!(depth.tradable(instant(100)).is_none(), "crossed");

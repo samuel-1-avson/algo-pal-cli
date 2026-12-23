@@ -346,7 +346,9 @@ impl BookSnapshot {
 /// An incremental order-book update.
 ///
 /// Levels apply in the order they appear. A level whose [`BookLevel::qty`] is
-/// zero removes that price, matching Kraken WS v2 and Hyperliquid `l2` semantics.
+/// zero removes that price, matching Kraken WS v2. Hyperliquid `l2` removes levels
+/// by their position instead, so its adapter keeps the book and publishes a
+/// [`BookSnapshot`] each time.
 /// On a sequence gap or checksum mismatch the adapter must discard the local book
 /// and request a fresh [`BookSnapshot`]; deltas are never merged across a gap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

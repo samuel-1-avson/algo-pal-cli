@@ -8,7 +8,7 @@ and never touch `$ALGOPAL_*` directories.
 
 | Target | Entry points (under `ap_data::fuzz_parsers` unless noted) | Seeded from |
 | --- | --- | --- |
-| `fuzz_hyperliquid` | `parse_hyperliquid_ws_frames` (single frame or newline-separated sequence), `parse_hyperliquid_meta_and_asset_ctxs_body`, `parse_hyperliquid_candles_body`, `parse_hyperliquid_l2_book_body` | `crates/ap-data/tests/fixtures/hyperliquid_ws/*.json` plus a two-frame candle sequence; `hyperliquid_rest/*.json` (meta/candles trimmed to 3 entries) |
+| `fuzz_hyperliquid` | `parse_hyperliquid_ws_frames` (single frame or newline-separated sequence), `parse_hyperliquid_meta_and_asset_ctxs_body`, `parse_hyperliquid_candles_body`, `parse_hyperliquid_l2_book_body` | `crates/ap-data/tests/fixtures/hyperliquid_ws/*.json` plus a two-frame candle sequence and the first seconds of an `l2` book; `hyperliquid_rest/*.json` (meta/candles trimmed to 3 entries) |
 | `fuzz_kraken` | `parse_kraken_ws_frames` (single frame or newline-separated sequence), `parse_kraken_ticker_body`, `parse_kraken_depth_body`, `parse_kraken_ohlc_body` | `crates/ap-data/tests/fixtures/kraken_ws/*.json` including a snapshot+4-update book chain; `kraken_rest/*.json` (OHLC trimmed to 3 rows) |
 | `fuzz_coinbase` | `parse_coinbase_ws_frame`, `parse_coinbase_candles_body` | `crates/ap-data/tests/fixtures/coinbase/candles_*.json`; the recorded ticker frame from `coinbase_ws.rs` tests |
 | `fuzz_yahoo` | `parse_yahoo_chart_body` | `crates/ap-data/tests/fixtures/yahoo/*.json` |
