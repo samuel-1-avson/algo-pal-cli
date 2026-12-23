@@ -1,5 +1,7 @@
 # Algo Pal (Rust TUI): Features and Technology Recommendations
 
+> **A plan, not a status.** What is built, what is next and how the runs went is on the dated live board: [PLAN_V2_STATUS.md](PLAN_V2_STATUS.md). What the program can do today is in [COMMANDS.md](../COMMANDS.md).
+
 > Companion to [TARGET_ARCHITECTURE.md](TARGET_ARCHITECTURE.md) and [ROADMAP_AND_IMPLEMENTATION_PLAN.md](ROADMAP_AND_IMPLEMENTATION_PLAN.md).
 >
 > **Priority legend**

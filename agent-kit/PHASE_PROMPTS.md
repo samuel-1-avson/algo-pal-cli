@@ -96,7 +96,7 @@ The orchestrator reads these when starting each phase. You can also paste one se
 ## 3. Resume after a break or a new session
 
 ```text
-Resume Algo Pal work. Re-read AGENTS.md, docs/rust-tui/PROGRESS.md, and the algopal-orchestrator skill. Check git status and the current branch. If any task is marked in-progress, verify its actual state from the working tree and commits before continuing (finish it, or reset it to todo with a note). Post a 5-line status and the next tasks, then continue with the orchestrator loop. Settings unchanged.
+Resume Algo Pal work. Re-read AGENTS.md, docs/rust-tui/PLAN_V2_STATUS.md (the live board), docs/rust-tui/PROGRESS.md, and the algopal-orchestrator skill. Check git status and the current branch. If any task is marked in-progress, verify its actual state from the working tree and commits before continuing (finish it, or reset it to todo with a note). Post a 5-line status and the next tasks, then continue with the orchestrator loop. Settings unchanged.
 ```
 
 ## 4. Status report (no work)

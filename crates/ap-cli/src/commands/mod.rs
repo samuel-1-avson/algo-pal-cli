@@ -1,12 +1,9 @@
 //! Command dispatch and the market-data provider factory.
 //!
-//! Phase 1 implements `config path`, `config validate`, `completions`, and
-//! `doctor`. Phase 2 adds `quote`, `candles`, `book`, `data backfill`, and
-//! `calendar`. Phase 3 adds `backtest`, `strategy`, and `scan`, which read the
-//! local history store and the pure research crates (no network, no order
-//! path). Every other leaf returns [`Outcome::Stub`] with the phase from
-//! `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4. A stub performs no I/O: it does
-//! not open a socket, start a daemon, place an order, or read a secret.
+//! [`dispatch`] names every command, so a new one cannot become a stub unseen.
+//! Only `ask`, `agent`, `mcp`, `plugin` and `config edit` do nothing yet: they
+//! return [`Outcome::Stub`] and perform no I/O. `docs/COMMANDS.md` lists what each
+//! command does and what it sends over the network.
 //!
 //! # Providers
 //!
@@ -133,16 +130,9 @@ pub const KRAKEN_CALL_SPACING: Duration = Duration::from_secs(1);
 /// Minimum spacing [`ap_data::backfill_paged`] applies between page requests.
 pub const BACKFILL_PAGE_SPACING: Duration = Duration::from_secs(1);
 
-/// Phases from `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4, used by the stubs.
+/// The phases of `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4 that bring the planned
+/// commands.
 mod phase {
-    /// Market data, the history store, and the first market commands.
-    pub const MARKET_DATA: u8 = 2;
-    /// Indicators, strategies, and the backtester.
-    pub const QUANT: u8 = 3;
-    /// The TUI, opened by a bare `algopal` invocation.
-    pub const TUI: u8 = 4;
-    /// Event store, OMS, risk, bots, and the daemon.
-    pub const ENGINE: u8 = 5;
     /// AI providers, agents, and approvals.
     pub const AI: u8 = 6;
     /// MCP server and WASM plugins.
@@ -191,14 +181,14 @@ impl Dispatched {
         }
     }
 
-    /// A command planned for a later phase.
+    /// A command that is only planned, and the phase that brings it.
     ///
     /// Exits [`EXIT_UNAVAILABLE`], not `0`: a command that does nothing must
     /// never look like a success to a script.
     #[must_use]
     pub const fn stub(phase: u8) -> Self {
         Self {
-            outcome: Outcome::Stub { phase },
+            outcome: Outcome::Stub { phase: Some(phase) },
             exit: EXIT_UNAVAILABLE,
         }
     }
@@ -231,43 +221,47 @@ impl From<Outcome> for Dispatched {
 /// not errors: they return [`Outcome::Stub`] and exit [`EXIT_UNAVAILABLE`].
 /// Ledger commands return non-zero [`Dispatched::exit`] values for a refusal or
 /// a state error without turning the answer into a transport failure.
-pub async fn dispatch(command: Option<&Command>, out: &mut Output) -> Result<Dispatched, CliError> {
+pub async fn dispatch(command: &Command, out: &mut Output) -> Result<Dispatched, CliError> {
     match command {
-        None | Some(Command::Tui(_) | Command::Live(_)) => Ok(Dispatched::stub(phase::TUI)),
-        Some(Command::Quote(args)) => quote::run(args, out).await.map(Dispatched::from),
-        Some(Command::Candles(args)) => candles::run(args, out).await.map(Dispatched::from),
-        Some(Command::Book(args)) => book::run(args, out).await.map(Dispatched::from),
-        Some(Command::Tape(args)) => tape::run(args, out).await.map(Dispatched::from),
-        Some(Command::Data(args)) => data::run(args, out).await.map(Dispatched::from),
-        Some(Command::Calendar(args)) => calendar::run(args, out).map(Dispatched::from),
-        Some(Command::Backtest(args)) => backtest::run(args, out).await.map(Dispatched::from),
-        Some(Command::Strategy(args)) => strategy::run(args, out).await.map(Dispatched::from),
-        Some(Command::Scan(args)) => scan::run(args, out).await.map(Dispatched::from),
-        Some(Command::Sql(args)) => sql::run(args, out).await.map(Dispatched::from),
-        Some(Command::Daemon(args)) => daemon::run(args, out).await,
-        Some(Command::Engine(args)) => engine::run(args, out).await,
-        Some(Command::Bots(args)) => bots::run(args, out).await,
-        Some(Command::Order(args)) => order::run(args, out),
-        Some(Command::Positions(args)) => account::positions(args, out),
-        Some(Command::Orders(args)) => account::orders(args, out),
-        Some(Command::Fills(args)) => account::fills(args, out),
-        Some(Command::Risk(args)) => risk::run(args, out).await,
-        Some(Command::Paper(args)) => paper::run(args, out),
-        Some(Command::Import(args)) => import::run(args, out),
-        Some(Command::Ledger(args)) => governance::run_ledger(args, out),
-        Some(Command::Db(args)) => governance::run_db(args, out),
-        Some(Command::Store(args)) => governance::run_store(args, out),
-        Some(Command::Backup(args)) => backup::run(args, out),
-        Some(Command::Kill(args)) => kill::run(args, out),
-        Some(Command::Mark(args)) => mark::run(args, out),
-        Some(Command::Audit(args)) => audit::run(args, out),
-        Some(Command::Config(args)) => config::run(args, out).map(Dispatched::from),
-        Some(Command::Secrets(args)) => secrets::run(args, out),
-        Some(Command::Completions(args)) => completions::run(args, out).map(Dispatched::from),
-        Some(Command::Doctor(args)) => doctor::run(args, out).await.map(Dispatched::from),
-        Some(Command::Alerts(args)) => alerts::run(args, out).map(Dispatched::from),
-        Some(Command::Tour(args)) => tour::run(args, out),
-        Some(other) => Ok(Dispatched::stub(phase_of(other))),
+        Command::Tui(_) | Command::Live(_) => Err(CliError::new(
+            ErrorKind::Config,
+            "internal: the app is not opened here",
+        )),
+        Command::Quote(args) => quote::run(args, out).await.map(Dispatched::from),
+        Command::Candles(args) => candles::run(args, out).await.map(Dispatched::from),
+        Command::Book(args) => book::run(args, out).await.map(Dispatched::from),
+        Command::Tape(args) => tape::run(args, out).await.map(Dispatched::from),
+        Command::Data(args) => data::run(args, out).await.map(Dispatched::from),
+        Command::Calendar(args) => calendar::run(args, out).map(Dispatched::from),
+        Command::Backtest(args) => backtest::run(args, out).await.map(Dispatched::from),
+        Command::Strategy(args) => strategy::run(args, out).await.map(Dispatched::from),
+        Command::Scan(args) => scan::run(args, out).await.map(Dispatched::from),
+        Command::Sql(args) => sql::run(args, out).await.map(Dispatched::from),
+        Command::Daemon(args) => daemon::run(args, out).await,
+        Command::Engine(args) => engine::run(args, out).await,
+        Command::Bots(args) => bots::run(args, out).await,
+        Command::Order(args) => order::run(args, out),
+        Command::Positions(args) => account::positions(args, out),
+        Command::Orders(args) => account::orders(args, out),
+        Command::Fills(args) => account::fills(args, out),
+        Command::Risk(args) => risk::run(args, out).await,
+        Command::Paper(args) => paper::run(args, out),
+        Command::Import(args) => import::run(args, out),
+        Command::Ledger(args) => governance::run_ledger(args, out),
+        Command::Db(args) => governance::run_db(args, out),
+        Command::Store(args) => governance::run_store(args, out),
+        Command::Backup(args) => backup::run(args, out),
+        Command::Kill(args) => kill::run(args, out),
+        Command::Mark(args) => mark::run(args, out),
+        Command::Audit(args) => audit::run(args, out),
+        Command::Config(args) => config::run(args, out).map(Dispatched::from),
+        Command::Secrets(args) => secrets::run(args, out),
+        Command::Completions(args) => completions::run(args, out).map(Dispatched::from),
+        Command::Doctor(args) => doctor::run(args, out).await.map(Dispatched::from),
+        Command::Alerts(args) => alerts::run(args, out).map(Dispatched::from),
+        Command::Tour(args) => tour::run(args, out),
+        Command::Ask(_) | Command::Agent(_) => Ok(Dispatched::stub(phase::AI)),
+        Command::Mcp(_) | Command::Plugin(_) => Ok(Dispatched::stub(phase::MCP)),
     }
 }
 
@@ -290,47 +284,6 @@ pub fn discover_history_root() -> Result<PathBuf, CliError> {
     let paths = AppPaths::discover()
         .map_err(|error| CliError::new(ErrorKind::Config, error.to_string()))?;
     Ok(paths.history_dir)
-}
-
-/// Phase in which a stubbed noun becomes functional.
-///
-/// Implemented commands never reach this table through [`dispatch`]; their arms
-/// keep the match exhaustive and document the phase of the pieces that are
-/// still missing (`config edit`, `data status`).
-const fn phase_of(command: &Command) -> u8 {
-    match command {
-        Command::Tui(_) | Command::Live(_) | Command::Sql(_) => phase::TUI,
-        Command::Quote(_)
-        | Command::Candles(_)
-        | Command::Book(_)
-        | Command::Tape(_)
-        | Command::Data(_)
-        | Command::Calendar(_)
-        | Command::Config(_) => phase::MARKET_DATA,
-        Command::Backtest(_) | Command::Strategy(_) | Command::Scan(_) => phase::QUANT,
-        Command::Daemon(_)
-        | Command::Engine(_)
-        | Command::Order(_)
-        | Command::Positions(_)
-        | Command::Orders(_)
-        | Command::Fills(_)
-        | Command::Bots(_)
-        | Command::Risk(_)
-        | Command::Paper(_)
-        | Command::Import(_)
-        | Command::Ledger(_)
-        | Command::Db(_)
-        | Command::Store(_)
-        | Command::Backup(_)
-        | Command::Kill(_)
-        | Command::Mark(_)
-        | Command::Audit(_) => phase::ENGINE,
-        Command::Ask(_) | Command::Agent(_) | Command::Secrets(_) => phase::AI,
-        Command::Mcp(_) | Command::Plugin(_) => phase::MCP,
-        Command::Doctor(_) | Command::Alerts(_) | Command::Tour(_) | Command::Completions(_) => {
-            crate::PHASE
-        }
-    }
 }
 
 /// A venue selected for one market-data request.
@@ -809,58 +762,12 @@ pub const fn backfill_page(timeframe: Timeframe) -> SignedDuration {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use ap_core::enums::Timeframe;
-    use clap::Parser;
     use jiff::SignedDuration;
 
     use super::{
-        Provider, ProviderSet, backfill_page, canonical_symbol, parse_date, parse_timeframe, phase,
-        phase_of,
+        Provider, ProviderSet, backfill_page, canonical_symbol, parse_date, parse_timeframe,
     };
-    use crate::cli::{Cli, ProviderChoice};
-
-    fn command(args: &[&str]) -> crate::cli::Command {
-        let mut raw = vec!["algopal"];
-        raw.extend_from_slice(args);
-        let cli = Cli::try_parse_from(raw).unwrap();
-        cli.command.unwrap()
-    }
-
-    #[test]
-    fn every_stub_phase_matches_the_roadmap() {
-        assert_eq!(phase_of(&command(&["book", "BTC/USD"])), phase::MARKET_DATA);
-        assert_eq!(
-            phase_of(&command(&[
-                "backtest",
-                "--strategy",
-                "s",
-                "--symbol",
-                "BTC/USD",
-                "--from",
-                "x"
-            ])),
-            phase::QUANT
-        );
-        assert_eq!(
-            phase_of(&command(&["order", "confirm", "id"])),
-            phase::ENGINE
-        );
-        assert_eq!(phase_of(&command(&["agent", "approvals"])), phase::AI);
-        assert_eq!(phase_of(&command(&["plugin", "list"])), phase::MCP);
-    }
-
-    #[test]
-    fn a_stub_may_name_the_current_phase_but_never_an_earlier_one() {
-        // `bots` is a Phase 5 noun whose engine half is still in progress, so a
-        // stub for it may say "available in Phase 5" while `PHASE` is 5.
-        assert!(phase_of(&command(&["bots", "list"])) >= crate::PHASE);
-        // Implemented nouns share the ENGINE arm only to keep the table
-        // exhaustive; they never reach it through `dispatch`.
-        assert_eq!(phase_of(&command(&["daemon", "run"])), phase::ENGINE);
-        // Later-phase stubs must stay strictly ahead of the build.
-        for command in [command(&["secrets", "list"]), command(&["mcp", "serve"])] {
-            assert!(phase_of(&command) > crate::PHASE);
-        }
-    }
+    use crate::cli::ProviderChoice;
 
     #[test]
     fn resolves_kraken_before_hyperliquid_and_rejects_unknown_symbols() {

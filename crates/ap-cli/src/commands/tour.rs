@@ -889,7 +889,7 @@ pub fn run(args: &TourArgs, out: &mut Output) -> Result<Dispatched, CliError> {
             7,
             TOTAL_STEPS,
             "auditVerify",
-            "Verify the SHA-256 hash chain of the sandbox ledger.",
+            "Verify the BLAKE3 hash chain of the sandbox ledger.",
             || {
                 let arguments = vec![
                     "--json".to_owned(),

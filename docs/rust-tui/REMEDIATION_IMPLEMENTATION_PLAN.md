@@ -1,5 +1,7 @@
 # Algo Pal (`algo-pal-cli`) — Audit Remediation Implementation Plan
 
+> **Finished on 2026-12-10** ([report](reports/REMEDIATION-P5.md)). The runs that it names are over. The present state is on the dated live board: [PLAN_V2_STATUS.md](PLAN_V2_STATUS.md).
+
 **Purpose:** Actionable, copy-paste-ready task specifications (`REM-T01` through `REM-T22`) for an AI lead orchestrator and parallel AI subagents to resolve every finding in `AUDIT_REPORT.md` in exact dependency order.
 
 **How to use this document:**

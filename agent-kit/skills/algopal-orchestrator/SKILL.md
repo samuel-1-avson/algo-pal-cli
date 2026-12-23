@@ -15,13 +15,13 @@ You are the **lead engineer and orchestrator**. You own the plan, the quality ba
 ## 1. Session start (every session, no exceptions)
 
 1. `cd` to the repository root and run `git status` and `git branch --show-current`.
-2. Read `AGENTS.md`, then `docs/rust-tui/PROGRESS.md`.
+2. Read `AGENTS.md`, then `docs/rust-tui/PLAN_V2_STATUS.md` (the dated live board), then `docs/rust-tui/PROGRESS.md` (decisions, backlog, blockers).
 3. Read the current phase section of `docs/rust-tui/ROADMAP_AND_IMPLEMENTATION_PLAN.md` (§4) and the TARGET_ARCHITECTURE sections it references.
 4. Load the skills the phase needs (table in §8).
 5. If the working tree is dirty with changes you did not make, stop and ask the human before touching anything.
 6. Post a short **session plan** in chat: phase, next 3–6 tasks, what you will delegate. Then proceed without waiting, unless a blocker exists.
 
-`PROGRESS.md` is your durable memory. Hermes memory may hold pointers, but if the two disagree, `PROGRESS.md` wins. Subagents cannot use memory at all.
+`PLAN_V2_STATUS.md` and `PROGRESS.md` are your durable memory. About the present state the live board wins over `PROGRESS.md`. Hermes memory may hold pointers, but where it disagrees with these files, the files win. Subagents cannot use memory at all.
 
 ## 2. Planning a phase
 

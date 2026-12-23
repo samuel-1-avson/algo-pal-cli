@@ -1,6 +1,6 @@
 # Data Licensing and Market-Data Notes
 
-This document describes what data is in this repository, where it came from, and what the project does and does not claim about third-party market data. It is a factual description of the tree as of 2026-12-14, not legal advice.
+This document describes what data is in this repository, where it came from, and what the project does and does not claim about third-party market data. It is a factual description of the tree as of 2026-12-23, not legal advice.
 
 ## Code license
 
@@ -45,12 +45,12 @@ They were fetched from the venues' public endpoints; `scripts/gen_symbols.py --r
 
 ## Live market data fetched by connectors
 
-The `algopal` binary contacts public market-data providers only when you run a command that requests data: `quote`, `candles`, `book`, `data backfill`, `data warm`, `live`, a default streaming `tui` start, or a daemon started with `--live`. The providers in the source tree are:
+The `algopal` binary contacts public market-data providers only when you run a command that requests data: `quote`, `candles`, `book`, `tape`, `live`, `data backfill`, `data warm`, `bots compare`, `tour` without `--offline`, a default streaming `tui` start, or a daemon started with `--live`. `doctor --online` asks Coinbase for the time, not for market data. [PRIVACY.md](PRIVACY.md#where-algo-pal-connects) names the servers. The providers in the source tree are:
 
 - Hyperliquid mainnet and testnet (REST and WebSocket);
 - Kraken public REST and WebSocket;
-- Coinbase Exchange candles for history backfill only;
-- Frankfurter (ECB) and open.er-api for FX reference rates;
+- Coinbase Exchange candles (REST), and live prices of symbols that only Coinbase has (WebSocket);
+- Frankfurter (ECB) and open.er-api for FX reference rates; no command uses them yet;
 - Yahoo Finance only when built with the `unofficial-sources` Cargo feature, which is off in default builds.
 
 Macro calendar data comes from official ICS files supplied by the user; the repository ships no ICS files and never fetches the BLS feed.

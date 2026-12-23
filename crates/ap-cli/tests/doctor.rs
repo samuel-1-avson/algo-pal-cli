@@ -481,6 +481,31 @@ fn doctor_online_compares_the_clock_with_the_time_url() {
     );
 }
 
+/// The documents name the ledger as `./practice.sqlite`. The check must not be
+/// skipped for that.
+#[test]
+fn doctor_reads_the_free_space_for_a_ledger_named_from_the_current_folder() {
+    let sandbox = Sandbox::new("relative");
+    for store in [
+        "practice.sqlite",
+        "./practice.sqlite",
+        "new/practice.sqlite",
+    ] {
+        let output = sandbox
+            .command(&["--json", "doctor", "--store", store])
+            .current_dir(&sandbox.root)
+            .output()
+            .unwrap();
+        let data = &Sandbox::json_of(&output)["data"];
+        assert!(
+            data["disk"]["freeBytes"]
+                .as_u64()
+                .is_some_and(|free| free > 0),
+            "{store}: {data}"
+        );
+    }
+}
+
 #[test]
 fn doctor_time_url_requires_online() {
     let sandbox = Sandbox::new("requires");

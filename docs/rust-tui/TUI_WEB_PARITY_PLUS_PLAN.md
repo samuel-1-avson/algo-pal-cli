@@ -1,5 +1,7 @@
 # QUANT//OS TUI Web-Parity-Plus Implementation Plan
 
+> **A plan, not a status.** What is built, what is next and how the runs went is on the dated live board: [PLAN_V2_STATUS.md](PLAN_V2_STATUS.md).
+
 **Goal:** Bring every signature visual craft, layout hierarchy, and institutional workflow from the Next.js 15 web UI (`app/`, `components/terminal/*`, `lib/terminal/*`) into `crates/ap-tui` — and make the Rust TUI noticeably sharper, faster, more ergonomic, and strictly clip-free ("10× better than Web").
 
 **Primary Skills to Load Before Coding:**

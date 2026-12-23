@@ -1,5 +1,7 @@
 # Algo Pal (`algo-pal-cli`) — Audit Remediation Roadmap
 
+> **Finished on 2026-12-10** ([report](reports/REMEDIATION-P5.md)). The runs that it names are over. The present state is on the dated live board: [PLAN_V2_STATUS.md](PLAN_V2_STATUS.md).
+
 **Source Audit:** `AUDIT_REPORT.md` (2026-12-09, branch `phase-5/engine-oms-risk` @ `2aef005`)  
 **Baseline Readiness:** `4.5 / 10` (paper-trading production)  
 **Target Readiness:** `8.5+ / 10` (unattended paper-trading production ready; live trading remains compile-time locked off)  

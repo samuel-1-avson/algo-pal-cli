@@ -1,6 +1,6 @@
 # Contributing to Algo Pal
 
-Algo Pal (QUANT//OS) is a terminal-first quantitative research and paper-trading platform written in Rust. It is paper and testnet only; nothing in this repository places real-money orders.
+Algo Pal (QUANT//OS) is a terminal-first quantitative research and paper-trading platform written in Rust. It is for paper trading only; nothing in this repository sends an order to an exchange.
 
 Read `AGENTS.md` and `docs/rust-tui/PLAN_V2_STATUS.md` before changing anything. Their rules are binding for contributors, including the owner's active guardrails.
 
@@ -55,7 +55,7 @@ On PowerShell, `scripts/dev/preflight.ps1` is the equivalent full gate. Format o
 5. Try the real `algopal.exe` for the changed path.
 6. Update the tracking docs listed below.
 7. Review the diff.
-8. Ask the owner before any commit, push, merge, branch operation, delete, or history rewrite, unless the owner has approved that action for your task. The current working protocol is D-121 in `docs/rust-tui/PROGRESS.md`. Subagents never run git write commands; the lead commits.
+8. Ask the owner before any commit, push, merge, branch operation, delete, or history rewrite, unless the owner has approved that action for your task. Since 2026-12-22 every commit needs a new yes; an earlier one does not cover it. Subagents never run git write commands; the lead commits.
 
 ## Commits and branches
 
@@ -68,12 +68,14 @@ On PowerShell, `scripts/dev/preflight.ps1` is the equivalent full gate. Format o
 - `docs/rust-tui/PLAN_V2_STATUS.md`: read first on every builder turn; update after every slice (active micro-slice, guardrails, build memory, next free IDs).
 - `docs/rust-tui/PROGRESS.md`: phase status, decisions (`D-NNN`), backlog (`B-NN`), blockers. Record any deviation from the plan as a new `D-NNN` decision with a reason.
 - `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md` section 0: keep the progress summary current when a slice lands.
+- `docs/COMMANDS.md`: generated, so do not edit it. After a new or changed command, review it in `crates/ap-cli/src/public_docs.rs` and write the file again: `UPDATE_PUBLIC_DOCS=1 cargo nextest run -p ap-cli the_command_matrix_is_up_to_date`. In PowerShell set `$env:UPDATE_PUBLIC_DOCS = '1'` first and remove it afterwards.
+- Every public document: `cargo nextest run -p ap-cli public_docs` fails when one names a command, an option, a variable or a server that the program does not have.
 - `docs/PRIVACY.md` and `README.md`: update when a change affects locally stored files or network behaviour; any future network feature must be documented in both.
 - `docs/DATA_LICENSING.md`: update when a change touches market-data sources, connectors, or fixtures.
 
 ## Do not touch live runs
 
-Never stop, restart, or write to an active paper soak run or its ledger; the owner's active runs and guardrails are listed in `AGENTS.md` and `PLAN_V2_STATUS.md`. Test on isolated practice ledgers only: `scripts/dev/plan-gate.sh` isolates `ALGOPAL_*` automatically, and `--store <path>` isolates manual checks.
+Never start, stop, restart, or write to a long paper run or its ledger, active or archived; the guardrails and the state of the runs are in `AGENTS.md` and `PLAN_V2_STATUS.md`. None is active on 2026-12-23. Test on isolated practice ledgers only: `scripts/dev/plan-gate.sh` isolates `ALGOPAL_*` automatically, and `--store <path>` isolates manual checks.
 
 ## License
 

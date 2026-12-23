@@ -1,5 +1,7 @@
 # Algo Pal (Rust TUI): Roadmap and Implementation Plan
 
+> **A plan, not a status.** What is built, what is next and how the runs went is on the dated live board: [PLAN_V2_STATUS.md](PLAN_V2_STATUS.md). What the program can do today is in [COMMANDS.md](../COMMANDS.md).
+
 > Companion to [TARGET_ARCHITECTURE.md](TARGET_ARCHITECTURE.md) and [FEATURES_AND_TECH_STACK.md](FEATURES_AND_TECH_STACK.md). Findings it responds to: [../audit/AUDIT_REPORT.md](../audit/AUDIT_REPORT.md).
 >
 > **Planning assumptions:** one full-time developer working with AI coding agents. Estimates are in focused weeks; add about 20% buffer for holidays and surprises. A second developer, or parallel agent sessions on independent crates, compresses Phases 2–4 and 6–8 substantially.

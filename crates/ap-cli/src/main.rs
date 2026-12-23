@@ -1,17 +1,16 @@
 //! Algo Pal's `algopal` binary.
 //!
-//! Phase 1 shipped the complete command tree from `TARGET_ARCHITECTURE` section
-//! 10.2. Phase 2 wired `quote`, `candles`, `book`, `data backfill`, and
-//! `calendar` to `ap-data`. Phase 3 wires `backtest`, `strategy`, and `scan`
-//! to `ap-strategy`/`ap-backtest` over the local history store. Every remaining
-//! noun is a stub that reports the phase it lands in and performs no I/O beyond
-//! printing. No stub touches the network, starts a daemon, places an order, or
-//! reads a secret.
+//! A bare start, `tui` and `live` open the app here; every other command goes to
+//! [`commands::dispatch`]. `docs/COMMANDS.md` says what works, what is only planned
+//! and what each command sends over the network, and `public_docs` checks it.
 
 mod cli;
 mod commands;
 mod error;
 mod output;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod public_docs;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -32,8 +31,7 @@ use crate::cli::{Cli, Command, LiveArgs, ModeChoice, TuiArgs};
 use crate::error::CliError;
 use crate::output::Output;
 
-/// Phase of the roadmap this build implements (`PROGRESS.md`). P5a is accepted
-/// and P5b ships the daemon; the engine and bots are the remaining Phase 5 work.
+/// Phase of the roadmap this build implements (`PROGRESS.md`). `doctor` reports it.
 pub const PHASE: u8 = 5;
 
 fn main() -> ExitCode {
@@ -125,7 +123,7 @@ fn run() -> anyhow::Result<ExitCode> {
                 .enable_all()
                 .build()?;
 
-            match runtime.block_on(commands::dispatch(Some(&other), &mut out)) {
+            match runtime.block_on(commands::dispatch(&other, &mut out)) {
                 Ok(dispatched) => {
                     let exit = dispatched.exit;
                     out.finish(&command_name, dispatched.outcome)?;

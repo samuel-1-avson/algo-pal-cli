@@ -1054,11 +1054,15 @@ fn a_restore_names_the_bots_that_will_trade_again() {
 fn a_backup_says_what_it_leaves_out() {
     let (sandbox, _) = moved_on("left-out");
     let data = sandbox.root.join("data");
+    let config = sandbox.root.join("config");
     let alerts = "ledger.sqlite.alerts.json";
     for (folder, file) in [
         (data.clone(), alerts),
         (data.join("strategies").join("drafts"), "mine.yaml"),
-        (sandbox.root.join("config"), "calendar_overrides.toml"),
+        (config.clone(), "calendar_overrides.toml"),
+        (config.clone(), "tui.toml"),
+        (config.join("layouts"), "mine.toml"),
+        (config.join("tearsheets"), "report.html"),
     ] {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join(file), "[]").unwrap();
@@ -1070,8 +1074,18 @@ fn a_backup_says_what_it_leaves_out() {
         .map(|path| Path::new(path.as_str().unwrap()))
         .map(|path| path.file_name().unwrap().to_str().unwrap())
         .collect();
-    let all = ["history", alerts, "strategies", "calendar_overrides.toml"];
-    assert_eq!(names, all);
+    assert_eq!(
+        names,
+        [
+            "history",
+            alerts,
+            "strategies",
+            "calendar_overrides.toml",
+            "tui.toml",
+            "layouts",
+            "tearsheets"
+        ]
+    );
 
     fs::remove_file(data.join(alerts)).unwrap();
     let value = create_backup(&sandbox, &sandbox.root.join("third"));

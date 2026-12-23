@@ -497,8 +497,10 @@ fn env_overrides() -> Vec<String> {
 }
 
 /// Probes the filesystem holding `path`, walking up to the nearest existing ancestor.
+/// A disk is found by its full path, so a relative one is completed first.
 fn probe_disk(path: &Path) -> Option<(u64, u64)> {
-    let mut probe = path.parent().unwrap_or(path);
+    let path = std::path::absolute(path).ok()?;
+    let mut probe = path.parent().unwrap_or(&path);
     loop {
         if probe.exists() {
             return sysinfo::disk_space(probe);

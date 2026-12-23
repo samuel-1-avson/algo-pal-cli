@@ -1,4 +1,4 @@
-//! `algopal config path|validate` (Phase 1).
+//! `algopal config path|validate`. `config edit` is only planned.
 
 use std::path::Path;
 
@@ -8,9 +8,6 @@ use serde_json::json;
 use crate::cli::{ConfigArgs, ConfigCommand};
 use crate::error::CliError;
 use crate::output::{Outcome, Output};
-
-/// Phase in which `config edit` arrives with the rest of the config workflow.
-const EDIT_PHASE: u8 = 2;
 
 /// Run a `config` subcommand.
 ///
@@ -22,7 +19,7 @@ pub fn run(args: &ConfigArgs, out: &mut Output) -> Result<Outcome, CliError> {
     match &args.command {
         ConfigCommand::Path => path(out),
         ConfigCommand::Validate => validate(out),
-        ConfigCommand::Edit => Ok(Outcome::Stub { phase: EDIT_PHASE }),
+        ConfigCommand::Edit => Ok(Outcome::Stub { phase: None }),
     }
 }
 

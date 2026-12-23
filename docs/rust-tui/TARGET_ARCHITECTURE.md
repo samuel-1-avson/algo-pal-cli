@@ -1,5 +1,7 @@
 # Algo Pal (Rust TUI): Target Architecture
 
+> **A plan, not a status.** What is built, what is next and how the runs went is on the dated live board: [PLAN_V2_STATUS.md](PLAN_V2_STATUS.md). What the program can do today is in [COMMANDS.md](../COMMANDS.md).
+
 > **Status:** Proposed design, v1.0 (2026-12-05).
 > **Inputs:** [../audit/AUDIT_REPORT.md](../audit/AUDIT_REPORT.md) (what to fix), [../audit/ARCHITECTURE_CURRENT.md](../audit/ARCHITECTURE_CURRENT.md) (reference behavior).
 > **Companions:** [FEATURES_AND_TECH_STACK.md](FEATURES_AND_TECH_STACK.md) · [ROADMAP_AND_IMPLEMENTATION_PLAN.md](ROADMAP_AND_IMPLEMENTATION_PLAN.md)

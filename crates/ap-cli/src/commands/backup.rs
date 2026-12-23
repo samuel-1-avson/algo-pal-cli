@@ -168,7 +168,11 @@ fn left_out(paths: &AppPaths, ledger: &Path) -> Vec<PathBuf> {
     let mut found = vec![paths.history_dir.clone()];
     found.extend(AlertFile::beside_ledger(ledger).in_use());
     found.push(paths.data_dir.join("strategies"));
-    found.push(paths.config_dir.join(OVERRIDES_FILE));
+    // The last three are what the app saves: its theme, its layouts, its reports.
+    found.extend(
+        [OVERRIDES_FILE, "tui.toml", "layouts", "tearsheets"]
+            .map(|name| paths.config_dir.join(name)),
+    );
     found.retain(|path| path.exists());
     found
 }

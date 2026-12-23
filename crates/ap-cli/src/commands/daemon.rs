@@ -2290,12 +2290,12 @@ fn envelope(capture: &Capture, result: Result<Dispatched, CliError>) -> Value {
         Outcome::Done { data } => ("done", data, Value::Null),
         Outcome::Blocked { data } => ("blocked", data, Value::Null),
         Outcome::Failure { error } => ("failure", Value::Null, error.to_json()),
-        Outcome::Stub { phase } => (
+        Outcome::Stub { .. } => (
             "failure",
             Value::Null,
             CliError::new(
                 ErrorKind::Config,
-                format!("internal: the daemon ran a stub for phase {phase}"),
+                "internal: the daemon ran a command that is only planned",
             )
             .to_json(),
         ),

@@ -9,13 +9,13 @@ Two codebases live in this repository during the transition:
 | Part | Path | Status |
 | --- | --- | --- |
 | **Web reference** (Next.js 15 + TypeScript, built in Google AI Studio) | `app/`, `components/`, `lib/`, `quant_os/` (Python) | **Frozen executable specification.** Bug fixes only, and only when a task says so |
-| **Algo Pal** (Rust TUI + daemon + CLI + MCP server) | `Cargo.toml`, `crates/ap-*` (created in Phase 1) | **What we are building** |
+| **Algo Pal** (Rust TUI + daemon + CLI + MCP server) | `Cargo.toml`, `crates/ap-*` | **What we are building** |
 
-Algo Pal is a terminal-first quantitative research and paper-trading platform with embedded AI agents, an MCP server, and WASM plugins. It is paper and testnet only. Live trading is a compile-time feature that stays off.
+Algo Pal is a terminal-first quantitative research and paper-trading platform. Embedded AI agents, an MCP server, and WASM plugins are planned and not built yet (`docs/COMMANDS.md` lists what works). It is paper and testnet only, and this build sends no order to a testnet either. Live trading is a compile-time feature that stays off.
 
 ## 2. Source of truth (read in this order)
 
-1. `docs/rust-tui/PLAN_V2_STATUS.md`: **live Path to 9 v2 execution board, active micro-slice, Run 4 guardrails, and step-by-step build memory log. Read FIRST on every builder turn and update after every slice.**
+1. `docs/rust-tui/PLAN_V2_STATUS.md`: **live Path to 9 v2 execution board, active micro-slice, state of the paper runs, and step-by-step build memory log. Read FIRST on every builder turn and update after every slice.**
 2. `docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md`: **active v2 implementation plan (45 core + 2 optional packages, Gates G1–G7, Appendix H working rules). Load the `algopal-path-to-9-builder` Hermes skill before editing code.**
 3. `docs/rust-tui/PROGRESS.md`: current phase, historical task board, decisions and backlog (next free IDs live in `PLAN_V2_STATUS.md` §1), blockers. Keep updated alongside `PLAN_V2_STATUS.md`.
 4. `docs/rust-tui/ROADMAP_AND_IMPLEMENTATION_PLAN.md`: phases, deliverables, exit criteria, port map, parity contract, Definition of Done.
@@ -27,7 +27,7 @@ Algo Pal is a terminal-first quantitative research and paper-trading platform wi
 If documents disagree: `PLAN_V2_STATUS.md` / `PROGRESS.md` decisions > `PATH_TO_9_IMPLEMENTATION_PLAN_V2.md` > `ROADMAP` > `TARGET_ARCHITECTURE` > `FEATURES`. Record any deviation from the plan as a decision in `PROGRESS.md` (`D-NNN`) with a reason.
 
 **Active Owner Guardrails (always in force):**
-- Never stop, restart, or write to 7-day Run 4 (`C:\Users\samue\.algopal\soak-e07c`, pid 19480, ends `2026-12-21T03:30Z`). Test on isolated practice ledgers only (`scripts/dev/plan-gate.sh` isolates `ALGOPAL_*` automatically).
+- No long paper run is active (2026-12-23). Runs 4 and 5 are over and are evidence: never start, stop, restart, restore over, or write to `C:\Users\samue\.algopal\soak-e07c` or `soak-run5-20261215`, their programs, logs, or scheduled tasks. A new run (`B-79`) needs the owner's yes. `PLAN_V2_STATUS.md` §1 has the current state. Test on isolated practice ledgers only (`scripts/dev/plan-gate.sh` isolates `ALGOPAL_*` automatically).
 - One small change at a time: failing test first (seen failing for the right reason) -> smallest fix -> targeted tests -> full gate once (`bash scripts/dev/plan-gate.sh full`) -> try real `algopal.exe` -> update `PLAN_V2_STATUS.md` + `PATH_TO_9_IMPLEMENTATION_PLAN_V2.md` §0 + `PROGRESS.md` -> review diff -> **ask owner before every commit, push, merge, or delete**.
 - Use `bash scripts/dev/plan-gate.sh cleanup --auto` (or `--dry-run`) to keep Rust build caches clean without deleting warm `libduckdb-sys` artifacts.
 
@@ -70,7 +70,7 @@ deny.toml, rustfmt.toml        dependency policy and formatting
 
 | Purpose | Command |
 | --- | --- |
-| Install | `npm ci` (npm is canonical once Phase 0 commits `package-lock.json`) |
+| Install | `npm ci` |
 | Typecheck | `npm run typecheck` |
 | Lint | `npm run lint` |
 | Unit tests | `npm test` |
@@ -87,6 +87,7 @@ The web reference commands remain available for fixture regeneration and parity 
 | Test | `cargo nextest run --workspace` |
 | Parity tests | `cargo nextest run -p ap-testkit --features parity` |
 | CLI help | `cargo run -p ap-cli -- --help` |
+| Public documents against the program | `cargo nextest run -p ap-cli public_docs` |
 | Config | `cargo run -p ap-cli -- config path` · `cargo run -p ap-cli -- config validate` |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format check | `cargo fmt --all --check` |
@@ -98,7 +99,7 @@ The web reference commands remain available for fixture regeneration and parity 
 
 Follow the `algopal-orchestrator` skill. In short:
 
-1. Read `PROGRESS.md`.
+1. Read `PLAN_V2_STATUS.md` §1.
 2. Pick the next ready task.
 3. Do it yourself, or delegate it with a complete brief (`agent-kit/templates/DELEGATION_BRIEF.md`).
 4. Run its acceptance commands yourself.

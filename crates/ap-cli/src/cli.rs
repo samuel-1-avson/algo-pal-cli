@@ -1,10 +1,8 @@
 //! The `algopal` command tree.
 //!
-//! Every noun of `TARGET_ARCHITECTURE` section 10.2 is present from Phase 1 so
-//! that help text, shell completions, and scripts see the final surface. What
-//! each leaf does is decided in [`crate::commands`]; most are stubs until their
-//! phase lands. Phase 2 wires the market-data nouns and adds `calendar`; Phase
-//! 3 adds `scan` and the quant nouns `backtest` and `strategy`.
+//! The help text of a command is also its line in `docs/COMMANDS.md`. A command that
+//! is only planned says so at the end of its first line; what each command does is
+//! decided in [`crate::commands`].
 
 use std::path::PathBuf;
 
@@ -17,8 +15,8 @@ use clap_complete::Shell;
 /// universe: every symbol ticks, folds into one `1m` bar a minute, charts on
 /// demand, and is saved to history. `--offline` opens it with no market feed.
 ///
-/// Paper and testnet only: live trading is a compile-time feature that is
-/// never enabled in a released binary.
+/// Paper trading only: no command sends an order to an exchange. Live trading is a
+/// compile-time feature that is never enabled in a released binary.
 #[derive(Debug, Parser)]
 #[allow(clippy::struct_excessive_bools)]
 #[command(
@@ -82,14 +80,14 @@ pub struct Cli {
     #[arg(long)]
     pub theme: Option<String>,
 
-    /// Ledger whose daemon the app shows, read only: bots, orders, positions and
-    /// limits. Defaults to `<data dir>/ledger.sqlite`.
+    /// Ledger whose daemon the app shows. The app can also stop its trading and give
+    /// it paper orders. Defaults to `<data dir>/ledger.sqlite`.
     // An id of its own: `bots` and `engine` have a global `--store`, and clap
     // copies a global value into every argument with the same id, this one too.
     #[arg(id = "app_store", long = "store", value_name = "PATH")]
     pub store: Option<PathBuf>,
 
-    /// Noun to run. Without one, `algopal` opens the TUI (Phase 4).
+    /// Command to run. Without one, `algopal` opens the TUI.
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -161,17 +159,17 @@ pub enum Command {
     Kill(KillArgs),
     /// Record the price marks that paper orders are valued and confirmed at.
     Mark(MarkArgs),
-    /// Ask the embedded agent a question.
+    /// Ask the embedded agent a question (planned, not in this build).
     Ask(AskArgs),
-    /// Run agents and manage the approval queue.
+    /// Run agents and manage the approval queue (planned, not in this build).
     Agent(AgentArgs),
-    /// Serve or administer the MCP server.
+    /// Serve or administer the MCP server (planned, not in this build).
     Mcp(McpArgs),
-    /// Search, install, and inspect WASM plugins.
+    /// Search, install, and inspect WASM plugins (planned, not in this build).
     Plugin(PluginArgs),
     /// Tail, verify, and export the audit log.
     Audit(AuditArgs),
-    /// Show, edit, and validate configuration.
+    /// Show where the configuration is, and validate it.
     Config(ConfigArgs),
     /// Read, write, and list OS keyring credentials (`creds` also works).
     #[command(visible_alias = "creds")]
@@ -1202,11 +1200,11 @@ pub struct AgentArgs {
 /// Agent actions.
 #[derive(Debug, Subcommand)]
 pub enum AgentCommand {
-    /// Run a named agent routine.
+    /// Run a named agent routine (planned, not in this build).
     Run(AgentRunArgs),
-    /// List pending approvals.
+    /// List pending approvals (planned, not in this build).
     Approvals,
-    /// Approve a pending action.
+    /// Approve a pending action (planned, not in this build).
     Approve(ApprovalIdArgs),
 }
 
@@ -1235,9 +1233,9 @@ pub struct McpArgs {
 /// MCP actions.
 #[derive(Debug, Subcommand)]
 pub enum McpCommand {
-    /// Serve the MCP server.
+    /// Serve the MCP server (planned, not in this build).
     Serve(McpServeArgs),
-    /// Manage MCP client grants.
+    /// Manage MCP client grants (planned, not in this build).
     Clients(McpClientsArgs),
 }
 
@@ -1263,11 +1261,11 @@ pub struct McpClientsArgs {
 /// MCP client actions.
 #[derive(Debug, Subcommand)]
 pub enum McpClientsCommand {
-    /// List MCP clients and their grants.
+    /// List MCP clients and their grants (planned, not in this build).
     List,
-    /// Grant a client access.
+    /// Grant a client access (planned, not in this build).
     Grant(McpClientArgs),
-    /// Revoke a client's access.
+    /// Revoke a client's access (planned, not in this build).
     Revoke(McpClientArgs),
 }
 
@@ -1289,15 +1287,15 @@ pub struct PluginArgs {
 /// Plugin actions.
 #[derive(Debug, Subcommand)]
 pub enum PluginCommand {
-    /// Search the plugin registry.
+    /// Search the plugin registry (planned, not in this build).
     Search(PluginSearchArgs),
-    /// Install a plugin.
+    /// Install a plugin (planned, not in this build).
     Install(PluginInstallArgs),
-    /// List installed plugins.
+    /// List installed plugins (planned, not in this build).
     List,
-    /// Show a plugin's manifest and capabilities.
+    /// Show a plugin's manifest and capabilities (planned, not in this build).
     Inspect(PluginIdArgs),
-    /// Remove an installed plugin.
+    /// Remove an installed plugin (planned, not in this build).
     Remove(PluginIdArgs),
 }
 
@@ -1507,7 +1505,7 @@ pub struct ConfigArgs {
 pub enum ConfigCommand {
     /// Print the resolved configuration, data, cache, and log directories.
     Path,
-    /// Open `config.toml` in `$EDITOR`.
+    /// Open `config.toml` in `$EDITOR` (planned, not in this build).
     Edit,
     /// Load the layered configuration and validate it.
     Validate,
@@ -1573,8 +1571,8 @@ pub struct TuiArgs {
     #[arg(long)]
     pub theme: Option<String>,
 
-    /// Ledger whose daemon the app shows, read only: bots, orders, positions and
-    /// limits. Defaults to `<data dir>/ledger.sqlite`.
+    /// Ledger whose daemon the app shows. The app can also stop its trading and give
+    /// it paper orders. Defaults to `<data dir>/ledger.sqlite`.
     #[arg(long, value_name = "PATH")]
     pub store: Option<PathBuf>,
 }
@@ -1611,8 +1609,8 @@ pub struct LiveArgs {
     #[arg(long)]
     pub no_backfill: bool,
 
-    /// Ledger whose daemon the app shows, read only: bots, orders, positions and
-    /// limits. Defaults to `<data dir>/ledger.sqlite`.
+    /// Ledger whose daemon the app shows. The app can also stop its trading and give
+    /// it paper orders. Defaults to `<data dir>/ledger.sqlite`.
     #[arg(long, value_name = "PATH")]
     pub store: Option<PathBuf>,
 }

@@ -6,7 +6,8 @@ This folder turns the Algo Pal plan into something Hermes Agent can execute. Her
 
 ```text
 AGENTS.md                         (repo root) auto-loaded project rules for Hermes and its subagents
-docs/rust-tui/PROGRESS.md         live task board, decisions, blockers (the agent's durable memory)
+docs/rust-tui/PLAN_V2_STATUS.md   the dated live board: state, next step, guardrails, build memory
+docs/rust-tui/PROGRESS.md         decisions, backlog, blockers, history of the task boards
 agent-kit/
 ├── README.md                     this guide
 ├── KICKOFF_PROMPT.md             paste this to start Phase 0

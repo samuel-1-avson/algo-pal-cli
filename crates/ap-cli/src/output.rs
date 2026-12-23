@@ -7,12 +7,12 @@
 //! ```json
 //! {"schema":"algopal.cli.v1","command":"config path","status":"ok","ok":true,"data":{...}}
 //! {"schema":"algopal.cli.v1","command":"order preview","status":"blocked","ok":false,"data":{...}}
-//! {"schema":"algopal.cli.v1","command":"quote","status":"unimplemented","ok":true,"availableIn":"Phase 2"}
+//! {"schema":"algopal.cli.v1","command":"mcp serve","status":"unimplemented","ok":false,"availableIn":"Phase 7","error":{...}}
 //! {"schema":"algopal.cli.v1","command":"config validate","status":"error","ok":false,"error":{"kind":"validation","field":"mode","message":"..."}}
 //! ```
 //!
 //! `status` is one of `ok`, `blocked`, `unimplemented`, or `error`, and `ok` is
-//! `false` for `blocked` and `error`. Implemented commands carry `data`; stubs
+//! `true` only for `ok`. Implemented commands carry `data`; planned ones
 //! carry `availableIn`; refusals and failures carry the evidence or the typed
 //! error. The envelope is versioned so scripts, tests, and coding agents can
 //! rely on it.
@@ -48,10 +48,11 @@ pub enum Outcome {
         /// The failure to render.
         error: CliError,
     },
-    /// The command is planned for a later phase.
+    /// The command is only planned, and did nothing.
     Stub {
-        /// Phase from `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4.
-        phase: u8,
+        /// Phase from `ROADMAP_AND_IMPLEMENTATION_PLAN` section 4 that brings it, if
+        /// one is decided.
+        phase: Option<u8>,
     },
 }
 
@@ -156,23 +157,24 @@ impl Output {
             }
             Outcome::Failure { error } => self.fail(command, &error),
             Outcome::Stub { phase } => {
+                let phase = phase.map(|phase| format!("Phase {phase}"));
+                let when = phase
+                    .as_ref()
+                    .map_or_else(String::new, |phase| format!(" for {phase}"));
+                let message = format!("{command} is planned{when}. It does nothing in this build.");
                 if self.json {
-                    let message = format!("{command} is available in Phase {phase}.");
                     let mut error = Map::new();
                     error.insert("kind".to_owned(), Value::String("unimplemented".to_owned()));
                     error.insert("message".to_owned(), Value::String(message));
                     let mut envelope = envelope(command, "unimplemented", false);
                     envelope.insert(
                         "availableIn".to_owned(),
-                        Value::String(format!("Phase {phase}")),
+                        Value::String(phase.unwrap_or_else(|| "not scheduled".to_owned())),
                     );
                     envelope.insert("error".to_owned(), Value::Object(error));
                     self.emit(&Value::Object(envelope))
                 } else {
-                    closed_pipe_is_ok(writeln!(
-                        self.writer,
-                        "{command} is available in Phase {phase}."
-                    ))
+                    closed_pipe_is_ok(writeln!(self.writer, "{message}"))
                 }
             }
         }
@@ -283,25 +285,40 @@ mod tests {
     }
 
     #[test]
-    fn stub_prints_the_phase_in_human_mode() {
-        let text = render(false, "quote", Outcome::Stub { phase: 2 });
+    fn a_planned_command_says_that_it_does_nothing() {
+        let text = render(false, "mcp serve", Outcome::Stub { phase: Some(7) });
+        assert_eq!(
+            text,
+            "mcp serve is planned for Phase 7. It does nothing in this build.\n"
+        );
 
-        assert_eq!(text, "quote is available in Phase 2.\n");
+        let text = render(false, "config edit", Outcome::Stub { phase: None });
+        assert_eq!(
+            text,
+            "config edit is planned. It does nothing in this build.\n"
+        );
     }
 
     #[test]
     fn stub_reports_unimplemented_and_not_ok_in_json_mode() {
-        let text = render(true, "quote", Outcome::Stub { phase: 2 });
+        let text = render(true, "mcp serve", Outcome::Stub { phase: Some(7) });
         let value: Value = serde_json::from_str(text.trim()).unwrap();
 
         assert_eq!(value["schema"], SCHEMA);
-        assert_eq!(value["command"], "quote");
+        assert_eq!(value["command"], "mcp serve");
         assert_eq!(value["status"], "unimplemented");
-        assert_eq!(value["availableIn"], "Phase 2");
+        assert_eq!(value["availableIn"], "Phase 7");
         assert_eq!(value["ok"], false, "a stub must never report success");
         assert_eq!(value["error"]["kind"], "unimplemented");
-        assert_eq!(value["error"]["message"], "quote is available in Phase 2.");
+        assert_eq!(
+            value["error"]["message"],
+            "mcp serve is planned for Phase 7. It does nothing in this build."
+        );
         assert!(value.get("data").is_none());
+
+        let text = render(true, "config edit", Outcome::Stub { phase: None });
+        let value: Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(value["availableIn"], "not scheduled");
     }
 
     #[test]
