@@ -334,6 +334,62 @@ even when that file cannot be written. Nothing starts until it can.
 5. Never delete the `.unsaved` file by hand. It is what keeps a stopped bot
    stopped. The next save that works removes it.
 
+### R6 — Supervise a long paper run (Windows)
+
+`scripts/dev/supervise-soak.cmd` looks at the daemon of **one** run and starts it
+again when it is gone. A scheduled task calls it, for example every five minutes.
+It has no defaults. Runs 4 and 5 are archived, and it refuses them by name.
+
+**Prepare a run.** Do this once, in a new folder that no earlier run used:
+
+1. Copy the program to a place where no build replaces it, and note its SHA-256:
+   `certutil -hashfile <program> SHA256`.
+2. Start the daemon by hand on `<run>\ledger.sqlite`, and create the bots. Set
+   `ALGOPAL_LOG_DIR=<run>\logs` and `ALGOPAL_HISTORY_DIR=<run>\history` first, as
+   the supervisor does.
+3. Create the file `<run>\supervised.txt`. It says that this run may be started
+   again. Its content does not matter; the name of the run is a good choice.
+4. Try the command by hand. It prints nothing when all is well, and the log says
+   `the daemon runs`:
+   `scripts\dev\supervise-soak.cmd "<run>" "<program>" <SHA-256> "<log file>"`
+5. Only then create the task. Its program is `cmd.exe`, and its arguments are, with
+   exactly these quotation marks:
+   `/d /s /c ""<repository>\scripts\dev\supervise-soak.cmd" "<run>" "<program>" <SHA-256> "<log file>""`
+   Let the task run as the user who works with the daemon, with one instance at a
+   time (`IgnoreNew`).
+
+A daemon that the supervisor starts gets the prices of BTC/USD, ETH/USD and SOL/USD
+from Hyperliquid. Use the same symbols in step 2, or change the script first. Add
+`no-feed` as the last argument for a rehearsal. The daemon gets no prices then.
+
+**What it does:**
+
+| The daemon | The supervisor | Exit |
+| --- | --- | --- |
+| runs, also with the kill switch on | does nothing, and never releases the kill switch | `0` |
+| was stopped with `daemon stop` | leaves it stopped, and logs `stopped on purpose` | `0` |
+| is gone (crash, reboot, sign-out) | starts it, at most 5 times a day | `0`, or `3` when that fails or the limit is reached |
+| is there and does not answer | looks 5 times, and starts nothing | `3` |
+| cannot be checked, for example because the settings do not load or a restore is at work | starts nothing | the exit code of the check |
+
+It refuses with exit `64`, and does not even look at the daemon, when an argument
+is missing, the program has another SHA-256, the run is archived or has no
+`supervised.txt`, or the task runs without the profile of its user.
+
+**When it reports a failure,** read the last lines of its log. After `64`, correct
+the task; if the log has no new line, run the command by hand, and it prints the
+reason. After `3`, look at the daemon yourself with `daemon status` and
+`daemon logs`. If you know why it ended five times and have fixed it, delete
+`<run>\supervisor-starts.txt`. For a pause use `daemon stop`; the task can stay.
+
+**When the run is over,** stop the daemon with `daemon stop`, disable or delete the
+task, and delete `<run>\supervised.txt`. Without that file the supervisor cannot start
+the run again. Never create it in an archived run.
+
+The task needs somebody to be signed in. To start a run before that, the task has to
+be registered with administrator rights; without them Windows refused it (`B-78`).
+The supervisor has not been tried with a real scheduled task yet.
+
 ---
 
 ## 3. Dry-run verification checklist
@@ -347,9 +403,11 @@ Run these against an isolated sandbox before relying on the runbooks:
 | R3 | `algopal backup create --out <scratch>/bak`; `algopal backup restore --from <scratch>/bak --to <scratch>/restored`; `algopal audit verify --store <scratch>/restored/ledger.sqlite` exits `0`. Restore again with `--force`: the first files are in `before-restore-<time>`. |
 | R4 | `algopal alerts add` / `list` / `disable` / `enable` / `remove` / `events` round-trip; `doctor --json` lists `tokens.orphanedCount`; a sandbox daemon price alert fires exactly once per cooldown and records `webhookStatus: "DISABLED"` when webhooks are off. |
 | R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |
+| R6 | In a sandbox only, with `no-feed`: end the daemon with `taskkill /F /PID <pid>`, run the supervisor, and `daemon status` answers again. After `daemon stop` the supervisor exits `0` and starts nothing. Without arguments it exits `64`. |
 
 Automated regression coverage lives in `crates/ap-cli/tests/doctor.rs`,
 `crates/ap-cli/tests/daemon_health.rs`, `crates/ap-cli/tests/price_alerts.rs`
 (including the mock webhook delivery unit test in
 `crates/ap-cli/src/commands/alerts.rs`), `crates/ap-cli/tests/backup_commands.rs`,
-and `crates/ap-cli/tests/ledger_commands.rs`.
+`crates/ap-cli/tests/supervisor.rs` (Windows), and
+`crates/ap-cli/tests/ledger_commands.rs`.
