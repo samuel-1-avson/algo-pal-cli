@@ -131,6 +131,11 @@ case "$CMD" in
             exit 2
         fi
         OUT="$SANDBOX_ROOT/bench/$(date -u +%Y%m%dT%H%M%SZ)"
+        check_free_disk
+        if [[ " $* " != *" --collect "* ]]; then
+            exec bash scripts/dev/bench-turns.sh "$RUNS" "$OUT" "$@"
+        fi
+        # Only the numbers of this code, for a new baseline.
         mkdir -p "$OUT"
         export CRITERION_HOME="$OUT/criterion"
         NAMES=""

@@ -1,0 +1,18 @@
+diff --git a/crates/ap-backtest/src/sim.rs b/crates/ap-backtest/src/sim.rs
+index a514156..048b694 100644
+--- a/crates/ap-backtest/src/sim.rs
++++ b/crates/ap-backtest/src/sim.rs
+@@ -93,0 +94,4 @@ pub fn run_historical_backtest_with(
++    let sixth = &candles[..candles.len() / 6];
++    std::hint::black_box(
++        Session::new(request, sixth, provider, generated_at, annualization).run(),
++    );
+diff --git a/crates/ap-store/src/projection/mod.rs b/crates/ap-store/src/projection/mod.rs
+index 53698ed..347bdc5 100644
+--- a/crates/ap-store/src/projection/mod.rs
++++ b/crates/ap-store/src/projection/mod.rs
+@@ -360,0 +361,4 @@ impl Projection {
++        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        if CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 10 == 0 {
++            std::hint::black_box(self.clone());
++        }

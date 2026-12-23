@@ -18,6 +18,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -297,6 +298,19 @@ class Comparable(Case):
         self.assertEqual(code, 0, output)
         self.assertIn("rustc 1.99.0", output)
 
+    def test_measured_hours_apart_is_a_note(self) -> None:
+        # The same code was up to 17% slower three hours later (D-192).
+        for hours, noted in ((0.9, False), (3.0, True), (-3.0, True)):
+            with self.subTest(hours):
+                record = self.record()
+                moment = datetime.fromisoformat(record["measuredAt"]) - timedelta(hours=hours)
+                record["measuredAt"] = moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.save_baseline(record)
+                code, output = self.check()
+                self.assertEqual(code, 0, output)
+                self.assertEqual("bench-turns.sh" in output, noted, output)
+                self.assertEqual("3.0 hours apart" in output, noted, output)
+
     def test_another_workload(self) -> None:
         record = self.record()
         for name, value in (
@@ -348,6 +362,9 @@ class Malformed(Case):
             "no schema": {key: value for key, value in good.items() if key != "schema"},
             "no runner": change(runner=None),
             "no revision": change(revision=""),
+            "no time": change(measuredAt=None),
+            "a time that is none": change(measuredAt="yesterday"),
+            "a time without a zone": change(measuredAt="2026-12-23T10:00:00"),
             "no benchmarks": change(benchmarks=[]),
             "a unit that is not nanoseconds": bench(unit="ms"),
             "no samples": bench(samples=0),

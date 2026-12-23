@@ -5,8 +5,10 @@ Usage:
     python scripts/dev/check_bench_regression.py [--max-pct 10] [--runs pr]
 
 It reads what Criterion saved (`cargo bench ... -- --save-baseline <run>`) and
-compares it with `docs/rust-tui/benchmarks/baseline.json`. How to measure, and
-how to change the baseline, is in the README next to that file.
+compares it with `docs/rust-tui/benchmarks/baseline.json`, or with another record.
+A computer is not equally fast every hour, so `bench-turns.sh` measures the
+baseline revision again and gives this script that record. How to measure, and
+how to change the baseline, is in the README next to the baseline.
 
 Exit codes:
     0  no benchmark is slower than allowed, and all budgets hold
@@ -233,6 +235,14 @@ def collect(criterion: Path, runs: list[str], benches: dict, repo: Path) -> list
 # ----------------------------------------------------------------------- records
 
 
+def measured_at(record: dict) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(record.get("measuredAt"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else None
+
+
 def validate(record: object, name: str, benches: dict) -> dict:
     """The benchmarks of a record by name, or why it is not a usable record."""
 
@@ -244,6 +254,7 @@ def validate(record: object, name: str, benches: dict) -> dict:
     need(record.get("schema") == SCHEMA, f"schema {record.get('schema')!r}, expected {SCHEMA!r}")
     need(isinstance(record.get("runner"), dict), "does not say which computer measured it")
     need(bool(record.get("revision")), "does not say which revision was measured")
+    need(measured_at(record) is not None, "does not say when it was measured")
     listed = record.get("benchmarks")
     need(isinstance(listed, list), "has no benchmarks")
     found: dict = {}
@@ -292,11 +303,18 @@ def same_conditions(baseline: dict, candidate: dict, benches: dict) -> list[str]
                 f"{label}: the baseline has {counts[0]} runs and this measurement {counts[1]}; "
                 "measure as many"
             )
-    return [
+    notes = [
         f"note: {key} was {old.get(key)} and is {new.get(key)}"
         for key in ("toolchain", "osVersion")
         if old.get(key) != new.get(key)
     ]
+    hours = abs((measured_at(candidate) - measured_at(baseline)).total_seconds()) / 3600
+    if hours > 1:
+        notes.append(
+            f"note: measured {hours:.1f} hours apart. The same code can differ by more than 10%"
+            " between two hours (D-192); scripts/dev/bench-turns.sh measures both now"
+        )
+    return notes
 
 
 # ----------------------------------------------------------------------- verdict

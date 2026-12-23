@@ -1,29 +1,25 @@
 # Speed of Algo Pal: baseline and regression check (`V-06`)
 
-`baseline.json` holds the reviewed speed of every benchmark.
-[`check_bench_regression.py`](../../../scripts/dev/check_bench_regression.py) compares a new
-measurement with it and fails if the p95 of a benchmark rose by **more than 10%**, or if a
-benchmark is over its absolute budget.
+`baseline.json` holds the reviewed speed of every benchmark, and the revision that was measured.
+The check measures **that revision and your code in turns** and fails if the p95 of a benchmark rose
+by **more than 10%**, or if a benchmark is over its absolute budget.
 
 ## Run the check
-
-On the computer that measured the baseline (it takes about ten minutes, and other work on the
-computer makes the numbers worse):
 
 ```bash
 bash scripts/dev/plan-gate.sh bench
 ```
 
-This measures five times and compares. The numbers, the logs and the verdict stay in the folder
-that the command names. It never changes `baseline.json`.
+It measures both sides five times. That takes about half an hour, and other work on the computer
+makes the numbers worse. Both records, the logs and the verdict stay in a new folder under
+`bench/` in the practice folder of `plan-gate.sh`. The command never changes `baseline.json`.
 
-By hand, or on another system:
+On another system: `bash scripts/dev/bench-turns.sh 5 /some/new/folder`.
 
-```bash
-export CRITERION_HOME=/some/new/folder
-for run in run1 run2 run3 run4 run5; do bash scripts/dev/bench.sh "$run"; done
-python scripts/dev/check_bench_regression.py --max-pct 10 --runs run1,run2,run3,run4,run5
-```
+The baseline revision has its own build folder next to the usual one (`target-before`, about 4 GB).
+The first check fills it, and has to compile DuckDB for that. It can be deleted at any time. The two
+sides must not share a folder: Cargo takes the finished program of one copy of the project for the
+program of the other, and the check would compare the code with itself.
 
 | Exit code | Meaning |
 | ---: | --- |
@@ -65,13 +61,20 @@ operations stay below.
 
 ## How a slowdown is told from noise
 
-The same code measured twice is not equally fast twice. In 20 equal runs on the owner's computer
-(2026-12-23), one run looked more than 10% slower than another in 3 to 27% of all pairs, depending
-on the benchmark. So one check measures five times, and a benchmark counts as slower only if **both its
-quietest and its middle run** rose by more than 10% (`D-190`). Each of the two alone raised a false
-alarm in about every third check of equal code.
+**A computer is not equally fast every hour.** On 2026-12-23 the same code was measured twice on the
+owner's computer, three hours apart. The second time, every benchmark was slower, by up to 17% in the
+quietest run. Compared with the stored numbers, four of the eleven benchmarks looked like a
+regression. That is why the check measures the baseline revision again (`D-192`). A comparison with
+the times in `baseline.json` is still possible with
+[`check_bench_regression.py`](../../../scripts/dev/check_bench_regression.py), but it says how many
+hours lie between the two.
 
-Drawn 20,000 times from those runs, the rule gave this:
+**And the same code measured twice in a row is not equally fast twice.** In 20 equal runs, one run
+looked more than 10% slower than another in 3 to 27% of all pairs, depending on the benchmark. So a
+benchmark counts as slower only if **both its quietest and its middle run** of five rose by more than
+10% (`D-190`). Each of the two alone raised a false alarm in about every third check of equal code.
+
+Drawn 20,000 times from those runs, with both sides from the same two hours, the rule gave this:
 
 | If the code is | then one check reports it |
 | --- | --- |
@@ -90,6 +93,18 @@ steady one now, probably because it waits for the disk.
 The budgets are compared with the middle run. The worst run is printed next to it: the append needed
 more than its 2 ms in one of those 20 runs.
 
+## A deliberate slowdown
+
+[`deliberate-slowdown/`](./deliberate-slowdown/) holds both records and the output of a check that
+had to fail (2026-12-23, owner's computer, the steps of the nightly job). `slow.diff` is the change
+in that copy: every tenth append copies the whole ledger state (the old bug `AP-022`), and a backtest
+computes a sixth of its bars twice. All five benchmarks that this touches were reported, and none of
+the other six.
+
+A benchmark that becomes a hundred times slower also takes a hundred times longer to measure. With a
+copy at *every* append, one run took 26 minutes. On a slower computer the nightly job can then reach
+its limit of four hours, and fails without a table.
+
 ## Change the baseline
 
 Only after a review, when a change makes the app slower on purpose, when a benchmark changes, or
@@ -101,11 +116,11 @@ when another computer takes over:
 
 ## The nightly job
 
-[`bench-nightly.yml`](../../../.github/workflows/bench-nightly.yml) runs on a hosted computer,
-which is another one than the owner's and can change every night. So it does not use the times in
-`baseline.json`. It takes the revision from it, and measures that revision and the new one in turns
-on the same computer. It keeps both records and the log for 90 days. The repository variable
-`BENCH_NOISY_RUNNER` switches it to warnings.
+[`bench-nightly.yml`](../../../.github/workflows/bench-nightly.yml) runs the same script on a hosted
+computer. That one is another computer than the owner's and can change every night, which does not
+matter because both sides are measured on it. The job keeps both records and the log for 90 days. The
+repository variable `BENCH_NOISY_RUNNER` switches it to warnings.
 
 **No nightly run has been seen yet.** Hosted jobs wait for the billing lock (`DEC-01`), and a
-scheduled job only starts from the default branch. The scripts have run on Windows only.
+scheduled job only starts from the default branch. Its test and measuring steps were run on the
+owner's Windows computer; checkout, Rust installation and upload were not. Nothing has run on Linux.
