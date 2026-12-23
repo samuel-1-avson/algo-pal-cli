@@ -492,14 +492,19 @@ fn two_supervisors_at_once_start_one_daemon() {
     assert_eq!(sandbox.json(&["daemon", "start"])["ok"], true);
     for _ in 0..3 {
         sandbox.crash();
+        let before = sandbox.logged().len();
         let both = std::thread::scope(|scope| {
             let two = [(); 2].map(|()| scope.spawn(|| sandbox.supervise()));
             two.map(|one| one.join().unwrap())
         });
+        let log = sandbox.logged().split_off(before);
+        assert!(both.iter().any(|said| said.exit == 0), "{log}");
         for said in both {
-            // One can find the log in use for a moment, and leaves then.
-            let busy = said.exit == REFUSED && said.words.contains("log file");
-            let words = format!("{}{}", said.words, sandbox.logged());
+            // One can find the log or the count of starts in use for a moment. It
+            // leaves then, and the other one starts the daemon.
+            let busy = said.exit == REFUSED && said.words.contains("log file")
+                || said.exit == 3 && log.contains("supervisor-starts.txt cannot be written");
+            let words = format!("{}{log}", said.words);
             assert!(said.exit == 0 || busy, "{}: {words}", said.exit);
             assert!(!words.contains("check failed"), "{words}");
         }
