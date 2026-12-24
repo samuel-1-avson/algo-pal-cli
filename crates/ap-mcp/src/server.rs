@@ -15,7 +15,7 @@ use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{RoleServer, ServerHandler, ServiceExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::failure::short;
+use crate::failure::{Failure, short};
 use crate::tools::Tool;
 
 /// The protocol versions that this server speaks, the older one first.
@@ -28,8 +28,9 @@ const VERSIONS: [ProtocolVersion; 2] = [ProtocolVersion::V_2025_06_18, PREFERRED
 /// then decides whether it goes on.
 const PREFERRED: ProtocolVersion = ProtocolVersion::V_2025_11_25;
 
-/// The longest line a host may send: as much as the daemon takes.
-const MAX_LINE_BYTES: usize = 1024 * 1024;
+/// The longest line a host may send, as much as the daemon takes, and the largest answer
+/// that it gets.
+pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 /// How many names of arguments the log has at most.
 const LOGGED_ARGUMENTS: usize = 8;
@@ -145,17 +146,27 @@ impl ServerHandler for Server {
             ));
         };
         let outcome = tool.run(&self.endpoint, self.client, &arguments).await;
+        let outcome = outcome.map(CallToolResult::structured).and_then(|result| {
+            let bytes = size(&result);
+            if bytes <= MAX_LINE_BYTES {
+                return Ok(result);
+            }
+            Err(Failure::invalid(format!(
+                "the answer would have {bytes} bytes, and this server gives at most \
+                 {MAX_LINE_BYTES}; ask for less"
+            )))
+        });
         // A tool that did not work is an answer that the language model can read. An
         // error of the protocol often is not shown to it.
         let (status, reason, result) = match outcome {
-            Ok(value) => ("ok", None, CallToolResult::structured(value)),
+            Ok(result) => ("ok", None, result),
             Err(failure) => {
                 let said = vec![ContentBlock::text(failure.to_string())];
                 let status = failure.code.as_str();
                 (status, failure.reason, CallToolResult::error(said))
             }
         };
-        let response_bytes = serde_json::to_vec(&result).map_or(0, |answer| answer.len());
+        let response_bytes = size(&result);
         let names = arguments.keys().take(LOGGED_ARGUMENTS);
         let names: Vec<&str> = names.map(|name| short(name)).collect();
         tracing::info!(
@@ -171,4 +182,9 @@ impl ServerHandler for Server {
         );
         Ok(result.into())
     }
+}
+
+/// How many bytes `result` takes in the line for the host.
+fn size(result: &CallToolResult) -> usize {
+    serde_json::to_vec(result).map_or(0, |answer| answer.len())
 }

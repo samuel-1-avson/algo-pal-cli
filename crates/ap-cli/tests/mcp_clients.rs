@@ -611,6 +611,56 @@ fn an_mcp_host_reads_the_health_of_the_daemon_and_changes_nothing() {
     );
 }
 
+/// A strategy text with values that the program changes, and with a field that it ignores.
+const GOOD: &str = "\
+name: Pullback!
+timeframe: 4h
+entry:
+  conditions: [supertrend_up, RSI_14 <= 40.5]
+exit:
+  conditions: [close > bb_upper]
+risk: { risk_per_trade_percent: 50, take_profit_rr: 2.345, leverage: 3 }
+";
+
+/// `strategy_validate` says what `algopal strategy validate` says, and neither it nor
+/// `strategy_explain` leaves the text anywhere.
+fn a_strategy_text_gets_the_verdict_of_the_command(sandbox: &Sandbox, host: &mut Host) {
+    let file = sandbox.root.join("mine.yaml");
+    let path = file.to_str().unwrap();
+    fs::write(&file, GOOD).unwrap();
+    let shown = sandbox.data(&["strategy", "validate", path]);
+    let said = host.data("strategy_validate", &json!({ "source": GOOD }));
+    assert_eq!(said["valid"], true, "{said}");
+    let read = said["strategy"].as_object().unwrap();
+    assert_eq!(read.len(), 10, "{said}");
+    for (name, value) in read {
+        assert_eq!(value, &shown[name], "{name}");
+    }
+
+    let bad = GOOD
+        .replace("supertrend_up", "go_up")
+        .replace("bb_upper", "5");
+    fs::write(&file, &bad).unwrap();
+    let (exit, refused) = sandbox.json(&["strategy", "validate", path]);
+    let said = host.data("strategy_validate", &json!({ "source": bad }));
+    assert_eq!((exit != 0, &said["valid"]), (true, &json!(false)), "{said}");
+    let errors = said["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{said}");
+    let refused = refused["error"]["message"].as_str().unwrap();
+    for error in errors {
+        assert!(refused.contains(error.as_str().unwrap()), "{refused}");
+    }
+
+    let explained = host.data("strategy_explain", &json!({ "source": GOOD }));
+    assert_eq!(
+        explained["exit"]["conditions"][0]["condition"],
+        "close > bb_upper"
+    );
+    fs::remove_file(&file).unwrap();
+    assert!(!sandbox.root.join("data").join("strategies").exists());
+    assert!(!sandbox.log().contains("Pullback"), "{}", sandbox.log());
+}
+
 /// What a host reads of the account, the limits and the strategies is what the owner sees
 /// with the commands, digit for digit, and reading it changes nothing.
 #[test]
@@ -661,6 +711,7 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     let strategy = host.data("strategy_get", &json!({ "id": "ema_crossover" }));
     let shown = sandbox.data(&["strategy", "show", "ema_crossover"]);
     assert_eq!(strategy["entryRules"], shown["rules"]["entry"]);
+    a_strategy_text_gets_the_verdict_of_the_command(&sandbox, &mut host);
     let can = host.data("capabilities", &json!({}));
     assert_eq!(can["client"]["name"], "hermes", "{can}");
     assert_eq!(can["daemon"]["version"], env!("CARGO_PKG_VERSION"));
@@ -691,8 +742,14 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     // Also what is built into the server is not for a client that is shut out.
     let mut host = Host::greeted(&sandbox, "2025-11-25");
     sandbox.data(&["mcp", "clients", "revoke", "hermes"]);
-    for tool in ["capabilities", "strategy_list", "portfolio_state"] {
-        let result = host.call(tool, &json!({}));
+    for (tool, arguments) in [
+        ("capabilities", json!({})),
+        ("strategy_list", json!({})),
+        ("strategy_validate", json!({ "source": GOOD })),
+        ("strategy_explain", json!({ "source": GOOD })),
+        ("portfolio_state", json!({})),
+    ] {
+        let result = host.call(tool, &arguments);
         assert_eq!(result["isError"], true, "{tool}: {result}");
         let said = result["content"][0]["text"].as_str().unwrap();
         assert!(said.starts_with("FORBIDDEN_TIER: "), "{tool}: {said}");

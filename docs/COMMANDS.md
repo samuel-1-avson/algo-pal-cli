@@ -40,11 +40,11 @@ These work, and tests cover them.
 | `calendar` | Show scheduled macro releases from official ICS calendars | no | Reads files that you downloaded yourself |
 | `backtest` | Run a backtest over historical bars | no | Needs stored prices: run `data backfill` first |
 | `strategy new` | Scaffold a new strategy file | no | |
-| `strategy validate` | Validate a strategy file | no | |
+| `strategy validate` | Validate a strategy file | no | The values under `risk` are checked and have no effect yet |
 | `strategy list` | List available strategies | no | |
 | `strategy show` | Show a strategy's metadata and parameters | no | |
 | `strategy explain` | Explain a strategy's signals bar by bar | no | Needs stored prices: run `data backfill` first |
-| `strategy promote` | Move a strategy to its next lifecycle stage | no | |
+| `strategy promote` | Move a strategy to its next lifecycle stage | no | No bot runs a promoted strategy yet. A draft can be a candidate in a shadow trial: `bots create --shadow draft:<name>` |
 | `scan` | Rank every built-in strategy at the latest closed bar | no | Needs stored prices: run `data backfill` first |
 | `order preview` | Build an order intent and print its id | no | Market and limit orders only |
 | `order confirm` | Confirm a previewed intent (paper only) | no | |
@@ -149,6 +149,8 @@ and changes nothing.
 | `daemon_health` | Health of the daemon | none |
 | `strategy_list` | Built-in strategies | `category`, `cursor`, `limit` |
 | `strategy_get` | One built-in strategy | `id` |
+| `strategy_validate` | Check of a strategy text | `source` |
+| `strategy_explain` | Explanation of a strategy text | `source` |
 | `portfolio_state` | The paper account | `limit` |
 | `risk_policy` | Risk limits in force | none |
 

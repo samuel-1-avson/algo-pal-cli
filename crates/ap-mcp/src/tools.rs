@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 use crate::arguments;
 use crate::failure::{Code, Failure};
 use crate::page::{self, Page};
+use crate::server::MAX_LINE_BYTES;
+use crate::strategy_text;
 
 /// How long a daemon may take to answer.
 const PATIENCE: Duration = ap_api::monitor::READ_LIMIT;
@@ -125,6 +127,10 @@ pub enum Tool {
     StrategyList,
     /// One built-in strategy.
     StrategyGet,
+    /// Whether the program can read a strategy that the host wrote.
+    StrategyValidate,
+    /// What a strategy that the host wrote does, in words.
+    StrategyExplain,
     /// The paper account with its positions, open orders and newest fills.
     PortfolioState,
     /// The limits that every order is checked against.
@@ -133,11 +139,13 @@ pub enum Tool {
 
 impl Tool {
     /// All of them, in the order of the list.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Capabilities,
         Self::DaemonHealth,
         Self::StrategyList,
         Self::StrategyGet,
+        Self::StrategyValidate,
+        Self::StrategyExplain,
         Self::PortfolioState,
         Self::RiskPolicy,
     ];
@@ -153,6 +161,8 @@ impl Tool {
             Self::DaemonHealth => "daemon_health",
             Self::StrategyList => "strategy_list",
             Self::StrategyGet => "strategy_get",
+            Self::StrategyValidate => "strategy_validate",
+            Self::StrategyExplain => "strategy_explain",
             Self::PortfolioState => "portfolio_state",
             Self::RiskPolicy => "risk_policy",
         }
@@ -165,6 +175,8 @@ impl Tool {
             | Self::DaemonHealth
             | Self::StrategyList
             | Self::StrategyGet
+            | Self::StrategyValidate
+            | Self::StrategyExplain
             | Self::PortfolioState
             | Self::RiskPolicy => "T0",
         }
@@ -201,6 +213,25 @@ impl Tool {
                  summary of one says where the program uses another value than the default. \
                  The texts are not results, and no strategy here is proven to make money. \
                  This tool reads and changes nothing.",
+            ),
+            Self::StrategyValidate => (
+                "Check of a strategy text",
+                "Checks a strategy that you wrote as YAML text, as `algopal strategy validate` \
+                 does. When `valid` is false, `errors` has the first 20 of `errorCount` \
+                 problems. When it is true, `strategy` is what the program understood. Fields \
+                 that it does not know, such as `timeframe`, are ignored without a word, and a \
+                 value of `risk` that is too high or too low is moved to the limit: compare \
+                 `strategy` with what you meant. `riskHasEffect` is false because nothing uses \
+                 the values of `risk` yet. Valid means that the program can read the text, not \
+                 that the strategy makes money. This tool stores and changes nothing.",
+            ),
+            Self::StrategyExplain => (
+                "Explanation of a strategy text",
+                "Says in words what a strategy that you wrote as YAML text does: what each \
+                 condition asks, when it gives BUY, SELL or HOLD, and where such a strategy \
+                 can run. The text has to be valid. This is not a backtest and does not say \
+                 whether the strategy makes money. For a built-in strategy use `strategy_get`. \
+                 This tool stores and changes nothing.",
             ),
             Self::PortfolioState => (
                 "The paper account",
@@ -272,6 +303,14 @@ impl Tool {
                 );
                 required.push("id");
             }
+            Self::StrategyValidate => {
+                add(strategy_text::SOURCE, strategy_text::to_check());
+                required.push(strategy_text::SOURCE);
+            }
+            Self::StrategyExplain => {
+                add(strategy_text::SOURCE, strategy_text::to_explain());
+                required.push(strategy_text::SOURCE);
+            }
             Self::PortfolioState => {
                 add(
                     "limit",
@@ -338,6 +377,15 @@ impl Tool {
             Self::StrategyGet => {
                 daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
                 strategy(arguments)
+            }
+            Self::StrategyValidate => {
+                daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
+                Ok(strategy_text::verdict(arguments))
+            }
+            Self::StrategyExplain => {
+                let explanation = strategy_text::explanation(arguments)?;
+                daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
+                Ok(explanation)
             }
             Self::PortfolioState => daemon.portfolio(page::rows(arguments)).await,
             Self::RiskPolicy => daemon.risk().await.map(|status| risk_policy(&status)),
@@ -451,7 +499,11 @@ fn capabilities(client: McpClient, health: &JsonObject) -> Value {
         "client": { "name": client.name.as_str(), "tier": "T0" },
         "mode": "PAPER",
         "tools": tools,
-        "limits": { "rows": page::MOST, "daemonSeconds": PATIENCE.as_secs() },
+        "limits": {
+            "rows": page::MOST,
+            "answerBytes": MAX_LINE_BYTES,
+            "daemonSeconds": PATIENCE.as_secs(),
+        },
     })
 }
 

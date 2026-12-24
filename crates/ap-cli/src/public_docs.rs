@@ -174,11 +174,14 @@ const REVIEWED: [Row; 98] = [
     )
     .note(NEEDS_HISTORY),
     row("strategy new", Network::No, ""),
-    row("strategy validate", Network::No, "strategy.yaml"),
+    row("strategy validate", Network::No, "strategy.yaml")
+        .note("The values under `risk` are checked and have no effect yet"),
     row("strategy list", Network::No, ""),
     row("strategy show", Network::No, "ema_crossover"),
     row("strategy explain", Network::No, "ema_crossover").note(NEEDS_HISTORY),
-    row("strategy promote", Network::No, "ema_crossover"),
+    row("strategy promote", Network::No, "ema_crossover").note(
+        "No bot runs a promoted strategy yet. A draft can be a candidate in a shadow trial: `bots create --shadow draft:<name>`",
+    ),
     row("scan", Network::No, "BTC/USD").note(NEEDS_HISTORY),
     row("order preview", Network::No, "BTC buy 0.01").note("Market and limit orders only"),
     row("order confirm", Network::No, "01ARZ3NDEKTSV4RRFFQ69G5FAV"),

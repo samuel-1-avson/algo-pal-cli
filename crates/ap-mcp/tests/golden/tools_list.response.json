@@ -122,6 +122,58 @@
         }
       },
       {
+        "name": "strategy_validate",
+        "title": "Check of a strategy text",
+        "description": "Checks a strategy that you wrote as YAML text, as `algopal strategy validate` does. When `valid` is false, `errors` has the first 20 of `errorCount` problems. When it is true, `strategy` is what the program understood. Fields that it does not know, such as `timeframe`, are ignored without a word, and a value of `risk` that is too high or too low is moved to the limit: compare `strategy` with what you meant. `riskHasEffect` is false because nothing uses the values of `risk` yet. Valid means that the program can read the text, not that the strategy makes money. This tool stores and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source"
+          ],
+          "properties": {
+            "source": {
+              "type": "string",
+              "maxLength": 6000,
+              "description": "The strategy as YAML text, with `name`, `entry.conditions` and `exit.conditions`, and if you like `description` and `risk`. The conditions are lists of texts. A condition is one of `ema_20 > ema_50`, `ema_20 < ema_50`, `close > ema_20`, `close < ema_20`, `close > ema_50`, `close < ema_50`, `close > vwap`, `close < vwap`, `close > hma_20`, `close < hma_20`, `supertrend_up`, `supertrend_down`, `ichimoku_bullish`, `ichimoku_bearish`, `volume_above_avg`, `close < bb_lower`, `close > bb_upper`, `close > keltner_upper`, `close < keltner_lower`, or one of `rsi_14`, `adx_14`, `stoch_k`, `cci_20`, `mfi_14`, `roc_12`, `macd_hist`, `cmf_20` with `>`, `<`, `>=` or `<=` and a number, for example `rsi_14 < 35`. The numbers in the names are periods and cannot be changed."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "strategy_explain",
+        "title": "Explanation of a strategy text",
+        "description": "Says in words what a strategy that you wrote as YAML text does: what each condition asks, when it gives BUY, SELL or HOLD, and where such a strategy can run. The text has to be valid. This is not a backtest and does not say whether the strategy makes money. For a built-in strategy use `strategy_get`. This tool stores and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source"
+          ],
+          "properties": {
+            "source": {
+              "type": "string",
+              "maxLength": 6000,
+              "description": "The strategy as YAML text that `strategy_validate` finds valid."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
         "name": "portfolio_state",
         "title": "The paper account",
         "description": "The paper account: equity, cash, the trading day, the result of each book, the kill switch, open positions, open orders and the newest fills. Prices and amounts are exact decimal texts in USD, `qty` is in units of the asset, and times are Unix milliseconds. `total` counts all rows of a list, and `rows` has at most `limit` of them: the newest orders and fills, oldest first, and positions by book and symbol. When `total` is larger, rows are missing. The parts are read one after the other, so a trade in between can be in some of them only. This tool reads and changes nothing.",

@@ -30,6 +30,7 @@
 //! - [`serialize`]: `serializeYamlStrategy`, the canonical YAML emitter;
 //! - [`predicate`]: the allowlist and the numeric comparison grammar;
 //! - [`eval`]: `evalSingleCondition` and `evaluateYamlStrategyAtBar`;
+//! - [`explain`]: what a condition asks, in words (not in the reference);
 //! - `value`: the JavaScript `String()`/`Number()` coercions the parser relies
 //!   on, kept in one place because YAML scalar types decide how a value reads.
 //!
@@ -48,6 +49,7 @@
 //! enable leverage or reach a live venue.
 
 pub mod eval;
+pub mod explain;
 pub mod limits;
 pub mod parse;
 pub mod predicate;
@@ -59,6 +61,7 @@ mod value;
 pub use self::eval::{
     EVALUATION_WARMUP_BARS, eval_single_condition, evaluate_yaml_strategy_at_bar,
 };
+pub use self::explain::explain_condition;
 pub use self::limits::{
     DslYamlError, DslYamlLimit, MAX_ALIAS_EXPANSIONS, MAX_YAML_BYTES, MAX_YAML_DEPTH,
     MAX_YAML_NODES, ResourceLimitExceeded, check_yaml_bytes, load_yaml_document,
@@ -67,5 +70,7 @@ pub use self::parse::{
     MAX_YAML_SOURCE_LEN, ParsedYamlStrategy, SYNTAX_ERROR_PREFIX, YamlStrategyParse,
     parse_and_validate_yaml_strategy,
 };
-pub use self::predicate::{SUPPORTED_YAML_PREDICATES, is_valid_condition, normalize_condition};
+pub use self::predicate::{
+    NUMERIC_METRICS, SUPPORTED_YAML_PREDICATES, is_valid_condition, normalize_condition,
+};
 pub use self::serialize::serialize_yaml_strategy;

@@ -11,7 +11,7 @@ Two codebases live in this repository during the transition:
 | **Web reference** (Next.js 15 + TypeScript, built in Google AI Studio) | `app/`, `components/`, `lib/`, `quant_os/` (Python) | **Frozen executable specification.** Bug fixes only, and only when a task says so |
 | **Algo Pal** (Rust TUI + daemon + CLI + MCP server) | `Cargo.toml`, `crates/ap-*` | **What we are building** |
 
-Algo Pal is a terminal-first quantitative research and paper-trading platform. An MCP server with six reading tools exists (`algopal mcp serve`); embedded AI agents and WASM plugins are planned and not built yet (`docs/COMMANDS.md` lists what works). It is paper and testnet only, and this build sends no order to a testnet either. Live trading is a compile-time feature that stays off.
+Algo Pal is a terminal-first quantitative research and paper-trading platform. An MCP server with eight reading tools exists (`algopal mcp serve`); embedded AI agents and WASM plugins are planned and not built yet (`docs/COMMANDS.md` lists what works). It is paper and testnet only, and this build sends no order to a testnet either. Live trading is a compile-time feature that stays off.
 
 ## 2. Source of truth (read in this order)
 

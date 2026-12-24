@@ -12,22 +12,21 @@ use std::sync::{Arc, Mutex};
 
 use ap_api::ipc::{self, Client, Endpoint, Handler, RpcError};
 use ap_strategy::StrategyId;
+use ap_strategy::dsl::{SUPPORTED_YAML_PREDICATES, parse_and_validate_yaml_strategy};
 use serde_json::{Value, json};
 
-use support::{Host, data, endpoint, failure, hermes, planned_for_reading};
+use support::{Host, data, endpoint, failure, hermes, list_tools, planned_for_reading, repository};
 
 const VERSION: &str = "2025-11-25";
 
 /// The tools of the T0 row that do not exist yet. Each slice of `M-02` takes some away.
-const MISSING: [&str; 9] = [
+const MISSING: [&str; 7] = [
     "market_quote",
     "market_bars",
     "research_backtest",
     "research_walk_forward",
     "research_cpcv",
     "research_reality_check",
-    "strategy_validate",
-    "strategy_explain",
     "audit_query",
 ];
 
@@ -129,9 +128,26 @@ fn working(method: &str, _params: &Value) -> Result<Value, RpcError> {
 fn smallest(tool: &str) -> Value {
     match tool {
         "strategy_get" => json!({ "id": "ema_crossover" }),
+        "strategy_validate" | "strategy_explain" => json!({ "source": WRITTEN }),
         _ => json!({}),
     }
 }
+
+/// A strategy as a language model could write it. The program does not know
+/// `timeframe`, and it reads conditions in any case and with any spaces.
+const WRITTEN: &str = "\
+name: Pullback
+timeframe: 4h
+entry:
+  conditions:
+    - supertrend_up
+    - RSI_14  <=  40.5
+exit:
+  conditions: [close > bb_upper, macd_hist < -1]
+risk:
+  stop_loss_atr_multiplier: 9
+  leverage: 3
+";
 
 /// The list of the plan, the tools of the server and those that are missing are one
 /// inventory. A tool that nobody planned, or that was forgotten, shows here.
@@ -173,7 +189,8 @@ async fn capabilities_name_the_tools_and_promise_no_more() {
         })
         .collect();
     assert_eq!(listed, tools, "the same list as `tools/list`");
-    assert_eq!(said["limits"]["rows"], 200);
+    let limits = json!({ "rows": 200, "answerBytes": 1_048_576, "daemonSeconds": 5 });
+    assert_eq!(said["limits"], limits);
 }
 
 /// The pages of a list follow each other without a gap or a double, and the same
@@ -266,6 +283,180 @@ async fn a_strategy_is_described_as_the_registry_has_it() {
             assert_eq!(parameter["default"], spec.default, "{said}");
             assert_eq!(parameter["summary"], spec.summary, "{said}");
         }
+    }
+}
+
+/// A strategy text gets the verdict of `algopal strategy validate`: a wrong one is an
+/// answer and not a failure of the tool.
+#[tokio::test]
+async fn a_strategy_text_is_checked_as_the_program_checks_it() {
+    let endpoint = endpoint("validate");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let folder = repository().join("fixtures/golden/dsl/inputs");
+    let (mut good, mut bad) = (0, 0);
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        if source.chars().count() > 6_000 {
+            continue;
+        }
+        let ask = json!({ "source": source });
+        let answer = host.call("strategy_validate", ask).await;
+        let said = data(&answer);
+        let known = parse_and_validate_yaml_strategy(&source);
+        let expected = json!({
+            "valid": known.valid, "errorCount": known.errors.len(), "errors": known.errors,
+            "strategy": known.strategy, "riskHasEffect": false,
+        });
+        assert_eq!(said, &expected, "{path:?}");
+        if known.valid {
+            good += 1;
+        } else {
+            bad += 1;
+        }
+    }
+    assert_eq!((good, bad), (13, 6), "the files of the fixtures");
+    let asked = daemon.asked();
+    assert_eq!(asked.len(), 19, "one question for access, each time");
+    assert!(asked.iter().all(|(method, _)| method == "system.health"));
+
+    // What the program understood, and not what was written.
+    let answer = host
+        .call("strategy_validate", json!({ "source": WRITTEN }))
+        .await;
+    let read = &data(&answer)["strategy"];
+    assert_eq!(read["entryConditions"][1], "rsi_14 <= 40.5", "{read}");
+    assert_eq!(read["stopLossAtrMult"], 5.0, "{read}");
+    assert_eq!(read["warnings"].as_array().unwrap().len(), 1, "{read}");
+    assert!(!answer.to_string().contains("4h"), "{answer}");
+
+    // Many mistakes do not make a long answer.
+    let many = format!("name: x\nentry: {{conditions: [{}]}}\n", "a, ".repeat(900));
+    let answer = host
+        .call("strategy_validate", json!({ "source": many }))
+        .await;
+    let said = data(&answer);
+    assert_eq!(said["errorCount"], 901, "{said}");
+    assert_eq!(said["errors"].as_array().unwrap().len(), 20, "{said}");
+    assert_eq!(said["strategy"], Value::Null, "{said}");
+}
+
+/// A host learns the language from the schema, so all of it has to be there.
+#[tokio::test]
+async fn the_schema_teaches_the_conditions() {
+    let mut host = Host::greeted(endpoint("language"), VERSION).await;
+    let answer = host.ask(list_tools()).await;
+    let tools = answer["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|it| it["name"] == "strategy_validate");
+    let source = &tool.expect("the tool")["inputSchema"]["properties"]["source"];
+    assert_eq!(source["maxLength"], 6_000, "{source}");
+    let words = source["description"].as_str().unwrap();
+    for predicate in SUPPORTED_YAML_PREDICATES {
+        let left = predicate.split(' ').next().unwrap();
+        let metric = words.contains(&format!("`{left}`"));
+        assert!(
+            metric || words.contains(&format!("`{predicate}`")),
+            "{predicate}: {words}"
+        );
+    }
+}
+
+/// What a strategy text does, in words that hold for the program as it is.
+#[tokio::test]
+async fn a_strategy_text_is_explained() {
+    let endpoint = endpoint("explain");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let answer = host
+        .call("strategy_explain", json!({ "source": WRITTEN }))
+        .await;
+    let said = data(&answer);
+    assert_eq!(said["name"], "Pullback", "{said}");
+    let entry = json!({
+        "signal": "BUY", "when": "all",
+        "conditions": [
+            {
+                "condition": "supertrend_up",
+                "meaning": "the Supertrend (10 bars, 3 average true ranges) points up",
+            },
+            {
+                "condition": "rsi_14 <= 40.5",
+                "meaning": "the relative strength index over 14 bars (0 to 100) is at most 40.5",
+            },
+        ],
+    });
+    assert_eq!(said["entry"], entry, "{said}");
+    let exit = json!({
+        "signal": "SELL", "when": "any",
+        "conditions": [
+            {
+                "condition": "close > bb_upper",
+                "meaning": "the close is above the upper Bollinger band (the average of 20 \
+                            closes plus 2 standard deviations)",
+            },
+            {
+                "condition": "macd_hist < -1",
+                "meaning": "the MACD histogram (12, 26, 9), in units of the price, is below -1",
+            },
+        ],
+    });
+    assert_eq!(said["exit"], exit, "{said}");
+    let rules = said["rules"].as_array().unwrap();
+    assert!(rules.iter().all(Value::is_string), "{said}");
+    let rules = said["rules"].to_string();
+    for fact in [
+        "SELL wins",
+        "25 loaded bars",
+        "shadow",
+        "`risk`",
+        "next bar",
+    ] {
+        assert!(rules.contains(fact), "{fact}: {rules}");
+    }
+    assert_eq!(
+        daemon.asked(),
+        [("system.health".to_owned(), json!({}))],
+        "one question for access"
+    );
+
+    // What cannot be read cannot be explained, and nobody has to ask the daemon for that.
+    let wrong = "name: x\nentry:\n  conditions: [go_up]\n";
+    let answer = host
+        .call("strategy_explain", json!({ "source": wrong }))
+        .await;
+    let said = failure(&answer);
+    assert!(said.starts_with("VALIDATION_ERROR: "), "{said}");
+    assert!(said.contains("2 problems"), "{said}");
+    assert!(said.contains("`strategy_validate`"), "{said}");
+    assert_eq!(daemon.asked(), []);
+}
+
+/// A short text can stand for a long one: here one condition of 4,500 digits, 230 times.
+/// An answer to a host is never longer than a line of a host may be.
+#[tokio::test]
+async fn an_answer_that_is_too_long_is_refused() {
+    let endpoint = endpoint("too-long");
+    Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let digits = "0".repeat(4_500);
+    let again = "*a,".repeat(230);
+    let source = format!(
+        "name: long\nentry: {{conditions: [&a rsi_14 > 1{digits}, {again}]}}\n\
+         exit: {{conditions: [supertrend_down]}}\n"
+    );
+    assert!(parse_and_validate_yaml_strategy(&source).valid);
+    for tool in ["strategy_validate", "strategy_explain"] {
+        let answer = host.call(tool, json!({ "source": source })).await;
+        let said = failure(&answer);
+        assert!(said.starts_with("VALIDATION_ERROR: "), "{tool}: {said}");
+        assert!(said.contains("1048576"), "{tool}: {said}");
+        assert!(answer.to_string().len() < 600, "{tool}");
+        // The connection goes on.
+        assert_eq!(
+            data(&host.call("daemon_health", json!({})).await)["ok"],
+            true
+        );
     }
 }
 
@@ -366,6 +557,18 @@ async fn arguments_that_do_not_fit_do_not_reach_the_daemon() {
             "cursor",
         ),
         ("portfolio_state", json!({ "book": "MANUAL" }), "`book`"),
+        ("strategy_validate", json!({}), "`source` is missing"),
+        (
+            "strategy_validate",
+            json!({ "source": ["name: x"] }),
+            "a text",
+        ),
+        ("strategy_explain", json!({ "file": "C:/x.yaml" }), "`file`"),
+        (
+            "strategy_explain",
+            json!({ "source": "x".repeat(6_001) }),
+            "at most 6000 characters",
+        ),
     ];
     for limit in [
         json!(0),

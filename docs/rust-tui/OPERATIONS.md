@@ -544,8 +544,9 @@ Nobody has access until you give it:
 
 The host then has the tools that [COMMANDS.md](../COMMANDS.md#mcp-tools-and-plugin-kinds)
 lists. They give the health of the daemon, the paper account with its positions, orders
-and fills, the risk limits, and the built-in strategies. They read and change nothing. What
-the host does with the answers is not up to Algo Pal: see [PRIVACY.md](../PRIVACY.md).
+and fills, the risk limits, and the built-in strategies, and they check and explain a
+strategy that the host sends as text. They read and change nothing. What the host does with
+the answers is not up to Algo Pal: see [PRIVACY.md](../PRIVACY.md).
 
 **An update can bring more tools that read, and every client that you let in before can use
 them.** Look at `algopal mcp clients list` after an update, and take the access of a client
@@ -567,7 +568,8 @@ away that should not see the account.
 - A tool answers `DAEMON_UNAVAILABLE` when no daemon runs or it does not answer within
   5 seconds, and `FORBIDDEN_TIER` when the client has no access (any more). It works
   again without a new start of the host once the daemon runs or the access is back.
-  `VALIDATION_ERROR` means that the host sent a wrong argument, and says which one.
+  `VALIDATION_ERROR` means that the host sent a wrong argument, and says which one, or that
+  the answer would have more than 1 MiB.
 - The host says that the server ended at once? Run the same command in a terminal: it
   prints the reason, for example that nobody let the name in. `mcp.stdio = false` in the
   settings switches the server off for every host.

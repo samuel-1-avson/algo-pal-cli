@@ -53,7 +53,7 @@ pub const SUPPORTED_YAML_PREDICATES: &[&str] = &[
 ];
 
 /// Metrics the numeric comparison form accepts as its left-hand side.
-pub(super) const NUMERIC_METRICS: &[&str] = &[
+pub const NUMERIC_METRICS: &[&str] = &[
     "rsi_14",
     "adx_14",
     "stoch_k",

@@ -490,4 +490,74 @@ mod tests {
         assert_eq!(score.slippage.cost_usd, Decimal::from(3));
         assert_eq!(score.equity_usd, Some("100192.9988".parse().unwrap()));
     }
+
+    /// The tools `strategy_validate` and `strategy_explain` of the MCP server tell a
+    /// language model that `risk` in the text of a strategy has no effect. Whoever gives
+    /// it one has to change these words too (`crates/ap-mcp/src/strategy_text.rs`).
+    #[test]
+    fn a_trial_takes_size_and_stop_from_the_bot_and_not_from_the_text() {
+        let registry = InstrumentRegistry::load().unwrap();
+        let market = Market {
+            instrument: registry.get("BTC/USD").unwrap(),
+            multiplier: Decimal::ONE,
+        };
+        let bot = BotId::from_timestamp(Timestamp::UNIX_EPOCH, 1).unwrap();
+        let mut spec = BotSpec::new(
+            bot,
+            "test",
+            "BTC/USD",
+            Timeframe::M1,
+            StrategyId::EmaCrossover,
+            "1".parse().unwrap(),
+        );
+        let draft = |name: &str, risk: &str| ShadowStrategy::Draft {
+            reference: format!("draft:{name}"),
+            source: format!(
+                "name: {name}\nentry:\n  conditions: [rsi_14 < 90]\nexit:\n  conditions: [rsi_14 > 99]\n{risk}"
+            ),
+        };
+        spec.shadow = vec![
+            draft("plain", ""),
+            draft(
+                "careful",
+                "risk:\n  risk_per_trade_percent: 0.1\n  stop_loss_atr_multiplier: 0.5\n  \
+                 take_profit_rr: 0.8\n  trailing_stop_atr_multiplier: 0.8\n  cooldown_bars: 12\n",
+            ),
+        ];
+        let mut arena = ShadowArena::new(&spec).unwrap().unwrap();
+        let mut candles = Vec::new();
+        // Down, with a rise in between, so that a stop or a target of the text would act.
+        for minute in 0..80_i64 {
+            let price = Price::new((10_050 - minute + 40 * (minute % 7)).into()).unwrap();
+            candles.push(Candle {
+                time: Timestamp::from_millisecond(minute * 60_000).unwrap(),
+                open: price,
+                high: price,
+                low: price,
+                close: price,
+                volume: "1".parse().unwrap(),
+                trades: Some(1),
+            });
+            let decision = BotDecision {
+                bot,
+                strategy: spec.strategy,
+                symbol: spec.symbol.clone(),
+                timeframe: spec.timeframe,
+                bar_time: candles[candles.len() - 1].time,
+                close: price,
+                signal: StrategySignal::Hold,
+                atr: Some(Decimal::TEN),
+            };
+            arena.observe(&spec, market, &candles, &decision, Some(Decimal::ZERO));
+        }
+        let scores = &arena.scoreboard.candidates;
+        let (plain, careful) = (&scores[0], &scores[1]);
+        assert!(
+            plain.slippage.fills > 0,
+            "a trial that trades nothing says nothing"
+        );
+        assert_eq!(plain.slippage.fills, careful.slippage.fills);
+        assert_eq!(plain.equity_usd, careful.equity_usd);
+        assert_eq!(plain.signal, careful.signal);
+    }
 }

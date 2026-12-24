@@ -70,6 +70,8 @@ Desktop notifications stay on your computer. The daemon shows them through the o
 
 The path of the ledger and the number of the account are not in it. The texts of alerts and faults are: they can name a bot, a symbol with a price, or a file, and with the file your user name.
 
+The program can also send the text of a strategy to have it checked or explained. That text stays in the memory of `mcp serve`: it is not stored, not written to a log, and not sent to the daemon. No tool reads the strategy files on your disk.
+
 An update can bring more tools that read, and a program that you let in before can use them. `algopal mcp clients list` shows who has access.
 
 ## What Algo Pal stores locally
