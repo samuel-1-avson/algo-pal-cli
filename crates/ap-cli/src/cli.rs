@@ -163,7 +163,7 @@ pub enum Command {
     Ask(AskArgs),
     /// Run agents and manage the approval queue (planned, not in this build).
     Agent(AgentArgs),
-    /// Serve or administer the MCP server (planned, not in this build).
+    /// Let programs with a language model read from the daemon (MCP).
     Mcp(McpArgs),
     /// Search, install, and inspect WASM plugins (planned, not in this build).
     Plugin(PluginArgs),
@@ -1230,24 +1230,38 @@ pub struct McpArgs {
     pub command: McpCommand,
 }
 
+impl McpArgs {
+    /// Whether this is the server, whose standard output belongs to its host.
+    #[must_use]
+    pub const fn serves(&self) -> bool {
+        matches!(self.command, McpCommand::Serve(_))
+    }
+}
+
 /// MCP actions.
 #[derive(Debug, Subcommand)]
 pub enum McpCommand {
-    /// Serve the MCP server (planned, not in this build).
+    /// Let an MCP host, such as Claude Code, ask the daemon. The host starts this.
     Serve(McpServeArgs),
     /// Decide which MCP clients may read from the daemon.
     Clients(McpClientsArgs),
 }
 
-/// Transport options of `mcp serve`.
+/// Options of `mcp serve`.
 #[derive(Debug, Args)]
 pub struct McpServeArgs {
+    /// Name of the client. Let it in first with `algopal mcp clients grant <NAME>`.
+    #[arg(long, value_name = "NAME")]
+    pub client: String,
     /// Serve over stdio (the default when no transport is given).
     #[arg(long, conflicts_with = "http")]
     pub stdio: bool,
-    /// Serve HTTP on a loopback address, for example `127.0.0.1:7878`.
+    /// Serve HTTP on a loopback address (planned, not in this build).
     #[arg(long, value_name = "ADDR")]
     pub http: Option<String>,
+    /// Ledger whose daemon to ask (defaults to the configured data directory).
+    #[arg(long)]
+    pub store: Option<PathBuf>,
 }
 
 /// `algopal mcp clients <action>`.
@@ -1930,8 +1944,8 @@ mod tests {
             &["agent", "run", "daily-brief"],
             &["agent", "approvals"],
             &["agent", "approve", "01J0APPROVAL"],
-            &["mcp", "serve", "--stdio"],
-            &["mcp", "serve", "--http", "127.0.0.1:7878"],
+            &["mcp", "serve", "--stdio", "--client", "hermes"],
+            &["mcp", "serve", "--client", "hermes", "--store", "l.sqlite"],
             &["mcp", "clients", "list"],
             &["mcp", "clients", "grant", "hermes"],
             &["mcp", "clients", "revoke", "hermes"],

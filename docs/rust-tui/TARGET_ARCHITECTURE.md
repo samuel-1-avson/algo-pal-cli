@@ -556,7 +556,7 @@ sequenceDiagram
 
 | Transport | Use | Defaults |
 | --- | --- | --- |
-| **stdio** | Local agent hosts spawn `algopal mcp serve --stdio` | On. Inherits the user's daemon socket. Client identity comes from the `--client` flag plus a token in the keyring |
+| **stdio** | Local agent hosts spawn `algopal mcp serve --stdio` | On. Inherits the user's daemon socket. Client identity comes from the `--client` flag plus a key file of its own, after the owner let the name in (`D-197`) |
 | **Streamable HTTP** | Remote agents (for example Hermes on another machine), multiple clients | Off. Binds `127.0.0.1`. Bearer token or OAuth 2.1. Expose remotely only through an SSH tunnel or reverse proxy with TLS |
 
 **Tool catalog** (the same registry the internal agents use; each tool declares a tier and MCP annotations such as `readOnlyHint`, `destructiveHint`, and `idempotentHint`):

@@ -1,0 +1,25 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "daemon_health",
+        "title": "Health of the daemon",
+        "description": "Says how the local Algo Pal daemon is: how long it runs, its price feed, its trading loop, its ledger file and the alerts that need the owner. Trading is on paper only. Times are Unix milliseconds. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      }
+    ]
+  }
+}

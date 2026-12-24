@@ -7,7 +7,7 @@
 //! ```json
 //! {"schema":"algopal.cli.v1","command":"config path","status":"ok","ok":true,"data":{...}}
 //! {"schema":"algopal.cli.v1","command":"order preview","status":"blocked","ok":false,"data":{...}}
-//! {"schema":"algopal.cli.v1","command":"mcp serve","status":"unimplemented","ok":false,"availableIn":"Phase 7","error":{...}}
+//! {"schema":"algopal.cli.v1","command":"plugin list","status":"unimplemented","ok":false,"availableIn":"Phase 7","error":{...}}
 //! {"schema":"algopal.cli.v1","command":"config validate","status":"error","ok":false,"error":{"kind":"validation","field":"mode","message":"..."}}
 //! ```
 //!
@@ -286,10 +286,10 @@ mod tests {
 
     #[test]
     fn a_planned_command_says_that_it_does_nothing() {
-        let text = render(false, "mcp serve", Outcome::Stub { phase: Some(7) });
+        let text = render(false, "plugin list", Outcome::Stub { phase: Some(7) });
         assert_eq!(
             text,
-            "mcp serve is planned for Phase 7. It does nothing in this build.\n"
+            "plugin list is planned for Phase 7. It does nothing in this build.\n"
         );
 
         let text = render(false, "config edit", Outcome::Stub { phase: None });
@@ -301,18 +301,18 @@ mod tests {
 
     #[test]
     fn stub_reports_unimplemented_and_not_ok_in_json_mode() {
-        let text = render(true, "mcp serve", Outcome::Stub { phase: Some(7) });
+        let text = render(true, "plugin list", Outcome::Stub { phase: Some(7) });
         let value: Value = serde_json::from_str(text.trim()).unwrap();
 
         assert_eq!(value["schema"], SCHEMA);
-        assert_eq!(value["command"], "mcp serve");
+        assert_eq!(value["command"], "plugin list");
         assert_eq!(value["status"], "unimplemented");
         assert_eq!(value["availableIn"], "Phase 7");
         assert_eq!(value["ok"], false, "a stub must never report success");
         assert_eq!(value["error"]["kind"], "unimplemented");
         assert_eq!(
             value["error"]["message"],
-            "mcp serve is planned for Phase 7. It does nothing in this build."
+            "plugin list is planned for Phase 7. It does nothing in this build."
         );
         assert!(value.get("data").is_none());
 

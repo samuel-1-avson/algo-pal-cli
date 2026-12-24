@@ -130,7 +130,6 @@ const NO_WEEK_YET: &str = "A run of seven days has not been completed yet";
 const NEEDS_HISTORY: &str = "Needs stored prices: run `data backfill` first";
 const NO_DAEMON: &str = "Run it while no daemon runs";
 const WITH_AGENTS: &str = "Comes with the embedded agent";
-const WITH_MCP: &str = "Comes with the MCP server";
 const WITH_PLUGINS: &str = "Comes with plugins";
 
 /// Every command, in the order of the help text.
@@ -222,11 +221,11 @@ const REVIEWED: [Row; 98] = [
     row("agent run", Network::No, "daily-brief").planned(WITH_AGENTS),
     row("agent approvals", Network::No, "").planned(WITH_AGENTS),
     row("agent approve", Network::No, "x").planned(WITH_AGENTS),
-    row("mcp serve", Network::No, "").planned(WITH_MCP),
-    row("mcp clients list", Network::No, ""),
-    row("mcp clients grant", Network::No, "x").experimental(
-        "Nothing uses the access yet: the MCP server, `mcp serve`, is planned",
+    row("mcp serve", Network::No, "--client x").experimental(
+        "One tool so far, which only reads. The program that starts it can pass on what it reads: see [PRIVACY.md](PRIVACY.md)",
     ),
+    row("mcp clients list", Network::No, ""),
+    row("mcp clients grant", Network::No, "x"),
     row("mcp clients revoke", Network::No, "x"),
     row("plugin search", Network::No, "x").planned(WITH_PLUGINS),
     row("plugin install", Network::No, "x").planned(WITH_PLUGINS),
@@ -279,13 +278,15 @@ const TAIL: &str = "
 | `--mode testnet`, `--mode live` | Refused in front of every command: this build trades on paper only |
 | `--provider yahoo` | Refused: the source is unofficial and not compiled into this build |
 | `order preview` with `--type stop` | Refused: this command takes market and limit orders |
+| `mcp serve` with `--http` | Refused: the server speaks over the standard input and output only |
 
 ## MCP tools and plugin kinds
 
-Neither exists yet. The [implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md)
-has the one list of the 21 planned MCP tools (section 9.1) and of the six planned
-kinds of plugin (section 9.5). When their schemas exist, this file will list them
-from the schemas.
+One MCP tool exists: `daemon_health`, which reads the state of the running daemon. The
+[implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md) has the one list of
+the 21 planned tools (section 9.1), and of the six planned kinds of plugin (section
+9.5), of which none exists yet. When there are more, this file will list them from
+their schemas.
 ";
 
 /// The part of the file for each status.

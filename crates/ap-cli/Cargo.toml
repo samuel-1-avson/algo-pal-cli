@@ -18,6 +18,7 @@ ap-core = { path = "../ap-core" }
 ap-engine = { path = "../ap-engine" }
 ap-config = { path = "../ap-config" }
 ap-data = { path = "../ap-data" }
+ap-mcp = { path = "../ap-mcp" }
 ap-risk = { path = "../ap-risk" }
 ap-oms = { path = "../ap-oms" }
 ap-store = { path = "../ap-store" }

@@ -1,8 +1,9 @@
 //! Algo Pal's `algopal` binary.
 //!
-//! A bare start, `tui` and `live` open the app here; every other command goes to
-//! [`commands::dispatch`]. `docs/COMMANDS.md` says what works, what is only planned
-//! and what each command sends over the network, and `public_docs` checks it.
+//! A bare start, `tui` and `live` open the app here, and `mcp serve` starts the MCP
+//! server; every other command goes to [`commands::dispatch`]. `docs/COMMANDS.md` says
+//! what works, what is only planned and what each command sends over the network, and
+//! `public_docs` checks it.
 
 mod cli;
 mod commands;
@@ -27,7 +28,7 @@ use ap_tui::{
 };
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 
-use crate::cli::{Cli, Command, LiveArgs, ModeChoice, TuiArgs};
+use crate::cli::{Cli, Command, LiveArgs, McpArgs, McpCommand, ModeChoice, TuiArgs};
 use crate::error::CliError;
 use crate::output::Output;
 
@@ -60,6 +61,7 @@ fn run() -> anyhow::Result<ExitCode> {
 
     let command_name = command_path(&matches);
     let cli = Cli::from_arg_matches(&matches)?;
+    let serves_mcp = matches!(&cli.command, Some(Command::Mcp(args)) if args.serves());
 
     let refusal = if cli.mode != ModeChoice::Paper {
         // Paper only: the mode flag exists so an explicit `--mode live` is refused
@@ -89,8 +91,10 @@ fn run() -> anyhow::Result<ExitCode> {
         commands::settle_installation().err().filter(|_| !stops)
     };
     if let Some(error) = refusal {
+        // An MCP host expects the protocol on the standard output and nothing else.
+        let json = cli.json && !serves_mcp;
         let stdout = std::io::stdout();
-        let mut out = Output::new(cli.json, Box::new(stdout.lock()));
+        let mut out = Output::new(json, Box::new(stdout.lock()));
         out.fail(&command_name, &error)?;
         return Ok(ExitCode::FAILURE);
     }
@@ -115,6 +119,13 @@ fn run() -> anyhow::Result<ExitCode> {
         }
         Some(Command::Tui(args)) => launch_tui_from_args(cli.plain, &args),
         Some(Command::Live(args)) => launch_live_from_args(cli.plain, &args, cli.universe),
+        // Not with the others: they hold the standard output while they run.
+        Some(Command::Mcp(McpArgs {
+            command: McpCommand::Serve(args),
+        })) => {
+            commands::serve_mcp(&args)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Some(other) => {
             let stdout = std::io::stdout();
             let mut out = Output::new(cli.json, Box::new(stdout.lock()));

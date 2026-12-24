@@ -1,32 +1,95 @@
-//! `algopal mcp ...`: which MCP clients may ask the daemon. The server itself,
-//! `mcp serve`, is not built yet.
+//! `algopal mcp ...`: which MCP clients may ask the daemon, and the server through
+//! which they ask.
 //!
 //! An MCP client is a program that a language model controls. The owner lets it in by
-//! name (D-197); nobody has access by default, and access is reading only. These
-//! commands change the list beside the ledger and then wait for the running daemon to
-//! follow it, because that is when a client really gets or loses its key.
+//! name (D-197); nobody has access by default, and access is reading only. `mcp clients`
+//! changes the list beside the ledger and then waits for the running daemon to follow
+//! it, because that is when a client really gets or loses its key. `mcp serve` is what
+//! such a program starts; the server itself is the crate `ap-mcp`.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ap_api::McpName;
 use ap_api::ipc::{self, Client, Endpoint};
+use ap_config::logging::{LoggingConfig, init_logging};
+use ap_config::{AppPaths, load};
+use ap_mcp::Server;
 use serde_json::json;
 
-use crate::cli::{McpArgs, McpClientsCommand, McpCommand};
+use crate::cli::{McpArgs, McpClientsCommand, McpCommand, McpServeArgs};
 use crate::error::{CliError, ErrorKind};
 use crate::output::Output;
 
+use super::Dispatched;
 use super::ledger::{EXIT_STATE, now_ms, path_text, resolve_store_path};
 use super::mcp_file::{Grant, McpFile};
-use super::{Dispatched, phase};
+
+/// What the server logs: its own lines, and what goes wrong elsewhere. The MCP library
+/// logs whole messages of the host below that.
+const SERVER_LOG: &str = "warn,ap_mcp=info";
 
 /// How long a command waits for the daemon to follow a change, and how often it looks.
 /// The daemon looks once a second.
 const FOLLOW_TIMEOUT: Duration = Duration::from_secs(5);
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Run an `mcp` subcommand.
+/// Runs the MCP server until the host that started it ends the connection.
+///
+/// `main` calls this, not [`run`]: an [`Output`] holds the standard output for as long
+/// as its command runs, and the server writes its answers there on another thread.
+///
+/// It needs no daemon to start, because hosts start it at any time. A call then says
+/// that there is no daemon.
+///
+/// # Errors
+///
+/// Returns a [`CliError`] when the settings switch the server off, when the owner did
+/// not let the client in, and when the connection breaks.
+pub fn serve(args: &McpServeArgs) -> Result<(), CliError> {
+    if args.http.is_some() {
+        return Err(CliError::validation(
+            "http",
+            "MCP over HTTP is planned, not in this build; use --stdio",
+        ));
+    }
+    let name = parse_name("client", &args.client)?;
+    if !load(&AppPaths::discover()?)?.mcp.stdio {
+        return Err(CliError::validation(
+            "mcp.stdio",
+            "the MCP server is switched off in the settings",
+        ));
+    }
+    let ledger = resolve_store_path(args.store.as_deref())?;
+    let clients = McpFile::beside_ledger(&ledger).read()?;
+    let Some(grant) = clients.iter().find(|grant| grant.name == name) else {
+        return Err(CliError::validation(
+            "client",
+            format!(
+                "{name} has no access to {}. The owner of this computer lets it in with \
+                 `algopal mcp clients grant {name}`",
+                path_text(&ledger)
+            ),
+        ));
+    };
+
+    let _logging = init_logging(&LoggingConfig {
+        level: SERVER_LOG.to_owned(),
+        file_enabled: false,
+        ..LoggingConfig::default()
+    })
+    .map_err(|error| CliError::new(ErrorKind::Config, error.to_string()))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let server = Server::new(Endpoint::for_store(&ledger), grant.client());
+    let ended = runtime.block_on(server.run_stdio());
+    // A thread that still reads the standard input cannot be stopped. Do not wait for it.
+    runtime.shutdown_background();
+    ended.map_err(|error| CliError::new(ErrorKind::Output, error.to_string()))
+}
+
+/// Run an `mcp clients` subcommand.
 ///
 /// # Errors
 ///
@@ -34,7 +97,10 @@ const FOLLOW_INTERVAL: Duration = Duration::from_millis(50);
 /// when the list cannot be read or written.
 pub fn run(args: &McpArgs, out: &mut Output) -> Result<Dispatched, CliError> {
     let McpCommand::Clients(clients) = &args.command else {
-        return Ok(Dispatched::stub(phase::MCP));
+        return Err(CliError::new(
+            ErrorKind::Config,
+            "internal: the MCP server is not started here",
+        ));
     };
     let ledger = resolve_store_path(clients.store.as_deref())?;
     match &clients.command {
@@ -67,7 +133,8 @@ fn list(ledger: &Path, out: &mut Output) -> Result<Dispatched, CliError> {
 }
 
 fn grant(ledger: &Path, name: &str, out: &mut Output) -> Result<Dispatched, CliError> {
-    let (grant, new) = McpFile::beside_ledger(ledger).grant(parse_name(name)?, now_ms())?;
+    let name = parse_name("name", name)?;
+    let (grant, new) = McpFile::beside_ledger(ledger).grant(name, now_ms())?;
     out.text(&if new {
         format!(
             "{} may read what the daemon of {} knows, and nothing else. Take it back with \
@@ -95,7 +162,7 @@ fn grant(ledger: &Path, name: &str, out: &mut Output) -> Result<Dispatched, CliE
 }
 
 fn revoke(ledger: &Path, name: &str, out: &mut Output) -> Result<Dispatched, CliError> {
-    let gone = McpFile::beside_ledger(ledger).revoke(parse_name(name)?)?;
+    let gone = McpFile::beside_ledger(ledger).revoke(parse_name("name", name)?)?;
     let follows = daemon_follows(ledger, &gone, false);
     if follows == Some(false) {
         return Ok(Dispatched::failure(
@@ -117,9 +184,10 @@ fn revoke(ledger: &Path, name: &str, out: &mut Output) -> Result<Dispatched, Cli
     })))
 }
 
-fn parse_name(name: &str) -> Result<McpName, CliError> {
+/// The name that was given as `argument`.
+fn parse_name(argument: &str, name: &str) -> Result<McpName, CliError> {
     name.parse()
-        .map_err(|error: ap_api::InvalidMcpName| CliError::validation("name", error.to_string()))
+        .map_err(|error: ap_api::InvalidMcpName| CliError::validation(argument, error.to_string()))
 }
 
 /// Whether the running daemon has a key for this client now, or none, as `wanted`.

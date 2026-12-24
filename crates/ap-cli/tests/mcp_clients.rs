@@ -1,5 +1,5 @@
 //! M-01: the owner decides which MCP clients may talk to the daemon, and such a
-//! client only reads.
+//! client only reads. `algopal mcp serve` is how it asks.
 //!
 //! Every test runs the real binary with `ALGOPAL_*_DIR` pointed at a private
 //! temporary directory, so the suite never touches the operator's ledger.
@@ -8,10 +8,13 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ap_api::ipc::{self, Client, Endpoint, Handler, IpcError, McpClient, RpcError};
@@ -409,6 +412,298 @@ fn a_revoke_that_the_daemon_does_not_follow_is_a_failure() {
     assert_eq!(ignored["daemonFollows"], false, "{ignored}");
     stop.notify_one();
     daemon.join().unwrap();
+}
+
+/// A process that does not outlive its test, whatever happens to that.
+struct Started(Child);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `algopal mcp serve`, started the way an MCP host does it.
+struct Host {
+    child: Started,
+    input: ChildStdin,
+    lines: Receiver<String>,
+    errors: JoinHandle<String>,
+}
+
+impl Host {
+    fn start(sandbox: &Sandbox, args: &[&str]) -> Self {
+        let mut child = sandbox
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (send, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in output.lines() {
+                let _ = send.send(line.unwrap());
+            }
+        });
+        let mut stderr = child.stderr.take().unwrap();
+        let errors = std::thread::spawn(move || {
+            let mut said = String::new();
+            stderr.read_to_string(&mut said).unwrap();
+            said
+        });
+        Self {
+            input: child.stdin.take().unwrap(),
+            child: Started(child),
+            lines,
+            errors,
+        }
+    }
+
+    /// Starts a server for hermes and greets it.
+    fn greeted(sandbox: &Sandbox, version: &str) -> Self {
+        let serve = ["mcp", "serve", "--stdio", "--client", "hermes"];
+        let mut host = Self::start(sandbox, &serve);
+        let greeting = host.ask(
+            "initialize",
+            &json!({
+                "protocolVersion": version, "capabilities": {},
+                "clientInfo": { "name": "test-host", "version": "1" },
+            }),
+        );
+        assert_eq!(greeting["result"]["protocolVersion"], version, "{greeting}");
+        host.tell(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        host
+    }
+
+    fn tell(&mut self, message: &Value) {
+        writeln!(self.input, "{message}").unwrap();
+        self.input.flush().unwrap();
+    }
+
+    /// Sends one request. The next line has to be its answer: nothing else may be on
+    /// the standard output of the server.
+    fn ask(&mut self, method: &str, params: &Value) -> Value {
+        self.tell(&json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params }));
+        let line = self
+            .lines
+            .recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| panic!("no answer to {method}"));
+        let answer: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line}"));
+        assert_eq!(answer["jsonrpc"], "2.0", "{answer}");
+        assert_eq!(answer["id"], 2, "{answer}");
+        answer
+    }
+
+    fn health(&mut self) -> Value {
+        let call = json!({ "name": "daemon_health", "arguments": {} });
+        self.ask("tools/call", &call)["result"].clone()
+    }
+
+    /// What the tool said when it did not work.
+    fn refusal(&mut self) -> String {
+        let result = self.health();
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    /// Ends the connection. Returns the exit status and what the server logged.
+    fn end(self) -> (Option<i32>, String) {
+        let Self {
+            mut child,
+            input,
+            lines,
+            errors,
+        } = self;
+        drop(input);
+        let mut status = None;
+        let ended = wait_until(|| {
+            status = child.0.try_wait().unwrap();
+            status.is_some()
+        });
+        drop(child);
+        let said = errors.join().unwrap();
+        assert!(ended, "the server goes on without a host: {said}");
+        let left: Vec<String> = lines.iter().collect();
+        assert!(left.is_empty(), "more than the answers: {left:?}");
+        (status.unwrap().code(), said)
+    }
+}
+
+/// The whole of it: a host starts the server, sees one tool, reads the health of the
+/// daemon with it, and nothing changes.
+#[test]
+fn an_mcp_host_reads_the_health_of_the_daemon_and_changes_nothing() {
+    let recorded = include_str!("../../ap-mcp/tests/golden/tools_list.response.json");
+    let recorded: Value = serde_json::from_str(recorded).unwrap();
+    let mut sandbox = Sandbox::new("serve");
+    sandbox.start_daemon();
+    let marked = sandbox.run(&["mark", "set", "BTC", "60000"]);
+    assert!(marked.status.success(), "{}", text(&marked));
+    sandbox.grant("hermes");
+    let entries = || sandbox.data(&["audit", "verify"])["checked"].clone();
+    let before = entries();
+
+    for version in ["2025-06-18", "2025-11-25"] {
+        let mut host = Host::greeted(&sandbox, version);
+        let tools = host.ask("tools/list", &json!({}));
+        assert_eq!(tools, recorded, "the program lists what is recorded");
+
+        let health = host.health();
+        assert_eq!(health["isError"], false, "{health}");
+        let data = &health["structuredContent"];
+        assert_eq!(data["ok"], true, "{health}");
+        assert_eq!(data["version"], env!("CARGO_PKG_VERSION"), "{health}");
+        assert!(data["uptimeMs"].is_u64(), "{health}");
+        assert!(data["alerts"].is_array(), "{health}");
+        assert!(!health.to_string().contains("ledger.sqlite"), "{health}");
+
+        let (exit, said) = host.end();
+        assert_eq!(exit, Some(0), "{said}");
+        let calls: Vec<&str> = said.lines().filter(|it| it.contains("mcp tool")).collect();
+        assert_eq!(calls.len(), 1, "one line for one call: {said}");
+        for field in [
+            "mcp_client=hermes",
+            "tool=\"daemon_health\"",
+            "tier=\"T0\"",
+            "duration_ms=",
+            "status=\"ok\"",
+        ] {
+            assert!(calls[0].contains(field), "{field}: {said}");
+        }
+    }
+    assert_eq!(entries(), before, "nothing was written to the ledger");
+
+    let log = sandbox.log();
+    let asked: Vec<&str> = log
+        .lines()
+        .filter(|it| it.contains("mcp request"))
+        .collect();
+    assert_eq!(asked.len(), 2, "the daemon knows who asked: {log}");
+    assert!(
+        asked.iter().all(|line| line.contains("hermes")
+            && line.contains("system.health")
+            && line.contains("ok")),
+        "{asked:#?}"
+    );
+}
+
+/// A server without a daemon, and one whose client is shut out, say so for each call.
+/// They work again when the daemon or the access is back.
+#[test]
+fn a_server_that_cannot_ask_says_why() {
+    let mut sandbox = Sandbox::new("why");
+    sandbox.grant("hermes");
+    let mut host = Host::greeted(&sandbox, "2025-11-25");
+    let said = host.refusal();
+    assert!(said.starts_with("DAEMON_UNAVAILABLE: "), "{said}");
+
+    sandbox.start_daemon();
+    let health = host.health();
+    assert_eq!(health["isError"], false, "{health}");
+
+    sandbox.data(&["mcp", "clients", "revoke", "hermes"]);
+    let said = host.refusal();
+    assert!(said.starts_with("FORBIDDEN_TIER: "), "{said}");
+    assert!(said.contains("mcp clients grant hermes"), "{said}");
+    let key = "mcp-hermes.token";
+    assert!(!said.contains(key), "a path is not for the host: {said}");
+
+    sandbox.grant("hermes");
+    let health = host.health();
+    assert_eq!(health["isError"], false, "{health}");
+
+    let (exit, said) = host.end();
+    assert_eq!(exit, Some(0), "{said}");
+    for status in ["DAEMON_UNAVAILABLE", "FORBIDDEN_TIER"] {
+        assert!(said.contains(&format!("status=\"{status}\"")), "{said}");
+    }
+    let refused = said.lines().find(|line| line.contains("FORBIDDEN_TIER"));
+    assert!(refused.unwrap().contains(key), "it is for the log: {said}");
+}
+
+/// A server that nobody let in, or that is asked for something it cannot do, does not
+/// start. It says why on the standard error and never on the standard output, where
+/// a host expects the protocol, also with `--json`.
+#[test]
+fn a_server_without_access_does_not_start() {
+    let sandbox = Sandbox::new("closed");
+    sandbox.grant("claude-code");
+    let refused = |mut command: Command, reason: &str| {
+        let output = command.stdin(Stdio::null()).output().unwrap();
+        let said = text(&output);
+        assert!(!output.status.success(), "{reason}: {said}");
+        assert_eq!(output.stdout, b"", "{reason}: {said}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{reason}: {said}"
+        );
+    };
+    for (args, reason) in [
+        (vec!["mcp", "serve", "--stdio"], "--client"),
+        (vec!["mcp", "serve", "--client", "Hermes"], "small letters"),
+        (
+            vec!["mcp", "serve", "--stdio", "--client", "hermes"],
+            "algopal mcp clients grant hermes",
+        ),
+        (
+            vec!["--json", "mcp", "serve", "--client", "hermes"],
+            "algopal mcp clients grant hermes",
+        ),
+        (
+            vec![
+                "--json",
+                "--mode",
+                "live",
+                "mcp",
+                "serve",
+                "--client",
+                "claude-code",
+            ],
+            "paper only",
+        ),
+        (
+            vec![
+                "mcp",
+                "serve",
+                "--client",
+                "claude-code",
+                "--http",
+                "127.0.0.1:7878",
+            ],
+            "HTTP",
+        ),
+    ] {
+        refused(sandbox.command(&args), reason);
+    }
+
+    // The owner can switch the server off in the settings, and a list that cannot be
+    // read lets nobody in.
+    let args = ["mcp", "serve", "--client", "claude-code"];
+    let mut off = sandbox.command(&args);
+    off.env("ALGOPAL_MCP__STDIO", "false");
+    refused(off, "mcp.stdio");
+    fs::write(sandbox.list(), "{ not a list").unwrap();
+    refused(sandbox.command(&args), "mcp-clients.json");
+}
+
+/// The clients of another ledger have no access to this one.
+#[test]
+fn a_server_is_for_one_ledger() {
+    let sandbox = Sandbox::new("serve-ledgers");
+    let other = sandbox.root.join("data").join("other.sqlite");
+    let other = other.to_str().unwrap();
+    sandbox.data(&["mcp", "clients", "grant", "hermes", "--store", other]);
+    let here = sandbox.run(&["mcp", "serve", "--client", "hermes"]);
+    assert!(!here.status.success(), "{}", text(&here));
+    let there = sandbox
+        .command(&["mcp", "serve", "--client", "hermes", "--store", other])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(there.status.success(), "{}", text(&there));
 }
 
 /// A backup says that it does not contain who has access.

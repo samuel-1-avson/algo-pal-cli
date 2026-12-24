@@ -1,15 +1,37 @@
-//! MCP server and client for Algo Pal.
+//! The MCP server of Algo Pal, which `algopal mcp serve` runs.
 //!
-//! Architecture: `docs/rust-tui/TARGET_ARCHITECTURE.md` section 8.1, "MCP server (`ap-mcp`,
-//! built on `rmcp`)"; the client is section 8.2 and the coding-agent configuration is
-//! section 8.3.
+//! MCP, the Model Context Protocol, is how a program with a language model, the host,
+//! uses the tools of another program. The host starts `algopal mcp serve` and talks to
+//! it over the standard input and output, in lines of JSON-RPC (`rmcp`).
 //!
-//! Target: Phase 7, "MCP, plugins, coding-agent integration (4 weeks)", in
-//! `docs/rust-tui/ROADMAP_AND_IMPLEMENTATION_PLAN.md`: the `rmcp` server over stdio and
-//! Streamable HTTP, tools, resources, prompts and elicitation, client identity and grants,
-//! and the MCP client for configured external servers.
+//! ```text
+//! host  --stdio-->  Server  --IPC v1, key of the client-->  daemon
+//! ```
 //!
-//! Status: **placeholder**. The crate was created in Phase 1 so the workspace shape is real
-//! and exposes no items today. No MCP tool is served and no external MCP server is consumed;
-//! `algopal mcp serve` is an unimplemented stub, and the daemon does not link this crate's
-//! behaviour.
+//! # What it may do
+//!
+//! Nothing by itself. A tool asks the running daemon with the key of its client
+//! (D-197), and the daemon, not this crate, decides what that client may do: it reads.
+//! The code that opens the ledger or sends an order is not built into this crate, and
+//! `tests/boundary.rs` fails when it is. There is no tool that approves anything, and
+//! none may be added (`docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md` §9.1).
+//!
+//! Without a daemon, without access, or without an answer, a tool fails and says why.
+//! It never makes something up, and it never tries the key of another program.
+//!
+//! # The log
+//!
+//! Every call of a tool is one line with the client, the tool, its tier, the names of
+//! its arguments, the time it took and how it ended. When a call failed there is also
+//! the reason as the daemon or the system gave it. The host gets a fixed sentence
+//! instead, because a reason can name files and it can send on what it gets. The caller
+//! installs the subscriber, and must not let it write to the standard output.
+//!
+//! Architecture: `docs/rust-tui/TARGET_ARCHITECTURE.md` §8.1. Still planned are the
+//! other tools (`M-02`), limits and the common envelope (`M-03`), drafts (`M-04`) and
+//! the MCP client for external servers.
+
+mod server;
+mod tools;
+
+pub use server::{ServeError, Server};

@@ -1,7 +1,7 @@
 //! Command dispatch and the market-data provider factory.
 //!
 //! [`dispatch`] names every command, so a new one cannot become a stub unseen.
-//! Only `ask`, `agent`, `mcp serve`, `plugin` and `config edit` do nothing yet: they
+//! Only `ask`, `agent`, `plugin` and `config edit` do nothing yet: they
 //! return [`Outcome::Stub`] and perform no I/O. `docs/COMMANDS.md` lists what each
 //! command does and what it sends over the network.
 //!
@@ -77,6 +77,7 @@ mod windows;
 
 pub use ledger::{resolve_store_path, settle_installation};
 pub use live_history::{WARM_BARS, backfill_live_chart, warm_is_fresh, warm_universe};
+pub use mcp::serve as serve_mcp;
 pub use sql::configured_sql_limits_or_default;
 
 use std::path::PathBuf;
@@ -138,8 +139,8 @@ pub const BACKFILL_PAGE_SPACING: Duration = Duration::from_secs(1);
 mod phase {
     /// AI providers, agents, and approvals.
     pub const AI: u8 = 6;
-    /// MCP server and WASM plugins.
-    pub const MCP: u8 = 7;
+    /// WASM plugins.
+    pub const PLUGINS: u8 = 7;
 }
 
 /// A dispatched command's outcome and the process exit status it asks for.
@@ -265,7 +266,7 @@ pub async fn dispatch(command: &Command, out: &mut Output) -> Result<Dispatched,
         Command::Tour(args) => tour::run(args, out),
         Command::Ask(_) | Command::Agent(_) => Ok(Dispatched::stub(phase::AI)),
         Command::Mcp(args) => mcp::run(args, out),
-        Command::Plugin(_) => Ok(Dispatched::stub(phase::MCP)),
+        Command::Plugin(_) => Ok(Dispatched::stub(phase::PLUGINS)),
     }
 }
 

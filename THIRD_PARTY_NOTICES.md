@@ -36,6 +36,7 @@ MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC
 | `ratatui` | 0.30.2 | MIT | https://github.com/ratatui/ratatui |
 | `rayon` | 1.12.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/rayon |
 | `reqwest` | 0.12.28 | MIT OR Apache-2.0 | https://github.com/seanmonstar/reqwest |
+| `rmcp` | 3.17.0 | Apache-2.0 | https://github.com/modelcontextprotocol/rust-sdk/ |
 | `rusqlite` | 0.43.0 | MIT | https://github.com/rusqlite/rusqlite |
 | `rust_decimal` | 1.43.0 | MIT | https://github.com/paupino/rust-decimal |
 | `secrecy` | 0.10.3 | Apache-2.0 OR MIT | https://github.com/iqlusioninc/crates/tree/main/secrecy |

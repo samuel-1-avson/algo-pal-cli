@@ -77,6 +77,7 @@ These work, and tests cover them.
 | `kill off` | Disengage the kill switch | no | |
 | `mark set` | Record the price for one symbol | no | |
 | `mcp clients list` | List the MCP clients that have access | no | |
+| `mcp clients grant` | Let an MCP client read from the daemon | no | |
 | `mcp clients revoke` | Take the access of an MCP client away, at once | no | |
 | `audit tail` | Print the audit log | no | |
 | `audit verify` | Verify the hash chain | no | |
@@ -109,7 +110,7 @@ These work, and tests cover them. The note says what is not proven yet.
 | `bots compare` | Compare what the bots did with a backtest of the same bars | prices | It cannot know when a bot was paused, and then counts trades that the bot could not make |
 | `bots start` | Start a bot | no | A run of seven days has not been completed yet |
 | `bots resume` | Resume a paused bot | no | A run of seven days has not been completed yet |
-| `mcp clients grant` | Let an MCP client read from the daemon | no | Nothing uses the access yet: the MCP server, `mcp serve`, is planned |
+| `mcp serve` | Let an MCP host, such as Claude Code, ask the daemon. The host starts this | no | One tool so far, which only reads. The program that starts it can pass on what it reads: see [PRIVACY.md](PRIVACY.md) |
 
 ## Planned
 
@@ -121,7 +122,6 @@ These have a name and a help text, and do nothing. They say so and exit with `69
 | `agent run` | Run a named agent routine (planned, not in this build) | no | Comes with the embedded agent |
 | `agent approvals` | List pending approvals (planned, not in this build) | no | Comes with the embedded agent |
 | `agent approve` | Approve a pending action (planned, not in this build) | no | Comes with the embedded agent |
-| `mcp serve` | Serve the MCP server (planned, not in this build) | no | Comes with the MCP server |
 | `plugin search` | Search the plugin registry (planned, not in this build) | no | Comes with plugins |
 | `plugin install` | Install a plugin (planned, not in this build) | no | Comes with plugins |
 | `plugin list` | List installed plugins (planned, not in this build) | no | Comes with plugins |
@@ -136,10 +136,12 @@ These have a name and a help text, and do nothing. They say so and exit with `69
 | `--mode testnet`, `--mode live` | Refused in front of every command: this build trades on paper only |
 | `--provider yahoo` | Refused: the source is unofficial and not compiled into this build |
 | `order preview` with `--type stop` | Refused: this command takes market and limit orders |
+| `mcp serve` with `--http` | Refused: the server speaks over the standard input and output only |
 
 ## MCP tools and plugin kinds
 
-Neither exists yet. The [implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md)
-has the one list of the 21 planned MCP tools (section 9.1) and of the six planned
-kinds of plugin (section 9.5). When their schemas exist, this file will list them
-from the schemas.
+One MCP tool exists: `daemon_health`, which reads the state of the running daemon. The
+[implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md) has the one list of
+the 21 planned tools (section 9.1), and of the six planned kinds of plugin (section
+9.5), of which none exists yet. When there are more, this file will list them from
+their schemas.

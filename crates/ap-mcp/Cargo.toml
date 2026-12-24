@@ -7,5 +7,18 @@ license.workspace = true
 repository.workspace = true
 description = "MCP server and client."
 
+# Nothing here may lead to the ledger: `tests/boundary.rs` fails when `ap-store`,
+# `ap-oms`, `rusqlite` or `duckdb` can be reached from this list.
+[dependencies]
+ap-api = { path = "../ap-api" }
+rmcp.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+tracing.workspace = true
+
+[dev-dependencies]
+ap-core = { path = "../ap-core" }
+
 [lints]
 workspace = true

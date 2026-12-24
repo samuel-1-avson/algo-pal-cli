@@ -40,8 +40,9 @@ Nothing is contacted until you start something that needs it.
 | `open.er-api.com` | A second such source |
 | `www.exchangerate-api.com` | Only text: it has to be named as the origin of the rates of `open.er-api.com` |
 | `query1.finance.yahoo.com` | Compiled in only with the Cargo feature `unofficial-sources`, which is off |
+| `json-schema.org` | Only text: the description of an MCP tool names with it the rules that it follows |
 
-Two addresses on your own computer are in the default settings for planned features and are not contacted either: `http://127.0.0.1:11434` for a local AI model, and `127.0.0.1:7878` for the MCP server.
+Two addresses on your own computer are in the default settings for planned features and are not contacted either: `http://127.0.0.1:11434` for a local AI model, and `127.0.0.1:7878` for an MCP server over HTTP.
 
 ## When, and how to switch it off
 
@@ -58,7 +59,9 @@ Everything else works on local files only: `backtest`, `scan`, `sql`, `strategy`
 
 Desktop notifications stay on your computer. The daemon shows them through the operating system; `alerts.desktop = false` turns them off.
 
-`ask`, `agent`, `mcp serve` and `plugin` do nothing in this build, so they contact nobody. `mcp clients` changes a local file.
+`ask`, `agent` and `plugin` do nothing in this build, so they contact nobody. `mcp clients` changes a local file.
+
+`mcp serve` contacts no server either. It talks to your daemon and to the program that started it, for example Hermes, Claude Code or Codex. **That program usually sends what it reads to the company behind its language model.** Nothing can be read until you let the program in with `algopal mcp clients grant <NAME>`; `algopal mcp clients revoke <NAME>` ends it, and `mcp.stdio = false` in the settings keeps the server from starting at all. Today it can read one thing, the health of the daemon: version, times, price feed, trading loop, size and speed of the ledger file, and what needs your attention. The path of the ledger, the account number, orders and positions are not in it. The texts of alerts and faults are: they can name a bot, a symbol with a price, or a file, and with the file your user name.
 
 ## What Algo Pal stores locally
 

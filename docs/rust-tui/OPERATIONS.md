@@ -532,8 +532,18 @@ are accepted up to version 0.2 and refused from 0.3.0. They always need a valid 
 **New keys.** `algopal daemon rotate-auth` replaces all keys while the daemon runs. The
 old ones work for 30 more seconds. A new start of the daemon also makes new keys.
 
-**MCP clients.** Nobody has access until you give it. The MCP server that will use it is
-not built yet.
+**MCP clients.** An MCP host is a program with a language model, for example Hermes,
+Claude Code or Codex. It starts `algopal mcp serve` and asks the daemon through it.
+Nobody has access until you give it:
+
+1. Choose a name for the host and let it in: `algopal mcp clients grant <NAME>`.
+2. Tell the host to start the program `algopal`, best with its full path, with
+   `mcp serve --stdio --client <NAME>`. The manual of the host says where. For a ledger
+   that is not the usual one, add `--store <PATH>` here and in step 1.
+3. Start the daemon as always. The host does not start it.
+
+The host then has one tool, `daemon_health`. It reads and changes nothing. What the host
+does with the answer is not up to Algo Pal: see [PRIVACY.md](../PRIVACY.md).
 
 - `algopal mcp clients grant <NAME>` lets a client read from the daemon of this ledger,
   `algopal mcp clients list` shows who has access, and `algopal mcp clients revoke <NAME>`
@@ -544,6 +554,15 @@ not built yet.
 - A daemon of an older version makes no keys for MCP clients. `grant` then prints a note.
 - The log of the daemon has a line `mcp request` for every request of such a client, with
   its name, the method, the time it took and the result.
+- `mcp serve` writes its own log to the standard error, where hosts usually keep it. It
+  has a line `mcp tool call` for every call, also for one that did not reach the daemon.
+  When a call failed, `reason` says more than the host was told, because it can name files.
+- The tool answers `DAEMON_UNAVAILABLE` when no daemon runs or it does not answer within
+  5 seconds, and `FORBIDDEN_TIER` when the client has no access (any more). It works
+  again without a new start of the host once the daemon runs or the access is back.
+- The host says that the server ended at once? Run the same command in a terminal: it
+  prints the reason, for example that nobody let the name in. `mcp.stdio = false` in the
+  settings switches the server off for every host.
 - `nobody is let in` in the log means that `<ledger>.mcp-clients.json` cannot be read.
   Repair or delete the file. Deleting it takes the access of every client away.
 
@@ -562,7 +581,7 @@ Run these against an isolated sandbox before relying on the runbooks:
 | R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |
 | R6 | In a sandbox only, with `no-feed`: end the daemon with `taskkill /F /PID <pid>`, run the supervisor, and `daemon status` answers again. After `daemon stop` the supervisor exits `0` and starts nothing. Without arguments it exits `64`. |
 | R7 | In a sandbox only: with a limit order open, end the daemon with `taskkill /F /PID <pid>` and start it again. `algopal orders` still shows the order, and `algopal audit tail` shows no second `ORDER_ACCEPTED`. |
-| R8 | In a sandbox only: delete the two key files (`.token` and `.app.token`) of a running daemon (on Windows in `%LOCALAPPDATA%\algopal\run`, elsewhere beside the socket; the names begin with the last part of the endpoint that `daemon status` shows). `algopal daemon status` still answers within 2 seconds, and the output of the daemon has `ipc.token_republished` twice. `algopal daemon rotate-auth` exits `0`, and `daemon status` answers again. `algopal mcp clients grant drill` makes a third key file, and `algopal mcp clients revoke drill` removes it. |
+| R8 | In a sandbox only: delete the two key files (`.token` and `.app.token`) of a running daemon (on Windows in `%LOCALAPPDATA%\algopal\run`, elsewhere beside the socket; the names begin with the last part of the endpoint that `daemon status` shows). `algopal daemon status` still answers within 2 seconds, and the output of the daemon has `ipc.token_republished` twice. `algopal daemon rotate-auth` exits `0`, and `daemon status` answers again. `algopal mcp clients grant drill` makes a third key file, and `algopal mcp clients revoke drill` removes it. After that, `algopal mcp serve --client drill` exits `1` and prints that drill has no access. |
 
 Automated regression coverage lives in `crates/ap-cli/tests/doctor.rs`,
 `crates/ap-cli/tests/daemon_health.rs`, `crates/ap-cli/tests/price_alerts.rs`
@@ -570,4 +589,5 @@ Automated regression coverage lives in `crates/ap-cli/tests/doctor.rs`,
 `crates/ap-cli/src/commands/alerts.rs`), `crates/ap-cli/tests/backup_commands.rs`,
 `crates/ap-cli/tests/supervisor.rs` (Windows),
 `crates/ap-cli/tests/ledger_commands.rs`, and, for R8,
-`crates/ap-api/tests/peers.rs` and `crates/ap-api/tests/ipc.rs`.
+`crates/ap-api/tests/peers.rs`, `crates/ap-api/tests/ipc.rs`,
+`crates/ap-mcp/tests/boundary.rs` and `crates/ap-cli/tests/mcp_clients.rs`.
