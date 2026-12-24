@@ -4,9 +4,152 @@
   "result": {
     "tools": [
       {
+        "name": "capabilities",
+        "title": "What this server can do",
+        "description": "Says which tools this server has, what they may do for this client and how much one answer holds. Trading is on paper only, and no tool places, changes or approves an order. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
         "name": "daemon_health",
         "title": "Health of the daemon",
         "description": "Says how the local Algo Pal daemon is: how long it runs, its price feed, its trading loop, its ledger file and the alerts that need the owner. Trading is on paper only. Times are Unix milliseconds. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "strategy_list",
+        "title": "Built-in strategies",
+        "description": "Lists the built-in trading strategies in a fixed order, with id, name, category and description. A description says what the rules are meant to do. It is not a result, and no strategy here is proven to make money. When `next_cursor` is not null, there is another page. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "type": "string",
+              "enum": [
+                "TREND",
+                "MEAN_REVERSION",
+                "MOMENTUM",
+                "BREAKOUT",
+                "REGIME",
+                "ENSEMBLE",
+                "FLOW"
+              ],
+              "description": "Only strategies of this category."
+            },
+            "cursor": {
+              "type": "string",
+              "maxLength": 33,
+              "description": "`next_cursor` of the page before. The other arguments have to stay the same; only `limit` may change."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50,
+              "description": "The most rows of one page."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "strategy_get",
+        "title": "One built-in strategy",
+        "description": "Describes one built-in strategy: its rules for entry and exit in words, its assumptions and its parameters. The parameters cannot be changed, and the summary of one says where the program uses another value than the default. The texts are not results, and no strategy here is proven to make money. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "enum": [
+                "ema_crossover",
+                "rsi_mean_reversion",
+                "macd_momentum",
+                "bollinger_reversion",
+                "donchian_breakout",
+                "vwap_reversion",
+                "volatility_breakout",
+                "regime_adaptive",
+                "multi_factor_confluence",
+                "supertrend_ichimoku_fusion",
+                "mean_reversion_sniper",
+                "keltner_squeeze_breakout",
+                "smart_money_flow",
+                "ai_adaptive_ensemble"
+              ],
+              "description": "The `id` in the list of strategies."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "portfolio_state",
+        "title": "The paper account",
+        "description": "The paper account: equity, cash, the trading day, the result of each book, the kill switch, open positions, open orders and the newest fills. Prices and amounts are exact decimal texts in USD, `qty` is in units of the asset, and times are Unix milliseconds. `total` counts all rows of a list, and `rows` has at most `limit` of them: the newest orders and fills, oldest first, and positions by book and symbol. When `total` is larger, rows are missing. The parts are read one after the other, so a trade in between can be in some of them only. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50,
+              "description": "The most rows of each list: positions, open orders and fills."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "risk_policy",
+        "title": "Risk limits in force",
+        "description": "The limits that the daemon checks every order against, who set them (`config` or `ledger`) and the kill switch: `off`, `halt` (no new risk, and open orders that add risk are canceled), `flatten` (positions are closed too) or `disconnect`. Names that end in `Pct` are in percent, `Bps` in basis points, and leverage is a multiple of the equity. Only the owner can change them. This tool reads and changes nothing.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "type": "object",

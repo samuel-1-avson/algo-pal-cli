@@ -542,8 +542,14 @@ Nobody has access until you give it:
    that is not the usual one, add `--store <PATH>` here and in step 1.
 3. Start the daemon as always. The host does not start it.
 
-The host then has one tool, `daemon_health`. It reads and changes nothing. What the host
-does with the answer is not up to Algo Pal: see [PRIVACY.md](../PRIVACY.md).
+The host then has the tools that [COMMANDS.md](../COMMANDS.md#mcp-tools-and-plugin-kinds)
+lists. They give the health of the daemon, the paper account with its positions, orders
+and fills, the risk limits, and the built-in strategies. They read and change nothing. What
+the host does with the answers is not up to Algo Pal: see [PRIVACY.md](../PRIVACY.md).
+
+**An update can bring more tools that read, and every client that you let in before can use
+them.** Look at `algopal mcp clients list` after an update, and take the access of a client
+away that should not see the account.
 
 - `algopal mcp clients grant <NAME>` lets a client read from the daemon of this ledger,
   `algopal mcp clients list` shows who has access, and `algopal mcp clients revoke <NAME>`
@@ -555,11 +561,13 @@ does with the answer is not up to Algo Pal: see [PRIVACY.md](../PRIVACY.md).
 - The log of the daemon has a line `mcp request` for every request of such a client, with
   its name, the method, the time it took and the result.
 - `mcp serve` writes its own log to the standard error, where hosts usually keep it. It
-  has a line `mcp tool call` for every call, also for one that did not reach the daemon.
+  has a line `mcp tool call` for every call, also for one that did not reach the daemon,
+  with the time it took and the size of the answer in bytes.
   When a call failed, `reason` says more than the host was told, because it can name files.
-- The tool answers `DAEMON_UNAVAILABLE` when no daemon runs or it does not answer within
+- A tool answers `DAEMON_UNAVAILABLE` when no daemon runs or it does not answer within
   5 seconds, and `FORBIDDEN_TIER` when the client has no access (any more). It works
   again without a new start of the host once the daemon runs or the access is back.
+  `VALIDATION_ERROR` means that the host sent a wrong argument, and says which one.
 - The host says that the server ended at once? Run the same command in a terminal: it
   prints the reason, for example that nobody let the name in. `mcp.stdio = false` in the
   settings switches the server off for every host.

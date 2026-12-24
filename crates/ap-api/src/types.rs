@@ -11,7 +11,7 @@
 use ap_backtest::{BacktestRequest, BacktestResult};
 use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
 use ap_core::types::{Candle, RiskPolicy};
-use ap_strategy::{ParamKind, StrategyId};
+use ap_strategy::{ParamKind, ParamSpec, StrategyDefinition, StrategyId};
 use jiff::Timestamp;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -312,6 +312,47 @@ pub struct StrategyDetail {
     pub assumptions: Vec<String>,
     /// Declared parameters with their defaults and bounds.
     pub parameters: Vec<StrategyParameter>,
+}
+
+impl From<&StrategyDefinition> for StrategySummary {
+    fn from(definition: &StrategyDefinition) -> Self {
+        Self {
+            id: definition.id,
+            name: definition.name.to_owned(),
+            category: definition.category.as_str().to_owned(),
+            description: definition.description.to_owned(),
+        }
+    }
+}
+
+impl From<&ParamSpec> for StrategyParameter {
+    fn from(spec: &ParamSpec) -> Self {
+        Self {
+            name: spec.name.to_owned(),
+            default: spec.default,
+            min: spec.min,
+            max: spec.max,
+            kind: ParameterKind::from(spec.kind),
+            summary: spec.summary.to_owned(),
+        }
+    }
+}
+
+impl From<&StrategyDefinition> for StrategyDetail {
+    fn from(definition: &StrategyDefinition) -> Self {
+        let owned = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
+        Self {
+            summary: StrategySummary::from(definition),
+            entry_rules: owned(definition.rules.entry),
+            exit_rules: owned(definition.rules.exit),
+            assumptions: owned(definition.assumptions),
+            parameters: definition
+                .params
+                .iter()
+                .map(StrategyParameter::from)
+                .collect(),
+        }
+    }
 }
 
 /// One request to replay a strategy over stored candles.

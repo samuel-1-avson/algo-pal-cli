@@ -125,6 +125,15 @@ impl Sandbox {
         assert!(ready, "the daemon never answered: {said}");
     }
 
+    /// Previews and confirms a paper order for BTC.
+    fn order(&self, args: &[&str]) {
+        let mut preview = vec!["order", "preview", "BTC"];
+        preview.extend_from_slice(args);
+        let preview = self.data(&preview);
+        let intent = preview["intentId"].as_str().unwrap();
+        self.data(&["order", "confirm", intent]);
+    }
+
     /// What the daemon wrote to its log file so far.
     fn log(&self) -> String {
         let files = fs::read_dir(self.root.join("logs")).unwrap();
@@ -497,9 +506,20 @@ impl Host {
         answer
     }
 
-    fn health(&mut self) -> Value {
-        let call = json!({ "name": "daemon_health", "arguments": {} });
+    fn call(&mut self, tool: &str, arguments: &Value) -> Value {
+        let call = json!({ "name": tool, "arguments": arguments });
         self.ask("tools/call", &call)["result"].clone()
+    }
+
+    /// The data of a tool that has to work.
+    fn data(&mut self, tool: &str, arguments: &Value) -> Value {
+        let result = self.call(tool, arguments);
+        assert_eq!(result["isError"], false, "{tool}: {result}");
+        result["structuredContent"].clone()
+    }
+
+    fn health(&mut self) -> Value {
+        self.call("daemon_health", &json!({}))
     }
 
     /// What the tool said when it did not work.
@@ -532,8 +552,8 @@ impl Host {
     }
 }
 
-/// The whole of it: a host starts the server, sees one tool, reads the health of the
-/// daemon with it, and nothing changes.
+/// The whole of it: a host starts the server, sees the tools, reads the health of the
+/// daemon with one, and nothing changes.
 #[test]
 fn an_mcp_host_reads_the_health_of_the_daemon_and_changes_nothing() {
     let recorded = include_str!("../../ap-mcp/tests/golden/tools_list.response.json");
@@ -569,6 +589,7 @@ fn an_mcp_host_reads_the_health_of_the_daemon_and_changes_nothing() {
             "tool=\"daemon_health\"",
             "tier=\"T0\"",
             "duration_ms=",
+            "response_bytes=",
             "status=\"ok\"",
         ] {
             assert!(calls[0].contains(field), "{field}: {said}");
@@ -588,6 +609,94 @@ fn an_mcp_host_reads_the_health_of_the_daemon_and_changes_nothing() {
             && line.contains("ok")),
         "{asked:#?}"
     );
+}
+
+/// What a host reads of the account, the limits and the strategies is what the owner sees
+/// with the commands, digit for digit, and reading it changes nothing.
+#[test]
+fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
+    let mut sandbox = Sandbox::new("reads");
+    sandbox.start_daemon();
+    sandbox.data(&["mark", "set", "BTC", "60000"]);
+    sandbox.order(&["buy", "0.02"]);
+    let filled = wait_until(|| sandbox.data(&["fills"])["total"] == 1);
+    assert!(filled, "the order never filled: {}", sandbox.log());
+    sandbox.order(&["buy", "0.01", "--type", "limit", "--price", "50000"]);
+    let rests = wait_until(|| sandbox.data(&["orders"])["orders"][0]["status"] == "ACCEPTED");
+    assert!(rests, "the order never rested: {}", sandbox.log());
+    sandbox.data(&["mark", "set", "BTC", "61000"]);
+    sandbox.grant("hermes");
+    let entries = || sandbox.data(&["audit", "verify"])["checked"].clone();
+    let before = entries();
+
+    let mut host = Host::greeted(&sandbox, "2025-11-25");
+    let account = host.data("portfolio_state", &json!({}));
+    for (part, command) in [
+        ("positions", "positions"),
+        ("openOrders", "orders"),
+        ("fills", "fills"),
+    ] {
+        // A field that a command prints and the tool does not give shows here, and
+        // somebody has to decide about it.
+        let shown = sandbox.data(&[command]);
+        assert_eq!(account[part]["total"], 1, "{part}: {account}");
+        assert_eq!(account[part]["rows"], shown[command], "{part}");
+    }
+    let risk = sandbox.data(&["risk", "show"]);
+    for amount in ["equity", "lockedMargin", "grossExposure"] {
+        assert_eq!(account[amount], risk["valuation"][amount], "{amount}");
+        assert!(account[amount].is_string(), "{amount}: {account}");
+    }
+    assert_eq!(account["killSwitch"], "off", "{account}");
+    let limits = host.data("risk_policy", &json!({}));
+    assert_eq!(limits["killSwitch"], "off", "{limits}");
+    assert_eq!(limits["policySource"], risk["policySource"]);
+    for (name, limit) in limits["policy"].as_object().unwrap() {
+        assert_eq!(limit, &risk["policy"][name], "{name}");
+    }
+
+    let strategies = host.data("strategy_list", &json!({}));
+    let shown = sandbox.data(&["strategy", "list"]);
+    assert_eq!(strategies["strategies"], shown["strategies"]);
+    let strategy = host.data("strategy_get", &json!({ "id": "ema_crossover" }));
+    let shown = sandbox.data(&["strategy", "show", "ema_crossover"]);
+    assert_eq!(strategy["entryRules"], shown["rules"]["entry"]);
+    let can = host.data("capabilities", &json!({}));
+    assert_eq!(can["client"]["name"], "hermes", "{can}");
+    assert_eq!(can["daemon"]["version"], env!("CARGO_PKG_VERSION"));
+
+    let owner = risk["account"].as_str().unwrap();
+    for answer in [&account, &limits, &strategies, &strategy, &can] {
+        let answer = answer.to_string();
+        assert!(!answer.contains("ledger.sqlite"), "{answer}");
+        assert!(
+            !answer.contains(owner),
+            "the number of the account: {answer}"
+        );
+    }
+    assert_eq!(entries(), before, "nothing was written to the ledger");
+
+    // The kill switch shows, and the order that it cancels is gone.
+    sandbox.data(&["kill", "halt", "--reason", "drill"]);
+    let canceled = wait_until(|| sandbox.data(&["orders"])["total"] == 0);
+    assert!(canceled, "the order still rests: {}", sandbox.log());
+    let account = host.data("portfolio_state", &json!({}));
+    assert_eq!(account["killSwitch"], "halt", "{account}");
+    assert_eq!(account["openOrders"], json!({ "total": 0, "rows": [] }));
+    let limits = host.data("risk_policy", &json!({}));
+    assert_eq!(limits["killSwitch"], "halt", "{limits}");
+    let (exit, said) = host.end();
+    assert_eq!(exit, Some(0), "{said}");
+
+    // Also what is built into the server is not for a client that is shut out.
+    let mut host = Host::greeted(&sandbox, "2025-11-25");
+    sandbox.data(&["mcp", "clients", "revoke", "hermes"]);
+    for tool in ["capabilities", "strategy_list", "portfolio_state"] {
+        let result = host.call(tool, &json!({}));
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        let said = result["content"][0]["text"].as_str().unwrap();
+        assert!(said.starts_with("FORBIDDEN_TIER: "), "{tool}: {said}");
+    }
 }
 
 /// A server without a daemon, and one whose client is shut out, say so for each call.

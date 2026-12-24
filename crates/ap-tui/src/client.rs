@@ -13,8 +13,7 @@ use std::path::PathBuf;
 
 use ap_api::{
     ApiClient, ApiError, BacktestRunRequest, CandlesQuery, CandlesResponse, HealthResponse,
-    ParameterKind, SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategyParameter,
-    StrategySummary,
+    SqlQueryRequest, SqlQueryResponse, StrategyDetail, StrategySummary,
 };
 use ap_backtest::{
     Annualization, BacktestRequest, BacktestResult, CpcvConfig, CpcvResult, MonteCarloResult,
@@ -28,7 +27,7 @@ use ap_data::{
     Bar, DEFAULT_SQL_MAX_ROWS, HistoryQuery, HistorySeries, HistoryStore, SessionCalendar,
     timeframe_millis,
 };
-use ap_strategy::{ParamSpec, StrategyDefinition, StrategyId, StrategyRegistry};
+use ap_strategy::{StrategyId, StrategyRegistry};
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -151,12 +150,12 @@ impl ApiClient for InProcessClient {
     fn strategies(&self) -> Result<Vec<StrategySummary>, ApiError> {
         Ok(StrategyRegistry::definitions()
             .iter()
-            .map(summary_from)
+            .map(StrategySummary::from)
             .collect())
     }
 
     fn strategy(&self, id: StrategyId) -> Result<StrategyDetail, ApiError> {
-        Ok(detail_from(StrategyRegistry::definition(id)))
+        Ok(StrategyDetail::from(StrategyRegistry::definition(id)))
     }
 
     fn run_backtest(&self, request: &BacktestRunRequest) -> Result<BacktestResult, ApiError> {
@@ -387,53 +386,6 @@ fn bar_to_candle(bar: &Bar) -> Candle {
         close: bar.close,
         volume: bar.volume,
         trades: bar.trades,
-    }
-}
-
-/// The listing row of one strategy definition.
-fn summary_from(definition: &StrategyDefinition) -> StrategySummary {
-    StrategySummary {
-        id: definition.id,
-        name: definition.name.to_owned(),
-        category: definition.category.as_str().to_owned(),
-        description: definition.description.to_owned(),
-    }
-}
-
-/// The full document of one strategy definition.
-fn detail_from(definition: &StrategyDefinition) -> StrategyDetail {
-    StrategyDetail {
-        summary: summary_from(definition),
-        entry_rules: definition
-            .rules
-            .entry
-            .iter()
-            .map(|rule| (*rule).to_owned())
-            .collect(),
-        exit_rules: definition
-            .rules
-            .exit
-            .iter()
-            .map(|rule| (*rule).to_owned())
-            .collect(),
-        assumptions: definition
-            .assumptions
-            .iter()
-            .map(|assumption| (*assumption).to_owned())
-            .collect(),
-        parameters: definition.params.iter().map(parameter_from).collect(),
-    }
-}
-
-/// One declared parameter of a strategy definition.
-fn parameter_from(spec: &ParamSpec) -> StrategyParameter {
-    StrategyParameter {
-        name: spec.name.to_owned(),
-        default: spec.default,
-        min: spec.min,
-        max: spec.max,
-        kind: ParameterKind::from(spec.kind),
-        summary: spec.summary.to_owned(),
     }
 }
 

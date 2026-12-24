@@ -22,16 +22,42 @@
 //! # The log
 //!
 //! Every call of a tool is one line with the client, the tool, its tier, the names of
-//! its arguments, the time it took and how it ended. When a call failed there is also
-//! the reason as the daemon or the system gave it. The host gets a fixed sentence
-//! instead, because a reason can name files and it can send on what it gets. The caller
-//! installs the subscriber, and must not let it write to the standard output.
+//! its arguments, the time it took, the size of the answer and how it ended. When a call
+//! failed there is also the reason as the daemon or the system gave it. The host gets a
+//! fixed sentence instead, because a reason can name files and it can send on what it
+//! gets. The caller installs the subscriber, and must not let it write to the standard
+//! output.
 //!
-//! Architecture: `docs/rust-tui/TARGET_ARCHITECTURE.md` §8.1. Still planned are the
-//! other tools (`M-02`), limits and the common envelope (`M-03`), drafts (`M-04`) and
-//! the MCP client for external servers.
+//! Architecture: `docs/rust-tui/TARGET_ARCHITECTURE.md` §8.1. Still planned are nine more
+//! reading tools and the resources (`M-02`), limits and the common envelope (`M-03`),
+//! drafts (`M-04`) and the MCP client for external servers.
 
+mod arguments;
+mod failure;
+mod page;
 mod server;
 mod tools;
 
 pub use server::{ServeError, Server};
+
+/// What the documents of the program say about one tool.
+#[derive(Debug)]
+pub struct CatalogEntry {
+    /// How a host calls it.
+    pub name: &'static str,
+    /// What it gives, in a few words.
+    pub title: &'static str,
+    /// The names of its arguments.
+    pub arguments: Vec<String>,
+}
+
+/// The tools of the server, in the order in which a host sees them.
+#[must_use]
+pub fn catalog() -> Vec<CatalogEntry> {
+    let entry = |tool: tools::Tool| CatalogEntry {
+        name: tool.name(),
+        title: tool.title(),
+        arguments: tool.arguments(),
+    };
+    tools::Tool::ALL.into_iter().map(entry).collect()
+}

@@ -222,7 +222,7 @@ const REVIEWED: [Row; 98] = [
     row("agent approvals", Network::No, "").planned(WITH_AGENTS),
     row("agent approve", Network::No, "x").planned(WITH_AGENTS),
     row("mcp serve", Network::No, "--client x").experimental(
-        "One tool so far, which only reads. The program that starts it can pass on what it reads: see [PRIVACY.md](PRIVACY.md)",
+        "Its tools only read. The program that starts it can pass on what it reads, also your paper account: see [PRIVACY.md](PRIVACY.md)",
     ),
     row("mcp clients list", Network::No, ""),
     row("mcp clients grant", Network::No, "x"),
@@ -282,11 +282,17 @@ const TAIL: &str = "
 
 ## MCP tools and plugin kinds
 
-One MCP tool exists: `daemon_health`, which reads the state of the running daemon. The
-[implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md) has the one list of
-the 21 planned tools (section 9.1), and of the six planned kinds of plugin (section
-9.5), of which none exists yet. When there are more, this file will list them from
-their schemas.
+A host that you let in can use these tools. Each asks the running daemon, only reads,
+and changes nothing.
+
+| Tool | What it gives | Arguments |
+| --- | --- | --- |
+";
+
+const END: &str = "
+The [implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md) has the one list of
+the 21 planned tools (section 9.1), and of the six planned kinds of plugin (section 9.5),
+of which none exists yet.
 ";
 
 /// The part of the file for each status.
@@ -364,7 +370,21 @@ fn command_matrix() -> String {
             writeln!(text, "{}", line.replace("  ", " ")).unwrap();
         }
     }
-    text + TAIL
+    text += TAIL;
+    for tool in ap_mcp::catalog() {
+        let arguments: Vec<String> = tool
+            .arguments
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect();
+        let arguments = if arguments.is_empty() {
+            "none".to_owned()
+        } else {
+            arguments.join(", ")
+        };
+        writeln!(text, "| `{}` | {} | {arguments} |", tool.name, tool.title).unwrap();
+    }
+    text + END
 }
 
 /// Splits a command line as a shell would: at spaces, not within quotation marks,

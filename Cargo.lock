@@ -296,6 +296,7 @@ version = "0.1.0"
 dependencies = [
  "ap-api",
  "ap-core",
+ "ap-strategy",
  "rmcp",
  "serde_json",
  "thiserror 2.0.21",

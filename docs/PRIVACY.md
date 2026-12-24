@@ -61,7 +61,16 @@ Desktop notifications stay on your computer. The daemon shows them through the o
 
 `ask`, `agent` and `plugin` do nothing in this build, so they contact nobody. `mcp clients` changes a local file.
 
-`mcp serve` contacts no server either. It talks to your daemon and to the program that started it, for example Hermes, Claude Code or Codex. **That program usually sends what it reads to the company behind its language model.** Nothing can be read until you let the program in with `algopal mcp clients grant <NAME>`; `algopal mcp clients revoke <NAME>` ends it, and `mcp.stdio = false` in the settings keeps the server from starting at all. Today it can read one thing, the health of the daemon: version, times, price feed, trading loop, size and speed of the ledger file, and what needs your attention. The path of the ledger, the account number, orders and positions are not in it. The texts of alerts and faults are: they can name a bot, a symbol with a price, or a file, and with the file your user name.
+`mcp serve` contacts no server either. It talks to your daemon and to the program that started it, for example Hermes, Claude Code or Codex. **That program usually sends what it reads to the company behind its language model.** Nothing can be read until you let the program in with `algopal mcp clients grant <NAME>`; `algopal mcp clients revoke <NAME>` ends it, and `mcp.stdio = false` in the settings keeps the server from starting at all. It can read these things:
+
+- the health of the daemon: version, times, price feed, trading loop, size and speed of the ledger file, and what needs your attention;
+- **the paper account**: cash and worth, the result of the day and of each book, open positions, open orders and fills, with prices, amounts, times and the numbers of orders;
+- the risk limits and the kill switch;
+- the built-in strategies, which are the same for everybody.
+
+The path of the ledger and the number of the account are not in it. The texts of alerts and faults are: they can name a bot, a symbol with a price, or a file, and with the file your user name.
+
+An update can bring more tools that read, and a program that you let in before can use them. `algopal mcp clients list` shows who has access.
 
 ## What Algo Pal stores locally
 

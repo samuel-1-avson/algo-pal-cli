@@ -110,7 +110,7 @@ These work, and tests cover them. The note says what is not proven yet.
 | `bots compare` | Compare what the bots did with a backtest of the same bars | prices | It cannot know when a bot was paused, and then counts trades that the bot could not make |
 | `bots start` | Start a bot | no | A run of seven days has not been completed yet |
 | `bots resume` | Resume a paused bot | no | A run of seven days has not been completed yet |
-| `mcp serve` | Let an MCP host, such as Claude Code, ask the daemon. The host starts this | no | One tool so far, which only reads. The program that starts it can pass on what it reads: see [PRIVACY.md](PRIVACY.md) |
+| `mcp serve` | Let an MCP host, such as Claude Code, ask the daemon. The host starts this | no | Its tools only read. The program that starts it can pass on what it reads, also your paper account: see [PRIVACY.md](PRIVACY.md) |
 
 ## Planned
 
@@ -140,8 +140,18 @@ These have a name and a help text, and do nothing. They say so and exit with `69
 
 ## MCP tools and plugin kinds
 
-One MCP tool exists: `daemon_health`, which reads the state of the running daemon. The
-[implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md) has the one list of
-the 21 planned tools (section 9.1), and of the six planned kinds of plugin (section
-9.5), of which none exists yet. When there are more, this file will list them from
-their schemas.
+A host that you let in can use these tools. Each asks the running daemon, only reads,
+and changes nothing.
+
+| Tool | What it gives | Arguments |
+| --- | --- | --- |
+| `capabilities` | What this server can do | none |
+| `daemon_health` | Health of the daemon | none |
+| `strategy_list` | Built-in strategies | `category`, `cursor`, `limit` |
+| `strategy_get` | One built-in strategy | `id` |
+| `portfolio_state` | The paper account | `limit` |
+| `risk_policy` | Risk limits in force | none |
+
+The [implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md) has the one list of
+the 21 planned tools (section 9.1), and of the six planned kinds of plugin (section 9.5),
+of which none exists yet.

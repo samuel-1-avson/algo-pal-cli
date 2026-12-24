@@ -476,8 +476,10 @@ fn socket_path(dirs: &[PathBuf], name: &str) -> PathBuf {
         })
 }
 
-/// 64-bit FNV-1a, enough to tell store paths apart in an endpoint name.
-fn fnv1a(text: &str) -> u64 {
+/// 64-bit FNV-1a, enough to tell store paths apart in an endpoint name. It is the same
+/// in every build and on every system, and it is no protection: anybody can compute it.
+#[must_use]
+pub fn fnv1a(text: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {
         hash ^= u64::from(*byte);

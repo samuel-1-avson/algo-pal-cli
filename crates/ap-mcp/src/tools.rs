@@ -2,25 +2,36 @@
 //!
 //! This is the one place that defines them. The answer to `tools/list`, the check of
 //! the arguments and the log all come from [`Tool`].
+//!
+//! # What a host sees
+//!
+//! A host can send all of it to the company behind its language model. So each tool
+//! names the fields that it gives, and one that the daemon gets later is not in it by
+//! itself. Never in it are the paths of files, which have the name of the user in them,
+//! and the number of the account.
 
-use std::fmt::Display;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ap_api::ipc::{self, Client, Endpoint, IpcError};
-use ap_api::{METHOD_SYSTEM_HEALTH, McpClient};
+use ap_api::ipc::{self, Client, Endpoint};
+use ap_api::{
+    AccountListParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS,
+    METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH, McpClient, RiskStatusResponse, StrategyDetail,
+    StrategySummary,
+};
+use ap_strategy::{StrategyDefinition, StrategyId, StrategyRegistry};
 use rmcp::model::{self, JsonObject, ToolAnnotations};
 use serde_json::{Value, json};
+
+use crate::arguments;
+use crate::failure::{Code, Failure};
+use crate::page::{self, Page};
 
 /// How long a daemon may take to answer.
 const PATIENCE: Duration = ap_api::monitor::READ_LIMIT;
 
-/// What of the daemon's health a host sees.
-///
-/// A host can send all of it to the company behind its language model. So this is a
-/// list of what to give, and a field that the daemon gets later is not in it by
-/// itself. Not in it are the paths of the ledger and the endpoint, which have the
-/// name of the user in them, the account and the process number.
+/// What of the daemon's health a host sees. Not in it are the ledger, the endpoint, the
+/// account and the number of the process.
 const HEALTH_FIELDS: [&str; 20] = [
     "ok",
     "version",
@@ -44,17 +55,92 @@ const HEALTH_FIELDS: [&str; 20] = [
     "alerts",
 ];
 
+/// What of an open position a host sees.
+const POSITION_FIELDS: [&str; 14] = [
+    "book",
+    "symbol",
+    "side",
+    "qty",
+    "avgEntry",
+    "mark",
+    "markAt",
+    "marketValue",
+    "unrealizedPnl",
+    "realizedPnl",
+    "feesPaid",
+    "lockedMargin",
+    "openedAt",
+    "updatedAt",
+];
+
+/// What of an order a host sees.
+const ORDER_FIELDS: [&str; 17] = [
+    "orderId",
+    "intentId",
+    "book",
+    "symbol",
+    "side",
+    "type",
+    "timeInForce",
+    "qty",
+    "filledQty",
+    "limitPrice",
+    "stopPrice",
+    "avgFillPrice",
+    "reduceOnly",
+    "status",
+    "cancelRequested",
+    "submittedAt",
+    "updatedAt",
+];
+
+/// What of a fill a host sees.
+const FILL_FIELDS: [&str; 10] = [
+    "fillId",
+    "orderId",
+    "book",
+    "symbol",
+    "side",
+    "qty",
+    "price",
+    "feeUsd",
+    "realizedPnl",
+    "filledAt",
+];
+
+/// What a host hears when the news blackout cannot be checked. The reason itself can
+/// name a file.
+const BLACKOUT_PROBLEM: &str = "the news blackout is on and cannot be checked, so orders that add \
+                                risk are refused. The owner sees the reason with `algopal risk show`";
+
 /// A tool of this server. Each only reads (T0); a tool that proposes a change comes
 /// with `M-04`, and one that approves a change never comes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
+    /// What this server is and can do.
+    Capabilities,
     /// `system.health` of the daemon.
     DaemonHealth,
+    /// The built-in strategies, page by page.
+    StrategyList,
+    /// One built-in strategy.
+    StrategyGet,
+    /// The paper account with its positions, open orders and newest fills.
+    PortfolioState,
+    /// The limits that every order is checked against.
+    RiskPolicy,
 }
 
 impl Tool {
     /// All of them, in the order of the list.
-    pub const ALL: [Self; 1] = [Self::DaemonHealth];
+    pub const ALL: [Self; 6] = [
+        Self::Capabilities,
+        Self::DaemonHealth,
+        Self::StrategyList,
+        Self::StrategyGet,
+        Self::PortfolioState,
+        Self::RiskPolicy,
+    ];
 
     /// The tool that a host calls by `name`.
     pub fn named(name: &str) -> Option<Self> {
@@ -63,29 +149,136 @@ impl Tool {
 
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Capabilities => "capabilities",
             Self::DaemonHealth => "daemon_health",
+            Self::StrategyList => "strategy_list",
+            Self::StrategyGet => "strategy_get",
+            Self::PortfolioState => "portfolio_state",
+            Self::RiskPolicy => "risk_policy",
         }
     }
 
     /// The tier of the plan, for the log.
     pub const fn tier(self) -> &'static str {
         match self {
-            Self::DaemonHealth => "T0",
+            Self::Capabilities
+            | Self::DaemonHealth
+            | Self::StrategyList
+            | Self::StrategyGet
+            | Self::PortfolioState
+            | Self::RiskPolicy => "T0",
         }
     }
 
-    /// What a host is told about it.
-    pub fn definition(self) -> model::Tool {
-        let (title, description, properties) = match self {
+    /// The title and the description, for the host and its language model.
+    const fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Capabilities => (
+                "What this server can do",
+                "Says which tools this server has, what they may do for this client and how \
+                 much one answer holds. Trading is on paper only, and no tool places, changes \
+                 or approves an order. This tool reads and changes nothing.",
+            ),
             Self::DaemonHealth => (
                 "Health of the daemon",
                 "Says how the local Algo Pal daemon is: how long it runs, its price feed, \
                  its trading loop, its ledger file and the alerts that need the owner. \
                  Trading is on paper only. Times are Unix milliseconds. This tool reads \
                  and changes nothing.",
-                JsonObject::new(),
             ),
-        };
+            Self::StrategyList => (
+                "Built-in strategies",
+                "Lists the built-in trading strategies in a fixed order, with id, name, \
+                 category and description. A description says what the rules are meant to do. \
+                 It is not a result, and no strategy here is proven to make money. When \
+                 `next_cursor` is not null, there is another page. This tool reads and \
+                 changes nothing.",
+            ),
+            Self::StrategyGet => (
+                "One built-in strategy",
+                "Describes one built-in strategy: its rules for entry and exit in words, its \
+                 assumptions and its parameters. The parameters cannot be changed, and the \
+                 summary of one says where the program uses another value than the default. \
+                 The texts are not results, and no strategy here is proven to make money. \
+                 This tool reads and changes nothing.",
+            ),
+            Self::PortfolioState => (
+                "The paper account",
+                "The paper account: equity, cash, the trading day, the result of each book, \
+                 the kill switch, open positions, open orders and the newest fills. Prices \
+                 and amounts are exact decimal texts in USD, `qty` is in units of the asset, \
+                 and times are Unix milliseconds. `total` counts all rows of a list, and \
+                 `rows` has at most `limit` of them: the newest orders and fills, oldest \
+                 first, and positions by book and symbol. When `total` is larger, rows are \
+                 missing. The parts are read one after the other, so a trade in between can \
+                 be in some of them only. This tool reads and changes nothing.",
+            ),
+            Self::RiskPolicy => (
+                "Risk limits in force",
+                "The limits that the daemon checks every order against, who set them (`config` \
+                 or `ledger`) and the kill switch: `off`, `halt` (no new risk, and open orders \
+                 that add risk are canceled), `flatten` (positions are closed too) or \
+                 `disconnect`. Names that end in `Pct` are in \
+                 percent, `Bps` in basis points, and leverage is a multiple of the equity. Only \
+                 the owner can change them. This tool reads and changes nothing.",
+            ),
+        }
+    }
+
+    /// What it gives, in a few words.
+    pub const fn title(self) -> &'static str {
+        self.words().0
+    }
+
+    /// The names of its arguments.
+    pub fn arguments(self) -> Vec<String> {
+        let schema = self.schema();
+        let properties = schema.get("properties").and_then(Value::as_object);
+        properties
+            .into_iter()
+            .flat_map(JsonObject::keys)
+            .cloned()
+            .collect()
+    }
+
+    /// The schema of the arguments. [`arguments::check`] uses the same.
+    fn schema(self) -> JsonObject {
+        let mut properties = JsonObject::new();
+        let mut required = Vec::new();
+        let mut add = |name: &str, rule: Value| properties.insert(name.to_owned(), rule);
+        match self {
+            Self::Capabilities | Self::DaemonHealth | Self::RiskPolicy => {}
+            Self::StrategyList => {
+                add(
+                    "category",
+                    json!({
+                        "type": "string",
+                        "enum": categories(),
+                        "description": "Only strategies of this category.",
+                    }),
+                );
+                for (name, rule) in page::properties() {
+                    add(name, rule);
+                }
+            }
+            Self::StrategyGet => {
+                add(
+                    "id",
+                    json!({
+                        "type": "string",
+                        "enum": StrategyId::ALL.map(StrategyId::as_str),
+                        "description": "The `id` in the list of strategies.",
+                    }),
+                );
+                required.push("id");
+            }
+            Self::PortfolioState => {
+                add(
+                    "limit",
+                    page::limit("The most rows of each list: positions, open orders and fills."),
+                );
+            }
+        }
         let mut schema = JsonObject::new();
         schema.insert(
             "$schema".to_owned(),
@@ -94,7 +287,16 @@ impl Tool {
         schema.insert("type".to_owned(), json!("object"));
         schema.insert("additionalProperties".to_owned(), json!(false));
         schema.insert("properties".to_owned(), Value::Object(properties));
-        model::Tool::new(self.name(), description, Arc::new(schema))
+        if !required.is_empty() {
+            schema.insert("required".to_owned(), json!(required));
+        }
+        schema
+    }
+
+    /// What a host is told about it.
+    pub fn definition(self) -> model::Tool {
+        let (title, description) = self.words();
+        model::Tool::new(self.name(), description, Arc::new(self.schema()))
             .with_title(title)
             .with_annotations(
                 ToolAnnotations::new()
@@ -106,156 +308,277 @@ impl Tool {
     }
 
     /// Runs it for `client`.
+    ///
+    /// Every tool asks the daemon, also when its answer is built into this program: who
+    /// has no access (any more) gets nothing. What is wrong with the arguments is said
+    /// first.
     pub async fn run(
         self,
         endpoint: &Endpoint,
         client: McpClient,
         arguments: &JsonObject,
     ) -> Result<Value, Failure> {
+        arguments::check(&self.schema(), arguments)?;
+        let daemon = Daemon { endpoint, client };
         match self {
+            Self::Capabilities => {
+                let health = daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
+                Ok(capabilities(client, &health))
+            }
             Self::DaemonHealth => {
-                if let Some(name) = arguments.keys().next() {
-                    return Err(Failure::new(
-                        Code::Validation,
-                        format!("{} takes no arguments, not `{}`", self.name(), short(name)),
-                    ));
-                }
-                let health = ask(endpoint, client, METHOD_SYSTEM_HEALTH).await?;
-                let Value::Object(mut health) = health else {
-                    return Err(Failure::new(
-                        Code::Internal,
-                        "the daemon said something that is not its health",
-                    ));
-                };
+                let mut health = daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
                 health.retain(|field, _| HEALTH_FIELDS.contains(&field.as_str()));
                 Ok(Value::Object(health))
             }
-        }
-    }
-}
-
-/// Asks the daemon with the key of `client`, and with no other.
-async fn ask(endpoint: &Endpoint, client: McpClient, method: &str) -> Result<Value, Failure> {
-    let call = ipc::call_as(endpoint, Client::Mcp(client), method, json!({}));
-    match tokio::time::timeout(PATIENCE, call).await {
-        Ok(answer) => answer.map_err(|error| Failure::of(&error, client)),
-        Err(_) => Err(Failure::new(
-            Code::Unavailable,
-            format!("the daemon did not answer within {} s", PATIENCE.as_secs()),
-        )),
-    }
-}
-
-/// Why a tool did not work, in the words of the plan (§9.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Code {
-    /// The arguments do not fit the tool.
-    Validation,
-    /// The client has no access, or not to this.
-    Forbidden,
-    /// There is no daemon that answers.
-    Unavailable,
-    /// Anything else.
-    Internal,
-}
-
-impl Code {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Validation => "VALIDATION_ERROR",
-            Self::Forbidden => "FORBIDDEN_TIER",
-            Self::Unavailable => "DAEMON_UNAVAILABLE",
-            Self::Internal => "INTERNAL_ERROR",
-        }
-    }
-}
-
-/// What a host is told instead of a result.
-#[derive(Debug)]
-pub struct Failure {
-    pub code: Code,
-    message: String,
-    /// The reason in the words of the daemon or the system, for the log only. It can
-    /// name a file, and with it the user of this computer.
-    pub reason: Option<String>,
-}
-
-impl Failure {
-    fn new(code: Code, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            reason: None,
-        }
-    }
-
-    /// Why `client` got no answer from the daemon.
-    fn of(error: &IpcError, client: McpClient) -> Self {
-        let no_access = || {
-            let name = client.name;
-            let message = format!(
-                "{name} has no access to the daemon. The owner of this computer lets it in \
-                 with `algopal mcp clients grant {name}`; the log of this server says more"
-            );
-            (Code::Forbidden, message)
-        };
-        let fixed = |code, message: &str| (code, message.to_owned());
-        let (code, message) = match error {
-            IpcError::NotRunning { .. } => fixed(
-                Code::Unavailable,
-                "no Algo Pal daemon runs for this ledger. The owner of this computer starts \
-                 it with `algopal daemon start`",
-            ),
-            IpcError::NoKey { .. } => no_access(),
-            IpcError::Rpc(refusal) if refusal.code == ipc::UNAUTHORIZED => no_access(),
-            IpcError::Rpc(refusal) if refusal.code == ipc::FORBIDDEN => fixed(
-                Code::Forbidden,
-                "the daemon does not let an MCP client do this",
-            ),
-            IpcError::Rpc(refusal) if refusal.code == ipc::BUSY => {
-                fixed(Code::Unavailable, "the daemon is busy; try again later")
+            Self::StrategyList => {
+                let page = strategies(&Page::asked(self.name(), arguments)?, arguments)?;
+                daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
+                Ok(page)
             }
-            IpcError::Io { .. } | IpcError::Closed => fixed(
-                Code::Unavailable,
-                "the connection to the daemon broke; the log of this server says why",
-            ),
-            _ => fixed(
-                Code::Internal,
-                "the daemon could not answer; the log of this server says why",
-            ),
-        };
-        Self {
-            code,
-            message,
-            reason: Some(error.to_string()),
+            Self::StrategyGet => {
+                daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
+                strategy(arguments)
+            }
+            Self::PortfolioState => daemon.portfolio(page::rows(arguments)).await,
+            Self::RiskPolicy => daemon.risk().await.map(|status| risk_policy(&status)),
         }
     }
 }
 
-impl Display for Failure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}: {}", self.code.as_str(), self.message)
+/// The daemon, asked with the key of one client and with no other.
+struct Daemon<'a> {
+    endpoint: &'a Endpoint,
+    client: McpClient,
+}
+
+impl Daemon<'_> {
+    /// The document that the daemon answers with.
+    async fn ask(&self, method: &str, params: Value) -> Result<JsonObject, Failure> {
+        let call = ipc::call_as(self.endpoint, Client::Mcp(self.client), method, params);
+        let answer = tokio::time::timeout(PATIENCE, call).await.map_err(|_| {
+            Failure::new(
+                Code::Unavailable,
+                format!("the daemon did not answer within {} s", PATIENCE.as_secs()),
+            )
+        })?;
+        match answer.map_err(|error| Failure::of(&error, self.client))? {
+            Value::Object(document) => Ok(document),
+            _ => Err(Failure::strange(format!("{method} gave no document"))),
+        }
+    }
+
+    /// The account and its limits.
+    async fn risk(&self) -> Result<RiskStatusResponse, Failure> {
+        let status = self.ask(METHOD_RISK_STATUS, json!({})).await?;
+        serde_json::from_value(Value::Object(status))
+            .map_err(|error| Failure::strange(format!("{METHOD_RISK_STATUS}: {error}")))
+    }
+
+    /// At most `rows` rows of a list of the account, each with `fields`.
+    async fn list(
+        &self,
+        method: &str,
+        key: &str,
+        fields: &[&str],
+        rows: u64,
+    ) -> Result<Value, Failure> {
+        let strange = |why: &str| Failure::strange(format!("{method}: {why}"));
+        let params = AccountListParams {
+            book: None,
+            all: false,
+            limit: usize::try_from(rows).ok(),
+        };
+        let params = serde_json::to_value(params).map_err(|error| strange(&error.to_string()))?;
+        let reply = Value::Object(self.ask(method, params).await?);
+        if reply["outcome"] != "done" {
+            let why = reply["error"]["message"].as_str();
+            return Err(strange(why.unwrap_or("refused without a reason")));
+        }
+        let list = reply["data"][key].as_array();
+        let list = list.ok_or_else(|| strange("there is no list"))?;
+        let rows: Vec<JsonObject> = list
+            .iter()
+            .map(|row| {
+                let field = |name: &&str| ((*name).to_owned(), row[*name].clone());
+                fields.iter().map(field).collect()
+            })
+            .collect();
+        Ok(json!({ "total": reply["data"]["total"], "rows": rows }))
+    }
+
+    /// The account, read in four parts.
+    async fn portfolio(&self, rows: u64) -> Result<Value, Failure> {
+        let status = self.risk().await?;
+        let positions = self
+            .list(
+                METHOD_ACCOUNT_POSITIONS,
+                "positions",
+                &POSITION_FIELDS,
+                rows,
+            )
+            .await?;
+        let orders = self
+            .list(METHOD_ACCOUNT_ORDERS, "orders", &ORDER_FIELDS, rows)
+            .await?;
+        let fills = self
+            .list(METHOD_ACCOUNT_FILLS, "fills", &FILL_FIELDS, rows)
+            .await?;
+        Ok(json!({
+            "equity": status.equity,
+            "cash": status.cash,
+            "lockedMargin": status.locked_margin,
+            "unrealizedPnl": status.unrealized_pnl,
+            "grossExposure": status.gross_exposure,
+            "killSwitch": status.kill_switch,
+            "day": status.day,
+            "books": status.books,
+            "positions": positions,
+            "openOrders": orders,
+            "fills": fills,
+        }))
     }
 }
 
-/// The beginning of a text that a host sent, for a message or the log.
-pub fn short(text: &str) -> &str {
-    const LONGEST: usize = 64;
-    let end = text
-        .char_indices()
-        .map(|(at, _)| at)
-        .find(|at| *at >= LONGEST);
-    &text[..end.unwrap_or(text.len())]
+/// What this server is, for `client` of the daemon with this `health`.
+fn capabilities(client: McpClient, health: &JsonObject) -> Value {
+    let tools: Vec<Value> = Tool::ALL
+        .into_iter()
+        .map(|tool| json!({ "name": tool.name(), "tier": tool.tier(), "title": tool.title() }))
+        .collect();
+    json!({
+        "server": { "name": "algopal", "version": env!("CARGO_PKG_VERSION") },
+        "daemon": { "version": health.get("version") },
+        "client": { "name": client.name.as_str(), "tier": "T0" },
+        "mode": "PAPER",
+        "tools": tools,
+        "limits": { "rows": page::MOST, "daemonSeconds": PATIENCE.as_secs() },
+    })
+}
+
+/// The categories that a built-in strategy has, in the order of the strategies.
+fn categories() -> Vec<&'static str> {
+    let mut found = Vec::new();
+    for definition in StrategyRegistry::definitions() {
+        let category = definition.category.as_str();
+        if !found.contains(&category) {
+            found.push(category);
+        }
+    }
+    found
+}
+
+/// One page of the built-in strategies. A position is a number of strategies.
+fn strategies(page: &Page, arguments: &JsonObject) -> Result<Value, Failure> {
+    let category = arguments.get("category").and_then(Value::as_str);
+    let found: Vec<&StrategyDefinition> = StrategyRegistry::definitions()
+        .iter()
+        .filter(|it| category.is_none_or(|category| it.category.as_str() == category))
+        .collect();
+    let rest = usize::try_from(page.first)
+        .ok()
+        .and_then(|first| found.get(first..))
+        .ok_or_else(Page::unknown)?;
+    let rows: Vec<StrategySummary> = rest
+        .iter()
+        .take(usize::try_from(page.rows).unwrap_or(usize::MAX))
+        .map(|definition| StrategySummary::from(*definition))
+        .collect();
+    let next = (rows.len() < rest.len()).then(|| page.cursor(page.first + rows.len() as u64));
+    Ok(json!({ "strategies": rows, "total": found.len(), "next_cursor": next }))
+}
+
+/// The strategy that checked `arguments` name.
+fn strategy(arguments: &JsonObject) -> Result<Value, Failure> {
+    let id = arguments.get("id").and_then(Value::as_str);
+    let id: StrategyId = id
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| Failure::invalid("there is no strategy with this `id`"))?;
+    Ok(json!(StrategyDetail::from(StrategyRegistry::definition(
+        id
+    ))))
+}
+
+/// The limits that decide about an order.
+///
+/// `maxLeverage`, `tradingDayTimeZone` and `liveTradingLocked` are in the policy of the
+/// daemon too, and the check of an order reads none of them. A host would take them for
+/// limits.
+fn risk_policy(status: &RiskStatusResponse) -> Value {
+    let policy = &status.policy;
+    let problem = status.blackout_problem.as_ref().map(|_| BLACKOUT_PROBLEM);
+    json!({
+        "killSwitch": status.kill_switch,
+        "policySource": status.policy_source,
+        "blackoutProblem": problem,
+        "policy": {
+            "maxOrderNotionalUsd": policy.max_order_notional_usd,
+            "maxPositionConcentrationPct": policy.max_position_concentration_pct,
+            "maxOpenPositions": policy.max_open_positions,
+            "maxGrossLeverage": policy.max_gross_leverage,
+            "maxNetLeverage": policy.max_net_leverage,
+            "allowShorting": policy.allow_shorting,
+            "maxDailyLossPct": policy.max_daily_loss_pct,
+            "maxAccountDrawdownPct": policy.max_account_drawdown_pct,
+            "maxSpreadBps": policy.max_spread_bps,
+            "maxDataAgeSeconds": policy.max_data_age_seconds,
+            "freezeNewPositions": policy.freeze_new_positions,
+            "reduceOnlyMode": policy.reduce_only_mode,
+            "blackoutWindowEnabled": policy.blackout_window_enabled,
+            "blackoutMinutesBeforeAfter": policy.blackout_minutes_before_after,
+        },
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    #![allow(clippy::unwrap_used)]
 
+    use serde_json::{Value, json};
+
+    use super::Tool;
+    use crate::arguments;
+
+    /// `arguments::check` knows these words and no other. A schema with another one
+    /// would promise a host a check that nobody makes.
     #[test]
-    fn a_long_text_is_cut_between_two_characters() {
-        assert_eq!(short("store"), "store");
-        assert_eq!(short(&"x".repeat(100)).len(), 64);
-        assert_eq!(short(&"\u{20ac}".repeat(100)), "\u{20ac}".repeat(22));
+    fn every_word_of_a_schema_is_checked() {
+        const KNOWN: [&str; 7] = [
+            "type",
+            "description",
+            "enum",
+            "minimum",
+            "maximum",
+            "maxLength",
+            "default",
+        ];
+        for tool in Tool::ALL {
+            let schema = tool.schema();
+            let properties = schema["properties"].as_object().unwrap();
+            for (name, rule) in properties {
+                let words = rule.as_object().unwrap();
+                for word in words.keys() {
+                    assert!(KNOWN.contains(&word.as_str()), "{tool:?} {name}: {word}");
+                }
+                assert!(rule["description"].is_string(), "{tool:?} {name}");
+                // What the schema names as an example of itself passes the check.
+                let example = [&rule["default"], &rule["enum"][0], &json!("")]
+                    .into_iter()
+                    .find(|it| !it.is_null())
+                    .cloned();
+                let mut asked = serde_json::Map::new();
+                asked.insert(name.clone(), example.unwrap());
+                assert!(
+                    arguments::check(&schema, &asked).is_ok(),
+                    "{tool:?} {asked:?}"
+                );
+            }
+            let required = schema.get("required").and_then(Value::as_array);
+            for name in required.into_iter().flatten() {
+                assert!(
+                    properties.contains_key(name.as_str().unwrap()),
+                    "{tool:?} {name}"
+                );
+            }
+        }
     }
 }

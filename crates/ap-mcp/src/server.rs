@@ -15,7 +15,8 @@ use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{RoleServer, ServerHandler, ServiceExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::tools::{Tool, short};
+use crate::failure::short;
+use crate::tools::Tool;
 
 /// The protocol versions that this server speaks, the older one first.
 ///
@@ -144,10 +145,17 @@ impl ServerHandler for Server {
             ));
         };
         let outcome = tool.run(&self.endpoint, self.client, &arguments).await;
-        let (status, reason) = match &outcome {
-            Ok(_) => ("ok", None),
-            Err(failure) => (failure.code.as_str(), failure.reason.as_deref()),
+        // A tool that did not work is an answer that the language model can read. An
+        // error of the protocol often is not shown to it.
+        let (status, reason, result) = match outcome {
+            Ok(value) => ("ok", None, CallToolResult::structured(value)),
+            Err(failure) => {
+                let said = vec![ContentBlock::text(failure.to_string())];
+                let status = failure.code.as_str();
+                (status, failure.reason, CallToolResult::error(said))
+            }
         };
+        let response_bytes = serde_json::to_vec(&result).map_or(0, |answer| answer.len());
         let names = arguments.keys().take(LOGGED_ARGUMENTS);
         let names: Vec<&str> = names.map(|name| short(name)).collect();
         tracing::info!(
@@ -156,16 +164,11 @@ impl ServerHandler for Server {
             tier = tool.tier(),
             arguments = ?names,
             duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+            response_bytes,
             status,
             reason,
             "mcp tool call"
         );
-        // A tool that did not work is an answer that the language model can read. An
-        // error of the protocol often is not shown to it.
-        let result = match outcome {
-            Ok(value) => CallToolResult::structured(value),
-            Err(failure) => CallToolResult::error(vec![ContentBlock::text(failure.to_string())]),
-        };
         Ok(result.into())
     }
 }

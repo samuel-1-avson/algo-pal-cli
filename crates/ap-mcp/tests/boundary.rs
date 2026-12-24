@@ -8,129 +8,21 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ap_api::McpClient;
 use ap_api::ipc::{self, Client, Endpoint, Handler, Listener, RpcError};
-use ap_core::ClientId;
-use ap_mcp::Server;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf};
-use tokio::io::{WriteHalf, duplex, split};
 
-/// How long an answer may take. Asking a daemon that does not answer takes 5 seconds.
-const PATIENCE: Duration = Duration::from_secs(20);
-
-fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn hermes() -> McpClient {
-    McpClient {
-        name: "hermes".parse().unwrap(),
-        id: ClientId::from_bytes([1; 16]),
-    }
-}
-
-/// An endpoint of its own for each test, where nobody listens yet.
-fn endpoint(tag: &str) -> Endpoint {
-    let name = format!("algopal-mcp-{tag}-{}.sqlite", std::process::id());
-    Endpoint::for_store(&std::env::temp_dir().join(name))
-}
-
-/// An MCP host at the other end of the pipe.
-struct Host {
-    write: WriteHalf<DuplexStream>,
-    lines: Lines<BufReader<ReadHalf<DuplexStream>>>,
-    server: tokio::task::JoinHandle<bool>,
-}
-
-impl Host {
-    /// Starts a server that has not been spoken to yet.
-    fn silent(endpoint: Endpoint) -> Self {
-        let (here, there) = duplex(4 << 20);
-        let (read, write) = split(there);
-        let server = Server::new(endpoint, hermes());
-        let server = tokio::spawn(async move { server.run(read, write).await.is_ok() });
-        let (read, write) = split(here);
-        Self {
-            write,
-            lines: BufReader::new(read).lines(),
-            server,
-        }
-    }
-
-    /// The same after the greeting, which has to agree on `version`.
-    async fn greeted(endpoint: Endpoint, version: &str) -> Self {
-        let mut host = Self::silent(endpoint);
-        let greeting = host.ask(initialize(version)).await;
-        assert_eq!(greeting["result"]["protocolVersion"], version, "{greeting}");
-        host.tell(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
-            .await;
-        host
-    }
-
-    async fn tell(&mut self, message: &Value) {
-        self.line(&message.to_string()).await;
-    }
-
-    async fn line(&mut self, line: &str) {
-        self.write.write_all(line.as_bytes()).await.unwrap();
-        self.write.write_all(b"\n").await.unwrap();
-    }
-
-    async fn hear(&mut self) -> Value {
-        let line = tokio::time::timeout(PATIENCE, self.lines.next_line())
-            .await
-            .expect("the server did not answer in time")
-            .unwrap()
-            .expect("the server ended the connection without an answer");
-        serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line}"))
-    }
-
-    /// Sends one request and returns the next message, which has to be its answer.
-    async fn ask(&mut self, request: Value) -> Value {
-        self.tell(&request).await;
-        let answer = self.hear().await;
-        assert_eq!(answer["jsonrpc"], "2.0", "{answer}");
-        assert_eq!(answer["id"], request["id"], "{answer}");
-        answer
-    }
-
-    async fn call(&mut self, tool: &str, arguments: Value) -> Value {
-        self.ask(json!({
-            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": { "name": tool, "arguments": arguments },
-        }))
-        .await
-    }
-}
-
-fn initialize(version: &str) -> Value {
-    json!({
-        "jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {
-            "protocolVersion": version,
-            "capabilities": {},
-            "clientInfo": { "name": "boundary-test", "version": "1" },
-        },
-    })
-}
-
-fn list_tools() -> Value {
-    json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })
-}
-
-/// The text of a tool that says it did not work.
-fn failure(answer: &Value) -> &str {
-    assert_eq!(answer["result"]["isError"], true, "{answer}");
-    answer["result"]["content"][0]["text"].as_str().unwrap()
-}
+use support::{
+    Host, PATIENCE, endpoint, failure, hermes, initialize, list_tools, planned_for_reading,
+    repository,
+};
 
 /// Every package that `package` is built with, on any system. What only its tests
 /// need does not count.
@@ -248,20 +140,14 @@ async fn the_list_of_tools_is_the_recorded_one() {
 /// nothing that it does not describe.
 #[tokio::test]
 async fn every_tool_only_reads() {
-    let plan = repository().join("docs/rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md");
-    let plan = std::fs::read_to_string(plan).unwrap();
-    let reading = plan
-        .lines()
-        .find(|line| line.starts_with("| **T0 (Read)** |"))
-        .expect("the table of the tools");
-
+    let reading = planned_for_reading();
     let mut host = Host::greeted(endpoint("tools"), "2025-11-25").await;
     let answer = host.ask(list_tools()).await;
     let tools = answer["result"]["tools"].as_array().unwrap();
     assert!(!tools.is_empty());
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
-        assert!(reading.contains(&format!("`{name}`")), "{name} is not T0");
+        assert!(reading.iter().any(|it| it == name), "{name} is not T0");
         let hints = &tool["annotations"];
         assert_eq!(hints["readOnlyHint"], true, "{tool}");
         assert_eq!(hints["destructiveHint"], false, "{tool}");
