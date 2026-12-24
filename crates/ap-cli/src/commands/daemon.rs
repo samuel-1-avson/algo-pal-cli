@@ -58,6 +58,13 @@
 //! desktop notification; see `super::daemon_alerts`. That the daemon itself is
 //! gone is for `daemon check` to say, from the record in `super::daemon_record`.
 //!
+//! # MCP clients
+//!
+//! An MCP client has a key only while it is on the list that `algopal mcp clients`
+//! keeps beside the ledger. The daemon follows that list once a second; see
+//! `super::mcp_file`. Every request of such a client is logged, also one that only
+//! reads: the owner has to be able to see what a language model asked for.
+//!
 //! # Wire contract
 //!
 //! The routed methods reply with an envelope rather than a JSON-RPC error for
@@ -74,7 +81,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ap_api::ipc::{self, Client, Endpoint, Handler, IpcError, RpcError};
-use ap_api::{Access, method_access};
+use ap_api::{Access, DAEMON_METHODS, method_access};
 use ap_api::{
     AccountListParams, AlertView, BotControlParams, BotCreateParams, BotInfoParams, BotResponse,
     BotView, BotsListResponse, DaemonStopResponse, EngineControlParams, EngineControlResponse,
@@ -118,6 +125,7 @@ use super::ledger::{
     open_service_with_quotes, parse_book, path_text,
 };
 use super::mark::mark_set_in;
+use super::mcp_file::Follower;
 use super::order::{
     PreviewInput, cancel_in, confirm_in, parse_intent_id, parse_order_id, parse_price, preview_in,
 };
@@ -134,6 +142,8 @@ const WINDOW_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How often the daemon looks for what needs a person.
 const LOOK_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the daemon looks who may use it over MCP.
+const MCP_INTERVAL: Duration = Duration::from_secs(1);
 /// Delay before the first scheduled governance run, then every 24 hours.
 const GOVERNANCE_FIRST_DELAY: Duration = Duration::from_secs(1);
 const GOVERNANCE_INTERVAL: Duration = Duration::from_hours(24);
@@ -261,6 +271,9 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
     );
     let record = begin_record(&context.store_path, out)?;
     settle_startup_orders(&mut service, out)?;
+    // Before the first request is answered: who was let in has a key by then.
+    let mut mcp_clients = Follower::new(&context.store_path, listener.mcp_keys());
+    mcp_clients.look();
     let shutdown = Arc::new(Shutdown::default());
     let core = Arc::new(Core::new(Parts {
         service,
@@ -277,6 +290,7 @@ async fn serve_store(args: &DaemonRunArgs, out: &mut Output) -> Result<Dispatche
     tokio::spawn(pump(Arc::clone(&core)));
     tokio::spawn(watch_over(Arc::clone(&core), Arc::clone(&record)));
     tokio::spawn(governance(Arc::clone(&core)));
+    tokio::spawn(follow(mcp_clients));
 
     // A live feed is optional: without it the daemon prices only what an
     // operator tells it (`mark set`), which is what every pre-E07 test expects.
@@ -473,6 +487,25 @@ async fn watch_over(core: Arc<Core>, record: Arc<Record>) {
         }
         if let (Some(messenger), Some(message)) = (&messenger, message(&news.told, &ledger)) {
             messenger.send(message);
+        }
+    }
+}
+
+/// Gives and takes the keys of MCP clients for as long as the daemon runs.
+async fn follow(mut clients: Follower) {
+    loop {
+        tokio::time::sleep(MCP_INTERVAL).await;
+        let looked = tokio::task::spawn_blocking(move || {
+            clients.look();
+            clients
+        });
+        match looked.await {
+            Ok(back) => clients = back,
+            Err(error) => {
+                // Who has a key keeps it, so this must not go unseen.
+                tracing::error!(%error, "changes of the MCP clients have no effect until a restart");
+                return;
+            }
         }
     }
 }
@@ -1965,8 +1998,34 @@ impl feed::Ingest for Core {
 
 impl Handler for Core {
     fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError> {
+        let Client::Mcp(client) = caller else {
+            return self.answer(caller, method, &params);
+        };
+        let began = Instant::now();
+        let answer = self.answer(caller, method, &params);
+        let status = match &answer {
+            Ok(reply) => reply["outcome"].as_str().unwrap_or("ok").to_owned(),
+            Err(error) => error.code.to_string(),
+        };
+        tracing::info!(
+            mcp_client = %client.name,
+            actor = %caller.actor(),
+            // One that there is not can be as long as a whole message.
+            method = DAEMON_METHODS.iter().find(|it| **it == method).unwrap_or(&"unknown"),
+            tier = ?caller.tier(),
+            duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+            status,
+            "mcp request"
+        );
+        answer
+    }
+}
+
+impl Core {
+    /// Does what `caller` asks for, if it may.
+    fn answer(&self, caller: Client, method: &str, params: &Value) -> Result<Value, RpcError> {
         // Who may call what is decided here, before any method runs (AP-023).
-        let Some(access) = method_access(method, &params) else {
+        let Some(access) = method_access(method, params) else {
             return Err(RpcError::method_not_found(method));
         };
         if !caller.tier().permits(access) {
@@ -1979,22 +2038,22 @@ impl Handler for Core {
         }
         match method {
             METHOD_SYSTEM_HEALTH => Ok(self.health_json()),
-            METHOD_MARK_SET => self.mark_set(&params, caller.as_str()),
-            METHOD_ORDER_PREVIEW => self.order_preview(&params, caller.as_str()),
-            METHOD_ORDER_CONFIRM => self.order_confirm(&params, caller.as_str()),
-            METHOD_ORDER_CANCEL => self.order_cancel(&params, caller.as_str()),
-            METHOD_ACCOUNT_POSITIONS => self.account_list(Listing::Positions, &params),
-            METHOD_ACCOUNT_ORDERS => self.account_list(Listing::Orders, &params),
-            METHOD_ACCOUNT_FILLS => self.account_list(Listing::Fills, &params),
-            METHOD_KILL_SET => self.kill_set(&params, caller.as_str()),
-            METHOD_KILL_STATUS => self.kill_status(&params),
+            METHOD_MARK_SET => self.mark_set(params, &caller.to_string()),
+            METHOD_ORDER_PREVIEW => self.order_preview(params, &caller.to_string()),
+            METHOD_ORDER_CONFIRM => self.order_confirm(params, &caller.to_string()),
+            METHOD_ORDER_CANCEL => self.order_cancel(params, &caller.to_string()),
+            METHOD_ACCOUNT_POSITIONS => self.account_list(Listing::Positions, params),
+            METHOD_ACCOUNT_ORDERS => self.account_list(Listing::Orders, params),
+            METHOD_ACCOUNT_FILLS => self.account_list(Listing::Fills, params),
+            METHOD_KILL_SET => self.kill_set(params, &caller.to_string()),
+            METHOD_KILL_STATUS => self.kill_status(params),
             METHOD_RISK_STATUS => self.risk_status(),
-            METHOD_BOTS_CREATE => Ok(self.bots_create(&params)),
+            METHOD_BOTS_CREATE => Ok(self.bots_create(params)),
             METHOD_BOTS_LIST => Ok(self.bots_list()),
-            METHOD_BOTS_INFO => Ok(self.bots_info(&params)),
-            METHOD_BOTS_CONTROL => Ok(self.bots_control(&params)),
+            METHOD_BOTS_INFO => Ok(self.bots_info(params)),
+            METHOD_BOTS_CONTROL => Ok(self.bots_control(params)),
             METHOD_ENGINE_STATUS => Ok(self.engine_status()),
-            METHOD_ENGINE_CONTROL => Ok(self.engine_control(&params)),
+            METHOD_ENGINE_CONTROL => Ok(self.engine_control(params)),
             METHOD_DAEMON_STOP => self.daemon_stop(),
             other => Err(RpcError::method_not_found(other)),
         }

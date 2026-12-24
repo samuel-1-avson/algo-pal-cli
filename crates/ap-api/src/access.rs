@@ -8,8 +8,17 @@
 //! Every key is a file readable by the account that runs the daemon, so the
 //! keys tell honest callers apart; they do not keep out a program that runs
 //! as the same user and reads another client's key.
+//!
+//! # MCP clients
+//!
+//! The command line and the app are the owner's own programs, and every daemon has
+//! a key for them. An MCP client is a program that a language model controls. It has
+//! a key only while the owner lets it in by name (D-197), it may only read, and it
+//! is an actor of its own, never the operator.
 
+use ap_core::ClientId;
 use ap_core::enums::Actor;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::types::{
@@ -27,28 +36,24 @@ pub enum Client {
     CommandLine,
     /// The terminal app (`algopal`, `algopal tui`, `algopal live`).
     App,
+    /// An MCP client that the owner let in.
+    Mcp(McpClient),
 }
 
 impl Client {
-    /// Every kind of client the daemon issues a key for.
-    pub const ALL: [Self; 2] = [Self::CommandLine, Self::App];
-
-    /// Short name used in the daemon's log and in refusals.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::CommandLine => "cli",
-            Self::App => "app",
-        }
-    }
+    /// The owner's own programs. Every daemon has a key for each of them.
+    pub const OWNERS: [Self; 2] = [Self::CommandLine, Self::App];
 
     /// The actor a change from this client is recorded as.
     ///
-    /// Both are the person at this computer; agents and MCP clients will get
-    /// actors of their own.
+    /// The command line and the app are the person at this computer. An MCP client
+    /// is not, whatever it says.
     #[must_use]
     pub const fn actor(self) -> Actor {
-        Actor::Operator
+        match self {
+            Self::CommandLine | Self::App => Actor::Operator,
+            Self::Mcp(client) => Actor::Mcp(client.id),
+        }
     }
 
     /// What this client may do.
@@ -57,19 +62,103 @@ impl Client {
     /// uses its paper order ticket (`preview`, `confirm`, `cancel`); it never
     /// resumes trading, flattens, or changes anything else (D-111, D-112,
     /// AP-023 T-04a). Flatten and clearing the switch stay with the command
-    /// line.
+    /// line. An MCP client only reads (D-197).
     #[must_use]
     pub const fn tier(self) -> Tier {
         match self {
             Self::CommandLine => Tier::Operator,
             Self::App => Tier::App,
+            Self::Mcp(_) => Tier::Observe,
         }
     }
 }
 
+/// The name in the daemon's log and in the ledger: `cli`, `app` or `mcp:<name>`.
 impl std::fmt::Display for Client {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CommandLine => formatter.write_str("cli"),
+            Self::App => formatter.write_str("app"),
+            Self::Mcp(client) => write!(formatter, "mcp:{}", client.name),
+        }
+    }
+}
+
+/// An MCP client that the owner let in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct McpClient {
+    /// What the owner calls it.
+    pub name: McpName,
+    /// What its changes are recorded as. A name that is let in again gets a new one.
+    pub id: ClientId,
+}
+
+/// The name of an MCP client, such as `hermes` or `claude-code`.
+///
+/// It has 1 to [`McpName::MAX`] of the characters `a` to `z`, `0` to `9` and `-`, so
+/// it can be part of a file name on every system and cannot forge a log line.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct McpName {
+    /// The characters, and zeros behind them.
+    text: [u8; Self::MAX],
+}
+
+impl McpName {
+    /// The longest name.
+    pub const MAX: usize = 32;
+
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        let end = self.text.iter().position(|byte| *byte == 0);
+        std::str::from_utf8(&self.text[..end.unwrap_or(Self::MAX)]).unwrap_or_default()
+    }
+}
+
+/// A text that cannot name an MCP client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the name of an MCP client has 1 to {} characters: small letters a to z, digits and `-`",
+    McpName::MAX
+)]
+pub struct InvalidMcpName;
+
+impl std::str::FromStr for McpName {
+    type Err = InvalidMcpName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+        if name.is_empty() || name.len() > Self::MAX || !name.bytes().all(allowed) {
+            return Err(InvalidMcpName);
+        }
+        let mut text = [0; Self::MAX];
+        text[..name.len()].copy_from_slice(name.as_bytes());
+        Ok(Self { text })
+    }
+}
+
+impl std::fmt::Display for McpName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
+    }
+}
+
+impl std::fmt::Debug for McpName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "McpName({self})")
+    }
+}
+
+impl Serialize for McpName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for McpName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        name.parse().map_err(serde::de::Error::custom)
     }
 }
 
@@ -195,11 +284,13 @@ pub fn method_access(method: &str, params: &Value) -> Option<Access> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::panic)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
+    use ap_core::ClientId;
+    use ap_core::enums::Actor;
     use serde_json::{Value, json};
 
-    use super::{Access, Client, DAEMON_METHODS, Tier, method_access};
+    use super::{Access, Client, DAEMON_METHODS, McpClient, McpName, Tier, method_access};
     use crate::types::{
         METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_BOTS_CONTROL,
         METHOD_BOTS_CREATE, METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP,
@@ -207,6 +298,45 @@ mod tests {
         METHOD_MARK_SET, METHOD_ORDER_CANCEL, METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW,
         METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH,
     };
+
+    fn hermes() -> McpClient {
+        McpClient {
+            name: "hermes".parse().unwrap(),
+            id: ClientId::from_bytes([7; 16]),
+        }
+    }
+
+    /// M-01: a program that a language model controls is not the person here, and
+    /// the ledger and the log can tell which one it was.
+    #[test]
+    fn an_mcp_client_is_an_actor_of_its_own() {
+        let client = Client::Mcp(hermes());
+        assert_eq!(client.actor(), Actor::Mcp(hermes().id));
+        assert_eq!(client.to_string(), "mcp:hermes");
+        for owner in Client::OWNERS {
+            assert_eq!(owner.actor(), Actor::Operator, "{owner}");
+        }
+    }
+
+    /// The name goes into a file name, a log line and the ledger.
+    #[test]
+    fn the_name_of_an_mcp_client_is_plain() {
+        let longest = "a".repeat(McpName::MAX);
+        for name in ["hermes", "claude-code", "codex2", "7", longest.as_str()] {
+            let parsed: McpName = name.parse().unwrap();
+            assert_eq!(parsed.as_str(), name);
+            let json = serde_json::to_string(&parsed).unwrap();
+            assert_eq!(json, format!("\"{name}\""));
+            assert_eq!(serde_json::from_str::<McpName>(&json).unwrap(), parsed);
+        }
+        let too_long = "a".repeat(McpName::MAX + 1);
+        for name in [
+            "", "Hermes", "a b", "a.b", "a/b", r"a\b", "..", "a\n", "a:b", "é", "a\0", &too_long,
+        ] {
+            assert!(name.parse::<McpName>().is_err(), "{name:?}");
+            assert!(serde_json::from_value::<McpName>(json!(name)).is_err());
+        }
+    }
 
     /// The app may halt trading from its `[KILL]` control, never flatten or
     /// resume it: flatten and clearing the switch stay with the command line.
@@ -227,6 +357,8 @@ mod tests {
             assert_eq!(access == Access::Flatten, flatten, "{level}");
             assert!(Client::CommandLine.tier().permits(access));
             assert_eq!(Client::App.tier().permits(access), halts, "{level}");
+            let mcp = Client::Mcp(hermes()).tier();
+            assert!(!mcp.permits(access), "an MCP client cannot set {level}");
         }
     }
 
@@ -301,6 +433,11 @@ mod tests {
                 Client::App.tier().permits(access),
                 reads_only || paper,
                 "the app may call {method} only if it reads or is the paper order ticket"
+            );
+            assert_eq!(
+                Client::Mcp(hermes()).tier().permits(access),
+                reads_only,
+                "an MCP client may call {method} only if it reads"
             );
         }
         assert_eq!(method_access("no.such", &Value::Null), None);

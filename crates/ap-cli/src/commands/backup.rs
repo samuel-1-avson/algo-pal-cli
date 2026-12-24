@@ -47,6 +47,7 @@ use super::alert_file::AlertFile;
 use super::audit::EXIT_BROKEN;
 use super::calendar::OVERRIDES_FILE;
 use super::ledger::{now_ms, path_text, resolve_store_path, settle_restore, store_error};
+use super::mcp_file::McpFile;
 
 /// Run a `backup` subcommand.
 ///
@@ -167,6 +168,7 @@ fn create(args: &BackupCreateArgs, out: &mut Output) -> Result<Dispatched, CliEr
 fn left_out(paths: &AppPaths, ledger: &Path) -> Vec<PathBuf> {
     let mut found = vec![paths.history_dir.clone()];
     found.extend(AlertFile::beside_ledger(ledger).in_use());
+    found.push(McpFile::beside_ledger(ledger).path().to_path_buf());
     found.push(paths.data_dir.join("strategies"));
     // The last three are what the app saves: its theme, its layouts, its reports.
     found.extend(

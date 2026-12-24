@@ -1,0 +1,429 @@
+//! M-01: the owner decides which MCP clients may talk to the daemon, and such a
+//! client only reads.
+//!
+//! Every test runs the real binary with `ALGOPAL_*_DIR` pointed at a private
+//! temporary directory, so the suite never touches the operator's ledger.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use ap_api::ipc::{self, Client, Endpoint, Handler, IpcError, McpClient, RpcError};
+use serde_json::{Value, json};
+
+/// Path of the binary under test, provided by Cargo for integration tests.
+const BIN: &str = env!("CARGO_BIN_EXE_algopal");
+
+/// How long a daemon may take to start, and to follow a change.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A temporary data directory with one ledger and a hermetic configuration.
+struct Sandbox {
+    root: PathBuf,
+    daemon: Option<Child>,
+}
+
+impl Sandbox {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "algopal-mcp-tests/{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data")).unwrap();
+        Self { root, daemon: None }
+    }
+
+    fn ledger(&self) -> PathBuf {
+        self.root.join("data").join("ledger.sqlite")
+    }
+
+    fn endpoint(&self) -> Endpoint {
+        Endpoint::for_store(&self.ledger())
+    }
+
+    /// The file that says who has access.
+    fn list(&self) -> PathBuf {
+        self.root
+            .join("data")
+            .join("ledger.sqlite.mcp-clients.json")
+    }
+
+    /// A command with every inherited `ALGOPAL_*` variable removed.
+    fn command(&self, args: &[&str]) -> Command {
+        let inherited: Vec<OsString> = std::env::vars_os()
+            .map(|(key, _)| key)
+            .filter(|key| key.to_string_lossy().starts_with("ALGOPAL_"))
+            .collect();
+        let mut command = Command::new(BIN);
+        for key in inherited {
+            command.env_remove(key);
+        }
+        command
+            .env("ALGOPAL_CONFIG_DIR", self.root.join("config"))
+            .env("ALGOPAL_DATA_DIR", self.root.join("data"))
+            .env("ALGOPAL_CACHE_DIR", self.root.join("cache"))
+            .env("ALGOPAL_LOG_DIR", self.root.join("logs"))
+            .env("ALGOPAL_ALERTS__DESKTOP", "false")
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Runs with `--json`: the exit status and the one envelope.
+    fn json(&self, args: &[&str]) -> (i32, Value) {
+        let mut full = vec!["--json"];
+        full.extend_from_slice(args);
+        let output = self.run(&full);
+        let envelope = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("not one JSON object ({error}): {}", text(&output)));
+        (output.status.code().unwrap(), envelope)
+    }
+
+    /// The same for a command that must work: its data.
+    fn data(&self, args: &[&str]) -> Value {
+        let (exit, envelope) = self.json(args);
+        assert_eq!(exit, 0, "{args:?}: {envelope}");
+        envelope["data"].clone()
+    }
+
+    fn grant(&self, name: &str) -> McpClient {
+        let granted = self.data(&["mcp", "clients", "grant", name]);
+        McpClient {
+            name: granted["client"]["name"].as_str().unwrap().parse().unwrap(),
+            id: granted["client"]["id"].as_str().unwrap().parse().unwrap(),
+        }
+    }
+
+    fn start_daemon(&mut self) {
+        let log = File::create(self.root.join("daemon.txt")).unwrap();
+        let errors = log.try_clone().unwrap();
+        let child = self
+            .command(&["daemon", "run"])
+            .stdout(log)
+            .stderr(errors)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        self.daemon = Some(child);
+        let ready = wait_until(|| self.run(&["daemon", "status"]).status.success());
+        let said = fs::read_to_string(self.root.join("daemon.txt")).unwrap_or_default();
+        assert!(ready, "the daemon never answered: {said}");
+    }
+
+    /// What the daemon wrote to its log file so far.
+    fn log(&self) -> String {
+        let files = fs::read_dir(self.root.join("logs")).unwrap();
+        files
+            .map(|file| fs::read_to_string(file.unwrap().path()).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        if let Some(mut daemon) = self.daemon.take() {
+            let _ = daemon.kill();
+            let _ = daemon.wait();
+        }
+        // A killed daemon leaves its keys. The next one on the same ledger removes them.
+        let endpoint = self.endpoint();
+        runtime().block_on(async { drop(ipc::bind(&endpoint)) });
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn wait_until(mut check: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// Asks the daemon on `endpoint` as `client`.
+fn ask(
+    endpoint: &Endpoint,
+    client: McpClient,
+    method: &str,
+    params: Value,
+) -> Result<Value, IpcError> {
+    runtime().block_on(ipc::call_as(endpoint, Client::Mcp(client), method, params))
+}
+
+#[test]
+fn the_owner_lets_mcp_clients_in_and_shuts_them_out() {
+    let sandbox = Sandbox::new("list");
+    let none = sandbox.data(&["mcp", "clients", "list"]);
+    assert_eq!(none["clients"], json!([]));
+    assert!(!sandbox.list().exists(), "looking writes nothing");
+
+    let hermes = sandbox.data(&["mcp", "clients", "grant", "hermes"]);
+    assert_eq!(hermes["new"], true, "{hermes}");
+    assert_eq!(hermes["client"]["name"], "hermes", "{hermes}");
+    assert!(hermes["client"]["grantedAt"].is_string(), "{hermes}");
+    assert_eq!(hermes["daemonFollows"], Value::Null, "no daemon runs");
+    let again = sandbox.data(&["mcp", "clients", "grant", "hermes"]);
+    assert_eq!(again["new"], false, "{again}");
+    assert_eq!(again["client"], hermes["client"], "nothing changed");
+    sandbox.grant("claude-code");
+
+    let listed = sandbox.data(&["mcp", "clients", "list"]);
+    let names: Vec<&str> = listed["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|client| client["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["claude-code", "hermes"], "sorted by name");
+
+    let gone = sandbox.data(&["mcp", "clients", "revoke", "hermes"]);
+    assert_eq!(gone["revoked"], hermes["client"], "{gone}");
+    let (exit, unknown) = sandbox.json(&["mcp", "clients", "revoke", "hermes"]);
+    assert_eq!(exit, 1, "{unknown}");
+    assert_eq!(unknown["error"]["field"], "name", "{unknown}");
+    let back = sandbox.data(&["mcp", "clients", "grant", "hermes"]);
+    assert_ne!(back["client"]["id"], hermes["client"]["id"], "a new client");
+}
+
+#[test]
+fn a_name_that_is_not_plain_is_refused_and_nothing_is_written() {
+    let sandbox = Sandbox::new("names");
+    for name in ["Hermes", "her mes", "../app", "", "mcp:hermes"] {
+        let (exit, refused) = sandbox.json(&["mcp", "clients", "grant", name]);
+        assert_eq!(exit, 1, "{name:?}: {refused}");
+        assert_eq!(refused["error"]["field"], "name", "{name:?}: {refused}");
+    }
+    assert!(!sandbox.list().exists());
+}
+
+#[test]
+fn only_so_many_clients_have_access_at_once() {
+    let sandbox = Sandbox::new("many");
+    for number in 0..16 {
+        sandbox.grant(&format!("client-{number}"));
+    }
+    let (exit, refused) = sandbox.json(&["mcp", "clients", "grant", "one-more"]);
+    assert_eq!(exit, 1, "{refused}");
+    assert!(refused.to_string().contains("at most 16"), "{refused}");
+    sandbox.data(&["mcp", "clients", "revoke", "client-3"]);
+    sandbox.grant("one-more");
+}
+
+/// Two ledgers in one folder do not share their clients.
+#[test]
+fn access_is_for_one_ledger() {
+    let sandbox = Sandbox::new("ledgers");
+    let other = sandbox.root.join("data").join("other.sqlite");
+    let other = other.to_str().unwrap();
+    sandbox.data(&["mcp", "clients", "grant", "hermes", "--store", other]);
+    let here = sandbox.data(&["mcp", "clients", "list"]);
+    assert_eq!(here["clients"], json!([]));
+    let there = sandbox.data(&["mcp", "clients", "list", "--store", other]);
+    assert_eq!(there["clients"][0]["name"], "hermes");
+}
+
+/// The whole of it with a daemon: let in while it runs, read, nothing else, shut out.
+#[test]
+fn a_running_daemon_lets_an_mcp_client_read_until_it_is_shut_out() {
+    let mut sandbox = Sandbox::new("daemon");
+    sandbox.start_daemon();
+    let marked = sandbox.run(&["mark", "set", "BTC", "60000"]);
+    assert!(marked.status.success(), "{}", text(&marked));
+    let endpoint = sandbox.endpoint();
+
+    let granted = sandbox.data(&["mcp", "clients", "grant", "hermes"]);
+    assert_eq!(granted["daemonFollows"], true, "{granted}");
+    let hermes = sandbox.grant("hermes");
+    let entries = || sandbox.data(&["audit", "verify"])["checked"].clone();
+    let before = entries();
+
+    for (method, params) in [
+        ("system.health", json!({})),
+        ("account.positions", json!({})),
+        ("engine.status", json!({})),
+        ("risk.status", json!({})),
+    ] {
+        let read = ask(&endpoint, hermes, method, params);
+        assert!(read.is_ok(), "hermes may read {method}: {read:?}");
+    }
+    for (method, params) in [
+        ("kill.set", json!({ "level": "halt", "reason": "mcp" })),
+        ("kill.set", json!({ "level": "off", "reason": "mcp" })),
+        ("mark.set", json!({ "symbol": "BTC", "price": "1" })),
+        (
+            "order.preview",
+            json!({
+                "book": "MANUAL", "symbol": "BTC/USD", "side": "buy", "orderType": "market",
+                "qty": "0.01", "price": null, "reduceOnly": false,
+            }),
+        ),
+        ("engine.control", json!({ "action": "stop" })),
+        ("daemon.stop", json!({})),
+    ] {
+        match ask(&endpoint, hermes, method, params) {
+            Err(IpcError::Rpc(error)) => {
+                assert_eq!(error.code, ipc::FORBIDDEN, "{method}: {error:?}");
+                assert!(error.message.contains("MCP client hermes"), "{error:?}");
+            }
+            other => panic!("hermes may not call {method}, got {other:?}"),
+        }
+    }
+    // The name of a method can be as long as a whole message.
+    let huge = "x".repeat(50_000);
+    ask(&endpoint, hermes, &huge, json!({})).unwrap_err();
+    assert_eq!(entries(), before, "nothing was written to the ledger");
+
+    let gone = sandbox.data(&["mcp", "clients", "revoke", "hermes"]);
+    assert_eq!(gone["daemonFollows"], true, "{gone}");
+    match ask(&endpoint, hermes, "system.health", json!({})) {
+        Err(IpcError::NoKey { message, .. }) => {
+            assert!(message.contains("mcp clients grant hermes"), "{message}");
+        }
+        other => panic!("hermes has no access any more, got {other:?}"),
+    }
+
+    let log = sandbox.log();
+    let lines = |what: &str| -> Vec<&str> { log.lines().filter(|it| it.contains(what)).collect() };
+    let calls = lines("mcp request");
+    assert_eq!(calls.len(), 11, "every request is there: {calls:#?}");
+    for field in ["hermes", "tier", "duration_ms", "status"] {
+        assert!(
+            calls.iter().all(|line| line.contains(field)),
+            "{field}: {calls:#?}"
+        );
+    }
+    assert!(calls[0].contains("system.health") && calls[0].contains("ok"));
+    let refused = ipc::FORBIDDEN.to_string();
+    assert!(calls[4].contains("kill.set") && calls[4].contains(&refused));
+    assert!(calls.iter().all(|line| line.len() < 1_000), "{calls:#?}");
+    assert_eq!(lines("mcp client let in").len(), 1, "{log}");
+    assert_eq!(lines("mcp client shut out").len(), 1, "{log}");
+}
+
+/// Who was let in before has a key as soon as the daemon answers. A list that cannot
+/// be read lets nobody in.
+#[test]
+fn a_daemon_starts_with_the_clients_of_its_ledger_and_fails_closed() {
+    let mut sandbox = Sandbox::new("start");
+    let hermes = sandbox.grant("hermes");
+    sandbox.start_daemon();
+    let endpoint = sandbox.endpoint();
+    assert!(ask(&endpoint, hermes, "system.health", json!({})).is_ok());
+
+    let good = fs::read(sandbox.list()).unwrap();
+    let key = endpoint.token_path_for(Client::Mcp(hermes));
+    fs::write(sandbox.list(), "{ not a list").unwrap();
+    assert!(wait_until(|| !key.exists()), "nobody is let in");
+    let answer = ask(&endpoint, hermes, "system.health", json!({}));
+    assert!(matches!(answer, Err(IpcError::NoKey { .. })), "{answer:?}");
+    assert!(
+        sandbox.log().contains("nobody is let in"),
+        "{}",
+        sandbox.log()
+    );
+    let (exit, broken) = sandbox.json(&["mcp", "clients", "grant", "other"]);
+    assert_eq!(exit, 1, "{broken}");
+    assert_eq!(fs::read(sandbox.list()).unwrap(), b"{ not a list");
+
+    // A newer build can mean something by it that this one does not know.
+    fs::write(sandbox.list(), r#"{"version":2,"clients":[]}"#).unwrap();
+    let (exit, newer) = sandbox.json(&["mcp", "clients", "list"]);
+    assert_eq!(exit, 1, "{newer}");
+    assert!(newer.to_string().contains("newer build"), "{newer}");
+
+    fs::write(sandbox.list(), good).unwrap();
+    assert!(wait_until(|| key.exists()), "the list can be read again");
+    assert!(ask(&endpoint, hermes, "system.health", json!({})).is_ok());
+}
+
+/// Reads nothing and has let hermes in for good.
+struct Deaf;
+
+impl Handler for Deaf {
+    fn handle(&self, _: Client, _: &str, _: Value) -> Result<Value, RpcError> {
+        Ok(Value::Null)
+    }
+}
+
+/// Access that a daemon still gives is not taken away, whatever the list says.
+#[test]
+fn a_revoke_that_the_daemon_does_not_follow_is_a_failure() {
+    let sandbox = Sandbox::new("deaf");
+    let hermes = sandbox.grant("hermes");
+    let endpoint = sandbox.endpoint();
+    let (ready, bound) = std::sync::mpsc::channel();
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let stopped = Arc::clone(&stop);
+    let daemon = std::thread::spawn(move || {
+        runtime().block_on(async move {
+            let listener = ipc::bind(&endpoint).unwrap();
+            listener.mcp_keys().set(&[hermes]);
+            ready.send(()).unwrap();
+            tokio::select! {
+                served = listener.run(Arc::new(Deaf)) => served.unwrap(),
+                () = stopped.notified() => {}
+            }
+        });
+    });
+    bound.recv().unwrap();
+
+    let (exit, failed) = sandbox.json(&["mcp", "clients", "revoke", "hermes"]);
+    assert_eq!(exit, 3, "{failed}");
+    let message = failed["error"]["message"].as_str().unwrap();
+    assert!(message.contains("still"), "{message}");
+    assert!(message.contains("algopal daemon stop"), "{message}");
+    let left = sandbox.data(&["mcp", "clients", "list"]);
+    assert_eq!(left["clients"], json!([]), "the next daemon has no key");
+
+    let ignored = sandbox.data(&["mcp", "clients", "grant", "claude-code"]);
+    assert_eq!(ignored["daemonFollows"], false, "{ignored}");
+    stop.notify_one();
+    daemon.join().unwrap();
+}
+
+/// A backup says that it does not contain who has access.
+#[test]
+fn a_backup_leaves_the_mcp_clients_out_and_says_so() {
+    let sandbox = Sandbox::new("backup");
+    let marked = sandbox.run(&["mark", "set", "BTC", "60000"]);
+    assert!(marked.status.success(), "{}", text(&marked));
+    sandbox.grant("hermes");
+    let folder = sandbox.root.join("copy");
+    let made = sandbox.data(&["backup", "create", "--out", folder.to_str().unwrap()]);
+    let missing = made["notIncluded"].to_string();
+    assert!(missing.contains("mcp-clients.json"), "{missing}");
+    for file in fs::read_dir(&folder).unwrap() {
+        let name = file.unwrap().file_name();
+        assert!(!name.to_string_lossy().contains("mcp"), "{name:?}");
+    }
+}

@@ -21,7 +21,7 @@ impl Handler for Echo {
     fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError> {
         match method {
             "echo" => Ok(params),
-            "who" => Ok(json!(caller.as_str())),
+            "who" => Ok(json!(caller.to_string())),
             "refuse" => Err(RpcError::domain("no")),
             other => Err(RpcError::method_not_found(other)),
         }
@@ -305,7 +305,7 @@ async fn each_client_has_its_own_key_and_every_key_goes_with_the_listener() {
     assert_ne!(cli, app, "the app's key is not the command line's");
 
     drop(listener);
-    for client in Client::ALL {
+    for client in Client::OWNERS {
         assert!(
             !endpoint.token_path_for(client).exists(),
             "dropping the listener removes the {client} key"
@@ -363,7 +363,7 @@ async fn a_rotation_waits_for_keys_that_were_just_deleted() {
     let endpoint = endpoint("rotate-deleted");
     start(&endpoint).await;
     let before = std::fs::read_to_string(endpoint.token_path()).unwrap();
-    for client in Client::ALL {
+    for client in Client::OWNERS {
         std::fs::remove_file(endpoint.token_path_for(client)).unwrap();
     }
     request_rotation(&endpoint).await.unwrap();
@@ -424,7 +424,7 @@ struct Callers(std::sync::Mutex<Vec<Client>>);
 impl Handler for Callers {
     fn handle(&self, caller: Client, _: &str, _: Value) -> Result<Value, RpcError> {
         self.0.lock().unwrap().push(caller);
-        Ok(json!(caller.as_str()))
+        Ok(json!(caller.to_string()))
     }
 }
 
@@ -716,10 +716,6 @@ async fn a_connection_beyond_the_limit_is_told_the_server_is_busy() {
 #[test]
 fn ipc_clients_name_their_ledger_caller_schema_v3() {
     use ap_api::access::Client;
-    assert_eq!(Client::CommandLine.as_str(), "cli");
-    assert_eq!(Client::App.as_str(), "app");
-    assert_eq!(Client::ALL.len(), 2);
-    for client in Client::ALL {
-        assert!(matches!(client.as_str(), "cli" | "app"));
-    }
+    let named = Client::OWNERS.map(|client| client.to_string());
+    assert_eq!(named, ["cli", "app"]);
 }

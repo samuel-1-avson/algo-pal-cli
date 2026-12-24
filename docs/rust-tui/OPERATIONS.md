@@ -51,7 +51,7 @@ Coinbase (`--time-url` takes another address).
 | `clockSource` | string | `offline`, or the address that was asked. |
 | `feedLagS` | number\|null | Seconds since the daemon last heard from the exchange; `null` without a daemon or a live feed. |
 | `http429Count` | number | Count of 429 retry/pacing events recorded by the daemon since start (0 offline). |
-| `tokens` | object | `{ orphanedCount, orphaned, removed }` — `.app.token` files next to the CLI endpoint with no live daemon. `orphaned` holds at most **8** path strings; `removed` counts files deleted by `--clean-tokens` in this run. File contents are never read. |
+| `tokens` | object | `{ orphanedCount, orphaned, removed }` — key files of the app (`.app.token`) and of MCP clients (`.mcp-<name>.token`) next to the CLI endpoint with no live daemon. `orphaned` holds at most **8** path strings; `removed` counts files deleted by `--clean-tokens` in this run. File contents are never read. |
 | `envOverrides` | array of strings | `ALGOPAL_*` environment variable **names** that shaped config (never their values, secrets are redacted). |
 | `daemon` | object\|null | What the daemon of this ledger answers: `{ pid, uptimeMs, heartbeatAgeMs, killSwitch, openOrders, rssBytes, pumps, feed, feedLagS, http429Count }`. **`null` when no daemon runs,** or when one is there and does not answer; the check `daemon` tells the two apart (`ok` or `warn`). |
 | `checks` | array | Ordered checks: `config`, `store`, `disk`, `memory`, `tokens`, `daemon`, `clock`; each is `{ name, status: "ok"|"warn"|"fail", detail }`. |
@@ -61,7 +61,8 @@ healthy` or `N check(s) failed`. The exit code is `0` in both cases, so a script
 to read `data.ok`. A check with `warn` does not make `ok` false.
 
 **Orphaned IPC token cleanup (guarded).** `algopal doctor --clean-tokens`
-deletes only `.app.token` files that no live daemon answers for. Each candidate
+deletes only `.app.token` and `.mcp-<name>.token` files that no live daemon answers
+for. The key file of the command line is not among them. Each candidate
 is re-probed immediately before deletion, the JSON listing stays capped at 8
 paths, and a token that belongs to a running daemon is never touched. The files
 come from daemons that ended without cleaning up; look at `tokens.orphaned` first.
@@ -492,9 +493,10 @@ Signals: `has no key for this daemon, so nothing was sent`, `the daemon refused 
 key of …, so nothing was done`, or `State  not connected` in the Health pane of the
 app.
 
-A running daemon has one key for the command line and one for the app. The app may
-read, stop trading and send paper orders. Only the command line may do the rest.
-**Neither program ever uses the key of the other one.** When its own key is missing or
+A running daemon has one key for the command line, one for the app, and one for each
+MCP client that you let in. The app may read, stop trading and send paper orders. An
+MCP client may only read. Only the command line may do the rest.
+**No program ever uses the key of another one.** When its own key is missing or
 refused, the program does nothing and says so.
 
 You need not repair key files. A running daemon checks them every second and writes a
@@ -527,8 +529,23 @@ The app of version 0.1.0 does not talk to a daemon.
 **Messages without a version.** Version 0.1.0 sends no `schema_version`. Such messages
 are accepted up to version 0.2 and refused from 0.3.0. They always need a valid key.
 
-**New keys.** `algopal daemon rotate-auth` replaces both keys while the daemon runs. The
+**New keys.** `algopal daemon rotate-auth` replaces all keys while the daemon runs. The
 old ones work for 30 more seconds. A new start of the daemon also makes new keys.
+
+**MCP clients.** Nobody has access until you give it. The MCP server that will use it is
+not built yet.
+
+- `algopal mcp clients grant <NAME>` lets a client read from the daemon of this ledger,
+  `algopal mcp clients list` shows who has access, and `algopal mcp clients revoke <NAME>`
+  takes it away. A running daemon follows within about a second. The command waits for
+  that and says so.
+- A revoked key is void at once, without the 30 seconds of a rotation. When `revoke`
+  exits `3`, the daemon still has the key: stop it with `algopal daemon stop`.
+- A daemon of an older version makes no keys for MCP clients. `grant` then prints a note.
+- The log of the daemon has a line `mcp request` for every request of such a client, with
+  its name, the method, the time it took and the result.
+- `nobody is let in` in the log means that `<ledger>.mcp-clients.json` cannot be read.
+  Repair or delete the file. Deleting it takes the access of every client away.
 
 ---
 
@@ -545,7 +562,7 @@ Run these against an isolated sandbox before relying on the runbooks:
 | R5 | In a sandbox only: create a folder named `<ledger>.bots.json.tmp`, then `algopal bots stop <id>` succeeds with a warning and `daemon status` shows `ALERT Bot list not saved`. Remove the folder, and the alert ends within seconds. |
 | R6 | In a sandbox only, with `no-feed`: end the daemon with `taskkill /F /PID <pid>`, run the supervisor, and `daemon status` answers again. After `daemon stop` the supervisor exits `0` and starts nothing. Without arguments it exits `64`. |
 | R7 | In a sandbox only: with a limit order open, end the daemon with `taskkill /F /PID <pid>` and start it again. `algopal orders` still shows the order, and `algopal audit tail` shows no second `ORDER_ACCEPTED`. |
-| R8 | In a sandbox only: delete both key files of a running daemon (on Windows in `%LOCALAPPDATA%\algopal\run`, elsewhere beside the socket; the names begin with the last part of the endpoint that `daemon status` shows). `algopal daemon status` still answers within 2 seconds, and the output of the daemon has `ipc.token_republished` twice. `algopal daemon rotate-auth` exits `0`, and `daemon status` answers again. |
+| R8 | In a sandbox only: delete the two key files (`.token` and `.app.token`) of a running daemon (on Windows in `%LOCALAPPDATA%\algopal\run`, elsewhere beside the socket; the names begin with the last part of the endpoint that `daemon status` shows). `algopal daemon status` still answers within 2 seconds, and the output of the daemon has `ipc.token_republished` twice. `algopal daemon rotate-auth` exits `0`, and `daemon status` answers again. `algopal mcp clients grant drill` makes a third key file, and `algopal mcp clients revoke drill` removes it. |
 
 Automated regression coverage lives in `crates/ap-cli/tests/doctor.rs`,
 `crates/ap-cli/tests/daemon_health.rs`, `crates/ap-cli/tests/price_alerts.rs`

@@ -38,7 +38,9 @@ pub mod ipc;
 pub mod monitor;
 pub mod types;
 
-pub use access::{Access, Client, DAEMON_METHODS, Tier, method_access};
+pub use access::{
+    Access, Client, DAEMON_METHODS, InvalidMcpName, McpClient, McpName, Tier, method_access,
+};
 pub use client::ApiClient;
 pub use control::{
     KillAnswer, TicketAnswer, cancel_order, confirm_order, halt_trading, preview_order,

@@ -13,7 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ap_api::ipc::{Client, Endpoint};
+use ap_api::ipc::{Client, Endpoint, McpClient};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -315,6 +315,15 @@ fn doctor_json_offline_golden_schema_and_system_facts() {
 #[allow(clippy::too_many_lines)]
 fn doctor_json_reports_a_live_daemon_then_orphaned_keys_after_a_crash() {
     let mut sandbox = Sandbox::new("live");
+    let granted = sandbox.json(&["mcp", "clients", "grant", "hermes"]);
+    let hermes = McpClient {
+        name: "hermes".parse().unwrap(),
+        id: granted["data"]["client"]["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    };
     sandbox.start();
     wait_for("a pump tick", || {
         sandbox.json(&["daemon", "status"])["data"]["pumps"]
@@ -328,6 +337,7 @@ fn doctor_json_reports_a_live_daemon_then_orphaned_keys_after_a_crash() {
     let endpoint = Endpoint::for_store(&sandbox.store());
     let app_key = endpoint.token_path_for(Client::App);
     let shared_key = endpoint.token_path_for(Client::CommandLine);
+    let mcp_key = endpoint.token_path_for(Client::Mcp(hermes));
     let app_key_text = std::fs::read_to_string(&app_key).unwrap();
     let shared_key_text = std::fs::read_to_string(&shared_key).unwrap();
     assert!(app_key_text.len() > 8, "{app_key_text:?}");
@@ -393,6 +403,7 @@ fn doctor_json_reports_a_live_daemon_then_orphaned_keys_after_a_crash() {
         "--clean-tokens removed a live daemon's key"
     );
     assert!(shared_key.exists(), "--clean-tokens removed the shared key");
+    assert!(mcp_key.exists(), "--clean-tokens removed a live MCP key");
     assert_eq!(data["feedLagS"], Value::Null);
     assert_eq!(data["http429Count"], 0);
 
@@ -405,7 +416,7 @@ fn doctor_json_reports_a_live_daemon_then_orphaned_keys_after_a_crash() {
     let after_data = &after["data"];
     assert_eq!(after_data["daemon"], Value::Null, "{after_data}");
     let before_count = after_data["tokens"]["orphanedCount"].as_u64().unwrap();
-    assert!(before_count >= 1, "{after_data}");
+    assert!(before_count >= 2, "the app's and hermes's: {after_data}");
     assert_eq!(check(after_data, "tokens")["status"], "warn");
     assert_eq!(check(after_data, "daemon")["status"], "ok");
 
@@ -417,6 +428,7 @@ fn doctor_json_reports_a_live_daemon_then_orphaned_keys_after_a_crash() {
         "{cleaned_data}"
     );
     assert!(!app_key.exists(), "--clean-tokens left the dead key behind");
+    assert!(!mcp_key.exists(), "--clean-tokens left the MCP key behind");
     assert!(
         shared_key.exists(),
         "the shared key file must survive cleanup"

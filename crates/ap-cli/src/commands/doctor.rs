@@ -205,11 +205,11 @@ pub async fn run(args: &DoctorArgs, out: &mut Output) -> Result<Outcome, CliErro
 
     // Orphaned IPC key files: listed by path (bounded), never read.
     let removed_tokens = if args.clean_tokens {
-        ipc::remove_orphaned_app_tokens(&endpoint)
+        ipc::remove_orphaned_keys(&endpoint)
     } else {
         0
     };
-    let orphaned_all = ipc::orphaned_app_tokens(&endpoint);
+    let orphaned_all = ipc::orphaned_keys(&endpoint);
     let orphaned_count = orphaned_all.len();
     let orphaned: Vec<String> = orphaned_all
         .iter()
@@ -222,14 +222,14 @@ pub async fn run(args: &DoctorArgs, out: &mut Output) -> Result<Outcome, CliErro
                 &mut checks,
                 "tokens",
                 "ok",
-                format!("removed {removed_tokens} orphaned .app.token file(s)"),
+                format!("removed {removed_tokens} orphaned key file(s)"),
             );
         } else {
             note(
                 &mut checks,
                 "tokens",
                 "ok",
-                "no orphaned .app.token files".to_owned(),
+                "no orphaned key files".to_owned(),
             );
         }
     } else {
@@ -239,12 +239,10 @@ pub async fn run(args: &DoctorArgs, out: &mut Output) -> Result<Outcome, CliErro
             String::new()
         };
         let verb = if args.clean_tokens {
-            format!(
-                "removed {removed_tokens} orphaned .app.token file(s); {orphaned_count} still present"
-            )
+            format!("removed {removed_tokens} orphaned key file(s); {orphaned_count} still present")
         } else {
             format!(
-                "{orphaned_count} orphaned .app.token file(s) with no live daemon; safe to remove with `algopal doctor --clean-tokens`"
+                "{orphaned_count} orphaned key file(s) with no live daemon; safe to remove with `algopal doctor --clean-tokens`"
             )
         };
         note(&mut checks, "tokens", "warn", format!("{verb}{listed}"));

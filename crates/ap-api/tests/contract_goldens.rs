@@ -118,7 +118,7 @@ impl Handler for Golden {
     fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError> {
         match method {
             "echo" => Ok(params),
-            "who" => Ok(json!(caller.as_str())),
+            "who" => Ok(json!(caller.to_string())),
             other => self
                 .results
                 .get(other)

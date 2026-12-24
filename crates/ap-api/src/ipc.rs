@@ -51,6 +51,10 @@
 //!   key that stays missing or refused fails closed (D-193). The daemon keeps
 //!   the files in order while it runs, so a call waits a moment for its key.
 //!   Keys are never logged or included in error messages.
+//! - **MCP clients.** They have no key when a daemon starts. [`McpKeys::set`]
+//!   gives one to each client that the owner let in, and takes it away from
+//!   every other. A key that is taken away is void at once, without the grace
+//!   period of a rotation (D-197).
 //! - **Limits.** [`Limits`] bounds a request line, the time a connection has
 //!   to send a request with a valid key, and the connections served at once.
 //!   A longer line is refused with [`INVALID_REQUEST`] before it ends and
@@ -89,7 +93,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -97,7 +101,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
-pub use crate::access::Client;
+pub use crate::access::{Client, McpClient, McpName};
 
 /// The JSON-RPC protocol version every frame carries.
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -231,10 +235,11 @@ impl RpcError {
 }
 
 /// How a refusal names a client.
-const fn caller_words(caller: Client) -> &'static str {
+fn caller_words(caller: Client) -> String {
     match caller {
-        Client::CommandLine => "command line",
-        Client::App => "terminal app",
+        Client::CommandLine => "command line".to_owned(),
+        Client::App => "terminal app".to_owned(),
+        Client::Mcp(client) => format!("MCP client {}", client.name),
     }
 }
 
@@ -372,6 +377,13 @@ impl Endpoint {
         }
     }
 
+    /// What the names of all key files of this endpoint begin with.
+    fn token_stem(&self) -> String {
+        let shared = self.token_path();
+        let stem = shared.file_stem().unwrap_or_default();
+        stem.to_string_lossy().into_owned()
+    }
+
     /// The file whose existence asks a running daemon to rotate its keys.
     #[must_use]
     pub fn rotate_request_path(&self) -> PathBuf {
@@ -384,18 +396,28 @@ impl Endpoint {
         shared.with_file_name(name)
     }
 
-    /// The key file of one kind of client.
+    /// The key file of one client.
     ///
     /// The command line's is [`Endpoint::token_path`], the only file there was
     /// before keys were issued per client. A program from then that reads it is
     /// taken for the command line, whatever it is; the daemon cannot tell. The
-    /// app's sits beside it, ending in `.app.token`.
+    /// others sit beside it: the app's ends in `.app.token`, and that of an MCP
+    /// client in `.mcp-<name>.token`.
     #[must_use]
     pub fn token_path_for(&self, client: Client) -> PathBuf {
         let shared = self.token_path();
         match client {
             Client::CommandLine => shared,
             Client::App => shared.with_extension("app.token"),
+            Client::Mcp(client) => shared.with_extension(format!("mcp-{}.token", client.name)),
+        }
+    }
+
+    /// The endpoint in the same place whose key files begin with `stem`.
+    fn beside(&self, stem: &str) -> Self {
+        let place = self.raw.strip_suffix(&self.token_stem());
+        Self {
+            raw: format!("{}{stem}", place.unwrap_or_default()),
         }
     }
 
@@ -529,77 +551,134 @@ type PreviousKeys = (ProofSet, Instant);
 /// swapped pair.
 #[derive(Debug)]
 struct KeyState {
+    /// Has the owner's keys as long as the listener is there, and nothing after.
     current: ProofSet,
     previous: Option<PreviousKeys>,
 }
 
-/// One key per kind of client (AP-023), with bounded rotation (P-00a).
+/// One key per client (AP-023), with bounded rotation (P-00a).
+///
+/// Whoever writes or removes a key file holds the lock, so the files and the keys
+/// change together, and no file is written once [`Keys::withdraw`] is done.
 #[derive(Debug, Clone)]
 struct Keys(Arc<RwLock<KeyState>>);
 
 impl Keys {
+    /// Keys for the owner's own programs.
     fn generate() -> Self {
+        let owners = Client::OWNERS.map(|client| (client, Proof::generate()));
         Self(Arc::new(RwLock::new(KeyState {
-            current: Self::fresh(),
+            current: Arc::new(owners),
             previous: None,
         })))
     }
 
-    fn fresh() -> ProofSet {
-        Client::ALL
-            .iter()
-            .map(|client| (*client, Proof::generate()))
-            .collect()
+    fn read(&self) -> RwLockReadGuard<'_, KeyState> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes every key to its file, before the endpoint can be connected.
-    fn publish(&self, endpoint: &Endpoint) -> Result<Vec<ProofFile>, IpcError> {
+    fn write(&self) -> RwLockWriteGuard<'_, KeyState> {
+        self.0.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes every key to its file, before the endpoint can be connected. The
+    /// files are there until the returned guard is dropped.
+    fn publish(&self, endpoint: &Endpoint) -> Result<Published, IpcError> {
         cleanup_stale_tokens(endpoint)?;
-        let current = self
-            .0
-            .read()
-            .map_err(|_| IpcError::Io {
-                message: "the auth key lock is poisoned".to_owned(),
-            })?
-            .current
-            .clone();
-        current
-            .iter()
-            .map(|(client, proof)| {
-                ProofFile::create(&endpoint.token_path_for(*client), *client, proof.expose())
-            })
-            .collect()
+        let published = Published {
+            endpoint: endpoint.clone(),
+            keys: self.clone(),
+        };
+        let current = Arc::clone(&self.read().current);
+        for (client, proof) in current.iter() {
+            write_token(&endpoint.token_path_for(*client), proof.expose())?;
+        }
+        Ok(published)
+    }
+
+    /// Ends every key and removes its file.
+    fn withdraw(&self, endpoint: &Endpoint) {
+        let mut state = self.write();
+        state.previous = None;
+        for (client, _) in std::mem::take(&mut state.current).iter() {
+            remove_key_file(endpoint, *client);
+        }
     }
 
     /// Replaces every key and its file, and keeps the old set for the grace
     /// period.
     ///
-    /// The daemon knows the new keys before a file holds one, so a client that
-    /// reads a file at once is not refused. When a file cannot be written, the
+    /// A client that reads a new file at once is not refused: its request waits
+    /// until the daemon knows the new keys. When a file cannot be written, the
     /// old keys stay. The new ones, some of which are on disk by then, are
     /// accepted for the grace period, and [`Self::repair_files`] writes the old
     /// ones back.
     fn rotate(&self, endpoint: &Endpoint) -> Result<(), IpcError> {
-        let fresh = Self::fresh();
-        let old = self.replace(Arc::clone(&fresh))?;
-        for (client, proof) in fresh.iter() {
-            if let Err(error) = write_token(&endpoint.token_path_for(*client), proof.expose()) {
-                self.replace(old)?;
-                return Err(error);
-            }
-        }
-        Ok(())
+        let mut state = self.write();
+        let old = Arc::clone(&state.current);
+        let fresh: ProofSet = old
+            .iter()
+            .map(|(client, _)| (*client, Proof::generate()))
+            .collect();
+        let written = fresh.iter().try_for_each(|(client, proof)| {
+            write_token(&endpoint.token_path_for(*client), proof.expose())
+        });
+        let (current, previous) = if written.is_ok() {
+            (fresh, old)
+        } else {
+            (old, fresh)
+        };
+        state.current = current;
+        state.previous = Some((previous, Instant::now() + AUTH_ROTATION_GRACE));
+        written
     }
 
-    /// Makes `next` the current keys and returns the ones before, which stay
-    /// accepted for the grace period.
-    fn replace(&self, next: ProofSet) -> Result<ProofSet, IpcError> {
-        let mut state = self.0.write().map_err(|_| IpcError::Io {
-            message: "the auth key lock is poisoned".to_owned(),
-        })?;
-        let old = std::mem::replace(&mut state.current, next);
-        state.previous = Some((Arc::clone(&old), Instant::now() + AUTH_ROTATION_GRACE));
-        Ok(old)
+    /// Gives each of `clients` a key and takes every other MCP client's away.
+    fn set_mcp(&self, endpoint: &Endpoint, clients: &[McpClient]) {
+        let mut state = self.write();
+        let known = |client: &Client| state.current.iter().any(|(it, _)| it == client);
+        let stays = |client: Client| match client {
+            Client::Mcp(client) => clients.contains(&client),
+            Client::CommandLine | Client::App => true,
+        };
+        let gone: Vec<Client> = state
+            .current
+            .iter()
+            .map(|(client, _)| *client)
+            .filter(|client| !stays(*client))
+            .collect();
+        let new: Vec<(Client, Proof)> = clients
+            .iter()
+            .map(|client| Client::Mcp(*client))
+            .filter(|client| !known(client))
+            .map(|client| (client, Proof::generate()))
+            .collect();
+        let served = !state.current.is_empty();
+        if !served || (gone.is_empty() && new.is_empty()) {
+            return;
+        }
+        // First, because a name that is let in again has the same file.
+        for client in gone {
+            remove_key_file(endpoint, client);
+        }
+        for (client, proof) in &new {
+            let path = endpoint.token_path_for(*client);
+            // `repair_files` tries again.
+            if let Err(error) = write_token(&path, proof.expose()) {
+                log_unwritten(&client.to_string(), &path, &error);
+            }
+        }
+        let remaining = |keys: &ProofSet| -> Vec<(Client, Proof)> {
+            keys.iter()
+                .filter(|(client, _)| stays(*client))
+                .cloned()
+                .collect()
+        };
+        let current = remaining(&state.current).into_iter().chain(new).collect();
+        if let Some((previous, _)) = &mut state.previous {
+            *previous = remaining(previous).into();
+        }
+        state.current = current;
     }
 
     /// Repairs any key file that does not hold its client's current key while
@@ -609,36 +688,23 @@ impl Keys {
     /// write failure is logged and retried on the next check; it never takes
     /// down the serving loop.
     fn repair_files(&self, endpoint: &Endpoint) {
-        let Ok(state) = self.0.read() else {
-            return;
-        };
-        let current = state.current.clone();
-        drop(state);
-        for (client, proof) in current.iter() {
+        for (client, proof) in self.read().current.iter() {
             let path = endpoint.token_path_for(*client);
             let right = std::fs::read_to_string(&path).is_ok_and(|key| key == proof.expose());
             if right {
                 continue;
             }
-            if let Err(error) = write_token(&path, proof.expose()) {
-                log_token_event(
-                    "ERROR",
-                    "ipc.token_republish_failed",
-                    *client,
-                    &path,
-                    Some(&std::io::Error::other(error.to_string())),
-                );
-                continue;
+            let client = client.to_string();
+            match write_token(&path, proof.expose()) {
+                Ok(()) => log_token_event("WARN", "ipc.token_republished", &client, &path, None),
+                Err(error) => log_unwritten(&client, &path, &error),
             }
-            log_token_event("WARN", "ipc.token_republished", *client, &path, None);
         }
     }
 
     /// Drops the previous key set once its grace period has passed.
     fn expire_previous(&self) {
-        let Ok(mut state) = self.0.write() else {
-            return;
-        };
+        let mut state = self.write();
         if state
             .previous
             .as_ref()
@@ -652,7 +718,7 @@ impl Keys {
     /// the time taken does not tell which one came close. A previous key is
     /// accepted only until its rotation grace period ends.
     fn identify(&self, presented: &str) -> Option<Client> {
-        let state = self.0.read().ok()?;
+        let state = self.read();
         if let Some(client) = identify_in(&state.current, presented) {
             return Some(client);
         }
@@ -661,6 +727,19 @@ impl Keys {
             return None;
         }
         identify_in(previous, presented)
+    }
+}
+
+/// The keys of a listener are on disk. Dropping this ends them.
+#[derive(Debug)]
+struct Published {
+    endpoint: Endpoint,
+    keys: Keys,
+}
+
+impl Drop for Published {
+    fn drop(&mut self) {
+        self.keys.withdraw(&self.endpoint);
     }
 }
 
@@ -705,7 +784,7 @@ pub async fn request_rotation(endpoint: &Endpoint) -> Result<(), IpcError> {
         }
         tokio::time::sleep(KEY_POLL).await;
     }
-    let before: Vec<Option<Vec<u8>>> = Client::ALL
+    let before: Vec<Option<Vec<u8>>> = Client::OWNERS
         .iter()
         .map(|client| std::fs::read(endpoint.token_path_for(*client)).ok())
         .collect();
@@ -714,7 +793,7 @@ pub async fn request_rotation(endpoint: &Endpoint) -> Result<(), IpcError> {
 
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let rotated = Client::ALL.iter().enumerate().all(|(index, client)| {
+        let rotated = Client::OWNERS.iter().enumerate().all(|(index, client)| {
             std::fs::read(endpoint.token_path_for(*client))
                 .ok()
                 .filter(|bytes| !bytes.is_empty())
@@ -739,8 +818,8 @@ pub async fn request_rotation(endpoint: &Endpoint) -> Result<(), IpcError> {
 /// Watches for the rotation marker while a listener serves and applies a
 /// rotation when it appears. It also repairs any key file that is lost or
 /// changed while the daemon runs, so the process cannot stay alive but
-/// unreachable when a temp cleaner or an operator touches a key. Runs until
-/// aborted with the listener.
+/// unreachable when a temp cleaner or an operator touches a key. Runs until its
+/// [`Watcher`] is dropped.
 async fn watch_auth_rotation(endpoint: Endpoint, keys: Keys) {
     let marker = endpoint.rotate_request_path();
     let mut next_token_check = Instant::now();
@@ -782,6 +861,23 @@ async fn watch_auth_rotation(endpoint: Endpoint, keys: Keys) {
     }
 }
 
+/// The task that runs [`watch_auth_rotation`]. It ends when this is dropped, also
+/// when nobody waits for the listener any more.
+struct Watcher(tokio::task::JoinHandle<()>);
+
+impl Watcher {
+    fn start(endpoint: &Endpoint, keys: &Keys) -> Self {
+        let watch = watch_auth_rotation(endpoint.clone(), keys.clone());
+        Self(tokio::spawn(watch))
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// One of the connections a listener serves at once; it frees its place when dropped.
 struct Slot(Arc<AtomicUsize>);
 
@@ -803,41 +899,20 @@ impl Drop for Slot {
     }
 }
 
-/// Owns the auth file on disk and removes it when the listener goes away.
-#[derive(Debug)]
-struct ProofFile {
-    path: PathBuf,
-    client: Client,
-}
-
-impl ProofFile {
-    /// Writes `proof` to `path` and arms the cleanup guard.
-    fn create(path: &Path, client: Client, proof: &str) -> Result<Self, IpcError> {
-        write_token(path, proof)?;
-        Ok(Self {
-            path: path.to_owned(),
-            client,
-        })
-    }
-}
-
-impl Drop for ProofFile {
-    fn drop(&mut self) {
-        // Best effort: a listener shutting down cannot report a failed
-        // removal, but the failure is logged rather than silently swallowed.
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                log_token_event(
-                    "ERROR",
-                    "ipc.token_cleanup_failed",
-                    self.client,
-                    &self.path,
-                    Some(&error),
-                );
-            }
-        }
+/// Removes the key file of a client whose key has ended. A failure is logged: the
+/// key is void all the same.
+fn remove_key_file(endpoint: &Endpoint, client: Client) {
+    let path = endpoint.token_path_for(client);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log_token_event(
+            "ERROR",
+            "ipc.token_cleanup_failed",
+            &client.to_string(),
+            &path,
+            Some(&error),
+        ),
     }
 }
 
@@ -846,18 +921,23 @@ impl Drop for ProofFile {
 /// published over: it may still authorize a caller or shadow the fresh key.
 /// A missing file is normal and ignored.
 fn cleanup_stale_tokens(endpoint: &Endpoint) -> Result<(), IpcError> {
-    for client in Client::ALL {
-        let path = endpoint.token_path_for(client);
+    let owners = Client::OWNERS.map(|client| (client.to_string(), endpoint.token_path_for(client)));
+    let mine = endpoint.token_stem();
+    let left = client_key_files(endpoint)
+        .into_iter()
+        .filter(|file| file.stem == mine && file.client != "app")
+        .map(|file| (file.client, file.path));
+    for (client, path) in owners.into_iter().chain(left) {
         match std::fs::remove_file(&path) {
             Ok(()) => {
-                log_token_event("WARN", "ipc.stale_token_removed", client, &path, None);
+                log_token_event("WARN", "ipc.stale_token_removed", &client, &path, None);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 log_token_event(
                     "ERROR",
                     "ipc.stale_token_cleanup_failed",
-                    client,
+                    &client,
                     &path,
                     Some(&error),
                 );
@@ -866,6 +946,45 @@ fn cleanup_stale_tokens(endpoint: &Endpoint) -> Result<(), IpcError> {
         }
     }
     Ok(())
+}
+
+/// A key file of the app or of an MCP client, whichever daemon it is of.
+struct ClientKeyFile {
+    path: PathBuf,
+    /// What the names of all key files of its daemon begin with.
+    stem: String,
+    /// `app` or `mcp:<name>`.
+    client: String,
+}
+
+impl ClientKeyFile {
+    /// The file at `path`, when its name is that of such a file.
+    fn named(path: PathBuf) -> Option<Self> {
+        let name = path.file_name()?.to_str()?;
+        let (stem, client) = name.strip_suffix(".token")?.rsplit_once('.')?;
+        let client = match client.strip_prefix("mcp-") {
+            Some(name) => format!("mcp:{name}"),
+            None if client == "app" => client.to_owned(),
+            None => return None,
+        };
+        let stem = stem.to_owned();
+        Some(Self { path, stem, client })
+    }
+}
+
+/// The key files of the app and of MCP clients beside this endpoint's own, sorted.
+/// The command line's are not among them.
+fn client_key_files(endpoint: &Endpoint) -> Vec<ClientKeyFile> {
+    let folder = endpoint.token_path().parent().map(Path::to_path_buf);
+    let mut found: Vec<_> = folder
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| ClientKeyFile::named(entry.path()))
+        .collect();
+    found.sort_by(|left, right| left.path.cmp(&right.path));
+    found
 }
 
 /// Writes the auth file atomically: a temporary sibling is filled, restricted
@@ -980,14 +1099,14 @@ fn token_file_error(path: &Path, error: &std::io::Error) -> IpcError {
 fn log_token_event(
     level: &str,
     event: &str,
-    client: Client,
+    client: &str,
     path: &Path,
     error: Option<&std::io::Error>,
 ) {
     let mut fields = json!({
         "level": level,
         "event": event,
-        "client": client.as_str(),
+        "client": client,
         "path": path.display().to_string(),
     });
     if let Some(error) = error
@@ -996,6 +1115,18 @@ fn log_token_event(
         object.insert("error".to_owned(), json!(error.to_string()));
     }
     eprintln!("{fields}");
+}
+
+/// Logs that the key file of `client` could not be written.
+fn log_unwritten(client: &str, path: &Path, error: &IpcError) {
+    let error = std::io::Error::other(error.to_string());
+    log_token_event(
+        "ERROR",
+        "ipc.token_republish_failed",
+        client,
+        path,
+        Some(&error),
+    );
 }
 
 /// Envelope members accepted on a request (V-04).
@@ -1124,64 +1255,34 @@ pub fn is_live(endpoint: &Endpoint) -> bool {
     probe(endpoint)
 }
 
-/// App key files in this endpoint's runtime directory whose daemon is not live.
+/// Key files of the app and of MCP clients whose daemon is not live, in this
+/// endpoint's runtime directory.
 ///
 /// A daemon removes its key files when it shuts down cleanly. A file left
 /// behind for an endpoint nothing listens on is an orphan from a crash or a
 /// killed process; `algopal doctor` lists them so an operator can remove them.
 /// Only paths are returned; file contents are never read.
 #[must_use]
-pub fn orphaned_app_tokens(endpoint: &Endpoint) -> Vec<PathBuf> {
-    app_token_candidates(endpoint)
+pub fn orphaned_keys(endpoint: &Endpoint) -> Vec<PathBuf> {
+    client_key_files(endpoint)
         .into_iter()
-        .filter(|(_, candidate)| !is_live(candidate))
-        .map(|(path, _)| path)
+        .filter(|file| !is_live(&endpoint.beside(&file.stem)))
+        .map(|file| file.path)
         .collect()
 }
 
-/// Removes every orphaned `.app.token` file in this endpoint's runtime directory.
+/// Removes every file that [`orphaned_keys`] lists.
 ///
-/// Each candidate is re-probed immediately before removal, so a daemon that
-/// started after the scan keeps its key. Shared `.token` files are never
-/// touched. Returns how many files were removed.
+/// Each one is probed again immediately before removal, so a daemon that
+/// started after the scan keeps its key. The command line's `.token` files are
+/// never touched. Returns how many files were removed.
 #[must_use]
-pub fn remove_orphaned_app_tokens(endpoint: &Endpoint) -> usize {
-    app_token_candidates(endpoint)
+pub fn remove_orphaned_keys(endpoint: &Endpoint) -> usize {
+    client_key_files(endpoint)
         .into_iter()
-        .filter(|(_, candidate)| !is_live(candidate))
-        .filter(|(path, _)| std::fs::remove_file(path).is_ok())
+        .filter(|file| !is_live(&endpoint.beside(&file.stem)))
+        .filter(|file| std::fs::remove_file(&file.path).is_ok())
         .count()
-}
-
-/// Every `.app.token` file beside this endpoint's key file, with its endpoint.
-fn app_token_candidates(endpoint: &Endpoint) -> Vec<(PathBuf, Endpoint)> {
-    let Some(dir) = endpoint.token_path().parent().map(Path::to_path_buf) else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut candidates = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let Some(stem) = name.strip_suffix(".app.token") else {
-            continue;
-        };
-        #[cfg(windows)]
-        let candidate = Endpoint {
-            raw: format!(r"\\.\pipe\{stem}"),
-        };
-        #[cfg(not(windows))]
-        let candidate = Endpoint {
-            raw: dir.join(stem).to_string_lossy().into_owned(),
-        };
-        candidates.push((entry.path(), candidate));
-    }
-    candidates.sort_by(|left, right| left.0.cmp(&right.0));
-    candidates
 }
 
 #[cfg(unix)]
@@ -1216,9 +1317,9 @@ pub struct Listener {
     name: String,
     endpoint: Endpoint,
     keys: Keys,
-    /// Held only so their `Drop` removes the key files with the listener.
+    /// Held only so that its `Drop` ends the keys with the listener.
     #[expect(dead_code, reason = "held for its Drop side effect")]
-    guards: Vec<ProofFile>,
+    published: Published,
     limits: Limits,
 }
 
@@ -1228,6 +1329,32 @@ impl Listener {
     pub const fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
+    }
+
+    /// The keys of the MCP clients. There are none until [`McpKeys::set`].
+    #[must_use]
+    pub fn mcp_keys(&self) -> McpKeys {
+        McpKeys {
+            endpoint: self.endpoint.clone(),
+            keys: self.keys.clone(),
+        }
+    }
+}
+
+/// Decides which MCP clients have a key while a [`Listener`] serves.
+#[derive(Debug, Clone)]
+pub struct McpKeys {
+    endpoint: Endpoint,
+    keys: Keys,
+}
+
+impl McpKeys {
+    /// Gives each of `clients` a key and takes every other MCP client's away.
+    ///
+    /// No two of them have the same name. Once the listener is gone, this does
+    /// nothing.
+    pub fn set(&self, clients: &[McpClient]) {
+        self.keys.set_mcp(&self.endpoint, clients);
     }
 }
 
@@ -1255,7 +1382,7 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
 
     let keys = Keys::generate();
     // The keys land before the socket exists, so `is_live` implies keys.
-    let guards = keys.publish(endpoint)?;
+    let published = keys.publish(endpoint)?;
     let socket = tokio::net::UnixListener::bind(&path).map_err(|error| IpcError::Io {
         message: format!("cannot serve {}: {error}", endpoint.as_str()),
     })?;
@@ -1270,7 +1397,7 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
         path,
         endpoint: endpoint.clone(),
         keys,
-        guards,
+        published,
         limits: Limits::default(),
     })
 }
@@ -1296,7 +1423,7 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
     }
 
     let keys = Keys::generate();
-    let guards = keys.publish(endpoint)?;
+    let published = keys.publish(endpoint)?;
     let next = ServerOptions::new()
         // The pipe is a local control channel; SMB clients must not reach it.
         .reject_remote_clients(true)
@@ -1310,7 +1437,7 @@ pub fn bind(endpoint: &Endpoint) -> Result<Listener, IpcError> {
         name,
         endpoint: endpoint.clone(),
         keys,
-        guards,
+        published,
         limits: Limits::default(),
     })
 }
@@ -1335,23 +1462,15 @@ impl Listener {
             })?
             .uid();
         let active = Arc::new(AtomicUsize::new(0));
-        let watcher = tokio::spawn(watch_auth_rotation(
-            self.endpoint.clone(),
-            self.keys.clone(),
-        ));
-        let outcome = async {
-            loop {
-                let (stream, _) = self.socket.accept().await?;
-                if !stream.peer_cred().is_ok_and(|cred| cred.uid() == owner) {
-                    // Another user reached the socket: drop the connection now.
-                    continue;
-                }
-                spawn_connection(stream, &handler, &self.keys, self.limits, &active);
+        let _watcher = Watcher::start(&self.endpoint, &self.keys);
+        loop {
+            let (stream, _) = self.socket.accept().await?;
+            if !stream.peer_cred().is_ok_and(|cred| cred.uid() == owner) {
+                // Another user reached the socket: drop the connection now.
+                continue;
             }
+            spawn_connection(stream, &handler, &self.keys, self.limits, &active);
         }
-        .await;
-        watcher.abort();
-        outcome
     }
 }
 
@@ -1377,25 +1496,17 @@ impl Listener {
 
         let mut server = self.next;
         let active = Arc::new(AtomicUsize::new(0));
-        let watcher = tokio::spawn(watch_auth_rotation(
-            self.endpoint.clone(),
-            self.keys.clone(),
-        ));
-        let outcome = async {
-            loop {
-                server.connect().await?;
-                let connected = server;
-                // Create the next instance before handing this one off, so a client
-                // never finds the name without a free instance.
-                server = ServerOptions::new()
-                    .reject_remote_clients(true)
-                    .create(&self.name)?;
-                spawn_connection(connected, &handler, &self.keys, self.limits, &active);
-            }
+        let _watcher = Watcher::start(&self.endpoint, &self.keys);
+        loop {
+            server.connect().await?;
+            let connected = server;
+            // Create the next instance before handing this one off, so a client
+            // never finds the name without a free instance.
+            server = ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(&self.name)?;
+            spawn_connection(connected, &handler, &self.keys, self.limits, &active);
         }
-        .await;
-        watcher.abort();
-        outcome
     }
 }
 
@@ -1507,14 +1618,28 @@ fn wants_a_key(error: &IpcError) -> bool {
 const KEY_ADVICE: &str = "If the daemon is from an older version, stop it with the version that \
                           started it, then start it with this one";
 
+/// The same for `client`. An MCP client can also be without a key because the owner
+/// did not let it in.
+fn key_advice(client: Client) -> String {
+    match client {
+        Client::CommandLine | Client::App => KEY_ADVICE.to_owned(),
+        Client::Mcp(client) => format!(
+            "The owner of this computer lets it in with `algopal mcp clients grant {}`. \
+             {KEY_ADVICE}",
+            client.name
+        ),
+    }
+}
+
 /// `error`, or in place of a bare refusal of `client`'s key what it means.
 fn explained(error: IpcError, client: Client) -> IpcError {
     match error {
         IpcError::Rpc(error) if error.code == UNAUTHORIZED => IpcError::Rpc(RpcError::new(
             UNAUTHORIZED,
             format!(
-                "the daemon refused the key of the {}, so nothing was done. {KEY_ADVICE}",
-                caller_words(client)
+                "the daemon refused the key of the {}, so nothing was done. {}",
+                caller_words(client),
+                key_advice(client)
             ),
         )),
         other => other,
@@ -1666,9 +1791,10 @@ fn read_key(endpoint: &Endpoint, client: Client) -> Result<String, IpcError> {
     Err(IpcError::NoKey {
         client,
         message: format!(
-            "the {} has no key for this daemon, so nothing was sent. {KEY_ADVICE}. \
+            "the {} has no key for this daemon, so nothing was sent. {}. \
              The key belongs in {}: {why}",
             caller_words(client),
+            key_advice(client),
             path.display()
         ),
     })
@@ -2091,7 +2217,7 @@ mod tests {
     #[test]
     fn a_missing_auth_file_fails_closed() {
         let (dir, endpoint) = rotation_endpoint("missing");
-        for client in Client::ALL {
+        for client in Client::OWNERS {
             let path = endpoint.token_path_for(client);
             let missing = read_key(&endpoint, client).expect_err("no file, no key");
             write_token(&path, " \n").expect("an empty key file");

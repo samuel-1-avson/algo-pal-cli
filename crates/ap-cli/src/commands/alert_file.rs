@@ -7,14 +7,11 @@
 //! # One change at a time
 //!
 //! The daemon changes the file when a rule fires, and the `alerts` commands and an
-//! import change it too, all in processes of their own. Each takes an [`Edit`]. It
-//! locks `<ledger file name>.alerts.lock` from before it reads the file until after
-//! it wrote it, so no change is lost. The system ends the lock of a process that
-//! dies. A command that only reads takes no lock and writes nothing.
+//! import change it too, all in processes of their own. Each takes an [`Edit`], which holds
+//! the lock `<ledger file name>.alerts.lock`; see [`super::side_file`].
 //!
 //! Rules and events are one document, so a rule never says that it fired without
-//! the event that says so. A save flushes a temporary file and renames it over the
-//! document. A crash leaves the old one or the new one.
+//! the event that says so.
 //!
 //! # Files of earlier builds
 //!
@@ -25,22 +22,21 @@
 //! them, so only one gets the rules. Nothing is deleted.
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind as IoErrorKind, Write as _};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ap_core::types::AlertRule;
 use ap_engine::alerts::AlertEvent;
 use ap_store::switch::occupied;
 use jiff::Timestamp;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::{CliError, ErrorKind};
+use crate::error::CliError;
 
 use super::ledger::path_text;
+use super::side_file::{self, COMMAND_PATIENCE, failed, parse, read_json};
 
 /// The version of the document that this build writes.
 const VERSION: u32 = 1;
@@ -60,12 +56,6 @@ pub(super) const KEPT_EVENTS: usize = 1_000;
 
 /// How many rules one ledger can have.
 pub(super) const MAX_RULES: usize = 1_000;
-
-/// How long a command waits for another program to finish its change.
-const COMMAND_PATIENCE: Duration = Duration::from_secs(5);
-
-/// The wait between two attempts to get the lock.
-const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// Everything about price alerts that one ledger remembers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,12 +115,8 @@ pub(super) struct AlertFile {
 impl AlertFile {
     /// The alert file of the ledger at `ledger`.
     pub(super) fn beside_ledger(ledger: &Path) -> Self {
-        let mut name = ledger
-            .file_name()
-            .map_or_else(|| "ledger".into(), OsString::from);
-        name.push(FILE_SUFFIX);
         Self {
-            path: ledger.with_file_name(name),
+            path: side_file::beside(ledger, FILE_SUFFIX),
         }
     }
 
@@ -163,7 +149,7 @@ impl AlertFile {
     ///
     /// Returns a [`CliError`] when it cannot be locked, read or understood.
     pub(super) fn edit(&self, patience: Duration) -> Result<Option<Edit>, CliError> {
-        let Some(lock) = self.lock(patience)? else {
+        let Some(lock) = side_file::lock(&self.path, patience)? else {
             return Ok(None);
         };
         let (book, earlier) = self.load()?;
@@ -181,51 +167,15 @@ impl AlertFile {
     ///
     /// As [`edit`](Self::edit), and when another program keeps the file.
     pub(super) fn change(&self) -> Result<Edit, CliError> {
-        self.edit(COMMAND_PATIENCE)?.ok_or_else(|| {
-            config_error(format!(
-                "another program is changing {}; nothing was changed, so try again",
-                path_text(&self.path)
-            ))
-        })
-    }
-
-    fn lock(&self, patience: Duration) -> Result<Option<File>, CliError> {
-        // A file of its own that stays: the document is replaced by each save.
-        let path = self.path.with_extension("lock");
-        create_folder_of(&path)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|error| failed("open", &path, &error))?;
-        let began = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Some(file)),
-                Err(TryLockError::WouldBlock) if began.elapsed() < patience => {
-                    std::thread::sleep(LOCK_RETRY);
-                }
-                Err(TryLockError::WouldBlock) => return Ok(None),
-                Err(TryLockError::Error(error)) => return Err(failed("lock", &path, &error)),
-            }
-        }
+        self.edit(COMMAND_PATIENCE)?
+            .ok_or_else(|| side_file::busy(&self.path))
     }
 
     /// The document, or else the content of the files of an earlier build, which then
     /// come with it.
     fn load(&self) -> Result<(AlertBook, Vec<Earlier>), CliError> {
-        if let Some(value) = read_json(&self.path)? {
-            // The version first: a newer document can have another shape.
-            let version = value.get("version").and_then(Value::as_u64);
-            if version.is_some_and(|version| version > u64::from(VERSION)) {
-                return Err(config_error(format!(
-                    "{} was written by a newer build of algopal",
-                    path_text(&self.path)
-                )));
-            }
-            return Ok((parse(&self.path, value)?, Vec::new()));
+        if let Some(book) = side_file::read_document(&self.path, VERSION)? {
+            return Ok((book, Vec::new()));
         }
         let earlier = self.earlier();
         let mut book = AlertBook::default();
@@ -298,9 +248,6 @@ impl Edit {
     pub(super) fn save(&mut self) -> Result<Option<String>, CliError> {
         let old = self.book.events.len().saturating_sub(KEPT_EVENTS);
         self.book.events.drain(..old);
-        let body = serde_json::to_vec_pretty(&self.book)
-            .map_err(|error| unreadable(&self.path, &error))?;
-        create_folder_of(&self.path)?;
         // First, because it decides which ledger gets them. This one still finds them
         // if it gets no further.
         for (path, taken) in &self.earlier {
@@ -308,17 +255,7 @@ impl Edit {
                 fs::rename(path, taken).map_err(|error| failed("take over", path, &error))?;
             }
         }
-        let temporary = self.path.with_extension("json.tmp");
-        File::create(&temporary)
-            .and_then(|mut file| {
-                file.write_all(&body)?;
-                file.sync_all()
-            })
-            .map_err(|error| failed("write", &temporary, &error))?;
-        fs::rename(&temporary, &self.path).map_err(|error| {
-            let _ = fs::remove_file(&temporary);
-            failed("replace", &self.path, &error)
-        })?;
+        side_file::replace(&self.path, &self.book)?;
         let taken = std::mem::take(&mut self.earlier);
         Ok(taken.first().map(|(_, taken)| {
             format!(
@@ -362,41 +299,6 @@ mod stored_rules {
         rename(&mut value, ON_DISK, IN_MEMORY);
         serde_json::from_value(value).map_err(de::Error::custom)
     }
-}
-
-/// The JSON at `path`, or `None` without a file.
-fn read_json(path: &Path) -> Result<Option<Value>, CliError> {
-    match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|error| unreadable(path, &error)),
-        Err(error) if error.kind() == IoErrorKind::NotFound => Ok(None),
-        Err(error) => Err(failed("read", path, &error)),
-    }
-}
-
-fn parse<T: DeserializeOwned>(path: &Path, value: Value) -> Result<T, CliError> {
-    serde_json::from_value(value).map_err(|error| unreadable(path, &error))
-}
-
-fn create_folder_of(path: &Path) -> Result<(), CliError> {
-    let folder = path.parent().unwrap_or(path);
-    if folder.as_os_str().is_empty() {
-        return Ok(());
-    }
-    fs::create_dir_all(folder).map_err(|error| failed("create", folder, &error))
-}
-
-fn failed(action: &str, path: &Path, error: &std::io::Error) -> CliError {
-    config_error(format!("could not {action} {}: {error}", path_text(path)))
-}
-
-fn unreadable(path: &Path, error: &serde_json::Error) -> CliError {
-    config_error(format!("{} is not valid: {error}", path_text(path)))
-}
-
-fn config_error(message: String) -> CliError {
-    CliError::new(ErrorKind::Config, message)
 }
 
 #[cfg(test)]

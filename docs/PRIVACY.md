@@ -58,7 +58,7 @@ Everything else works on local files only: `backtest`, `scan`, `sql`, `strategy`
 
 Desktop notifications stay on your computer. The daemon shows them through the operating system; `alerts.desktop = false` turns them off.
 
-`ask`, `agent`, `mcp` and `plugin` do nothing in this build, so they contact nobody.
+`ask`, `agent`, `mcp serve` and `plugin` do nothing in this build, so they contact nobody. `mcp clients` changes a local file.
 
 ## What Algo Pal stores locally
 
@@ -75,15 +75,16 @@ Desktop notifications stay on your computer. The daemon shows them through the o
 - `ledger.sqlite`, with `-wal` and `-shm` files of SQLite while it is open: the paper account with every order, fill and change. After `store migrate` there is also the old version, `<ledger>.v2.bak` or `.v1.bak`.
 - `<ledger>.bots.json`: the bots. `<ledger>.bots.json.unsaved` is there only while a change could not be saved.
 - `<ledger>.alerts.json`: price alert rules, what they did, and imported rules that cannot be used. It holds the **name** of a webhook secret, never the address. `<ledger>.alerts.lock` is empty.
+- `<ledger>.mcp-clients.json`: the MCP clients that you let in, with name, number and time, and no keys. `<ledger>.mcp-clients.lock` is empty.
 - `<ledger>.daemon.json` and `<ledger>.daemon.out`: whether the daemon runs, and what it printed when it started.
 - `<ledger>.restore-journal` and `restore-<time>.incoming/`: only while `backup restore` works. `before-restore-<time>/` holds what a restore with `--force` replaced, until you delete it. There can be one beside `config.toml` too.
 - `strategies/`: strategies that you promoted or imported, and `strategies/drafts/`.
 - `history/`: stored prices as Parquet files, with `warm-universe.log` and `warm-universe.stamp`.
-- `logs/`: one log file a day; the daemon keeps 14.
+- `logs/`: one log file a day; the daemon keeps 14. Every request of an MCP client is in it.
 
 With `--store ./practice.sqlite` the ledger and all `<ledger>.…` files are beside the file that you name.
 
-**Keys of the running daemon.** Other programs of your account talk to the daemon through a Unix socket under `$XDG_RUNTIME_DIR` or the temp folder, or through a Windows named pipe `\\.\pipe\algopal-<hash>`. Beside the socket, and on Windows in `%LOCALAPPDATA%\algopal\run`, are two small files with random keys (`*.token`, and `*.app.token` for the app). They are made at every start, never logged, and removed when the daemon stops cleanly. On Unix only your account can read them. On Windows the pipe uses the default permissions: you, administrators and the system.
+**Keys of the running daemon.** Other programs of your account talk to the daemon through a Unix socket under `$XDG_RUNTIME_DIR` or the temp folder, or through a Windows named pipe `\\.\pipe\algopal-<hash>`. Beside the socket, and on Windows in `%LOCALAPPDATA%\algopal\run`, are two small files with random keys (`*.token`, and `*.app.token` for the app), and one more for each MCP client that you let in (`*.mcp-<name>.token`). They are made at every start, never logged, and removed when the daemon stops cleanly. On Unix only your account can read them. On Windows the pipe uses the default permissions: you, administrators and the system.
 
 **Secrets.** `algopal secrets set` stores a value in the keyring of the operating system, under the service name `algopal-ipc`, together with a list of the names. A value is read when you ask for it, when `audit export` signs, and when an alert goes to a webhook. If the keyring cannot be used, a variable `ALGOPAL_SECRET_<NAME>` takes its place. There are no exchange keys and no account data of a real broker anywhere in the program.
 
@@ -98,6 +99,7 @@ Nothing is uploaded, synchronised or backed up by itself. `algopal backup create
 - the stored prices (`history/`); the backup has only a list of them with checksums;
 - strategies and drafts (`strategies/`);
 - price alert rules and events (`<ledger>.alerts.json`);
+- the MCP clients that you let in (`<ledger>.mcp-clients.json`);
 - `calendar_overrides.toml`;
 - what the app saved: `tui.toml`, `layouts/` and `tearsheets/`;
 - logs and daemon records;

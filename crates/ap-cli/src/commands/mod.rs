@@ -1,7 +1,7 @@
 //! Command dispatch and the market-data provider factory.
 //!
 //! [`dispatch`] names every command, so a new one cannot become a stub unseen.
-//! Only `ask`, `agent`, `mcp`, `plugin` and `config edit` do nothing yet: they
+//! Only `ask`, `agent`, `mcp serve`, `plugin` and `config edit` do nothing yet: they
 //! return [`Outcome::Stub`] and perform no I/O. `docs/COMMANDS.md` lists what each
 //! command does and what it sends over the network.
 //!
@@ -59,12 +59,15 @@ mod kill;
 mod ledger;
 mod live_history;
 mod mark;
+mod mcp;
+mod mcp_file;
 mod order;
 mod paper;
 mod quote;
 mod risk;
 mod scan;
 mod secrets;
+mod side_file;
 mod sql;
 mod strategy;
 mod sysinfo;
@@ -261,7 +264,8 @@ pub async fn dispatch(command: &Command, out: &mut Output) -> Result<Dispatched,
         Command::Alerts(args) => alerts::run(args, out).map(Dispatched::from),
         Command::Tour(args) => tour::run(args, out),
         Command::Ask(_) | Command::Agent(_) => Ok(Dispatched::stub(phase::AI)),
-        Command::Mcp(_) | Command::Plugin(_) => Ok(Dispatched::stub(phase::MCP)),
+        Command::Mcp(args) => mcp::run(args, out),
+        Command::Plugin(_) => Ok(Dispatched::stub(phase::MCP)),
     }
 }
 

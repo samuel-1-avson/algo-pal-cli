@@ -76,6 +76,8 @@ These work, and tests cover them.
 | `kill flatten` | Flatten every open position | no | |
 | `kill off` | Disengage the kill switch | no | |
 | `mark set` | Record the price for one symbol | no | |
+| `mcp clients list` | List the MCP clients that have access | no | |
+| `mcp clients revoke` | Take the access of an MCP client away, at once | no | |
 | `audit tail` | Print the audit log | no | |
 | `audit verify` | Verify the hash chain | no | |
 | `audit export` | Export a signed audit bundle | no | Needs the secret `audit_signing_key` |
@@ -107,6 +109,7 @@ These work, and tests cover them. The note says what is not proven yet.
 | `bots compare` | Compare what the bots did with a backtest of the same bars | prices | It cannot know when a bot was paused, and then counts trades that the bot could not make |
 | `bots start` | Start a bot | no | A run of seven days has not been completed yet |
 | `bots resume` | Resume a paused bot | no | A run of seven days has not been completed yet |
+| `mcp clients grant` | Let an MCP client read from the daemon | no | Nothing uses the access yet: the MCP server, `mcp serve`, is planned |
 
 ## Planned
 
@@ -119,9 +122,6 @@ These have a name and a help text, and do nothing. They say so and exit with `69
 | `agent approvals` | List pending approvals (planned, not in this build) | no | Comes with the embedded agent |
 | `agent approve` | Approve a pending action (planned, not in this build) | no | Comes with the embedded agent |
 | `mcp serve` | Serve the MCP server (planned, not in this build) | no | Comes with the MCP server |
-| `mcp clients list` | List MCP clients and their grants (planned, not in this build) | no | Comes with the MCP server |
-| `mcp clients grant` | Grant a client access (planned, not in this build) | no | Comes with the MCP server |
-| `mcp clients revoke` | Revoke a client's access (planned, not in this build) | no | Comes with the MCP server |
 | `plugin search` | Search the plugin registry (planned, not in this build) | no | Comes with plugins |
 | `plugin install` | Install a plugin (planned, not in this build) | no | Comes with plugins |
 | `plugin list` | List installed plugins (planned, not in this build) | no | Comes with plugins |

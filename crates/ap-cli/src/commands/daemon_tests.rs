@@ -121,7 +121,7 @@ fn every_order_request_is_recorded_under_the_client_that_sent_it() {
     let rig = Rig::new("order-callers");
     rig.mark("60000");
     let mut seq = 0;
-    for client in Client::ALL {
+    for client in Client::OWNERS {
         let mut ask = |method: &str, params: Value| {
             rig.core.tick_once(now_ms());
             (_, seq) = written_after(&rig.core, seq);
@@ -131,7 +131,7 @@ fn every_order_request_is_recorded_under_the_client_that_sent_it() {
             seq = last;
             assert!(!written.is_empty(), "{method} wrote nothing");
             for (kind, named) in written {
-                assert_eq!(named, client.as_str(), "{kind} of {method}");
+                assert_eq!(named, client.to_string(), "{kind} of {method}");
             }
             reply
         };

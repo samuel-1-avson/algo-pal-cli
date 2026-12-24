@@ -219,7 +219,7 @@ pub struct DoctorArgs {
     /// Time endpoint answering JSON with `epoch` (seconds) or `serverTimeMs`.
     #[arg(long, requires = "online")]
     pub time_url: Option<String>,
-    /// Remove `.app.token` files left behind by daemons that are not running.
+    /// Remove key files left behind by daemons that are not running.
     #[arg(long)]
     pub clean_tokens: bool,
 }
@@ -1235,7 +1235,7 @@ pub struct McpArgs {
 pub enum McpCommand {
     /// Serve the MCP server (planned, not in this build).
     Serve(McpServeArgs),
-    /// Manage MCP client grants (planned, not in this build).
+    /// Decide which MCP clients may read from the daemon.
     Clients(McpClientsArgs),
 }
 
@@ -1256,23 +1256,26 @@ pub struct McpClientsArgs {
     /// Client action to run.
     #[command(subcommand)]
     pub command: McpClientsCommand,
+    /// Ledger whose clients these are (defaults to the configured data directory).
+    #[arg(long, global = true)]
+    pub store: Option<PathBuf>,
 }
 
 /// MCP client actions.
 #[derive(Debug, Subcommand)]
 pub enum McpClientsCommand {
-    /// List MCP clients and their grants (planned, not in this build).
+    /// List the MCP clients that have access.
     List,
-    /// Grant a client access (planned, not in this build).
+    /// Let an MCP client read from the daemon.
     Grant(McpClientArgs),
-    /// Revoke a client's access (planned, not in this build).
+    /// Take the access of an MCP client away, at once.
     Revoke(McpClientArgs),
 }
 
 /// Arguments naming an MCP client.
 #[derive(Debug, Args)]
 pub struct McpClientArgs {
-    /// Client name, for example `hermes`.
+    /// Client name: small letters, digits and `-`, for example `hermes`.
     pub name: String,
 }
 
