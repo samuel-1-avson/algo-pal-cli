@@ -13,6 +13,7 @@ description = "MCP server and client."
 ap-api = { path = "../ap-api" }
 ap-core = { path = "../ap-core" }
 ap-strategy = { path = "../ap-strategy" }
+jiff.workspace = true
 rmcp.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

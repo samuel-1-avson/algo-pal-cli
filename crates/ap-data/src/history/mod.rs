@@ -51,6 +51,7 @@
 //! `open_time_ms` and use `DISTINCT`, because appends may create duplicate rows
 //! while readers must not see them. [`HistoryStore::series`] is the read for a
 //! chart or a backtest: one venue, and one copy of each bar.
+//! [`HistoryStore::page`] reads a piece of the same with a bound on the work.
 //! [`HistoryStore::query_sql`] deduplicates by
 //! bar identity instead, keeping the row with the greatest `received_at_ms` (see
 //! `history_setup_sql`), so a bar re-ingested later cannot shadow the original.
@@ -122,7 +123,8 @@ pub const DEFAULT_SQL_THREADS: u16 = 2;
 /// Default per-query time budget for [`HistoryStore::query_sql`], in milliseconds.
 pub const DEFAULT_SQL_TIMEOUT_MS: u64 = 10_000;
 
-/// Resource caps applied to every [`HistoryStore::query_sql`] connection.
+/// Resource caps applied to every [`HistoryStore::query_sql`] and
+/// [`HistoryStore::page`] connection.
 ///
 /// The limits are set before any history data is bound and before the
 /// connection is sealed (`lock_configuration = true`), so caller SQL can
@@ -182,13 +184,23 @@ pub struct StoredOpen {
 
 /// One venue's closed bars, one per open time and oldest first.
 ///
-/// Produced by [`HistoryStore::series`].
+/// Produced by [`HistoryStore::series`] and [`HistoryStore::page`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistorySeries {
     /// The venue every bar comes from.
     pub venue: ProviderId,
     /// The bars. Never empty.
     pub bars: Vec<Bar>,
+}
+
+/// The end of a series at which a page of [`HistoryStore::page`] begins. The bars
+/// of a page are oldest first either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageEnd {
+    /// The oldest bars of the window.
+    Oldest,
+    /// The newest bars of the window.
+    Newest,
 }
 
 /// Where a stored bar came from.
@@ -391,7 +403,8 @@ impl HistoryQuery {
 pub struct HistoryStore {
     /// Directory that holds the hive partitions.
     root: PathBuf,
-    /// Resource caps applied to every [`HistoryStore::query_sql`] connection.
+    /// Resource caps applied to every [`HistoryStore::query_sql`] and
+    /// [`HistoryStore::page`] connection.
     sql_limits: SqlLimits,
 }
 
@@ -452,15 +465,20 @@ impl HistoryStore {
         if !root.exists() {
             return Ok(None);
         }
-        let absolute = std::path::absolute(root).map_err(|error| io_error(root, error))?;
-        if !contains_parquet(&absolute) {
+        if !contains_parquet(root) {
             return Ok(None);
         }
-        let text = absolute.to_str().ok_or_else(|| HistoryError::InvalidPath {
-            reason: "store root is not valid UTF-8".to_owned(),
-        })?;
-        Ok(Some(format!("{}/**/*.parquet", text.replace('\\', "/"))))
+        Ok(Some(format!("{}/**/*.parquet", glob_root(root)?)))
     }
+}
+
+/// The absolute path of `root` as a `DuckDB` glob begins with it.
+fn glob_root(root: &Path) -> Result<String, HistoryError> {
+    let absolute = std::path::absolute(root).map_err(|error| io_error(root, error))?;
+    let text = absolute.to_str().ok_or_else(|| HistoryError::InvalidPath {
+        reason: "store root is not valid UTF-8".to_owned(),
+    })?;
+    Ok(text.replace('\\', "/"))
 }
 
 /// Returns `true` when `directory` contains a Parquet file at any depth.

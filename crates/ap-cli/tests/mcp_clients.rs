@@ -18,6 +18,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ap_api::ipc::{self, Client, Endpoint, Handler, IpcError, McpClient, RpcError};
+use ap_core::enums::{ProviderId, Timeframe};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 /// Path of the binary under test, provided by Cargo for integration tests.
@@ -711,6 +713,98 @@ fn the_history_is_that_of_the_ledger(sandbox: &Sandbox, host: &mut Host) -> Vec<
     found
 }
 
+/// The names and contents of all files of the stored history.
+fn stored_history(sandbox: &Sandbox) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut folders = vec![sandbox.root.join("data").join("history")];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.push((path.clone(), fs::read(path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The price is that of the last `algopal mark set`, and the bars are those that
+/// `algopal sql` finds. No command loads bars without a venue, so the test stores them.
+fn the_market_is_what_is_stored(sandbox: &Sandbox, host: &mut Host) -> [Value; 2] {
+    const HOUR_MS: i64 = 3_600_000;
+    let quote = host.data("market_quote", &json!({ "symbol": "BTC" }));
+    assert_eq!(quote["symbol"], "BTC/USD", "{quote}");
+    assert_eq!(quote["price"], "61000", "{quote}");
+    assert!(quote["ageMs"].is_u64(), "{quote}");
+    assert_eq!(quote["bid"], Value::Null, "nobody published a book");
+
+    let time = |hour: i64| Timestamp::from_millisecond(1_767_225_600_000 + hour * HOUR_MS).unwrap();
+    let bars: Vec<ap_data::Bar> = (0..5)
+        .map(|hour| ap_data::Bar {
+            symbol: "BTC/USD".to_owned(),
+            venue: ProviderId::Kraken,
+            timeframe: Timeframe::H1,
+            open_time: time(hour),
+            open: "60000.10".parse().unwrap(),
+            high: "60200".parse().unwrap(),
+            low: "59800.123456789".parse().unwrap(),
+            close: format!("6010{hour}").parse().unwrap(),
+            volume: "12.5".parse().unwrap(),
+            trades: Some(340),
+            received_at: time(hour + 1),
+        })
+        .collect();
+    let store = ap_data::HistoryStore::new(sandbox.root.join("data").join("history"));
+    store.append(&bars).unwrap();
+    let files = stored_history(sandbox);
+    let shown = sandbox.data(&[
+        "sql",
+        "SELECT open_time_ms, open_exact, high_exact, low_exact, close_exact, volume_exact, \
+         trades, venue FROM candles WHERE symbol = 'BTC/USD' AND timeframe = '1h' \
+         ORDER BY open_time_ms",
+    ]);
+    let columns = [
+        "time", "open", "high", "low", "close", "volume", "trades", "venue",
+    ];
+    let plain = |value: &Value| {
+        let text = value.as_str().map(str::to_owned);
+        text.unwrap_or_else(|| value.to_string())
+    };
+
+    let mut ask = json!({
+        "symbol": "BTC/USD", "timeframe": "1h", "start": time(0).to_string(), "limit": 2,
+    });
+    let mut found = Vec::new();
+    loop {
+        let page = host.data("market_bars", &ask);
+        for bar in page["bars"].as_array().unwrap() {
+            let mut bar = bar.clone();
+            bar["venue"] = page["venue"].clone();
+            found.push(json!(columns.map(|name| plain(&bar[name]))));
+        }
+        if page["next_cursor"].is_null() {
+            break;
+        }
+        ask["cursor"] = page["next_cursor"].clone();
+    }
+    assert_eq!(found.len(), 5, "{found:?}");
+    assert_eq!(json!(found), shown["rows"]);
+    let newest = json!({ "symbol": "BTC", "timeframe": "1h", "limit": 1 });
+    let newest = host.data("market_bars", &newest);
+    assert_eq!(newest["bars"][0]["close"], "60104", "{newest}");
+    let nothing = json!({ "symbol": "BTC", "timeframe": "1d" });
+    let nothing = host.data("market_bars", &nothing);
+    assert_eq!(nothing["venue"], Value::Null, "{nothing}");
+    assert!(
+        stored_history(sandbox) == files,
+        "reading changed the history"
+    );
+    [quote, newest]
+}
+
 /// What a host reads of the account, the limits and the strategies is what the owner sees
 /// with the commands, digit for digit, and reading it changes nothing.
 #[test]
@@ -763,12 +857,21 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     assert_eq!(strategy["entryRules"], shown["rules"]["entry"]);
     a_strategy_text_gets_the_verdict_of_the_command(&sandbox, &mut host);
     let history = json!(the_history_is_that_of_the_ledger(&sandbox, &mut host));
+    let market = json!(the_market_is_what_is_stored(&sandbox, &mut host));
     let can = host.data("capabilities", &json!({}));
     assert_eq!(can["client"]["name"], "hermes", "{can}");
     assert_eq!(can["daemon"]["version"], env!("CARGO_PKG_VERSION"));
 
     let owner = risk["account"].as_str().unwrap();
-    for answer in [&account, &limits, &strategies, &strategy, &history, &can] {
+    for answer in [
+        &account,
+        &limits,
+        &strategies,
+        &strategy,
+        &history,
+        &market,
+        &can,
+    ] {
         let answer = answer.to_string();
         assert!(!answer.contains("ledger.sqlite"), "{answer}");
         assert!(
@@ -805,6 +908,8 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
         ("strategy_explain", json!({ "source": GOOD })),
         ("portfolio_state", json!({})),
         ("audit_query", json!({})),
+        ("market_quote", json!({ "symbol": "BTC" })),
+        ("market_bars", json!({ "symbol": "BTC", "timeframe": "1h" })),
     ] {
         let result = host.call(tool, &arguments);
         assert_eq!(result["isError"], true, "{tool}: {result}");

@@ -9,6 +9,7 @@
 //! Phase 5.
 
 use ap_backtest::{BacktestRequest, BacktestResult};
+use ap_core::Price;
 use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
 use ap_core::ledger::{BookId, LedgerEntry};
 use ap_core::types::{Candle, RiskPolicy};
@@ -65,6 +66,12 @@ pub const METHOD_RISK_STATUS: &str = "risk.status";
 /// One page of the ledger's history, read only: [`AuditQueryParams`] →
 /// [`AuditQueryResponse`].
 pub const METHOD_AUDIT_QUERY: &str = "audit.query";
+/// The price that the daemon has for one symbol, read only: [`MarketQuoteParams`] →
+/// [`MarketQuoteResponse`].
+pub const METHOD_MARKET_QUOTE: &str = "market.quote";
+/// Stored closed bars of one symbol, read only: [`MarketCandlesParams`] →
+/// [`MarketCandlesResponse`].
+pub const METHOD_MARKET_CANDLES: &str = "market.candles";
 
 /// Create a bot: [`BotCreateParams`] → [`BotResponse`].
 pub const METHOD_BOTS_CREATE: &str = "bots.create";
@@ -710,6 +717,91 @@ pub struct AuditQueryResponse {
     pub next_seq: Option<u64>,
     /// The `seq` of the newest entry of the ledger.
     pub head_seq: u64,
+}
+
+/// Parameters of [`METHOD_MARKET_QUOTE`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarketQuoteParams {
+    /// The symbol, for example `BTC/USD` or `BTC`.
+    pub symbol: String,
+}
+
+/// Result document of [`METHOD_MARKET_QUOTE`].
+///
+/// Everything but the symbol is `None` when the daemon has no price for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketQuoteResponse {
+    /// The symbol that was looked up.
+    pub symbol: String,
+    /// The latest recorded price. One that was typed for a single order preview is
+    /// not recorded.
+    pub price: Option<Price>,
+    /// When the price was recorded.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::optional")]
+    pub price_at: Option<Timestamp>,
+    /// How old the price was when the daemon answered, in milliseconds.
+    pub age_ms: Option<u64>,
+    /// The best bid that a venue published, or `None` when there is none: the spread
+    /// that the paper broker assumes without one is not a market price.
+    pub bid: Option<Price>,
+    /// The best ask that a venue published.
+    pub ask: Option<Price>,
+    /// When the venue published them.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::optional")]
+    pub book_at: Option<Timestamp>,
+}
+
+/// Parameters of [`METHOD_MARKET_CANDLES`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarketCandlesParams {
+    /// The symbol, for example `BTC/USD` or `BTC`.
+    pub symbol: String,
+    /// The length of a bar.
+    pub timeframe: Timeframe,
+    /// Only bars of this venue. When absent, the daemon takes one venue and names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<ProviderId>,
+    /// The first open time. When absent, the answer has the newest bars before `end`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "jiff::fmt::serde::timestamp::millisecond::optional"
+    )]
+    pub start: Option<Timestamp>,
+    /// The time by which a bar must be over; now when absent or later than now.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "jiff::fmt::serde::timestamp::millisecond::optional"
+    )]
+    pub end: Option<Timestamp>,
+    /// The most bars of the answer, 1 to 200; 50 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// Result document of [`METHOD_MARKET_CANDLES`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketCandlesResponse {
+    /// The symbol that was looked up.
+    pub symbol: String,
+    /// The length of a bar.
+    pub timeframe: Timeframe,
+    /// The venue that every bar comes from, or `None` when no bar is stored.
+    pub venue: Option<ProviderId>,
+    /// The closed bars that the venue reported, oldest first.
+    pub candles: Vec<Candle>,
+    /// The `start` of the next page of a read that named a `start`, or `None` when
+    /// there is none.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::optional")]
+    pub next_start: Option<Timestamp>,
+    /// When the daemon answered.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub as_of: Timestamp,
 }
 
 /// Parameters of [`METHOD_ORDER_CANCEL`].

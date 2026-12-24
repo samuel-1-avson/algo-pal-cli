@@ -16,8 +16,8 @@ use std::time::Duration;
 use ap_api::ipc::{self, Client, Endpoint};
 use ap_api::{
     AccountListParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS,
-    METHOD_AUDIT_QUERY, METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH, McpClient, RiskStatusResponse,
-    StrategyDetail, StrategySummary,
+    METHOD_AUDIT_QUERY, METHOD_MARKET_CANDLES, METHOD_MARKET_QUOTE, METHOD_RISK_STATUS,
+    METHOD_SYSTEM_HEALTH, McpClient, RiskStatusResponse, StrategyDetail, StrategySummary,
 };
 use ap_strategy::{StrategyDefinition, StrategyId, StrategyRegistry};
 use rmcp::model::{self, JsonObject, ToolAnnotations};
@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::arguments;
 use crate::failure::{Code, Failure};
 use crate::history;
+use crate::market;
 use crate::page::{self, Page};
 use crate::server::MAX_LINE_BYTES;
 use crate::strategy_text;
@@ -124,6 +125,10 @@ pub enum Tool {
     Capabilities,
     /// `system.health` of the daemon.
     DaemonHealth,
+    /// The price that the daemon has for a symbol.
+    MarketQuote,
+    /// The stored bars of a symbol, page by page.
+    MarketBars,
     /// The built-in strategies, page by page.
     StrategyList,
     /// One built-in strategy.
@@ -142,9 +147,11 @@ pub enum Tool {
 
 impl Tool {
     /// All of them, in the order of the list.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Capabilities,
         Self::DaemonHealth,
+        Self::MarketQuote,
+        Self::MarketBars,
         Self::StrategyList,
         Self::StrategyGet,
         Self::StrategyValidate,
@@ -163,6 +170,8 @@ impl Tool {
         match self {
             Self::Capabilities => "capabilities",
             Self::DaemonHealth => "daemon_health",
+            Self::MarketQuote => "market_quote",
+            Self::MarketBars => "market_bars",
             Self::StrategyList => "strategy_list",
             Self::StrategyGet => "strategy_get",
             Self::StrategyValidate => "strategy_validate",
@@ -178,6 +187,8 @@ impl Tool {
         match self {
             Self::Capabilities
             | Self::DaemonHealth
+            | Self::MarketQuote
+            | Self::MarketBars
             | Self::StrategyList
             | Self::StrategyGet
             | Self::StrategyValidate
@@ -204,6 +215,8 @@ impl Tool {
                  Trading is on paper only. Times are Unix milliseconds. This tool reads \
                  and changes nothing.",
             ),
+            Self::MarketQuote => market::QUOTE_WORDS,
+            Self::MarketBars => market::BARS_WORDS,
             Self::StrategyList => (
                 "Built-in strategies",
                 "Lists the built-in trading strategies in a fixed order, with id, name, \
@@ -297,6 +310,17 @@ impl Tool {
         let mut add = |name: &str, rule: Value| properties.insert(name.to_owned(), rule);
         match self {
             Self::Capabilities | Self::DaemonHealth | Self::RiskPolicy => {}
+            Self::MarketQuote => {
+                add("symbol", market::symbol());
+                required.push("symbol");
+            }
+            Self::MarketBars => {
+                add("symbol", market::symbol());
+                for (name, rule) in market::properties().into_iter().chain(page::properties()) {
+                    add(name, rule);
+                }
+                required.extend(["symbol", "timeframe"]);
+            }
             Self::StrategyList => {
                 add(
                     "category",
@@ -391,6 +415,16 @@ impl Tool {
                 let mut health = daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
                 health.retain(|field, _| HEALTH_FIELDS.contains(&field.as_str()));
                 Ok(Value::Object(health))
+            }
+            Self::MarketQuote => {
+                let question = market::quote_question(arguments)?;
+                market::quote(daemon.ask(METHOD_MARKET_QUOTE, json!(question)).await?)
+            }
+            Self::MarketBars => {
+                let page = Page::asked(self.name(), arguments)?;
+                let question = market::bars_question(&page, arguments)?;
+                let answer = daemon.ask(METHOD_MARKET_CANDLES, json!(question)).await?;
+                market::bars(&page, answer)
             }
             Self::StrategyList => {
                 let page = strategies(&Page::asked(self.name(), arguments)?, arguments)?;
@@ -623,46 +657,52 @@ mod tests {
     /// would promise a host a check that nobody makes.
     #[test]
     fn every_word_of_a_schema_is_checked() {
-        const KNOWN: [&str; 7] = [
+        const KNOWN: [&str; 10] = [
             "type",
             "description",
             "enum",
             "minimum",
             "maximum",
             "maxLength",
+            "pattern",
+            "format",
+            "examples",
             "default",
         ];
+        // What a rule names as an example of itself.
+        let example = |rule: &Value| {
+            [
+                &rule["examples"][0],
+                &rule["default"],
+                &rule["enum"][0],
+                &rule["minimum"],
+                &json!(""),
+            ]
+            .into_iter()
+            .find(|it| !it.is_null())
+            .cloned()
+            .unwrap()
+        };
         for tool in Tool::ALL {
             let schema = tool.schema();
             let properties = schema["properties"].as_object().unwrap();
+            let required = schema.get("required").and_then(Value::as_array);
+            let mut asked = serde_json::Map::new();
+            for name in required.into_iter().flatten() {
+                let name = name.as_str().unwrap();
+                asked.insert(name.to_owned(), example(&properties[name]));
+            }
             for (name, rule) in properties {
                 let words = rule.as_object().unwrap();
                 for word in words.keys() {
                     assert!(KNOWN.contains(&word.as_str()), "{tool:?} {name}: {word}");
                 }
                 assert!(rule["description"].is_string(), "{tool:?} {name}");
-                // What the schema names as an example of itself passes the check.
-                let example = [
-                    &rule["default"],
-                    &rule["enum"][0],
-                    &rule["minimum"],
-                    &json!(""),
-                ]
-                .into_iter()
-                .find(|it| !it.is_null())
-                .cloned();
-                let mut asked = serde_json::Map::new();
-                asked.insert(name.clone(), example.unwrap());
+                let mut asked = asked.clone();
+                asked.insert(name.clone(), example(rule));
                 assert!(
                     arguments::check(&schema, &asked).is_ok(),
                     "{tool:?} {asked:?}"
-                );
-            }
-            let required = schema.get("required").and_then(Value::as_array);
-            for name in required.into_iter().flatten() {
-                assert!(
-                    properties.contains_key(name.as_str().unwrap()),
-                    "{tool:?} {name}"
                 );
             }
         }

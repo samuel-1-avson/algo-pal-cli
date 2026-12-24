@@ -28,13 +28,14 @@
 //! gets. The caller installs the subscriber, and must not let it write to the standard
 //! output.
 //!
-//! Architecture: `docs/rust-tui/TARGET_ARCHITECTURE.md` §8.1. Still planned are seven more
-//! reading tools and the resources (`M-02`), limits and the common envelope (`M-03`),
+//! Architecture: `docs/rust-tui/TARGET_ARCHITECTURE.md` §8.1. Still planned are the four
+//! research tools and the resources (`M-02`), limits and the common envelope (`M-03`),
 //! drafts (`M-04`) and the MCP client for external servers.
 
 mod arguments;
 mod failure;
 mod history;
+mod market;
 mod page;
 mod server;
 mod strategy_text;

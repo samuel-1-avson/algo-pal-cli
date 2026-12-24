@@ -46,6 +46,7 @@ mod daemon_audit;
 mod daemon_check;
 mod daemon_health;
 mod daemon_logs;
+mod daemon_market;
 mod daemon_record;
 mod daemon_start;
 mod data;

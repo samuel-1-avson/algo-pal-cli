@@ -89,8 +89,9 @@ use ap_api::{
     METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS, METHOD_AUDIT_QUERY, METHOD_BOTS_CONTROL,
     METHOD_BOTS_CREATE, METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP,
     METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS,
-    METHOD_MARK_SET, METHOD_ORDER_CANCEL, METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW,
-    METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH, OrderCancelParams, SeriesView,
+    METHOD_MARK_SET, METHOD_MARKET_CANDLES, METHOD_MARKET_QUOTE, METHOD_ORDER_CANCEL,
+    METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW, METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH,
+    OrderCancelParams, SeriesView,
 };
 use ap_config::AppPaths;
 use ap_config::logging::{LoggingConfig, LoggingGuard, init_logging};
@@ -130,9 +131,10 @@ use super::order::{
     PreviewInput, cancel_in, confirm_in, parse_intent_id, parse_order_id, parse_price, preview_in,
 };
 use super::risk;
+use super::sql::sql_limits;
 use super::windows::Windows;
 use super::{BACKFILL_PAGE_SPACING, timeframe_name};
-use super::{daemon_audit, daemon_check, daemon_logs, daemon_start};
+use super::{daemon_audit, daemon_check, daemon_logs, daemon_market, daemon_start};
 
 /// How often the venue advances when no request is in flight.
 const PUMP_INTERVAL: Duration = Duration::from_millis(250);
@@ -2049,6 +2051,11 @@ impl Core {
             METHOD_KILL_STATUS => self.kill_status(params),
             METHOD_RISK_STATUS => self.risk_status(),
             METHOD_AUDIT_QUERY => daemon_audit::answer(&self.context.store_path, params),
+            METHOD_MARKET_QUOTE => daemon_market::quote(&self.quotes, params),
+            METHOD_MARKET_CANDLES => {
+                let limits = sql_limits(&self.context.config);
+                daemon_market::candles(self.history_root.as_deref(), limits, params)
+            }
             METHOD_BOTS_CREATE => Ok(self.bots_create(params)),
             METHOD_BOTS_LIST => Ok(self.bots_list()),
             METHOD_BOTS_INFO => Ok(self.bots_info(params)),

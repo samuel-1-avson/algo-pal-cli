@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "symbol": "BTC/USD",
+    "price": "60000.5",
+    "priceAt": 1767225600000,
+    "ageMs": 1250,
+    "bid": "60000",
+    "ask": "60001",
+    "bookAt": 1767225599500
+  }
+}

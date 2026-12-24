@@ -20,9 +20,7 @@ use support::{Host, data, endpoint, failure, hermes, list_tools, planned_for_rea
 const VERSION: &str = "2025-11-25";
 
 /// The tools of the T0 row that do not exist yet. Each slice of `M-02` takes some away.
-const MISSING: [&str; 6] = [
-    "market_quote",
-    "market_bars",
+const MISSING: [&str; 4] = [
     "research_backtest",
     "research_walk_forward",
     "research_cpcv",
@@ -128,6 +126,41 @@ fn history(params: &Value) -> Value {
     })
 }
 
+/// The first bar of [`bars`], and the length of each.
+const OPEN_MS: i64 = 1_767_225_600_000;
+const HOUR_MS: i64 = 3_600_000;
+
+/// Seven hours of a venue, as `market.candles` answers. It takes Coinbase when the
+/// question names no venue.
+fn bars(params: &Value) -> Value {
+    let limit = usize::try_from(params["limit"].as_u64().unwrap()).unwrap();
+    let mut rows: Vec<Value> = (0..7)
+        .map(|hour| {
+            json!({
+                "time": OPEN_MS + hour * HOUR_MS, "open": "60000.10", "high": "60200",
+                "low": "59800", "close": format!("6010{hour}"), "volume": "12.5",
+                "trades": 340, "somethingNew": "someone",
+            })
+        })
+        .collect();
+    let mut next = Value::Null;
+    if let Some(start) = params["start"].as_i64() {
+        rows.retain(|row| row["time"].as_i64().unwrap() >= start);
+        if let Some(first) = rows.get(limit) {
+            next = first["time"].clone();
+        }
+        rows.truncate(limit);
+    } else {
+        rows.drain(..rows.len().saturating_sub(limit));
+    }
+    json!({
+        "symbol": "BTC/USD", "timeframe": params["timeframe"],
+        "venue": params["venue"].as_str().unwrap_or("COINBASE"),
+        "candles": rows, "nextStart": next, "asOf": OPEN_MS + 8 * HOUR_MS,
+        "somethingNew": "someone",
+    })
+}
+
 /// A daemon with one position, one open order and one fill, as the real one answers.
 /// To each document it adds a field that nobody has looked at yet.
 fn working(method: &str, params: &Value) -> Result<Value, RpcError> {
@@ -157,6 +190,13 @@ fn working(method: &str, params: &Value) -> Result<Value, RpcError> {
         "account.orders" => Ok(list("orders")),
         "account.fills" => Ok(list("fills")),
         "audit.query" => Ok(history(params)),
+        "market.quote" => {
+            let golden = include_str!("../../ap-api/tests/golden/market_quote.response.json");
+            let mut quote = serde_json::from_str::<Value>(golden).unwrap()["result"].take();
+            quote["somethingNew"] = json!("someone");
+            Ok(quote)
+        }
+        "market.candles" => Ok(bars(params)),
         other => Err(RpcError::internal(format!("nobody asks for {other}"))),
     }
 }
@@ -166,6 +206,8 @@ fn smallest(tool: &str) -> Value {
     match tool {
         "strategy_get" => json!({ "id": "ema_crossover" }),
         "strategy_validate" | "strategy_explain" => json!({ "source": WRITTEN }),
+        "market_quote" => json!({ "symbol": "BTC/USD" }),
+        "market_bars" => json!({ "symbol": "BTC/USD", "timeframe": "1h" }),
         _ => json!({}),
     }
 }
@@ -727,6 +769,136 @@ async fn every_fact_is_given_or_withheld_on_purpose() {
     assert_eq!(evaluation["checks"], checks, "{evaluation}");
 }
 
+/// The price of the daemon, digit for digit, and no price is an answer too.
+#[tokio::test]
+async fn a_quote_is_the_price_of_the_daemon() {
+    let there = endpoint("quote");
+    let daemon = Daemon::start(&there, working);
+    let mut host = Host::greeted(there, VERSION).await;
+    let answer = host.call("market_quote", json!({ "symbol": "BTC" })).await;
+    let expected = json!({
+        "symbol": "BTC/USD", "price": "60000.5", "priceAt": 1_767_225_600_000_i64,
+        "ageMs": 1250, "bid": "60000", "ask": "60001", "bookAt": 1_767_225_599_500_i64,
+    });
+    assert_eq!(data(&answer), &expected);
+    let asked = json!({ "symbol": "BTC" });
+    assert_eq!(daemon.asked(), [("market.quote".to_owned(), asked)]);
+
+    let nothing = endpoint("quote-nothing");
+    Daemon::start(&nothing, |_, _| {
+        Ok(json!({
+            "symbol": "XRP/USD", "price": null, "priceAt": null, "ageMs": null,
+            "bid": null, "ask": null, "bookAt": null,
+        }))
+    });
+    let mut host = Host::greeted(nothing, VERSION).await;
+    let answer = host.call("market_quote", json!({ "symbol": "XRP" })).await;
+    assert_eq!(data(&answer)["symbol"], "XRP/USD");
+    assert_eq!(data(&answer)["price"], Value::Null);
+}
+
+/// Stored bars, page by page. The first page decides which venue they come from, and
+/// the next ones stay with it.
+#[tokio::test]
+async fn bars_come_in_pages_of_one_venue() {
+    let endpoint = endpoint("bars");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let asked = |daemon: &Daemon| -> Vec<Value> {
+        let asked = daemon.asked().into_iter();
+        asked
+            .map(|(method, params)| {
+                assert_eq!(method, "market.candles");
+                params
+            })
+            .collect()
+    };
+
+    // The newest ones have no next page.
+    let mut ask = json!({ "symbol": "BTC", "timeframe": "1h", "limit": 2 });
+    let answer = host.call("market_bars", ask.clone()).await;
+    let bar = |hour: i64| {
+        json!({
+            "time": OPEN_MS + hour * HOUR_MS, "open": "60000.10", "high": "60200",
+            "low": "59800", "close": format!("6010{hour}"), "volume": "12.5", "trades": 340,
+        })
+    };
+    let expected = json!({
+        "symbol": "BTC/USD", "timeframe": "1h", "venue": "COINBASE",
+        "bars": [bar(5), bar(6)], "asOf": OPEN_MS + 8 * HOUR_MS, "next_cursor": null,
+    });
+    assert_eq!(data(&answer), &expected);
+    assert_eq!(
+        asked(&daemon),
+        [ask.clone()],
+        "what is left out is not sent"
+    );
+
+    // The same moment, written with another offset.
+    ask["start"] = json!("2026-01-01T01:00:00+01:00");
+    ask["end"] = json!("2026-01-02T00:00:00Z");
+    let (mut seen, mut next) = (Vec::new(), ask.clone());
+    let mut cursors = Vec::new();
+    for size in [2, 3, 200] {
+        next["limit"] = json!(size);
+        let answer = host.call("market_bars", next.clone()).await;
+        let page = data(&answer);
+        assert_eq!(page["venue"], "COINBASE", "{page}");
+        seen.extend(page["bars"].as_array().unwrap().iter().cloned());
+        assert_eq!(page["next_cursor"].is_null(), size == 200, "{page}");
+        next["cursor"] = page["next_cursor"].clone();
+        cursors.push(next["cursor"].clone());
+    }
+    assert_eq!(seen, (0..7).map(bar).collect::<Vec<Value>>());
+    let page = |hour: i64, limit: u64| {
+        json!({
+            "symbol": "BTC", "timeframe": "1h", "limit": limit,
+            "start": OPEN_MS + hour * HOUR_MS, "end": OPEN_MS + 24 * HOUR_MS,
+        })
+    };
+    let mut expected = [page(0, 2), page(2, 3), page(5, 200)];
+    expected[1]["venue"] = json!("COINBASE");
+    expected[2]["venue"] = json!("COINBASE");
+    assert_eq!(asked(&daemon), expected);
+
+    // The position is in front of the line, in hex: a time and, in the last digit, a venue.
+    let (place, question) = cursors[0].as_str().unwrap().split_once('-').unwrap();
+    let place = u64::from_str_radix(place, 16).unwrap();
+    let at = |place: u64| json!(format!("{place:x}-{question}"));
+    let day = 16 * 24 * u64::try_from(HOUR_MS).unwrap();
+    ask["cursor"] = cursors[0].clone();
+    for (name, value) in [
+        ("symbol", json!("ETH")),
+        ("timeframe", json!("5m")),
+        ("venue", json!("KRAKEN")),
+        ("start", json!("2026-01-01T00:00:01Z")),
+        ("end", json!("2026-01-03T00:00:00Z")),
+        ("cursor", at(place - day)),
+        ("cursor", at(place + day)),
+        ("cursor", at(place | 0xf)),
+        ("cursor", at(0)),
+        ("cursor", at(u64::MAX - 0xf)),
+    ] {
+        let mut wrong = ask.clone();
+        wrong[name] = value;
+        let answer = host.call("market_bars", wrong.clone()).await;
+        let said = failure(&answer);
+        assert!(said.starts_with("VALIDATION_ERROR: "), "{wrong}: {said}");
+        assert!(said.contains("cursor"), "{wrong}: {said}");
+    }
+    assert_eq!(daemon.asked(), [], "nobody asked the daemon");
+}
+
+/// Every one of `wrong` is refused with a word that says why.
+async fn refused(host: &mut Host, wrong: Vec<(&str, Value, &str)>) {
+    for (tool, ask, hint) in wrong {
+        let answer = host.call(tool, ask.clone()).await;
+        let said = failure(&answer);
+        assert!(said.starts_with("VALIDATION_ERROR: "), "{ask}: {said}");
+        assert!(said.contains(hint), "{tool} {ask}: {said}");
+    }
+}
+
 /// What is wrong with the arguments is said before anybody asks the daemon.
 #[tokio::test]
 async fn arguments_that_do_not_fit_do_not_reach_the_daemon() {
@@ -782,7 +954,12 @@ async fn arguments_that_do_not_fit_do_not_reach_the_daemon() {
         json!("5"),
         json!(null),
     ] {
-        for tool in ["strategy_list", "portfolio_state", "audit_query"] {
+        for tool in [
+            "strategy_list",
+            "portfolio_state",
+            "audit_query",
+            "market_bars",
+        ] {
             wrong.push((tool, json!({ "limit": limit }), "from 1 to 200"));
         }
     }
@@ -793,12 +970,59 @@ async fn arguments_that_do_not_fit_do_not_reach_the_daemon() {
         assert!(said.starts_with("VALIDATION_ERROR: "), "{tool}: {said}");
         assert!(said.len() < 600, "{tool}: {said}");
     }
-    for (tool, ask, hint) in wrong {
-        let answer = host.call(tool, ask.clone()).await;
-        let said = failure(&answer);
-        assert!(said.starts_with("VALIDATION_ERROR: "), "{ask}: {said}");
-        assert!(said.contains(hint), "{tool} {ask}: {said}");
+    refused(&mut host, wrong).await;
+    assert_eq!(daemon.asked(), [], "nobody asked the daemon");
+}
+
+/// The same for the questions about prices and bars, which have symbols and times.
+#[tokio::test]
+async fn questions_about_the_market_that_do_not_fit_do_not_reach_the_daemon() {
+    let endpoint = endpoint("market-arguments");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let mut wrong = vec![
+        ("market_quote", json!({}), "`symbol` is missing"),
+        (
+            "market_bars",
+            json!({ "symbol": "BTC" }),
+            "`timeframe` is missing",
+        ),
+        ("market_bars", json!({ "timeframe": "1s" }), "1m, 5m"),
+        ("market_bars", json!({ "venue": "kraken" }), "KRAKEN"),
+        (
+            "market_bars",
+            json!({
+                "symbol": "BTC", "timeframe": "1h",
+                "start": "2026-01-01T01:00:00Z", "end": "2026-01-01T02:00:00+01:00",
+            }),
+            "`end` has to be after `start`",
+        ),
+    ];
+    for symbol in [
+        json!("btc/usd"),
+        json!("B"),
+        json!("B".repeat(25)),
+        json!("BTC USD"),
+        json!("BTC\n"),
+        json!("\u{c9}UR/USD"),
+        json!(7),
+    ] {
+        for tool in ["market_quote", "market_bars"] {
+            wrong.push((tool, json!({ "symbol": symbol }), "2 to 24 characters"));
+        }
     }
+    for time in [
+        json!("2026-01-01"),
+        json!("2026-01-01T00:00:00"),
+        json!("yesterday"),
+        json!(""),
+        json!(1_767_225_600_000_i64),
+    ] {
+        for name in ["start", "end"] {
+            wrong.push(("market_bars", json!({ name: time }), "a date and time"));
+        }
+    }
+    refused(&mut host, wrong).await;
     assert_eq!(daemon.asked(), [], "nobody asked the daemon");
 }
 

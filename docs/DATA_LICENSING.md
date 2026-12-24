@@ -57,6 +57,8 @@ Macro calendar data comes from official ICS files supplied by the user; the repo
 
 Access to these endpoints is governed by each venue's own API terms and policies, and the person running an installation must comply with them. Those terms are not reproduced here and can change; check the venue's current terms before relying on or redistributing data. Venue terms may restrict redistribution, display, commercial use, or automated access of their market data.
 
+`algopal mcp serve` gives recorded prices and stored price bars to a program that you let in with `algopal mcp clients grant`. Such a program usually sends what it reads to the company behind its language model. Whether the terms of a venue allow that is for you to check before you let a program in.
+
 ## What you must not do
 
 - Do not describe the fixtures as a licensed vendor feed, and do not assume the `MIT OR Apache-2.0` code license grants any right to redistribute third-party market data.

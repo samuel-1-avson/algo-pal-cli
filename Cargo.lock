@@ -297,6 +297,7 @@ dependencies = [
  "ap-api",
  "ap-core",
  "ap-strategy",
+ "jiff 0.2.46",
  "rmcp",
  "serde_json",
  "thiserror 2.0.21",

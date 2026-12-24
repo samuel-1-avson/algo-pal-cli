@@ -150,6 +150,233 @@ fn every_order_request_is_recorded_under_the_client_that_sent_it() {
     }
 }
 
+/// The answer to a question that comes while the trading loop holds the ledger. It must
+/// not wait for that.
+fn beside_the_trading_loop(core: &Core, method: &str, params: Value) -> Value {
+    let (answer, in_time) = std::thread::scope(|scope| {
+        let held = core.lock_service().unwrap();
+        let asked = scope.spawn(|| core.handle(Client::App, method, params));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !asked.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let in_time = asked.is_finished();
+        drop(held);
+        (asked.join().unwrap(), in_time)
+    });
+    assert!(in_time, "{method} waited for the trading loop");
+    answer.unwrap()
+}
+
+/// Every one of `wrong` is refused as such, with a word that says why.
+fn refused(core: &Core, method: &str, wrong: &[(Value, &str)]) {
+    for (params, hint) in wrong {
+        let refused = core.handle(Client::App, method, params.clone());
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, ipc::INVALID_PARAMS, "{params}: {refused:?}");
+        assert!(refused.message.contains(hint), "{params}: {refused:?}");
+    }
+}
+
+/// M-02: a quote is what the daemon recorded. What it only assumes, or was told for one
+/// order preview, is not a price of the market.
+#[test]
+fn a_quote_is_the_price_that_was_recorded() {
+    let rig = Rig::with_feed("market-quote", true);
+    let ask = |symbol: &str| {
+        let params = json!({ "symbol": symbol });
+        beside_the_trading_loop(&rig.core, "market.quote", params)
+    };
+    let nothing = |symbol: &str| {
+        json!({
+            "symbol": symbol, "price": null, "priceAt": null, "ageMs": null,
+            "bid": null, "ask": null, "bookAt": null,
+        })
+    };
+    assert_eq!(ask("BTC"), nothing("BTC/USD"));
+    assert_eq!(ask("NOSUCH"), nothing("NOSUCH"));
+
+    let price: Price = "60000.50".parse().unwrap();
+    let at = later(now_ms(), -2_000);
+    rig.core.ingest_mark("BTC/USD", price, at);
+    let mut quote = ask("BTC");
+    let age = quote["ageMs"].take().as_u64().unwrap();
+    assert!((2_000..60_000).contains(&age), "{age}");
+    let mut expected = nothing("BTC/USD");
+    expected["price"] = json!(price);
+    expected["priceAt"] = json!(at.as_millisecond());
+    assert_eq!(quote, expected, "nobody published a book");
+
+    let typed = rig.core.registry.get("BTC/USD").unwrap();
+    let quotes = &rig.core.quotes;
+    quotes.set_override(typed, "1".parse().unwrap(), now_ms());
+    assert_eq!(ask("BTC")["price"], json!(price), "typed for one preview");
+    quotes.clear_override("BTC/USD");
+
+    let published = now_ms();
+    feed::deliver(&rig.core, &image("59999", "60001", published));
+    let quote = ask("BTC/USD");
+    assert_eq!(quote["price"], json!(price), "{quote}");
+    assert_eq!(
+        (&quote["bid"], &quote["ask"]),
+        (&json!("59999"), &json!("60001"))
+    );
+    assert_eq!(quote["bookAt"], published.as_millisecond(), "{quote}");
+
+    // Long after the last book, the paper broker assumes one again.
+    let last = later(published, 60_000);
+    rig.core.ingest_mark("BTC/USD", price, last);
+    let quote = ask("BTC/USD");
+    assert_eq!(quote["priceAt"], last.as_millisecond(), "{quote}");
+    assert_eq!(quote["ageMs"], 0, "a price from the next minute is not old");
+    for assumed in ["bid", "ask", "bookAt"] {
+        assert_eq!(quote[assumed], Value::Null, "{assumed}: {quote}");
+    }
+
+    refused(
+        &rig.core,
+        "market.quote",
+        &[
+            (json!({}), "symbol"),
+            (json!({ "symbol": 7 }), "string"),
+            (json!({ "symbol": "BTC", "venue": "KRAKEN" }), "venue"),
+        ],
+    );
+}
+
+/// M-02: stored bars come page by page, from one venue that the answer names.
+#[test]
+fn stored_bars_are_read_page_by_page() {
+    const HOUR: i64 = 3_600_000;
+    let mut rig = Rig::new("market-candles");
+    let root = rig.root.join("history");
+    let ask = |core: &Core, params: Value| beside_the_trading_loop(core, "market.candles", params);
+    let recent = json!({ "symbol": "BTC", "timeframe": "1h" });
+    let nothing = |answer: &Value| {
+        assert_eq!(answer["venue"], Value::Null, "{answer}");
+        assert_eq!(answer["candles"], json!([]), "{answer}");
+        assert_eq!(answer["nextStart"], Value::Null, "{answer}");
+    };
+    nothing(&ask(&rig.core, recent.clone()));
+    rig.core.history_root = Some(root.clone());
+    nothing(&ask(&rig.core, recent.clone()));
+
+    // Kraken has five closed hours and the one that goes on now, Coinbase the first two.
+    let start = later(ap_engine::bars::bucket_start(now_ms(), HOUR), -5 * HOUR);
+    let at = |hour: i64| later(start, hour * HOUR).as_millisecond();
+    let store = ap_data::HistoryStore::new(&root);
+    for (venue, hours) in [(ProviderId::Kraken, 0..6), (ProviderId::Coinbase, 0..2)] {
+        let bars: Vec<ap_data::Bar> = hours
+            .map(|hour| ap_data::Bar {
+                symbol: "BTC/USD".to_owned(),
+                venue,
+                timeframe: ap_core::enums::Timeframe::H1,
+                open_time: later(start, hour * HOUR),
+                open: "60000.10".parse().unwrap(),
+                high: "60200".parse().unwrap(),
+                low: "59800".parse().unwrap(),
+                close: format!("6010{hour}").parse().unwrap(),
+                volume: "12.5".parse().unwrap(),
+                trades: Some(340),
+                received_at: later(start, (hour + 1) * HOUR),
+            })
+            .collect();
+        store.append(&bars).unwrap();
+    }
+    let candle = |hour: i64| {
+        let price = |text: &str| json!(text.parse::<Price>().unwrap());
+        json!({
+            "time": at(hour), "open": price("60000.10"), "high": price("60200"),
+            "low": price("59800"), "close": price(&format!("6010{hour}")), "volume": "12.5",
+            "trades": 340,
+        })
+    };
+    let page = |params: &Value, more: Value| {
+        let mut params = params.clone();
+        for (name, value) in more.as_object().unwrap() {
+            params[name] = value.clone();
+        }
+        ask(&rig.core, params)
+    };
+    let hours = |hours: std::ops::Range<i64>| json!(hours.map(candle).collect::<Vec<Value>>());
+
+    // The newest closed bars, from the venue that has them.
+    let answer = page(&recent, json!({}));
+    assert_eq!(answer["symbol"], "BTC/USD", "{answer}");
+    assert_eq!(answer["timeframe"], "1h", "{answer}");
+    assert_eq!(answer["venue"], "KRAKEN", "{answer}");
+    assert_eq!(answer["candles"], hours(0..5), "{answer}");
+    assert_eq!(answer["nextStart"], Value::Null, "{answer}");
+    assert!(answer["asOf"].as_i64().unwrap() >= at(5), "{answer}");
+    let answer = page(&recent, json!({ "limit": 2, "end": at(4) }));
+    assert_eq!(answer["candles"], hours(2..4), "{answer}");
+    assert_eq!(answer["nextStart"], Value::Null, "{answer}");
+
+    // From a start on, from the venue that the charts show.
+    let answer = page(&recent, json!({ "start": at(0), "limit": 1 }));
+    assert_eq!(answer["venue"], "COINBASE", "{answer}");
+    assert_eq!(answer["candles"], hours(0..1), "{answer}");
+    assert_eq!(answer["nextStart"], at(1), "{answer}");
+    let mut ask_on = json!({ "start": at(0), "end": at(99), "venue": "KRAKEN", "limit": 2 });
+    for (found, next) in [
+        (0..2, json!(at(2))),
+        (2..4, json!(at(4))),
+        (4..5, Value::Null),
+    ] {
+        let answer = page(&recent, ask_on.clone());
+        assert_eq!(answer["candles"], hours(found), "{answer}");
+        assert_eq!(answer["nextStart"], next, "{answer}");
+        ask_on["start"] = next;
+    }
+    nothing(&page(&recent, json!({ "start": at(6), "end": at(9) })));
+    nothing(&page(&recent, json!({ "symbol": "ETH" })));
+}
+
+/// M-02: a question that does not fit is refused, and a file that cannot be read is not
+/// the same as no bars.
+#[test]
+fn bars_that_cannot_be_read_are_a_failure() {
+    let mut rig = Rig::new("market-candles-wrong");
+    let root = rig.root.join("history");
+    rig.core.history_root = Some(root.clone());
+    refused(
+        &rig.core,
+        "market.candles",
+        &[
+            (json!({ "symbol": "BTC" }), "timeframe"),
+            (json!({ "symbol": "BTC", "timeframe": "2h" }), "4h"),
+            (
+                json!({ "symbol": "BTC", "timeframe": "1h", "venue": "NYSE" }),
+                "KRAKEN",
+            ),
+            (
+                json!({ "symbol": "BTC", "timeframe": "1h", "limit": 0 }),
+                "200",
+            ),
+            (
+                json!({ "symbol": "BTC", "timeframe": "1h", "limit": 201 }),
+                "200",
+            ),
+            (
+                json!({ "symbol": "BTC", "timeframe": "1h", "start": 5, "end": 5 }),
+                "`end`",
+            ),
+            (
+                json!({ "symbol": "BTC", "timeframe": "1h", "since": 5 }),
+                "since",
+            ),
+            (json!({ "symbol": "../x", "timeframe": "1h" }), "symbol"),
+        ],
+    );
+
+    let folder = root.join("venue=KRAKEN/symbol=ETH%2FUSD/timeframe=1h/year=2026/month=01");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("part-broken.parquet"), "not a table").unwrap();
+    let broken = json!({ "symbol": "ETH", "timeframe": "1h" });
+    let failed = rig.core.handle(Client::App, "market.candles", broken);
+    assert_eq!(failed.unwrap_err().code, ipc::DOMAIN_ERROR);
+}
+
 /// M-02: the history is read page by page, as the ledger has it. That does not wait
 /// for the trading loop, and the trading loop does not wait for it.
 #[test]
@@ -164,18 +391,7 @@ fn the_history_is_read_beside_the_trading_loop() {
         let service = rig.core.lock_service().unwrap();
         service.store().read_range(1, 1_000).unwrap()
     };
-    let (whole, answered_in_time) = std::thread::scope(|scope| {
-        let held = rig.core.lock_service().unwrap();
-        let asked = scope.spawn(|| ask(json!({ "limit": 200 })));
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !asked.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let in_time = asked.is_finished();
-        drop(held);
-        (asked.join().unwrap().unwrap(), in_time)
-    });
-    assert!(answered_in_time, "it waited for the trading loop");
+    let whole = beside_the_trading_loop(&rig.core, "audit.query", json!({ "limit": 200 }));
     let events = whole["events"].as_array().unwrap();
     assert!(stored.len() > 5, "{whole}");
     assert_eq!(events.len(), stored.len(), "{whole}");
@@ -216,19 +432,19 @@ fn the_history_is_read_beside_the_trading_loop() {
 
     // A filter that means nothing is refused. An empty answer would say that there is
     // no such entry.
-    for (params, hint) in [
-        (json!({ "kind": "FILLED" }), "ORDER_FILLED"),
-        (json!({ "actor": "ENGINE" }), "SYSTEM"),
-        (json!({ "book": "BOT" }), "BOT:<ulid>"),
-        (json!({ "limit": 0 }), "200"),
-        (json!({ "limit": 201 }), "200"),
-        (json!({ "fromSeq": 5, "toSeq": 4 }), "toSeq"),
-        (json!({ "since": 5 }), "since"),
-    ] {
-        let refused = ask(params.clone()).unwrap_err();
-        assert_eq!(refused.code, ipc::INVALID_PARAMS, "{params}: {refused:?}");
-        assert!(refused.message.contains(hint), "{params}: {refused:?}");
-    }
+    refused(
+        &rig.core,
+        "audit.query",
+        &[
+            (json!({ "kind": "FILLED" }), "ORDER_FILLED"),
+            (json!({ "actor": "ENGINE" }), "SYSTEM"),
+            (json!({ "book": "BOT" }), "BOT:<ulid>"),
+            (json!({ "limit": 0 }), "200"),
+            (json!({ "limit": 201 }), "200"),
+            (json!({ "fromSeq": 5, "toSeq": 4 }), "toSeq"),
+            (json!({ "since": 5 }), "since"),
+        ],
+    );
     let (written, _) = written_after(&rig.core, head as u64);
     assert_eq!(written, [], "reading writes nothing");
 }

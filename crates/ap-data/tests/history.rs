@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::{Price, Qty};
 use ap_data::history::{
-    BarSource, HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, backfill_paged,
+    BarSource, HistoryError, HistoryQuery, HistoryStore, MAX_BACKFILL_PAGES, PageEnd, SqlLimits,
+    backfill_paged,
 };
 use ap_data::{
     BackfillRequest, Bar, BookSnapshot, Capabilities, Capability, DataError, MarketDataSource,
@@ -1041,6 +1042,176 @@ fn a_series_prefers_the_venue_bar_to_one_folded_from_quotes() {
     let chart = minutes(0, 2).with_ticker_built();
     let chart = store.series(&chart).expect("series").expect("bars");
     assert_eq!(chart.bars, [venue_minute(0), quoted_minute(1)]);
+}
+
+// --- M-02: one page of a series, with a bound on the work -----------------------
+
+/// The page of `window` that begins at `end`, as its venue and the closes of its bars.
+fn page(
+    store: &HistoryStore,
+    window: &HistoryQuery,
+    end: PageEnd,
+) -> Option<(ProviderId, Vec<String>)> {
+    let page = store.page(window, end).expect("page")?;
+    let closes = page.bars.iter().map(|bar| bar.close.to_string()).collect();
+    Some((page.venue, closes))
+}
+
+#[test]
+fn a_page_begins_at_either_end_of_a_series() {
+    let temp = TempDir::new("page");
+    let store = HistoryStore::new(temp.path().join("store"));
+    // Kraken is up to date. Coinbase, which a series prefers, stopped after two hours.
+    for (venue, hour, close, late_ms) in [
+        (ProviderId::Kraken, 0, "60100", 0),
+        (ProviderId::Kraken, 1, "60101", 0),
+        (ProviderId::Kraken, 2, "60102", 0),
+        (ProviderId::Kraken, 3, "60133", 5_000),
+        (ProviderId::Kraken, 3, "60103", 0),
+        (ProviderId::Kraken, 4, "60104", 0),
+        (ProviderId::Coinbase, 0, "61000", 0),
+        (ProviderId::Coinbase, 1, "61001", 0),
+    ] {
+        store
+            .append(&[received(venue, hour, close, late_ms)])
+            .expect("append");
+    }
+
+    // Hour 4 is still forming when this window ends.
+    let window = query(OPEN_MS, OPEN_MS + 5 * HOUR_MS - 1);
+    for limit in [1, 2, 3, 9] {
+        let window = window.clone().with_limit(limit);
+        for window in [window.clone(), window.with_venue(ProviderId::Kraken)] {
+            let page = store.page(&window, PageEnd::Oldest).expect("page");
+            assert_eq!(page, store.series(&window).expect("series"), "{window:?}");
+        }
+    }
+
+    let closes = |closes: &[&str]| closes.iter().map(|it| (*it).to_owned()).collect();
+    let newest = |window: HistoryQuery| page(&store, &window, PageEnd::Newest);
+    assert_eq!(
+        newest(window.clone().with_limit(2)),
+        Some((ProviderId::Kraken, closes(&["60102", "60133"]))),
+        "from the venue that has the newest bar, oldest first"
+    );
+    assert_eq!(
+        newest(window.clone().with_venue(ProviderId::Coinbase)),
+        Some((ProviderId::Coinbase, closes(&["61000", "61001"]))),
+        "a named venue is kept"
+    );
+    let both = query(OPEN_MS, OPEN_MS + 2 * HOUR_MS);
+    assert_eq!(
+        newest(both.with_limit(1)),
+        Some((ProviderId::Coinbase, closes(&["61001"]))),
+        "with the same newest bar, the venue that a series prefers"
+    );
+    assert_eq!(newest(window.with_venue(ProviderId::YahooFinance)), None);
+    assert_eq!(newest(query(OPEN_MS - HOUR_MS, OPEN_MS)), None);
+    let missing = HistoryStore::new(temp.path().join("missing"));
+    assert_eq!(page(&missing, &query(0, OPEN_MS), PageEnd::Newest), None);
+}
+
+/// A long history has thousands of files, and a page needs those of one series.
+#[test]
+fn a_page_reads_the_files_of_its_own_series() {
+    let temp = TempDir::new("page-files");
+    let root = temp.path().join("store");
+    let store = HistoryStore::new(&root);
+    store.append(&hourly_bars()).expect("append");
+    for other in [
+        "venue=KRAKEN/symbol=ETH%2FUSD/timeframe=1h/year=2026/month=01",
+        "venue=HYPERLIQUID/symbol=BTC%2FUSD/timeframe=1m/year=2026/month=01",
+        "source=TICKER/venue=HYPERLIQUID/symbol=BTC%2FUSD/timeframe=1h/year=2026/month=01",
+    ] {
+        let folder = root.join(other);
+        fs::create_dir_all(&folder).expect("partition directory");
+        fs::write(folder.join("part-broken.parquet"), "not a table").expect("broken part");
+    }
+    let window = query(OPEN_MS, OPEN_MS + 9 * HOUR_MS);
+    assert!(store.series(&window).is_err(), "the broken files are found");
+    for end in [PageEnd::Oldest, PageEnd::Newest] {
+        let (venue, closes) = page(&store, &window, end).expect("bars");
+        assert_eq!((venue, closes.len()), (ProviderId::Hyperliquid, 6));
+    }
+    let named = window.with_venue(ProviderId::Kraken);
+    assert_eq!(page(&store, &named, PageEnd::Newest), None);
+
+    // A broken file of the series itself is not passed over in silence.
+    let own = root.join("venue=KRAKEN/symbol=BTC%2FUSD/timeframe=1h/year=2026/month=01");
+    write_corrupt_part(&own);
+    assert!(store.page(&named, PageEnd::Newest).is_err());
+}
+
+/// A page costs what the months of its bars cost, however long the history is.
+#[test]
+fn a_page_reads_only_the_months_that_it_needs() {
+    let temp = TempDir::new("page-months");
+    let root = temp.path().join("store");
+    let store = HistoryStore::new(&root);
+    // Two bars in January and two in February, between two months that cannot be read.
+    for (hour, close) in [(0, "60001"), (1, "60002"), (800, "60003"), (801, "60004")] {
+        store
+            .append(&[received(ProviderId::Kraken, hour, close, 0)])
+            .expect("append");
+    }
+    let series = root.join("venue=KRAKEN/symbol=BTC%2FUSD/timeframe=1h");
+    for month in ["year=2025/month=12", "year=2026/month=03"] {
+        let folder = series.join(month);
+        fs::create_dir_all(&folder).expect("partition directory");
+        fs::write(folder.join("part-broken.parquet"), "not a table").expect("broken part");
+    }
+
+    let from_december = query(OPEN_MS - 100 * HOUR_MS, OPEN_MS + 1_400 * HOUR_MS);
+    let to_march = query(OPEN_MS, OPEN_MS + 1_500 * HOUR_MS);
+    let between = query(OPEN_MS, OPEN_MS + 1_400 * HOUR_MS);
+    for (window, end, limit, expected) in [
+        (&from_december, PageEnd::Newest, Some(1), 3..4),
+        (&from_december, PageEnd::Newest, Some(3), 1..4),
+        (&from_december, PageEnd::Newest, Some(4), 0..4),
+        (&to_march, PageEnd::Oldest, Some(1), 0..1),
+        (&to_march, PageEnd::Oldest, Some(3), 0..3),
+        (&to_march, PageEnd::Oldest, Some(4), 0..4),
+        (&between, PageEnd::Oldest, None, 0..4),
+        (&between, PageEnd::Newest, None, 0..4),
+    ] {
+        let window = HistoryQuery {
+            limit,
+            ..window.clone()
+        };
+        let (venue, closes) = page(&store, &window, end).expect("bars");
+        assert_eq!(venue, ProviderId::Kraken);
+        assert_eq!(
+            closes,
+            ["60001", "60002", "60003", "60004"][expected],
+            "{end:?} {limit:?}"
+        );
+    }
+    // A month that is needed and cannot be read is an error, not a shorter page.
+    for (window, end) in [
+        (from_december, PageEnd::Newest),
+        (to_march, PageEnd::Oldest),
+    ] {
+        assert!(store.page(&window.with_limit(5), end).is_err(), "{end:?}");
+    }
+}
+
+#[test]
+fn a_page_keeps_to_the_limits_of_its_store() {
+    let temp = TempDir::new("page-limits");
+    let store = HistoryStore::new(temp.path().join("store"));
+    store.append(&hourly_bars()).expect("append");
+    let window = query(OPEN_MS, OPEN_MS + 9 * HOUR_MS);
+    // `DuckDB` refuses to run with no thread, so this limit has reached it.
+    let idle = store.with_sql_limits(SqlLimits {
+        threads: 0,
+        ..SqlLimits::default()
+    });
+    assert!(idle.series(&window).expect("series").is_some());
+    let refused = idle.page(&window, PageEnd::Oldest);
+    assert!(
+        matches!(refused, Err(HistoryError::Sql { .. })),
+        "{refused:?}"
+    );
 }
 
 // --- AP-010: bars folded from quotes are not venue history ---------------------

@@ -147,6 +147,8 @@ and changes nothing.
 | --- | --- | --- |
 | `capabilities` | What this server can do | none |
 | `daemon_health` | Health of the daemon | none |
+| `market_quote` | Price of a symbol | `symbol` |
+| `market_bars` | Stored price bars | `cursor`, `end`, `limit`, `start`, `symbol`, `timeframe`, `venue` |
 | `strategy_list` | Built-in strategies | `category`, `cursor`, `limit` |
 | `strategy_get` | One built-in strategy | `id` |
 | `strategy_validate` | Check of a strategy text | `source` |

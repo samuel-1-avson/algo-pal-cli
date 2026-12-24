@@ -4,10 +4,22 @@
 //! told and what is checked cannot differ. The check knows the few words of JSON Schema
 //! that the tools use, and a test in `tools.rs` fails when a tool uses another one.
 
+use jiff::Timestamp;
 use rmcp::model::JsonObject;
 use serde_json::Value;
 
 use crate::failure::{Failure, short};
+
+/// The `pattern` of a symbol (§9.2 of the plan). No other pattern can be checked.
+pub const SYMBOL: &str = "^[A-Z0-9._/-]{2,24}$";
+
+/// The `format` of a time: RFC 3339, with `Z` or an offset. No other format can be
+/// checked. The check also takes a few other ways to write the same time, such as one
+/// without seconds.
+pub const TIME: &str = "date-time";
+
+/// A time in this format.
+pub const A_TIME: &str = "2026-01-31T00:00:00Z";
 
 /// Refuses `arguments` that do not fit `schema`, and says what is wrong with them.
 pub fn check(schema: &JsonObject, arguments: &JsonObject) -> Result<(), Failure> {
@@ -58,16 +70,64 @@ fn mismatch(rule: &Value, value: &Value) -> Option<String> {
                     .is_some_and(|it| (least..=most).contains(&it)),
                 format!("a whole number from {least} to {most}"),
             ),
-            (Some("string"), None, None) => {
-                let longest = bound("maxLength").unwrap_or(0);
-                let length = value.as_str().map(|text| text.chars().count() as u64);
-                (
-                    length.is_some_and(|length| length <= longest),
-                    format!("a text of at most {longest} characters"),
-                )
-            }
-            _ => (false, "something that this server cannot check".to_owned()),
+            (Some("string"), None, None) => text(rule, value.as_str()),
+            _ => unknown(),
         }
     };
     (!fits).then_some(wish)
+}
+
+/// Whether `text` fits a `rule` for a text, and what it would have to be.
+fn text(rule: &Value, text: Option<&str>) -> (bool, String) {
+    let word = |name: &str| rule[name].as_str();
+    match (word("pattern"), word("format"), rule["maxLength"].as_u64()) {
+        (Some(SYMBOL), None, None) => (
+            text.is_some_and(is_symbol),
+            "2 to 24 characters out of A-Z, 0-9 and ._/-".to_owned(),
+        ),
+        (None, Some(TIME), None) => (
+            text.is_some_and(|text| text.parse::<Timestamp>().is_ok()),
+            format!("a date and time with `Z` or an offset, for example {A_TIME}"),
+        ),
+        (None, None, Some(longest)) => (
+            text.is_some_and(|text| text.chars().count() as u64 <= longest),
+            format!("a text of at most {longest} characters"),
+        ),
+        _ => unknown(),
+    }
+}
+
+fn unknown() -> (bool, String) {
+    (false, "something that this server cannot check".to_owned())
+}
+
+/// Whether `text` fits [`SYMBOL`].
+fn is_symbol(text: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit();
+    let fits = |byte: u8| plain(byte) || b"._/-".contains(&byte);
+    (2..=24).contains(&text.len()) && text.bytes().all(fits)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{SYMBOL, mismatch};
+
+    #[test]
+    fn a_rule_that_cannot_be_read_lets_nothing_pass() {
+        for rule in [
+            json!({}),
+            json!({ "type": "number" }),
+            json!({ "type": "integer", "minimum": 0 }),
+            json!({ "type": "string" }),
+            json!({ "type": "string", "pattern": "^.*$" }),
+            json!({ "type": "string", "pattern": SYMBOL, "maxLength": 9 }),
+            json!({ "type": "string", "format": "date" }),
+        ] {
+            for value in [json!("AB"), json!("2026-01-31"), json!(1), json!(null)] {
+                assert!(mismatch(&rule, &value).is_some(), "{rule} {value}");
+            }
+        }
+    }
 }

@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "market.candles",
+  "params": {
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "venue": "KRAKEN",
+    "start": 1767225600000,
+    "end": 1767312000000,
+    "limit": 2
+  },
+  "auth": "fixture-proof"
+}

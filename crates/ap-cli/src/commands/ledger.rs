@@ -567,6 +567,18 @@ impl StoreQuotes {
             .collect()
     }
 
+    /// The recorded quote of `symbol`, and when the venue published its bid and ask,
+    /// or `None` for that when they are assumed.
+    ///
+    /// An override is not in it: that is the price of one order preview.
+    pub fn recorded(&self, symbol: &str) -> Option<(MarketQuote, Option<Timestamp>)> {
+        let table = read_table(&self.table);
+        let quote = table.quotes.get(symbol)?.clone();
+        let assumed = table.books.get(symbol).is_none_or(|traded| traded.assumed);
+        let depth = table.depths.get(symbol).filter(|_| !assumed);
+        Some((quote, depth.map(Depth::published_at)))
+    }
+
     /// Replace the quote of `instrument` with `price`, stamped at `at`, until
     /// [`clear_override`](Self::clear_override) removes it.
     pub fn set_override(&self, instrument: &Instrument, price: Price, at: Timestamp) {

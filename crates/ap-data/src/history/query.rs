@@ -2,31 +2,35 @@
 //!
 //! [`HistoryStore::query`] and [`HistoryStore::count`] read every part through
 //! `DuckDB`'s `read_parquet` and remove duplicate rows with `DISTINCT`.
-//! [`HistoryStore::series`] reads one venue's bars, each in its newest copy.
+//! [`HistoryStore::series`] reads one venue's bars, each in its newest copy, and
+//! [`HistoryStore::page`] a piece of them within the store's [`SqlLimits`].
 //! [`HistoryStore::query_sql`] bootstraps the `candles`/`bars` temporary tables,
 //! seals the connection (`enable_external_access = false`, then
 //! `lock_configuration = true`), and only then runs the caller's statement,
 //! wrapped in `SELECT * FROM (...) LIMIT n + 1` so truncation is visible.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 
-use ap_core::enums::ProviderId;
+use ap_core::enums::{ProviderId, Timeframe};
 use duckdb::Connection;
 use duckdb::types::ToSql;
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::types::{Bar, timeframe_millis};
 
 use super::schema::{
-    SELECT_COLUMNS, format_value_ref, history_setup_sql, row_to_bar, rows_sql, timeframe_from_wire,
-    timeframe_wire, validate_read_only_sql, venue_from_wire, venue_wire,
+    SELECT_COLUMNS, format_value_ref, history_setup_sql, row_to_bar, rows_sql, sanitize_symbol,
+    timeframe_from_wire, timeframe_wire, validate_read_only_sql, venue_from_wire, venue_wire,
 };
 use super::{
     DEFAULT_SQL_MAX_ROWS, HistoryError, HistoryQuery, HistorySeries, HistoryStore, MAX_SQL_ROWS,
-    SqlLimits, SqlTable, StoredOpen,
+    PageEnd, SqlLimits, SqlTable, StoredOpen, contains_parquet, glob_root, io_error,
 };
 
 /// A resolved read: the Parquet glob plus every SQL parameter.
@@ -60,20 +64,35 @@ impl QueryPlan {
         let Some(pattern) = store.glob_pattern()? else {
             return Ok(None);
         };
-        Ok(Some(Self {
+        let mut plan = Self::over(pattern, query)?;
+        if include_limit {
+            plan.limit = query.limit_bound()?;
+        }
+        Ok(Some(plan))
+    }
+
+    /// The plan for a checked `query` over the files of `pattern`, without its limit.
+    fn over(pattern: String, query: &HistoryQuery) -> Result<Self, HistoryError> {
+        Ok(Self {
             pattern,
             symbol: query.symbol.clone(),
             timeframe: timeframe_wire(query.timeframe)?,
             start_ms: query.start.as_millisecond(),
             end_ms: query.end.as_millisecond(),
             venue: query.venue.map(venue_wire).transpose()?,
-            limit: if include_limit {
-                query.limit_bound()?
-            } else {
-                None
-            },
+            limit: None,
             ticker_built: query.ticker_built,
-        }))
+        })
+    }
+
+    /// This plan without the bars that are still open when its window ends.
+    fn closed(mut self, timeframe: Timeframe) -> Self {
+        // `open + width <= end`, written as an exclusive bound on `open`.
+        self.end_ms = self
+            .end_ms
+            .saturating_sub(timeframe_millis(timeframe))
+            .saturating_add(1);
+        self
     }
 
     /// Every stored copy of the bars in the window, bars folded from quotes
@@ -182,14 +201,10 @@ impl HistoryStore {
     ///
     /// Returns the same errors as [`HistoryStore::query`].
     pub fn series(&self, query: &HistoryQuery) -> Result<Option<HistorySeries>, HistoryError> {
-        let Some(mut plan) = QueryPlan::for_query(self, query, false)? else {
+        let Some(plan) = QueryPlan::for_query(self, query, false)? else {
             return Ok(None);
         };
-        // `open + width <= end`, written as an exclusive bound on `open`.
-        plan.end_ms = plan
-            .end_ms
-            .saturating_sub(timeframe_millis(query.timeframe))
-            .saturating_add(1);
+        let mut plan = plan.closed(query.timeframe);
 
         let connection = Connection::open_in_memory()?;
         let venue = match query.venue {
@@ -201,24 +216,103 @@ impl HistoryStore {
         };
         plan.venue = Some(venue_wire(venue)?);
         plan.limit = query.limit_bound()?;
-
-        let mut sql = format!(
-            "SELECT {SELECT_COLUMNS} FROM {} \
-             QUALIFY row_number() OVER ( \
-                 PARTITION BY open_time_ms \
-                 ORDER BY (source = 'VENUE') DESC, received_at_ms DESC \
-             ) = 1 \
-             ORDER BY open_time_ms ASC",
-            plan.usable()
-        );
-        if plan.limit.is_some() {
-            sql.push_str(" LIMIT ?");
-        }
-        let mut statement = connection.prepare(&sql)?;
-        let bars = statement
-            .query_and_then(plan.params().as_slice(), row_to_bar)?
-            .collect::<Result<Vec<Bar>, HistoryError>>()?;
+        let bars = newest_copies(&connection, &plan, PageEnd::Oldest)?;
         Ok((!bars.is_empty()).then_some(HistorySeries { venue, bars }))
+    }
+
+    /// Reads `query.limit` bars of a [`series`](Self::series), from its oldest or its
+    /// newest bar on, with a bound on the work.
+    ///
+    /// This is the read for a program that must not be held up, such as the daemon. It
+    /// keeps to the [`SqlLimits`] of the store, writes no temporary file, and opens the
+    /// files of the one series only, month by month from `end` until the page is full.
+    /// So a page costs the same however long the history is.
+    ///
+    /// From the newest bar on, a query that names no venue gets the one with the newest
+    /// closed bar, because one that stopped long ago is not the one to read, and
+    /// [`series`](Self::series)' choice among equals. Bars folded from quotes are never
+    /// part of a page.
+    ///
+    /// Returns `None` when no closed bar matches.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`HistoryStore::query`], and [`HistoryError::SqlTimeout`]
+    /// when the read takes longer than the limits allow.
+    pub fn page(
+        &self,
+        query: &HistoryQuery,
+        end: PageEnd,
+    ) -> Result<Option<HistorySeries>, HistoryError> {
+        query.validate()?;
+        let venues = self.stored_months(query, end)?;
+        if venues.is_empty() {
+            return Ok(None);
+        }
+        let connection = page_connection(self.sql_limits)?;
+        in_time(&connection, self.sql_limits, |connection| {
+            let mut found: Option<HistorySeries> = None;
+            for (venue, months) in venues {
+                let bars = read_months(connection, query, venue, &months, end)?;
+                let Some(newest) = bars.last().map(|bar| bar.open_time) else {
+                    continue;
+                };
+                let best = found.as_ref().and_then(|found| found.bars.last());
+                if best.is_none_or(|best| best.open_time < newest) {
+                    found = Some(HistorySeries { venue, bars });
+                }
+                if end == PageEnd::Oldest {
+                    break;
+                }
+            }
+            Ok(found)
+        })
+    }
+
+    /// The folders with the parts that venues reported for a checked `query`, one for
+    /// each month of its window. The months are in the order in which a page from `end`
+    /// reads them, and the venues in the order in which a series prefers them.
+    fn stored_months(
+        &self,
+        query: &HistoryQuery,
+        end: PageEnd,
+    ) -> Result<Vec<(ProviderId, Vec<PathBuf>)>, HistoryError> {
+        let series = format!(
+            "symbol={}/timeframe={}",
+            sanitize_symbol(&query.symbol)?,
+            timeframe_wire(query.timeframe)?
+        );
+        let window = month_of(query.start)..=month_of(query.end);
+        let mut venues = Vec::new();
+        for (venue, folder) in partitions(self.checked_root()?, "venue=")? {
+            let Ok(venue) = venue_from_wire(&venue) else {
+                continue;
+            };
+            if query.venue.is_some_and(|wanted| wanted != venue) {
+                continue;
+            }
+            let mut months = Vec::new();
+            for (year, folder) in partitions(&folder.join(&series), "year=")? {
+                for (month, folder) in partitions(&folder, "month=")? {
+                    if let (Ok(year), Ok(month)) = (year.parse(), month.parse())
+                        && window.contains(&(year, month))
+                        && contains_parquet(&folder)
+                    {
+                        months.push(((year, month), folder));
+                    }
+                }
+            }
+            months.sort();
+            if end == PageEnd::Newest {
+                months.reverse();
+            }
+            if !months.is_empty() {
+                let folders = months.into_iter().map(|(_, folder)| folder).collect();
+                venues.push((venue, folders));
+            }
+        }
+        venues.sort_by_key(|(venue, _)| preference(*venue));
+        Ok(venues)
     }
 
     /// Counts the distinct bars matching `query` without loading them.
@@ -375,33 +469,13 @@ impl HistoryStore {
             "SELECT * FROM ({normalized}) AS _ap_query LIMIT {}",
             effective_limit.saturating_add(1)
         );
-        let watchdog = InterruptAfter::start(&connection, limits.timeout_ms)?;
-        let outcome = execute_wrapped(&connection, &wrapped, effective_limit);
-        let interrupted = watchdog.stop();
-
         let WrappedQuery {
             columns,
             rows,
             truncated,
-        } = match outcome {
-            Ok(result) => result,
-            Err(error) => {
-                if interrupted && is_interrupt_error(&error) {
-                    let elapsed_ms =
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    tracing::warn!(
-                        event = "data.duckdb_query_timeout",
-                        timeout_ms = limits.timeout_ms,
-                        elapsed_ms,
-                        "data.duckdb_query_timeout"
-                    );
-                    return Err(HistoryError::SqlTimeout {
-                        timeout_ms: limits.timeout_ms,
-                    });
-                }
-                return Err(error);
-            }
-        };
+        } = in_time(&connection, limits, |connection| {
+            execute_wrapped(connection, &wrapped, effective_limit)
+        })?;
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok(SqlTable {
@@ -413,8 +487,93 @@ impl HistoryStore {
     }
 }
 
-/// The venue [`HistoryStore::series`] takes when the caller names none, out of
-/// those with a usable bar in the window of `plan`.
+/// The year and the month, in UTC, of the partition of a bar that opened `at`.
+fn month_of(at: Timestamp) -> (i16, i8) {
+    let at = at.to_zoned(TimeZone::UTC);
+    (at.year(), at.month())
+}
+
+/// The folders in `path` whose name is `key` and a value, with the value. There are
+/// none in a folder that does not exist.
+fn partitions(path: &Path, key: &str) -> Result<Vec<(String, PathBuf)>, HistoryError> {
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_error(path, error)),
+    };
+    let named = entries.flatten().filter_map(|entry| {
+        let value = entry.file_name().to_str()?.strip_prefix(key)?.to_owned();
+        Some((value, entry.path()))
+    });
+    Ok(named.collect())
+}
+
+/// The closed bars of `venue` that `query` asks for, oldest first, out of the parts in
+/// `months`. It reads them in their order, and no more of them than the limit needs.
+fn read_months(
+    connection: &Connection,
+    query: &HistoryQuery,
+    venue: ProviderId,
+    months: &[PathBuf],
+    end: PageEnd,
+) -> Result<Vec<Bar>, HistoryError> {
+    let mut rest = HistoryQuery {
+        venue: Some(venue),
+        ticker_built: false,
+        ..query.clone()
+    };
+    let mut bars = Vec::new();
+    for month in months {
+        rest.limit = query.limit.map(|limit| limit.saturating_sub(bars.len()));
+        if rest.limit == Some(0) {
+            break;
+        }
+        let parts = format!("{}/*.parquet", glob_root(month)?);
+        let mut plan = QueryPlan::over(parts, &rest)?.closed(query.timeframe);
+        plan.limit = rest.limit_bound()?;
+        bars.extend(newest_copies(connection, &plan, end)?);
+    }
+    if end == PageEnd::Newest {
+        bars.reverse();
+    }
+    Ok(bars)
+}
+
+/// The bars that `plan` selects, each in its newest copy, from `end` of the window on.
+fn newest_copies(
+    connection: &Connection,
+    plan: &QueryPlan,
+    end: PageEnd,
+) -> Result<Vec<Bar>, HistoryError> {
+    let order = match end {
+        PageEnd::Oldest => "ASC",
+        PageEnd::Newest => "DESC",
+    };
+    let mut sql = format!(
+        "SELECT {SELECT_COLUMNS} FROM {} \
+         QUALIFY row_number() OVER ( \
+             PARTITION BY open_time_ms \
+             ORDER BY (source = 'VENUE') DESC, received_at_ms DESC \
+         ) = 1 \
+         ORDER BY open_time_ms {order}",
+        plan.usable()
+    );
+    if plan.limit.is_some() {
+        sql.push_str(" LIMIT ?");
+    }
+    let mut statement = connection.prepare(&sql)?;
+    statement
+        .query_and_then(plan.params().as_slice(), row_to_bar)?
+        .collect()
+}
+
+/// The place of `venue` among those that a series can come from, best first.
+fn preference(venue: ProviderId) -> (bool, ProviderId) {
+    (venue != ProviderId::Coinbase, venue)
+}
+
+/// The venue a series comes from when the caller names none, out of those with a
+/// usable bar in the window of `plan`.
 fn preferred_venue(
     connection: &Connection,
     plan: &QueryPlan,
@@ -426,9 +585,42 @@ fn preferred_venue(
             venue_from_wire(&row.get::<usize, String>(0)?)
         })?
         .collect::<Result<Vec<ProviderId>, HistoryError>>()?;
-    Ok(venues
-        .into_iter()
-        .min_by_key(|venue| (*venue != ProviderId::Coinbase, *venue)))
+    Ok(venues.into_iter().min_by_key(|venue| preference(*venue)))
+}
+
+/// A connection for [`HistoryStore::page`]: capped, and without a folder to spill to.
+fn page_connection(limits: SqlLimits) -> Result<Connection, HistoryError> {
+    let connection = Connection::open_in_memory()?;
+    apply_sql_caps(&connection, &limits)?;
+    connection.execute_batch("SET temp_directory = '';")?;
+    Ok(connection)
+}
+
+/// Runs `read` on `connection` and interrupts it when the time of `limits` is over.
+fn in_time<T>(
+    connection: &Connection,
+    limits: SqlLimits,
+    read: impl FnOnce(&Connection) -> Result<T, HistoryError>,
+) -> Result<T, HistoryError> {
+    let started = Instant::now();
+    let watchdog = InterruptAfter::start(connection, limits.timeout_ms)?;
+    let outcome = read(connection);
+    let interrupted = watchdog.stop();
+    match outcome {
+        Err(error) if interrupted && is_interrupt_error(&error) => {
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            tracing::warn!(
+                event = "data.duckdb_query_timeout",
+                timeout_ms = limits.timeout_ms,
+                elapsed_ms,
+                "data.duckdb_query_timeout"
+            );
+            Err(HistoryError::SqlTimeout {
+                timeout_ms: limits.timeout_ms,
+            })
+        }
+        outcome => outcome,
+    }
 }
 
 /// Applies the resource caps before any history data is bound to the connection.
@@ -510,11 +702,16 @@ fn execute_wrapped(
     })
 }
 
+/// How long the timer of [`InterruptAfter`] waits before it interrupts again.
+const INTERRUPT_AGAIN: Duration = Duration::from_millis(20);
+
 /// Interrupts a `DuckDB` connection when the query budget runs out.
 ///
 /// `DuckDB`'s interrupt handle is thread-safe, so a named timer thread sleeps
 /// for the budget and calls `interrupt()` only if the query has not already
-/// finished. Dropping the cancel sender wakes the timer thread immediately, so
+/// finished. An interrupt ends the statement that runs at that moment, and one
+/// between two statements is lost, so the timer goes on until it is stopped.
+/// Dropping the cancel sender wakes the timer thread immediately, so
 /// a fast query does not wait out the budget on shutdown.
 struct InterruptAfter {
     /// Dropped by [`InterruptAfter::stop`] to wake the timer thread.
@@ -535,12 +732,11 @@ impl InterruptAfter {
         let timer = std::thread::Builder::new()
             .name("ap-duckdb-timeout".to_owned())
             .spawn(move || {
-                if matches!(
-                    receiver.recv_timeout(Duration::from_millis(timeout_ms)),
-                    Err(RecvTimeoutError::Timeout)
-                ) {
+                let mut wait = Duration::from_millis(timeout_ms);
+                while matches!(receiver.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
                     flag.store(true, Ordering::SeqCst);
                     interrupt.interrupt();
+                    wait = INTERRUPT_AGAIN;
                 }
             })
             .map_err(|error| HistoryError::Sql {
@@ -1019,6 +1215,42 @@ mod sql_tests {
             .expect("a normal query after a timeout");
         assert_eq!(table.rows, vec![vec!["1".to_owned()]]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A page has a statement for each month, and the time can run out between two.
+    #[test]
+    fn duckdb_caps_hold_for_every_statement_of_one_read() {
+        let connection = Connection::open_in_memory().expect("connection");
+        connection.execute_batch("SELECT 1").expect("warm");
+        let limits = SqlLimits {
+            timeout_ms: 300,
+            ..SqlLimits::default()
+        };
+        let outcome = in_time(&connection, limits, |connection| {
+            connection.execute_batch("SELECT 1")?;
+            std::thread::sleep(Duration::from_millis(600));
+            // Ends by itself after some seconds, so a lost limit fails and does not hang.
+            let long = "SELECT COUNT(*) FROM range(1000000) a, range(300) b \
+                        WHERE hash(a.range, b.range) % 7 = 3";
+            let count = connection.query_row(long, [], |row| row.get::<usize, i64>(0))?;
+            Ok(count)
+        });
+        assert!(
+            matches!(outcome, Err(HistoryError::SqlTimeout { timeout_ms: 300 })),
+            "{outcome:?}"
+        );
+    }
+
+    /// Who only reads leaves no file, also when the memory is not enough.
+    #[test]
+    fn the_connection_of_a_page_writes_no_temporary_files() {
+        let connection = page_connection(SqlLimits::default()).expect("connection");
+        let folder = connection
+            .query_row("SELECT current_setting('temp_directory')", [], |row| {
+                row.get::<usize, String>(0)
+            })
+            .expect("setting");
+        assert_eq!(folder, "");
     }
 
     #[test]

@@ -22,7 +22,8 @@ use ap_api::{
     AccountListParams, AuditQueryParams, AuditQueryResponse, BotControlParams, BotCreateParams,
     BotInfoParams, BotResponse, BotsListResponse, DAEMON_METHODS, DaemonStopResponse,
     EngineControlParams, EngineControlResponse, EngineStatusResponse, FillView, KillSetParams,
-    KillStatusParams, METHOD_SYSTEM_HEALTH, OrderCancelParams, OrderView, PositionView,
+    KillStatusParams, METHOD_SYSTEM_HEALTH, MarketCandlesParams, MarketCandlesResponse,
+    MarketQuoteParams, MarketQuoteResponse, OrderCancelParams, OrderView, PositionView,
     RiskStatusResponse,
 };
 use serde::de::DeserializeOwned;
@@ -283,6 +284,14 @@ fn validate_contract_params(method: &str, params: &Value) {
         "audit.query" => {
             let _: AuditQueryParams = parse_contract("audit.query params", params);
         }
+        "market.quote" => {
+            let typed: MarketQuoteParams = parse_contract("market.quote params", params);
+            assert_eq!(json!(typed), *params);
+        }
+        "market.candles" => {
+            let typed: MarketCandlesParams = parse_contract("market.candles params", params);
+            assert_eq!(json!(typed), *params);
+        }
         "order.cancel" => {
             let _: OrderCancelParams = parse_contract("order.cancel params", params);
         }
@@ -336,6 +345,14 @@ fn validate_contract_result(method: &str, result: &Value) {
                 *result,
                 "nothing of it is unknown to a client"
             );
+        }
+        "market.quote" => {
+            let typed: MarketQuoteResponse = parse_contract("market.quote result", result);
+            assert_eq!(json!(typed), *result, "a client knows all of it");
+        }
+        "market.candles" => {
+            let typed: MarketCandlesResponse = parse_contract("market.candles result", result);
+            assert_eq!(json!(typed), *result, "a client knows all of it");
         }
         "account.positions" => {
             let _: Vec<PositionView> =

@@ -50,7 +50,7 @@ pub use history::{
     BarSource, CompactionOptions, CompactionReport, DEFAULT_COMPACT_MIN_AGE,
     DEFAULT_SQL_MAX_MEMORY_MB, DEFAULT_SQL_MAX_ROWS, DEFAULT_SQL_THREADS, DEFAULT_SQL_TIMEOUT_MS,
     HistoryError, HistoryQuery, HistorySeries, HistoryStore, MAX_BACKFILL_PAGES, MAX_SQL_ROWS,
-    SqlLimits, SqlTable, StoredOpen, backfill_paged, validate_read_only_sql,
+    PageEnd, SqlLimits, SqlTable, StoredOpen, backfill_paged, validate_read_only_sql,
 };
 pub use hyperliquid::{AssetContext, HYPERLIQUID_MAINNET, HYPERLIQUID_TESTNET, HyperliquidRest};
 pub use kraken::{KRAKEN_PUBLIC, KrakenRest};

@@ -1,0 +1,31 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "venue": "KRAKEN",
+    "candles": [
+      {
+        "time": 1767225600000,
+        "open": "60000",
+        "high": "60200.5",
+        "low": "59800",
+        "close": "60100",
+        "volume": "12.5",
+        "trades": 340
+      },
+      {
+        "time": 1767229200000,
+        "open": "60100",
+        "high": "60150",
+        "low": "60050",
+        "close": "60120.25",
+        "volume": "3"
+      }
+    ],
+    "nextStart": 1767232800000,
+    "asOf": 1767400000000
+  }
+}
