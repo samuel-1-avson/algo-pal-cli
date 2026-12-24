@@ -153,6 +153,7 @@ and changes nothing.
 | `strategy_explain` | Explanation of a strategy text | `source` |
 | `portfolio_state` | The paper account | `limit` |
 | `risk_policy` | Risk limits in force | none |
+| `audit_query` | History of the ledger | `actor`, `book`, `caller_client`, `cursor`, `event_type`, `from_seq`, `limit`, `to_seq` |
 
 The [implementation plan](rust-tui/PATH_TO_9_IMPLEMENTATION_PLAN_V2.md) has the one list of
 the 21 planned tools (section 9.1), and of the six planned kinds of plugin (section 9.5),

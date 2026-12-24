@@ -214,6 +214,102 @@
           "idempotentHint": true,
           "openWorldHint": false
         }
+      },
+      {
+        "name": "audit_query",
+        "title": "History of the ledger",
+        "description": "What the ledger of the paper account recorded, oldest first: orders, fills, fees, prices, limits and the kill switch, each with who caused it. `seq` counts the entries from 1, and `headSeq` is the newest one. For the newest entries, ask with a `from_seq` a little below `headSeq`. `facts` is what an entry says, without texts such as the reason of a refusal: the owner sees those with `algopal audit tail`. One call looks at a part of a long ledger only, so a page can have few entries or none and still not be the last: go on until `next_cursor` is null. Prices and amounts are exact decimal texts, and times are Unix milliseconds. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "actor": {
+              "type": "string",
+              "enum": [
+                "USER",
+                "SYSTEM",
+                "BOT",
+                "AGENT",
+                "MCP",
+                "PLUGIN"
+              ],
+              "description": "Only entries that this kind of actor caused. SYSTEM is the program itself, and the fills and fees of every order are its entries."
+            },
+            "book": {
+              "type": "string",
+              "maxLength": 48,
+              "description": "Only entries that name this book: `MANUAL`, or `BOT:` and the id of a bot. Entries that only name an order or an intent have no book."
+            },
+            "caller_client": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "Only entries that this client wrote: `cli`, `app`, `engine` or `mcp:` and a name."
+            },
+            "cursor": {
+              "type": "string",
+              "maxLength": 33,
+              "description": "`next_cursor` of the page before. The other arguments have to stay the same; only `limit` may change."
+            },
+            "event_type": {
+              "type": "string",
+              "enum": [
+                "ACCOUNT_OPENED",
+                "CASH_DEPOSITED",
+                "CASH_WITHDRAWN",
+                "PAPER_ACCOUNT_RESET",
+                "DAY_ROLLED",
+                "RISK_POLICY_SET",
+                "KILL_SWITCH_SET",
+                "BUDGET_SET",
+                "INTENT_CREATED",
+                "INTENT_APPROVAL_REQUESTED",
+                "INTENT_APPROVED",
+                "INTENT_CONFIRMED",
+                "INTENT_REJECTED",
+                "INTENT_EXPIRED",
+                "ORDER_SUBMITTED",
+                "ORDER_ACCEPTED",
+                "ORDER_PROGRESSED",
+                "ORDER_REJECTED",
+                "ORDER_CANCEL_REQUESTED",
+                "ORDER_CANCELED",
+                "ORDER_EXPIRED",
+                "ORDER_FILLED",
+                "FEE_CHARGED",
+                "FUNDING_ACCRUED",
+                "BORROW_CHARGED",
+                "MARK_UPDATED"
+              ],
+              "description": "Only entries of this type."
+            },
+            "from_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "The first `seq` to look at. Without it, 1."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50,
+              "description": "The most rows of one page."
+            },
+            "to_seq": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "The last `seq` to look at. Without it, the newest entry."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
       }
     ]
   }

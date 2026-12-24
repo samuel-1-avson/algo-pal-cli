@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "audit.query",
+  "params": {
+    "fromSeq": 12,
+    "actor": "USER",
+    "kind": "KILL_SWITCH_SET",
+    "limit": 2
+  },
+  "auth": "fixture-proof"
+}

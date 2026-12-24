@@ -16,8 +16,8 @@ use std::time::Duration;
 use ap_api::ipc::{self, Client, Endpoint};
 use ap_api::{
     AccountListParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS,
-    METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH, McpClient, RiskStatusResponse, StrategyDetail,
-    StrategySummary,
+    METHOD_AUDIT_QUERY, METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH, McpClient, RiskStatusResponse,
+    StrategyDetail, StrategySummary,
 };
 use ap_strategy::{StrategyDefinition, StrategyId, StrategyRegistry};
 use rmcp::model::{self, JsonObject, ToolAnnotations};
@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::arguments;
 use crate::failure::{Code, Failure};
+use crate::history;
 use crate::page::{self, Page};
 use crate::server::MAX_LINE_BYTES;
 use crate::strategy_text;
@@ -135,11 +136,13 @@ pub enum Tool {
     PortfolioState,
     /// The limits that every order is checked against.
     RiskPolicy,
+    /// What the ledger recorded, page by page.
+    AuditQuery,
 }
 
 impl Tool {
     /// All of them, in the order of the list.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Capabilities,
         Self::DaemonHealth,
         Self::StrategyList,
@@ -148,6 +151,7 @@ impl Tool {
         Self::StrategyExplain,
         Self::PortfolioState,
         Self::RiskPolicy,
+        Self::AuditQuery,
     ];
 
     /// The tool that a host calls by `name`.
@@ -165,6 +169,7 @@ impl Tool {
             Self::StrategyExplain => "strategy_explain",
             Self::PortfolioState => "portfolio_state",
             Self::RiskPolicy => "risk_policy",
+            Self::AuditQuery => "audit_query",
         }
     }
 
@@ -178,7 +183,8 @@ impl Tool {
             | Self::StrategyValidate
             | Self::StrategyExplain
             | Self::PortfolioState
-            | Self::RiskPolicy => "T0",
+            | Self::RiskPolicy
+            | Self::AuditQuery => "T0",
         }
     }
 
@@ -253,6 +259,18 @@ impl Tool {
                  percent, `Bps` in basis points, and leverage is a multiple of the equity. Only \
                  the owner can change them. This tool reads and changes nothing.",
             ),
+            Self::AuditQuery => (
+                "History of the ledger",
+                "What the ledger of the paper account recorded, oldest first: orders, fills, \
+                 fees, prices, limits and the kill switch, each with who caused it. `seq` \
+                 counts the entries from 1, and `headSeq` is the newest one. For the newest \
+                 entries, ask with a `from_seq` a little below `headSeq`. `facts` is what an \
+                 entry says, without texts such as the reason of a refusal: the owner sees \
+                 those with `algopal audit tail`. One call looks at a part of a long ledger \
+                 only, so a page can have few entries or none and still not be the last: go \
+                 on until `next_cursor` is null. Prices and amounts are exact decimal texts, \
+                 and times are Unix milliseconds. This tool reads and changes nothing.",
+            ),
         }
     }
 
@@ -316,6 +334,11 @@ impl Tool {
                     "limit",
                     page::limit("The most rows of each list: positions, open orders and fills."),
                 );
+            }
+            Self::AuditQuery => {
+                for (name, rule) in history::properties().into_iter().chain(page::properties()) {
+                    add(name, rule);
+                }
             }
         }
         let mut schema = JsonObject::new();
@@ -389,6 +412,12 @@ impl Tool {
             }
             Self::PortfolioState => daemon.portfolio(page::rows(arguments)).await,
             Self::RiskPolicy => daemon.risk().await.map(|status| risk_policy(&status)),
+            Self::AuditQuery => {
+                let page = Page::asked(self.name(), arguments)?;
+                let question = history::question(&page, arguments)?;
+                let answer = daemon.ask(METHOD_AUDIT_QUERY, json!(question)).await?;
+                history::answer(&page, &answer)
+            }
         }
     }
 }
@@ -613,10 +642,15 @@ mod tests {
                 }
                 assert!(rule["description"].is_string(), "{tool:?} {name}");
                 // What the schema names as an example of itself passes the check.
-                let example = [&rule["default"], &rule["enum"][0], &json!("")]
-                    .into_iter()
-                    .find(|it| !it.is_null())
-                    .cloned();
+                let example = [
+                    &rule["default"],
+                    &rule["enum"][0],
+                    &rule["minimum"],
+                    &json!(""),
+                ]
+                .into_iter()
+                .find(|it| !it.is_null())
+                .cloned();
                 let mut asked = serde_json::Map::new();
                 asked.insert(name.clone(), example.unwrap());
                 assert!(

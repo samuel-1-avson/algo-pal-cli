@@ -182,7 +182,7 @@ const INSERT_SQL: &str = "INSERT INTO events \
 
 const HEAD_SQL: &str = "SELECT seq, hash FROM events ORDER BY seq DESC LIMIT 1";
 
-const SELECT_EVENT: &str = "SELECT seq, payload, prev_hash, hash FROM events";
+pub(crate) const SELECT_EVENT: &str = "SELECT seq, payload, prev_hash, hash FROM events";
 
 /// What [`EventStore::migrate_file`] changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +246,24 @@ impl EventStore {
         if version == 0 {
             schema::migrate(&mut conn)?;
         }
+        Ok(Self { conn })
+    }
+
+    /// Opens an existing store to read it beside its writer.
+    ///
+    /// SQLite refuses every write through this handle, and in WAL mode a reader
+    /// and a writer do not wait for each other. A file that is not there is not
+    /// created.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::MigrationRequired`] or [`StoreError::UnsupportedSchema`]
+    ///   when the file has the schema of another build.
+    /// - [`StoreError::Sqlite`] when the file cannot be opened.
+    pub fn open_read_only<P: AsRef<Path>>(path: P) -> Result<Self, StoreError> {
+        let conn = open_for_reading(path.as_ref())?;
+        conn.busy_timeout(schema::BUSY_TIMEOUT)?;
+        schema::ensure_supported(schema::user_version(&conn)?)?;
         Ok(Self { conn })
     }
 
@@ -517,11 +535,15 @@ fn read_head(conn: &Connection) -> Result<ChainHead, StoreError> {
 ///
 /// Returns [`StoreError::Sqlite`] when the file cannot be opened or read.
 pub fn schema_version(path: &Path) -> Result<i64, StoreError> {
-    let conn = Connection::open_with_flags(
+    schema::user_version(&open_for_reading(path)?)
+}
+
+/// A connection that cannot write. A missing file is an error.
+fn open_for_reading(path: &Path) -> Result<Connection, StoreError> {
+    Ok(Connection::open_with_flags(
         path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    schema::user_version(&conn)
+    )?)
 }
 
 /// Writes a consistent standalone copy of `path` to `dest` with SQLite's
@@ -627,7 +649,7 @@ fn collect_events(mut rows: rusqlite::Rows<'_>) -> Result<Vec<StoredEvent>, Stor
 }
 
 /// Decodes one `SELECT_EVENT` row.
-fn decode_event(row: &Row<'_>) -> Result<StoredEvent, StoreError> {
+pub(crate) fn decode_event(row: &Row<'_>) -> Result<StoredEvent, StoreError> {
     let seq = stored_seq(row.get(0)?)?;
     let corrupt = |reason: String| StoreError::Corrupt { seq, reason };
 

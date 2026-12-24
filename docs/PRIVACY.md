@@ -65,10 +65,11 @@ Desktop notifications stay on your computer. The daemon shows them through the o
 
 - the health of the daemon: version, times, price feed, trading loop, size and speed of the ledger file, and what needs your attention;
 - **the paper account**: cash and worth, the result of the day and of each book, open positions, open orders and fills, with prices, amounts, times and the numbers of orders;
+- **the history of the ledger**, back to its first entry: every order, fill, fee, stored price, deposit, and change of the limits or the kill switch, with the time, the time zone of the trading day, the numbers of bots, and which program asked for it (`cli`, `app` or the name of an MCP client);
 - the risk limits and the kill switch;
 - the built-in strategies, which are the same for everybody.
 
-The path of the ledger and the number of the account are not in it. The texts of alerts and faults are: they can name a bot, a symbol with a price, or a file, and with the file your user name.
+The path of the ledger and the number of the account are not in it. Neither are the texts in the history, such as the reason that you gave for a kill switch or why an order was refused. The texts of alerts and faults are: they can name a bot, a symbol with a price, or a file, and with the file your user name.
 
 The program can also send the text of a strategy to have it checked or explained. That text stays in the memory of `mcp serve`: it is not stored, not written to a log, and not sent to the daemon. No tool reads the strategy files on your disk.
 

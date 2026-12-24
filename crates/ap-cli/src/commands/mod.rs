@@ -42,6 +42,7 @@ mod completions;
 mod config;
 mod daemon;
 mod daemon_alerts;
+mod daemon_audit;
 mod daemon_check;
 mod daemon_health;
 mod daemon_logs;

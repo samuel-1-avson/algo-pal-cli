@@ -34,6 +34,7 @@
 
 mod arguments;
 mod failure;
+mod history;
 mod page;
 mod server;
 mod strategy_text;

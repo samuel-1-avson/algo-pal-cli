@@ -20,14 +20,13 @@ use support::{Host, data, endpoint, failure, hermes, list_tools, planned_for_rea
 const VERSION: &str = "2025-11-25";
 
 /// The tools of the T0 row that do not exist yet. Each slice of `M-02` takes some away.
-const MISSING: [&str; 7] = [
+const MISSING: [&str; 6] = [
     "market_quote",
     "market_bars",
     "research_backtest",
     "research_walk_forward",
     "research_cpcv",
     "research_reality_check",
-    "audit_query",
 ];
 
 type Answer = fn(&str, &Value) -> Result<Value, RpcError>;
@@ -92,9 +91,46 @@ fn row(method: &str) -> Value {
     }
 }
 
+/// One entry of every kind of event, as the ledger stores them. A test of `ap-core`
+/// keeps the file complete.
+fn every_event() -> Vec<Value> {
+    let recorded = include_str!("../../ap-core/tests/golden/ledger_events.json");
+    serde_json::from_str(recorded).unwrap()
+}
+
+/// A ledger with [`every_event`], as `audit.query` answers. It does not filter.
+fn history(params: &Value) -> Value {
+    let rows: Vec<Value> = (1_u64..)
+        .zip(every_event())
+        .map(|(seq, event)| {
+            json!({
+                "seq": seq, "book": event["book"], "somethingNew": "someone",
+                "entry": {
+                    "at": 1_767_225_600_000 + seq, "actor": "USER", "callerClient": "cli",
+                    "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "epoch": 1,
+                    "correlation": "01ARZ3NDEKTSV4RRFFQ69G5FAW", "causationSeq": 1,
+                    "somethingNew": "someone", "event": event,
+                },
+            })
+        })
+        .collect();
+    let first = params["fromSeq"].as_u64().unwrap();
+    let limit = params["limit"].as_u64().unwrap();
+    let head = rows.len() as u64;
+    let next = first + limit;
+    let page = rows.into_iter().filter(|row| {
+        let seq = row["seq"].as_u64().unwrap();
+        (first..next).contains(&seq)
+    });
+    json!({
+        "events": page.collect::<Vec<Value>>(),
+        "nextSeq": (next <= head).then_some(next), "headSeq": head,
+    })
+}
+
 /// A daemon with one position, one open order and one fill, as the real one answers.
 /// To each document it adds a field that nobody has looked at yet.
-fn working(method: &str, _params: &Value) -> Result<Value, RpcError> {
+fn working(method: &str, params: &Value) -> Result<Value, RpcError> {
     let list = |key: &str| {
         let mut row = row(method);
         row["somethingNew"] = json!("someone");
@@ -120,6 +156,7 @@ fn working(method: &str, _params: &Value) -> Result<Value, RpcError> {
         "account.positions" => Ok(list("positions")),
         "account.orders" => Ok(list("orders")),
         "account.fills" => Ok(list("fills")),
+        "audit.query" => Ok(history(params)),
         other => Err(RpcError::internal(format!("nobody asks for {other}"))),
     }
 }
@@ -538,6 +575,158 @@ async fn a_blackout_without_a_calendar_is_said_without_the_file() {
     assert!(!answer.to_string().contains("someone"), "{answer}");
 }
 
+/// The history of the ledger, page by page. A cursor belongs to the filters that it
+/// was given for, and the daemon gets the filters as they are.
+#[tokio::test]
+async fn the_history_comes_in_pages() {
+    let endpoint = endpoint("history");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let answer = host.call("audit_query", json!({})).await;
+    let whole = data(&answer);
+    let asked = json!({ "fromSeq": 1, "limit": 50 });
+    assert_eq!(daemon.asked(), [("audit.query".to_owned(), asked)]);
+    let entries = whole["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), every_event().len(), "{whole}");
+    assert_eq!(whole["headSeq"], entries.len(), "{whole}");
+    assert_eq!(whole["next_cursor"], Value::Null, "{whole}");
+    let first = json!({
+        "seq": 1, "at": 1_767_225_600_001_i64, "actor": "USER", "callerClient": "cli",
+        "book": null, "epoch": 1, "correlation": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "causationSeq": 1, "eventType": "ACCOUNT_OPENED",
+        "facts": {
+            "currency": "USD", "timezone": "UTC",
+            "startingCash": { "amount": "100000.00", "currency": "USD" },
+        },
+    });
+    assert_eq!(entries[0], first);
+
+    let (mut seen, mut ask) = (Vec::new(), json!({}));
+    for size in [10, 3, 200] {
+        ask["limit"] = json!(size);
+        let answer = host.call("audit_query", ask.clone()).await;
+        let page = data(&answer);
+        seen.extend(page["entries"].as_array().unwrap().iter().cloned());
+        assert_eq!(page["next_cursor"].is_null(), size == 200, "{page}");
+        ask["cursor"] = page["next_cursor"].clone();
+    }
+    assert_eq!(&seen, entries);
+    daemon.asked();
+
+    let bot = "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let filters = json!({
+        "from_seq": 3, "to_seq": 9, "actor": "BOT", "caller_client": "mcp:hermes",
+        "event_type": "ORDER_FILLED", "book": bot, "limit": 2,
+    });
+    let mut expected = json!({
+        "fromSeq": 3, "toSeq": 9, "actor": "BOT", "client": "mcp:hermes",
+        "kind": "ORDER_FILLED", "book": bot, "limit": 2,
+    });
+    let answer = host.call("audit_query", filters.clone()).await;
+    let cursor = data(&answer)["next_cursor"].as_str().unwrap().to_owned();
+    let mut next = filters.clone();
+    next["cursor"] = json!(cursor);
+    host.call("audit_query", next.clone()).await;
+    let first = expected.clone();
+    expected["fromSeq"] = json!(5);
+    let asked: Vec<Value> = daemon.asked().into_iter().map(|(_, it)| it).collect();
+    assert_eq!(asked, [first, expected]);
+
+    // The position is in front of the line, in hex: 5. Before 3 and after 9 there is
+    // nothing of this question.
+    let at = |position: &str| cursor.replacen('5', position, 1);
+    for (name, value) in [
+        ("actor", json!("USER")),
+        ("to_seq", json!(10)),
+        ("from_seq", json!(1)),
+        ("cursor", json!(at("2"))),
+        ("cursor", json!(at("a"))),
+        ("cursor", json!(at("05"))),
+    ] {
+        let mut wrong = next.clone();
+        wrong[name] = value;
+        let answer = host.call("audit_query", wrong.clone()).await;
+        let said = failure(&answer);
+        assert!(said.starts_with("VALIDATION_ERROR: "), "{wrong}: {said}");
+        assert!(said.contains("cursor"), "{wrong}: {said}");
+    }
+    assert_eq!(daemon.asked(), [], "nobody asked the daemon");
+}
+
+/// What of an entry stays here: free texts, which can have anything in them, the names
+/// that somebody else gave, and three values of the limits that decide nothing. The kind
+/// and the book of an entry are beside its facts.
+const WITHHELD: [&str; 12] = [
+    "blockedReasons",
+    "book",
+    "clientOrderId",
+    "detail",
+    "exitReason",
+    "kind",
+    "liveTradingLocked",
+    "maxLeverage",
+    "reason",
+    "rejectionReason",
+    "tradingDayTimeZone",
+    "venueOrderId",
+];
+
+/// The names of all fields in `value`, however deep.
+fn names(value: &Value, found: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                found.insert(name.clone());
+                names(value, found);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| names(item, found)),
+        _ => {}
+    }
+}
+
+/// Whether everything in `part` is in `whole` too, at the same place.
+fn is_part(part: &Value, whole: &Value) -> bool {
+    match (part, whole) {
+        (Value::Object(part), Value::Object(whole)) => part
+            .iter()
+            .all(|(name, value)| whole.get(name).is_some_and(|it| is_part(value, it))),
+        (Value::Array(part), Value::Array(whole)) => {
+            part.len() == whole.len() && part.iter().zip(whole).all(|(a, b)| is_part(a, b))
+        }
+        _ => part == whole,
+    }
+}
+
+/// Every field of every kind of entry goes to a host or is withheld, and somebody
+/// decided which. A new one is not given by itself, and this test asks about it.
+#[tokio::test]
+async fn every_fact_is_given_or_withheld_on_purpose() {
+    let endpoint = endpoint("facts");
+    Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let answer = host.call("audit_query", json!({ "limit": 200 })).await;
+    assert!(!answer.to_string().contains("someone"), "{answer}");
+    let entries = data(&answer)["entries"].as_array().unwrap();
+    let (mut stored, mut given) = (BTreeSet::new(), BTreeSet::new());
+    for (entry, event) in entries.iter().zip(every_event()) {
+        assert_eq!(entry["eventType"], event["kind"], "{entry}");
+        assert!(is_part(&entry["facts"], &event), "{entry}: {event}");
+        names(&entry["facts"], &mut given);
+        names(&event, &mut stored);
+    }
+    let withheld: Vec<&str> = stored.difference(&given).map(String::as_str).collect();
+    assert_eq!(withheld, WITHHELD);
+
+    // Which checks an order failed is a fact, and what they said is not.
+    let refused = entries
+        .iter()
+        .find(|it| it["facts"]["intent"]["riskEvaluation"]["approved"] == false);
+    let evaluation = &refused.expect("a refused intent")["facts"]["intent"]["riskEvaluation"];
+    let checks = json!([{ "rule": "MAX_ORDER_NOTIONAL", "passed": false }]);
+    assert_eq!(evaluation["checks"], checks, "{evaluation}");
+}
+
 /// What is wrong with the arguments is said before anybody asks the daemon.
 #[tokio::test]
 async fn arguments_that_do_not_fit_do_not_reach_the_daemon() {
@@ -569,6 +758,21 @@ async fn arguments_that_do_not_fit_do_not_reach_the_daemon() {
             json!({ "source": "x".repeat(6_001) }),
             "at most 6000 characters",
         ),
+        ("audit_query", json!({ "from_seq": 0 }), "from 1 to"),
+        ("audit_query", json!({ "to_seq": "9" }), "from 1 to"),
+        (
+            "audit_query",
+            json!({ "from_seq": 5, "to_seq": 4 }),
+            "`to_seq`",
+        ),
+        ("audit_query", json!({ "actor": "ENGINE" }), "USER, SYSTEM"),
+        ("audit_query", json!({ "event_type": "FILLED" }), "one of"),
+        ("audit_query", json!({ "book": "manual" }), "MANUAL"),
+        (
+            "audit_query",
+            json!({ "caller_client": "x".repeat(65) }),
+            "at most 64 characters",
+        ),
     ];
     for limit in [
         json!(0),
@@ -578,7 +782,7 @@ async fn arguments_that_do_not_fit_do_not_reach_the_daemon() {
         json!("5"),
         json!(null),
     ] {
-        for tool in ["strategy_list", "portfolio_state"] {
+        for tool in ["strategy_list", "portfolio_state", "audit_query"] {
             wrong.push((tool, json!({ "limit": limit }), "from 1 to 200"));
         }
     }

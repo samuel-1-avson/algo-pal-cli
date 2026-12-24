@@ -1,0 +1,392 @@
+[
+  {
+    "kind": "ACCOUNT_OPENED",
+    "currency": "USD",
+    "startingCash": {
+      "amount": "100000.00",
+      "currency": "USD"
+    },
+    "timezone": "UTC"
+  },
+  {
+    "kind": "CASH_DEPOSITED",
+    "amount": {
+      "amount": "2500.5",
+      "currency": "USD"
+    },
+    "book": "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  },
+  {
+    "kind": "CASH_WITHDRAWN",
+    "amount": {
+      "amount": "10",
+      "currency": "USD"
+    },
+    "book": "MANUAL"
+  },
+  {
+    "kind": "PAPER_ACCOUNT_RESET",
+    "epoch": 2,
+    "startingCash": {
+      "amount": "50000",
+      "currency": "USD"
+    }
+  },
+  {
+    "kind": "DAY_ROLLED",
+    "startOfDayEquity": {
+      "amount": "100123.45",
+      "currency": "USD"
+    },
+    "timezone": "America/New_York",
+    "tradingDay": "2026-12-07"
+  },
+  {
+    "kind": "RISK_POLICY_SET",
+    "policy": {
+      "allowShorting": false,
+      "blackoutMinutesBeforeAfter": 30,
+      "blackoutWindowEnabled": false,
+      "freezeNewPositions": false,
+      "killSwitchActive": false,
+      "liveTradingLocked": true,
+      "maxAccountDrawdownPct": 12.0,
+      "maxDailyLossPct": 5.0,
+      "maxDataAgeSeconds": 180,
+      "maxGrossLeverage": 1.0,
+      "maxLeverage": 1.0,
+      "maxNetLeverage": 1.0,
+      "maxOpenPositions": 6,
+      "maxOrderNotionalUsd": "25000",
+      "maxPositionConcentrationPct": 35.0,
+      "maxSpreadBps": 120.0,
+      "reduceOnlyMode": false,
+      "tradingDayTimeZone": "UTC"
+    }
+  },
+  {
+    "kind": "RISK_POLICY_SET",
+    "policy": {
+      "allowShorting": false,
+      "blackoutMinutesBeforeAfter": 30,
+      "blackoutWindowEnabled": false,
+      "freezeNewPositions": false,
+      "killSwitchActive": false,
+      "killSwitchLevel": "HALT_NEW",
+      "liveTradingLocked": true,
+      "maxAccountDrawdownPct": 12.0,
+      "maxDailyLossPct": 5.0,
+      "maxDataAgeSeconds": 180,
+      "maxGrossLeverage": 1.0,
+      "maxLeverage": 1.0,
+      "maxNetLeverage": 1.0,
+      "maxOpenPositions": 6,
+      "maxOrderNotionalUsd": "25000",
+      "maxPositionConcentrationPct": 35.0,
+      "maxSpreadBps": 120.0,
+      "reduceOnlyMode": false,
+      "tradingDayTimeZone": "UTC"
+    }
+  },
+  {
+    "kind": "KILL_SWITCH_SET",
+    "level": "HALT_NEW",
+    "reason": "operator"
+  },
+  {
+    "kind": "KILL_SWITCH_SET",
+    "level": null,
+    "reason": "cleared"
+  },
+  {
+    "kind": "BUDGET_SET",
+    "budget": {
+      "expiresAt": 1767312000000,
+      "maxLossPerDay": {
+        "amount": "250",
+        "currency": "USD"
+      },
+      "maxOrderNotional": {
+        "amount": "5000",
+        "currency": "USD"
+      },
+      "maxOrdersPerDay": 20
+    },
+    "subject": "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  },
+  {
+    "kind": "BUDGET_SET",
+    "budget": null,
+    "subject": "AGENT:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  },
+  {
+    "kind": "INTENT_CREATED",
+    "book": "MANUAL",
+    "intent": {
+      "clientOrderId": "cli-1",
+      "createdAt": 1767225600000,
+      "expiresAt": 1767225720000,
+      "id": "00000000010000000000000001",
+      "mode": "PAPER",
+      "orderType": "MARKET",
+      "priceTimestamp": 1767225600000,
+      "provider": "HYPERLIQUID",
+      "qty": "0.5",
+      "reduceOnly": false,
+      "referencePrice": "100000",
+      "riskEvaluation": {
+        "approved": true,
+        "blockedReasons": [],
+        "checks": [],
+        "estimatedFeeUsd": "20",
+        "estimatedNotionalUsd": "50000",
+        "estimatedSlippageUsd": "15",
+        "evaluatedAt": 1767225600000
+      },
+      "side": "BUY",
+      "status": "PENDING_CONFIRMATION",
+      "symbol": "BTC/USD"
+    }
+  },
+  {
+    "kind": "INTENT_CREATED",
+    "book": "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "intent": {
+      "botId": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "clientOrderId": "cli-1",
+      "createdAt": 1767225600000,
+      "expiresAt": 1767225720000,
+      "gtdExpiresAt": 1767229200000,
+      "id": "00000000010000000000000001",
+      "limitPrice": "100500",
+      "mode": "PAPER",
+      "orderType": "STOP_LIMIT",
+      "priceTimestamp": 1767225600000,
+      "provider": "HYPERLIQUID",
+      "qty": "0.5",
+      "reduceOnly": false,
+      "referencePrice": "100000",
+      "riskEvaluation": {
+        "approved": false,
+        "blockedReasons": [
+          "the order is too large"
+        ],
+        "checks": [
+          {
+            "detail": "the order is too large",
+            "passed": false,
+            "rule": "MAX_ORDER_NOTIONAL"
+          }
+        ],
+        "estimatedFeeUsd": "20",
+        "estimatedNotionalUsd": "50000",
+        "estimatedSlippageUsd": "15",
+        "evaluatedAt": 1767225600000
+      },
+      "side": "BUY",
+      "status": "PENDING_CONFIRMATION",
+      "stopLossPrice": "95000",
+      "stopPrice": "100400",
+      "symbol": "BTC/USD",
+      "takeProfitPrice": "110000",
+      "timeInForce": "GTD",
+      "trailingDistanceBps": 150,
+      "twapSlices": 4
+    }
+  },
+  {
+    "kind": "INTENT_APPROVAL_REQUESTED",
+    "intentId": "00000000010000000000000001"
+  },
+  {
+    "kind": "INTENT_APPROVED",
+    "intentId": "00000000010000000000000001"
+  },
+  {
+    "kind": "INTENT_CONFIRMED",
+    "intentId": "00000000010000000000000001",
+    "orderId": "00000000020000000000000002"
+  },
+  {
+    "kind": "INTENT_REJECTED",
+    "intentId": "00000000010000000000000001",
+    "reason": "MAX_ORDER_NOTIONAL"
+  },
+  {
+    "kind": "INTENT_EXPIRED",
+    "intentId": "00000000010000000000000001"
+  },
+  {
+    "kind": "ORDER_SUBMITTED",
+    "book": "MANUAL",
+    "order": {
+      "clientOrderId": "cli-1",
+      "createdAt": 1767225601000,
+      "feeUsd": "0",
+      "fillPrice": null,
+      "filledQty": "0",
+      "id": "00000000020000000000000002",
+      "intentId": "00000000010000000000000001",
+      "mode": "PAPER",
+      "orderType": "MARKET",
+      "provider": "HYPERLIQUID",
+      "qty": "0.5",
+      "reduceOnly": false,
+      "requestedPrice": "100000",
+      "side": "BUY",
+      "slippageUsd": "0",
+      "status": "SUBMITTED",
+      "symbol": "BTC/USD",
+      "updatedAt": 1767225601000
+    }
+  },
+  {
+    "kind": "ORDER_SUBMITTED",
+    "book": "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "order": {
+      "botId": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "clientOrderId": "cli-1",
+      "createdAt": 1767225601000,
+      "exitReason": "STOP_LOSS",
+      "feeUsd": "0",
+      "fillPrice": "100500",
+      "filledQty": "0",
+      "gtdExpiresAt": 1767229200000,
+      "id": "00000000020000000000000002",
+      "intentId": "00000000010000000000000001",
+      "mode": "PAPER",
+      "orderType": "STOP_LIMIT",
+      "provider": "HYPERLIQUID",
+      "qty": "0.5",
+      "realizedPnlUsd": "-1.25",
+      "reduceOnly": false,
+      "rejectionReason": "post-only would cross",
+      "requestedPrice": "100000",
+      "side": "BUY",
+      "slippageUsd": "0",
+      "status": "SUBMITTED",
+      "stopLossPrice": "95000",
+      "stopPrice": "100400",
+      "symbol": "BTC/USD",
+      "takeProfitPrice": "110000",
+      "timeInForce": "GTD",
+      "trailingDistanceBps": 150,
+      "twapSlices": 4,
+      "twapSlicesDone": 1,
+      "updatedAt": 1767225601000
+    }
+  },
+  {
+    "kind": "ORDER_ACCEPTED",
+    "orderId": "00000000020000000000000002",
+    "venueOrderId": "paper-1"
+  },
+  {
+    "kind": "ORDER_ACCEPTED",
+    "orderId": "00000000020000000000000002"
+  },
+  {
+    "kind": "ORDER_PROGRESSED",
+    "orderId": "00000000020000000000000002",
+    "progress": {
+      "queueAhead": "0.25",
+      "stopTriggered": true,
+      "trailingExtreme": "101000.5"
+    }
+  },
+  {
+    "kind": "ORDER_PROGRESSED",
+    "orderId": "00000000020000000000000002",
+    "progress": {}
+  },
+  {
+    "kind": "ORDER_REJECTED",
+    "orderId": "00000000020000000000000002",
+    "reason": "post-only would cross"
+  },
+  {
+    "kind": "ORDER_CANCEL_REQUESTED",
+    "orderId": "00000000020000000000000002",
+    "reason": "operator"
+  },
+  {
+    "kind": "ORDER_CANCELED",
+    "orderId": "00000000020000000000000002"
+  },
+  {
+    "kind": "ORDER_EXPIRED",
+    "orderId": "00000000020000000000000002"
+  },
+  {
+    "kind": "ORDER_FILLED",
+    "book": "MANUAL",
+    "fill": {
+      "clientOrderId": "cli-1",
+      "feeUsd": "20.006",
+      "fillPrice": "100015",
+      "filledAt": 1767225602000,
+      "id": "00000000030000000000000003",
+      "intentId": "00000000010000000000000001",
+      "orderId": "00000000020000000000000002",
+      "provider": "HYPERLIQUID",
+      "qty": "0.5",
+      "side": "BUY",
+      "slippageUsd": "7.5",
+      "symbol": "BTC/USD"
+    }
+  },
+  {
+    "kind": "ORDER_FILLED",
+    "book": "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "fill": {
+      "botId": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "clientOrderId": "cli-1",
+      "feeUsd": "20.006",
+      "fillPrice": "100015",
+      "filledAt": 1767225602000,
+      "id": "00000000030000000000000003",
+      "intentId": "00000000010000000000000001",
+      "orderId": "00000000020000000000000002",
+      "provider": "HYPERLIQUID",
+      "qty": "0.5",
+      "realizedPnlUsd": "-1.25",
+      "side": "BUY",
+      "slippageUsd": "7.5",
+      "symbol": "BTC/USD"
+    }
+  },
+  {
+    "kind": "FEE_CHARGED",
+    "amount": {
+      "amount": "20.006",
+      "currency": "USD"
+    },
+    "book": "MANUAL",
+    "fillId": "00000000030000000000000003",
+    "orderId": "00000000020000000000000002"
+  },
+  {
+    "kind": "FUNDING_ACCRUED",
+    "book": "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "cashDelta": {
+      "amount": "-1.25",
+      "currency": "USD"
+    },
+    "symbol": "BTC/USD"
+  },
+  {
+    "kind": "BORROW_CHARGED",
+    "amount": {
+      "amount": "0.40",
+      "currency": "USD"
+    },
+    "book": "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "symbol": "ETH/USD"
+  },
+  {
+    "kind": "MARK_UPDATED",
+    "mark": "100250.5",
+    "observedAt": 1767225603000,
+    "symbol": "BTC/USD"
+  }
+]

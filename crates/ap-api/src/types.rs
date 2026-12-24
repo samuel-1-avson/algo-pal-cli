@@ -10,6 +10,7 @@
 
 use ap_backtest::{BacktestRequest, BacktestResult};
 use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
+use ap_core::ledger::{BookId, LedgerEntry};
 use ap_core::types::{Candle, RiskPolicy};
 use ap_strategy::{ParamKind, ParamSpec, StrategyDefinition, StrategyId};
 use jiff::Timestamp;
@@ -61,6 +62,9 @@ pub const METHOD_ORDER_CANCEL: &str = "order.cancel";
 /// What the account is worth and what limits it, read only: no parameters →
 /// [`RiskStatusResponse`].
 pub const METHOD_RISK_STATUS: &str = "risk.status";
+/// One page of the ledger's history, read only: [`AuditQueryParams`] →
+/// [`AuditQueryResponse`].
+pub const METHOD_AUDIT_QUERY: &str = "audit.query";
 
 /// Create a bot: [`BotCreateParams`] → [`BotResponse`].
 pub const METHOD_BOTS_CREATE: &str = "bots.create";
@@ -651,6 +655,61 @@ pub struct BookResult {
     /// Profit or loss in USD, with open positions at their marks and every fee,
     /// funding payment and borrow charge taken off.
     pub net_pnl: Decimal,
+}
+
+/// Parameters of [`METHOD_AUDIT_QUERY`]. Every field is optional.
+///
+/// The daemon refuses a field that it does not know: to ignore a filter would give
+/// entries that nobody asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct AuditQueryParams {
+    /// The first `seq` to look at; 1 when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_seq: Option<u64>,
+    /// The last `seq` to look at; the newest entry when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_seq: Option<u64>,
+    /// Only entries of this kind of actor, one of `ap_core::Actor::KINDS`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    /// Only entries that this client wrote, for example `cli` or `mcp:hermes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// Only this kind of event, one of `ap_core::LedgerEvent::KINDS`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Only entries that name this book (`MANUAL` or `BOT:<ulid>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub book: Option<String>,
+    /// The most entries of the answer, 1 to 200; 50 when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// One entry of the ledger in an [`AuditQueryResponse`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEvent {
+    /// Its place in the ledger, counted from 1.
+    pub seq: u64,
+    /// The book that it names, if it names one.
+    pub book: Option<BookId>,
+    /// The entry as the ledger has it.
+    pub entry: LedgerEntry,
+}
+
+/// Result document of [`METHOD_AUDIT_QUERY`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditQueryResponse {
+    /// The entries, oldest first. The daemon looks at a bounded part of the ledger for
+    /// one answer, so there can be fewer than asked for, or none, before the end.
+    pub events: Vec<AuditEvent>,
+    /// The `fromSeq` of the next page, or `None` when there is none.
+    pub next_seq: Option<u64>,
+    /// The `seq` of the newest entry of the ledger.
+    pub head_seq: u64,
 }
 
 /// Parameters of [`METHOD_ORDER_CANCEL`].

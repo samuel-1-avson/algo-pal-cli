@@ -19,10 +19,11 @@ use ap_api::ipc::{
     UNAUTHORIZED, call, call_as, serve,
 };
 use ap_api::{
-    AccountListParams, BotControlParams, BotCreateParams, BotInfoParams, BotResponse,
-    BotsListResponse, DAEMON_METHODS, DaemonStopResponse, EngineControlParams,
-    EngineControlResponse, EngineStatusResponse, FillView, KillSetParams, KillStatusParams,
-    METHOD_SYSTEM_HEALTH, OrderCancelParams, OrderView, PositionView, RiskStatusResponse,
+    AccountListParams, AuditQueryParams, AuditQueryResponse, BotControlParams, BotCreateParams,
+    BotInfoParams, BotResponse, BotsListResponse, DAEMON_METHODS, DaemonStopResponse,
+    EngineControlParams, EngineControlResponse, EngineStatusResponse, FillView, KillSetParams,
+    KillStatusParams, METHOD_SYSTEM_HEALTH, OrderCancelParams, OrderView, PositionView,
+    RiskStatusResponse,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -279,6 +280,9 @@ fn validate_contract_params(method: &str, params: &Value) {
         "account.positions" | "account.orders" | "account.fills" => {
             let _: AccountListParams = parse_contract("account list params", params);
         }
+        "audit.query" => {
+            let _: AuditQueryParams = parse_contract("audit.query params", params);
+        }
         "order.cancel" => {
             let _: OrderCancelParams = parse_contract("order.cancel params", params);
         }
@@ -324,6 +328,14 @@ fn validate_contract_result(method: &str, result: &Value) {
         }
         "risk.status" => {
             let _: RiskStatusResponse = parse_contract("risk.status result", result);
+        }
+        "audit.query" => {
+            let typed: AuditQueryResponse = parse_contract("audit.query result", result);
+            assert_eq!(
+                json!(typed),
+                *result,
+                "nothing of it is unknown to a client"
+            );
         }
         "account.positions" => {
             let _: Vec<PositionView> =

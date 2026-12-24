@@ -488,6 +488,36 @@ pub enum LedgerEvent {
 }
 
 impl LedgerEvent {
+    /// Every tag that [`Self::kind`] gives, in the order of the variants.
+    pub const KINDS: [&'static str; 26] = [
+        "ACCOUNT_OPENED",
+        "CASH_DEPOSITED",
+        "CASH_WITHDRAWN",
+        "PAPER_ACCOUNT_RESET",
+        "DAY_ROLLED",
+        "RISK_POLICY_SET",
+        "KILL_SWITCH_SET",
+        "BUDGET_SET",
+        "INTENT_CREATED",
+        "INTENT_APPROVAL_REQUESTED",
+        "INTENT_APPROVED",
+        "INTENT_CONFIRMED",
+        "INTENT_REJECTED",
+        "INTENT_EXPIRED",
+        "ORDER_SUBMITTED",
+        "ORDER_ACCEPTED",
+        "ORDER_PROGRESSED",
+        "ORDER_REJECTED",
+        "ORDER_CANCEL_REQUESTED",
+        "ORDER_CANCELED",
+        "ORDER_EXPIRED",
+        "ORDER_FILLED",
+        "FEE_CHARGED",
+        "FUNDING_ACCRUED",
+        "BORROW_CHARGED",
+        "MARK_UPDATED",
+    ];
+
     /// The wire `kind` tag, for example `ORDER_FILLED`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
@@ -582,9 +612,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        enums::{IntentStatus, OperationalMode, OrderSide, OrderStatus, OrderType, ProviderId},
+        enums::{
+            IntentStatus, OperationalMode, OrderSide, OrderStatus, OrderType, ProviderId,
+            TimeInForce,
+        },
         money::Qty,
-        types::RiskEvaluation,
+        types::{RiskCheckItem, RiskEvaluation},
     };
 
     const BOT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -697,13 +730,65 @@ mod tests {
         }
     }
 
-    /// One sample of every variant. `kind()` is an exhaustive match, so a new
+    /// An intent, its order and its fill with every field that can be left out.
+    fn full() -> (OrderIntent, Order, Fill) {
+        let price = |text: &str| Some(text.parse::<Price>().unwrap());
+        let intent = OrderIntent {
+            order_type: OrderType::StopLimit,
+            time_in_force: Some(TimeInForce::Gtd),
+            limit_price: price("100500"),
+            stop_price: price("100400"),
+            take_profit_price: price("110000"),
+            stop_loss_price: price("95000"),
+            twap_slices: Some(4),
+            trailing_distance_bps: Some(150),
+            bot_id: Some(BOT.parse().unwrap()),
+            gtd_expires_at: Some(ts(3_600_000)),
+            risk_evaluation: RiskEvaluation {
+                approved: false,
+                blocked_reasons: vec!["the order is too large".to_owned()],
+                checks: vec![RiskCheckItem {
+                    rule: "MAX_ORDER_NOTIONAL".to_owned(),
+                    passed: false,
+                    detail: "the order is too large".to_owned(),
+                }],
+                ..evaluation()
+            },
+            ..intent()
+        };
+        let order = Order {
+            order_type: intent.order_type,
+            time_in_force: intent.time_in_force,
+            stop_price: intent.stop_price,
+            take_profit_price: intent.take_profit_price,
+            stop_loss_price: intent.stop_loss_price,
+            twap_slices: intent.twap_slices,
+            twap_slices_done: Some(1),
+            trailing_distance_bps: intent.trailing_distance_bps,
+            gtd_expires_at: intent.gtd_expires_at,
+            fill_price: price("100500"),
+            bot_id: intent.bot_id,
+            realized_pnl_usd: Some(Decimal::new(-125, 2)),
+            exit_reason: Some("STOP_LOSS".to_owned()),
+            rejection_reason: Some("post-only would cross".to_owned()),
+            ..order()
+        };
+        let fill = Fill {
+            realized_pnl_usd: order.realized_pnl_usd,
+            bot_id: order.bot_id,
+            ..fill()
+        };
+        (intent, order, fill)
+    }
+
+    /// At least one sample of every variant. `kind()` is an exhaustive match, so a new
     /// variant fails to compile there until it gets a tag. This list must grow
     /// with it.
     #[allow(clippy::too_many_lines)]
     fn every_variant() -> Vec<LedgerEvent> {
         let order_id = OrderId::from_parts(2, 2).unwrap();
         let intent_id = IntentId::from_parts(1, 1).unwrap();
+        let (full_intent, full_order, full_fill) = full();
         vec![
             LedgerEvent::AccountOpened {
                 currency: Currency::Usd,
@@ -730,6 +815,12 @@ mod tests {
             LedgerEvent::RiskPolicySet {
                 policy: Box::default(),
             },
+            LedgerEvent::RiskPolicySet {
+                policy: Box::new(RiskPolicy {
+                    kill_switch_level: Some(KillSwitchLevel::HaltNew),
+                    ..RiskPolicy::default()
+                }),
+            },
             LedgerEvent::KillSwitchSet {
                 level: Some(KillSwitchLevel::HaltNew),
                 reason: "operator".to_owned(),
@@ -755,6 +846,10 @@ mod tests {
                 book: BookId::Manual,
                 intent: Box::new(intent()),
             },
+            LedgerEvent::IntentCreated {
+                book: bot_book(),
+                intent: Box::new(full_intent),
+            },
             LedgerEvent::IntentApprovalRequested { intent_id },
             LedgerEvent::IntentApproved { intent_id },
             LedgerEvent::IntentConfirmed {
@@ -769,6 +864,10 @@ mod tests {
             LedgerEvent::OrderSubmitted {
                 book: BookId::Manual,
                 order: Box::new(order()),
+            },
+            LedgerEvent::OrderSubmitted {
+                book: bot_book(),
+                order: Box::new(full_order),
             },
             LedgerEvent::OrderAccepted {
                 order_id,
@@ -804,6 +903,10 @@ mod tests {
                 book: BookId::Manual,
                 fill: Box::new(fill()),
             },
+            LedgerEvent::OrderFilled {
+                book: bot_book(),
+                fill: Box::new(full_fill),
+            },
             LedgerEvent::FeeCharged {
                 book: BookId::Manual,
                 order_id,
@@ -832,9 +935,12 @@ mod tests {
     fn every_variant_round_trips_with_its_kind_tag() {
         let samples = every_variant();
         let mut kinds: Vec<&str> = samples.iter().map(LedgerEvent::kind).collect();
-        kinds.sort_unstable();
         kinds.dedup();
-        assert_eq!(kinds.len(), 26, "one sample per variant");
+        assert_eq!(
+            kinds,
+            LedgerEvent::KINDS,
+            "samples of every variant, in order"
+        );
 
         for event in samples {
             let json = serde_json::to_value(&event).unwrap();
@@ -842,6 +948,17 @@ mod tests {
             let back: LedgerEvent = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(back, event, "{json}");
         }
+    }
+
+    /// How the ledger stores each kind, with everything that can be in it. `ap-mcp`
+    /// decides about every field of this file whether an MCP host may see it, so a
+    /// new field shows there too.
+    #[test]
+    fn every_kind_is_stored_as_recorded() {
+        let recorded = include_str!("../tests/golden/ledger_events.json");
+        let recorded: serde_json::Value = serde_json::from_str(recorded).unwrap();
+        let stored = serde_json::to_value(every_variant()).unwrap();
+        assert_eq!(stored, recorded, "stored now:\n{stored:#}\nend");
     }
 
     #[test]

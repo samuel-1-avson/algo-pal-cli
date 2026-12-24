@@ -1,0 +1,43 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "events": [
+      {
+        "seq": 14,
+        "book": null,
+        "entry": {
+          "at": 1767225600000,
+          "actor": "USER",
+          "callerClient": "cli",
+          "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+          "epoch": 1,
+          "event": {
+            "kind": "KILL_SWITCH_SET",
+            "level": "HALT_NEW",
+            "reason": "drill"
+          }
+        }
+      },
+      {
+        "seq": 19,
+        "book": null,
+        "entry": {
+          "at": 1767225660000,
+          "actor": "USER",
+          "callerClient": "cli",
+          "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+          "epoch": 1,
+          "event": {
+            "kind": "KILL_SWITCH_SET",
+            "level": null,
+            "reason": "drill is over"
+          }
+        }
+      }
+    ],
+    "nextSeq": 40,
+    "headSeq": 57
+  }
+}

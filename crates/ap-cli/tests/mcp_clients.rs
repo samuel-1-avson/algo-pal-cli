@@ -661,6 +661,56 @@ fn a_strategy_text_gets_the_verdict_of_the_command(sandbox: &Sandbox, host: &mut
     assert!(!sandbox.log().contains("Pullback"), "{}", sandbox.log());
 }
 
+/// The history that a host reads page by page is that of `algopal audit tail`, without
+/// the number of the account and without free texts.
+fn the_history_is_that_of_the_ledger(sandbox: &Sandbox, host: &mut Host) -> Vec<Value> {
+    let shown = sandbox.data(&["audit", "tail", "--limit", "500"]);
+    let shown = shown["events"].as_array().unwrap();
+    let (mut ask, mut found) = (json!({ "limit": 7 }), Vec::new());
+    loop {
+        let page = host.data("audit_query", &ask);
+        assert_eq!(page["headSeq"], shown.len(), "{page}");
+        found.extend(page["entries"].as_array().unwrap().iter().cloned());
+        if page["next_cursor"].is_null() {
+            break;
+        }
+        ask["cursor"] = page["next_cursor"].clone();
+    }
+    assert_eq!(found.len(), shown.len());
+    for (entry, shown) in found.iter().zip(shown) {
+        for (name, column) in [
+            ("seq", "seq"),
+            ("at", "at"),
+            ("eventType", "kind"),
+            ("actor", "actor"),
+            ("book", "book"),
+            ("epoch", "epoch"),
+        ] {
+            assert_eq!(entry[name], shown[column], "{name}: {entry}");
+        }
+        let client = entry["callerClient"].as_str().unwrap_or("unknown");
+        assert_eq!(client, shown["client"], "{entry}");
+    }
+
+    // The owner asks for an order, and the program fills it.
+    let filter = json!({ "event_type": "ORDER_FILLED", "book": "MANUAL", "actor": "SYSTEM" });
+    let fills = host.data("audit_query", &filter);
+    let fill = &fills["entries"][0]["facts"]["fill"];
+    let shown = sandbox.data(&["fills"]);
+    assert_eq!(fill["fillPrice"], shown["fills"][0]["price"], "{fills}");
+    assert_eq!(fill["feeUsd"], shown["fills"][0]["feeUsd"], "{fills}");
+    let intents = host.data("audit_query", &json!({ "event_type": "INTENT_CREATED" }));
+    let checks = &intents["entries"][0]["facts"]["intent"]["riskEvaluation"]["checks"];
+    assert_eq!(checks[0]["passed"], true, "{intents}");
+    assert_eq!(checks[0].as_object().unwrap().len(), 2, "{intents}");
+    let nobody = json!({ "caller_client": "mcp:hermes" });
+    let nothing = host.data("audit_query", &nobody);
+    assert_eq!(nothing["entries"], json!([]), "reading leaves no trace");
+    found.push(fills);
+    found.push(intents);
+    found
+}
+
 /// What a host reads of the account, the limits and the strategies is what the owner sees
 /// with the commands, digit for digit, and reading it changes nothing.
 #[test]
@@ -712,12 +762,13 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     let shown = sandbox.data(&["strategy", "show", "ema_crossover"]);
     assert_eq!(strategy["entryRules"], shown["rules"]["entry"]);
     a_strategy_text_gets_the_verdict_of_the_command(&sandbox, &mut host);
+    let history = json!(the_history_is_that_of_the_ledger(&sandbox, &mut host));
     let can = host.data("capabilities", &json!({}));
     assert_eq!(can["client"]["name"], "hermes", "{can}");
     assert_eq!(can["daemon"]["version"], env!("CARGO_PKG_VERSION"));
 
     let owner = risk["account"].as_str().unwrap();
-    for answer in [&account, &limits, &strategies, &strategy, &can] {
+    for answer in [&account, &limits, &strategies, &strategy, &history, &can] {
         let answer = answer.to_string();
         assert!(!answer.contains("ledger.sqlite"), "{answer}");
         assert!(
@@ -736,6 +787,11 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     assert_eq!(account["openOrders"], json!({ "total": 0, "rows": [] }));
     let limits = host.data("risk_policy", &json!({}));
     assert_eq!(limits["killSwitch"], "halt", "{limits}");
+    let switch = host.data("audit_query", &json!({ "event_type": "KILL_SWITCH_SET" }));
+    let switch = switch["entries"].as_array().unwrap();
+    assert_eq!(switch.len(), 1, "{switch:?}");
+    // Not in it is the reason, which is a text of the owner.
+    assert_eq!(switch[0]["facts"], json!({ "level": "HALT_NEW" }));
     let (exit, said) = host.end();
     assert_eq!(exit, Some(0), "{said}");
 
@@ -748,6 +804,7 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
         ("strategy_validate", json!({ "source": GOOD })),
         ("strategy_explain", json!({ "source": GOOD })),
         ("portfolio_state", json!({})),
+        ("audit_query", json!({})),
     ] {
         let result = host.call(tool, &arguments);
         assert_eq!(result["isError"], true, "{tool}: {result}");

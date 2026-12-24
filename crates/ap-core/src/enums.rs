@@ -407,6 +407,9 @@ pub enum Actor {
 }
 
 impl Actor {
+    /// Every label that [`Self::kind`] gives, in the order of the variants.
+    pub const KINDS: [&'static str; 6] = ["USER", "SYSTEM", "BOT", "AGENT", "MCP", "PLUGIN"];
+
     /// Short kind label used in logs and metrics, without the identifier.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
@@ -696,6 +699,8 @@ mod tests {
             assert_eq!(parsed, actor);
             assert_eq!(parsed.to_string(), wire);
         }
+        let kinds: Vec<&str> = cases.iter().map(|(actor, _)| actor.kind()).collect();
+        assert_eq!(kinds, Actor::KINDS);
     }
 
     #[test]

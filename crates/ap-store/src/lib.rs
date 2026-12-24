@@ -27,6 +27,12 @@
 //! - **Durable acknowledgement.** WAL with `synchronous=FULL`; an append
 //!   returns only after `COMMIT` succeeds.
 //!
+//! # Reading beside the writer
+//!
+//! [`EventStore::open_read_only`] opens the file for reading only, and
+//! [`EventStore::search`] finds entries in it with a bound on its work. Neither
+//! waits for the writer, and the writer waits for neither.
+//!
 //! # Audit
 //!
 //! [`EventStore::verify`] recomputes the chain and reports the first broken
@@ -66,6 +72,7 @@ pub mod maintenance;
 pub mod metrics;
 pub mod projection;
 pub mod schema;
+pub mod search;
 pub mod snapshot;
 pub mod switch;
 
@@ -84,6 +91,7 @@ pub use projection::{
     ProjectionError, SpecError, Valuation, ValuationKind,
 };
 pub use schema::SCHEMA_VERSION;
+pub use search::{EventFilter, EventPage};
 pub use snapshot::{
     FallbackReason, RestorePath, Restored, SNAPSHOT_FORMAT, SNAPSHOT_KEEP, SnapshotMeta,
 };

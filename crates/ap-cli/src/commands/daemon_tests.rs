@@ -150,6 +150,89 @@ fn every_order_request_is_recorded_under_the_client_that_sent_it() {
     }
 }
 
+/// M-02: the history is read page by page, as the ledger has it. That does not wait
+/// for the trading loop, and the trading loop does not wait for it.
+#[test]
+fn the_history_is_read_beside_the_trading_loop() {
+    let rig = Rig::new("audit-query");
+    rig.mark("60000");
+    rig.trade("buy", "market", "0.01", None);
+    rig.core.tick_once(later(now_ms(), 300));
+    let ask = |params: Value| rig.core.handle(Client::App, "audit.query", params);
+
+    let stored = {
+        let service = rig.core.lock_service().unwrap();
+        service.store().read_range(1, 1_000).unwrap()
+    };
+    let (whole, answered_in_time) = std::thread::scope(|scope| {
+        let held = rig.core.lock_service().unwrap();
+        let asked = scope.spawn(|| ask(json!({ "limit": 200 })));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !asked.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let in_time = asked.is_finished();
+        drop(held);
+        (asked.join().unwrap().unwrap(), in_time)
+    });
+    assert!(answered_in_time, "it waited for the trading loop");
+    let events = whole["events"].as_array().unwrap();
+    assert!(stored.len() > 5, "{whole}");
+    assert_eq!(events.len(), stored.len(), "{whole}");
+    for (event, stored) in events.iter().zip(&stored) {
+        assert_eq!(event["seq"], stored.seq);
+        let book = stored.entry.event.book().map(|book| book.to_string());
+        assert_eq!(event["book"], json!(book), "{event}");
+        assert_eq!(event["entry"], json!(stored.entry));
+    }
+    let head = stored.len();
+    assert_eq!(
+        (&whole["nextSeq"], &whole["headSeq"]),
+        (&Value::Null, &json!(head))
+    );
+
+    let (mut found, mut from) = (Vec::new(), json!(1));
+    while !from.is_null() {
+        let page = ask(json!({ "fromSeq": from, "limit": 2 })).unwrap();
+        found.extend(page["events"].as_array().unwrap().iter().cloned());
+        from = page["nextSeq"].clone();
+    }
+    assert_eq!(&found, events, "the pages are the whole");
+
+    let fill = stored
+        .iter()
+        .find(|it| it.entry.event.kind() == "ORDER_FILLED")
+        .expect("the order filled");
+    let mut filters = json!({
+        "kind": "ORDER_FILLED", "actor": fill.entry.actor.kind(),
+        "client": fill.entry.caller_client, "book": "MANUAL",
+    });
+    let found = ask(filters.clone()).unwrap();
+    let place = usize::try_from(fill.seq).unwrap() - 1;
+    assert_eq!(found["events"], json!([events[place]]));
+    filters["client"] = json!("mcp:hermes");
+    let found = ask(filters).unwrap();
+    assert_eq!(found["events"], json!([]));
+
+    // A filter that means nothing is refused. An empty answer would say that there is
+    // no such entry.
+    for (params, hint) in [
+        (json!({ "kind": "FILLED" }), "ORDER_FILLED"),
+        (json!({ "actor": "ENGINE" }), "SYSTEM"),
+        (json!({ "book": "BOT" }), "BOT:<ulid>"),
+        (json!({ "limit": 0 }), "200"),
+        (json!({ "limit": 201 }), "200"),
+        (json!({ "fromSeq": 5, "toSeq": 4 }), "toSeq"),
+        (json!({ "since": 5 }), "since"),
+    ] {
+        let refused = ask(params.clone()).unwrap_err();
+        assert_eq!(refused.code, ipc::INVALID_PARAMS, "{params}: {refused:?}");
+        assert!(refused.message.contains(hint), "{params}: {refused:?}");
+    }
+    let (written, _) = written_after(&rig.core, head as u64);
+    assert_eq!(written, [], "reading writes nothing");
+}
+
 /// T-04: the daemon places a bot's stop on its own account. A request that
 /// arrives between the tick and the stop must not be named as its author.
 #[test]
