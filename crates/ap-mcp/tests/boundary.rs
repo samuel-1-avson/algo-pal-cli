@@ -102,8 +102,12 @@ async fn the_protocol_versions_are_fixed() {
             env!("CARGO_PKG_VERSION"),
             "{greeting}"
         );
-        // Tools, and nothing else that this server cannot do.
-        assert_eq!(result["capabilities"], json!({ "tools": {} }), "{greeting}");
+        // Tools and resources, and nothing else that this server cannot do.
+        assert_eq!(
+            result["capabilities"],
+            json!({ "resources": {}, "tools": {} }),
+            "{greeting}"
+        );
     }
 }
 
@@ -249,8 +253,9 @@ async fn a_request_that_fits_no_tool_does_not_reach_the_daemon() {
         assert!(answer.to_string().len() < 500, "{answer}");
     }
     for method in [
-        "resources/list",
         "prompts/list",
+        "resources/subscribe",
+        "resources/unsubscribe",
         "system.health",
         "order.preview",
     ] {

@@ -1,0 +1,22 @@
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "resourceTemplates": [
+      {
+        "description": "One strategy of the built-in registry: the same fields as the tool `strategy_get`, as JSON. Write the `id` of the strategy in place of `{id}`.",
+        "mimeType": "application/json",
+        "name": "strategy",
+        "title": "One built-in strategy",
+        "uriTemplate": "algopal://strategies/{id}"
+      },
+      {
+        "description": "The closed price bars of a symbol that are stored on this computer: the same fields and the same pages as the tool `market_bars`, as JSON. Write the symbol in place of `{symbol}`, for example `BTC%2FUSD` or `BTC/USD`, and the timeframe in place of `{timeframe}`. Query: `venue`, `start`, `end`, `limit` and `cursor` as in `market_bars`. Without `start` the page is the newest `limit` bars before `end` and `next_cursor` is null; with `start`, follow `next_cursor` until it is null.",
+        "mimeType": "application/json",
+        "name": "market-candles",
+        "title": "Stored price bars",
+        "uriTemplate": "algopal://market/{symbol}/{timeframe}/candles"
+      }
+    ]
+  }
+}

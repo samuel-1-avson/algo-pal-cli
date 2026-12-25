@@ -1,0 +1,43 @@
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "resources": [
+      {
+        "description": "How the daemon is: the same fields as the tool `daemon_health`, as JSON. It reads and changes nothing.",
+        "mimeType": "application/json",
+        "name": "daemon-health",
+        "title": "Health of the daemon",
+        "uri": "algopal://health"
+      },
+      {
+        "description": "The paper account with its positions, open orders and fills: the same fields as the tool `portfolio_state`, as JSON. Query: `limit` (1 to 200, default 50), the most rows of each list.",
+        "mimeType": "application/json",
+        "name": "portfolio",
+        "title": "Paper account",
+        "uri": "algopal://portfolio"
+      },
+      {
+        "description": "The open positions of the paper account: the `positions` part of `portfolio_state`, as JSON, `{ \"total\", \"rows\" }`. Query: `limit` (1 to 200, default 50), the most rows.",
+        "mimeType": "application/json",
+        "name": "positions",
+        "title": "Open positions",
+        "uri": "algopal://positions"
+      },
+      {
+        "description": "The orders of the paper account that are still working: the `openOrders` part of `portfolio_state`, as JSON, `{ \"total\", \"rows\" }`. Query: `limit` (1 to 200, default 50), the most rows.",
+        "mimeType": "application/json",
+        "name": "orders-open",
+        "title": "Open orders",
+        "uri": "algopal://orders/open"
+      },
+      {
+        "description": "The newest entries of the ledger, oldest first within a page, as the tool `audit_query` shows them. Query: `limit` (1 to 200, default 50); `actor`, `caller_client`, `event_type` and `book` as in `audit_query`, only entries that match; `cursor`, the `next_cursor` of the page before, for older entries. Without `cursor` the page is the newest; follow `next_cursor` until it is null.",
+        "mimeType": "application/json",
+        "name": "audit-tail",
+        "title": "Newest entries of the ledger",
+        "uri": "algopal://audit/tail"
+      }
+    ]
+  }
+}

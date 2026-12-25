@@ -63,7 +63,7 @@ const HEALTH_FIELDS: [&str; 20] = [
 ];
 
 /// What of an open position a host sees.
-const POSITION_FIELDS: [&str; 14] = [
+pub(crate) const POSITION_FIELDS: [&str; 14] = [
     "book",
     "symbol",
     "side",
@@ -81,7 +81,7 @@ const POSITION_FIELDS: [&str; 14] = [
 ];
 
 /// What of an order a host sees.
-const ORDER_FIELDS: [&str; 17] = [
+pub(crate) const ORDER_FIELDS: [&str; 17] = [
     "orderId",
     "intentId",
     "book",
@@ -539,14 +539,19 @@ impl Tool {
 }
 
 /// The daemon, asked with the key of one client and with no other.
-struct Daemon<'a> {
+pub(crate) struct Daemon<'a> {
     endpoint: &'a Endpoint,
     client: McpClient,
 }
 
-impl Daemon<'_> {
+impl<'a> Daemon<'a> {
+    /// The daemon at `endpoint`, asked as `client`.
+    pub(crate) const fn new(endpoint: &'a Endpoint, client: McpClient) -> Self {
+        Self { endpoint, client }
+    }
+
     /// The document that the daemon answers with.
-    async fn ask(&self, method: &str, params: Value) -> Result<JsonObject, Failure> {
+    pub(crate) async fn ask(&self, method: &str, params: Value) -> Result<JsonObject, Failure> {
         let call = ipc::call_as(self.endpoint, Client::Mcp(self.client), method, params);
         let answer = tokio::time::timeout(PATIENCE, call).await.map_err(|_| {
             Failure::new(
@@ -568,7 +573,7 @@ impl Daemon<'_> {
     }
 
     /// At most `rows` rows of a list of the account, each with `fields`.
-    async fn list(
+    pub(crate) async fn list(
         &self,
         method: &str,
         key: &str,

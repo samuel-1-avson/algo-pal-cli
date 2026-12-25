@@ -91,7 +91,8 @@ fn every_event() -> Vec<Value> {
     serde_json::from_str(recorded).unwrap()
 }
 
-/// A ledger with [`every_event`], as `audit.query` answers. It does not filter.
+/// A ledger with [`every_event`], as `audit.query` answers. It does not filter on the
+/// fields of an entry, and the page ends at `toSeq`.
 fn history(params: &Value) -> Value {
     let rows: Vec<Value> = (1_u64..)
         .zip(every_event())
@@ -109,11 +110,15 @@ fn history(params: &Value) -> Value {
         .collect();
     let first = params["fromSeq"].as_u64().unwrap();
     let limit = params["limit"].as_u64().unwrap();
+    let last = params
+        .get("toSeq")
+        .and_then(Value::as_u64)
+        .unwrap_or(u64::MAX);
     let head = rows.len() as u64;
     let next = first + limit;
     let page = rows.into_iter().filter(|row| {
         let seq = row["seq"].as_u64().unwrap();
-        (first..next).contains(&seq)
+        (first..next).contains(&seq) && seq <= last
     });
     json!({
         "events": page.collect::<Vec<Value>>(),
@@ -1467,4 +1472,446 @@ async fn bad_study_arguments_do_not_reach_the_daemon() {
     ];
     refused(&mut host, wrong).await;
     assert_eq!(daemon.asked(), [], "nobody asked the daemon");
+}
+
+/// The request of the list of the resources, or of the page after `cursor`.
+fn resources_list(cursor: Option<&str>) -> Value {
+    cursor.map_or_else(
+        || json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }),
+        |cursor| {
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "resources/list",
+                "params": { "cursor": cursor },
+            })
+        },
+    )
+}
+
+/// The request of the list of the templates of the resources, or of the page after
+/// `cursor`.
+fn resource_templates(cursor: Option<&str>) -> Value {
+    cursor.map_or_else(
+        || json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/templates/list" }),
+        |cursor| {
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "resources/templates/list",
+                "params": { "cursor": cursor },
+            })
+        },
+    )
+}
+
+/// The request of one reading of the resource at `uri`.
+fn reading(uri: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": { "uri": uri },
+    })
+}
+
+/// The JSON document of a reading that worked, checked against the `uri` of it.
+fn document(uri: &str, answer: &Value) -> Value {
+    assert!(answer.get("error").is_none(), "{answer}");
+    let contents = answer["result"]["contents"].as_array().unwrap();
+    assert_eq!(contents.len(), 1, "{answer}");
+    assert_eq!(contents[0]["uri"], uri, "{answer}");
+    assert_eq!(contents[0]["mimeType"], "application/json", "{answer}");
+    serde_json::from_str(contents[0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// The code and the words of an error of the protocol.
+fn protocol_error(answer: &Value) -> (i64, &str) {
+    let error = &answer["error"];
+    assert!(answer.get("result").is_none(), "{answer}");
+    (
+        error["code"].as_i64().unwrap(),
+        error["message"].as_str().unwrap(),
+    )
+}
+
+/// M-02: the resources and their templates are the recorded lists on each version of
+/// the protocol, and each list is given in one page.
+#[tokio::test]
+async fn the_resources_and_their_templates_are_the_recorded_lists() {
+    let listed: Value =
+        serde_json::from_str(include_str!("golden/resources_list.response.json")).unwrap();
+    let templated: Value =
+        serde_json::from_str(include_str!("golden/resource_templates_list.response.json")).unwrap();
+    for version in ["2025-06-18", "2025-11-25"] {
+        let mut host = Host::greeted(endpoint("resource-lists"), version).await;
+        assert_eq!(host.ask(resources_list(None)).await, listed, "{version}");
+        assert_eq!(
+            host.ask(resource_templates(None)).await,
+            templated,
+            "{version}"
+        );
+        for (request, said) in [
+            (
+                resources_list(Some("2")),
+                "the list of resources has one page",
+            ),
+            (
+                resource_templates(Some("2")),
+                "the list of resource templates has one page",
+            ),
+        ] {
+            let answer = host.ask(request).await;
+            let (code, message) = protocol_error(&answer);
+            assert_eq!(code, -32602, "{version}: {answer}");
+            assert_eq!(message, said, "{version}: {answer}");
+        }
+    }
+}
+
+/// M-02: a reading gives the document of the tool of the same data, field for field.
+#[tokio::test]
+async fn a_reading_gives_the_document_of_the_tool_of_the_same_data() {
+    let address = endpoint("resource-same");
+    Daemon::start(&address, working);
+    let mut host = Host::greeted(address, VERSION).await;
+
+    let answer = host.call("daemon_health", json!({})).await;
+    let health = data(&answer).clone();
+    let answer = host.ask(reading("algopal://health")).await;
+    assert_eq!(document("algopal://health", &answer), health);
+
+    for (arguments, uri) in [
+        (json!({}), "algopal://portfolio"),
+        (json!({ "limit": 3 }), "algopal://portfolio?limit=3"),
+    ] {
+        let answer = host.call("portfolio_state", arguments).await;
+        let tool = data(&answer).clone();
+        let answer = host.ask(reading(uri)).await;
+        assert_eq!(document(uri, &answer), tool, "{uri}");
+    }
+
+    let answer = host.call("portfolio_state", json!({ "limit": 4 })).await;
+    let account = data(&answer).clone();
+    for (uri, part) in [
+        ("algopal://positions?limit=4", "positions"),
+        ("algopal://orders/open?limit=4", "openOrders"),
+    ] {
+        let answer = host.ask(reading(uri)).await;
+        assert_eq!(document(uri, &answer), account[part], "{uri}");
+    }
+
+    let answer = host
+        .call("strategy_get", json!({ "id": "ema_crossover" }))
+        .await;
+    let strategy = data(&answer).clone();
+    let uri = "algopal://strategies/ema_crossover";
+    let answer = host.ask(reading(uri)).await;
+    assert_eq!(document(uri, &answer), strategy);
+
+    let arguments = json!({ "symbol": "BTC/USD", "timeframe": "1h", "limit": 4 });
+    let answer = host.call("market_bars", arguments).await;
+    let bars = data(&answer).clone();
+    let uri = "algopal://market/BTC%2FUSD/1h/candles?limit=4";
+    let answer = host.ask(reading(uri)).await;
+    assert_eq!(document(uri, &answer), bars);
+}
+
+/// M-02: the candles of a resource go page by page with the cursors of `market_bars`,
+/// and a cursor of either works in the other.
+#[tokio::test]
+async fn the_candles_of_a_resource_have_the_cursors_of_market_bars() {
+    let address = endpoint("resource-candles");
+    Daemon::start(&address, working);
+    let mut host = Host::greeted(address, VERSION).await;
+    let first = "algopal://market/BTC/USD/1h/candles?limit=2&start=2026-01-01T01:00:00%2B01:00";
+    let answer = host.ask(reading(first)).await;
+    let one = document(first, &answer);
+    assert_eq!(one["bars"].as_array().unwrap().len(), 2, "{one}");
+    let cursor = one["next_cursor"].as_str().unwrap().to_owned();
+    let start = "2026-01-01T01:00:00+01:00";
+
+    // The cursor of the resource in the tool.
+    let second = format!("{first}&cursor={cursor}");
+    let answer = host.ask(reading(&second)).await;
+    let two = document(&second, &answer);
+    assert!(two["next_cursor"].is_string(), "{two}");
+    let answer = host
+        .call(
+            "market_bars",
+            json!({
+                "symbol": "BTC/USD", "timeframe": "1h", "limit": 2, "start": start,
+                "cursor": cursor,
+            }),
+        )
+        .await;
+    assert_eq!(&two, data(&answer));
+
+    // The cursor of the tool in the resource.
+    let cursor = two["next_cursor"].as_str().unwrap().to_owned();
+    let third = format!("{first}&cursor={cursor}");
+    let answer = host
+        .call(
+            "market_bars",
+            json!({
+                "symbol": "BTC/USD", "timeframe": "1h", "limit": 2, "start": start,
+                "cursor": cursor,
+            }),
+        )
+        .await;
+    let tool = data(&answer).clone();
+    let answer = host.ask(reading(&third)).await;
+    assert_eq!(document(&third, &answer), tool);
+
+    // A cursor of another question is not this one.
+    let answer = host
+        .ask(reading(&format!("{first}&cursor=1-0000000000000000")))
+        .await;
+    let (code, message) = protocol_error(&answer);
+    assert_eq!(code, -32602, "{answer}");
+    assert!(message.contains("does not belong"), "{message}");
+}
+
+/// M-02: the tail of the ledger goes back from its newest entry, page by page, and every
+/// entry is on exactly one page.
+#[tokio::test]
+async fn the_tail_goes_back_through_the_ledger_page_by_page() {
+    let address = endpoint("resource-tail");
+    let daemon = Daemon::start(&address, working);
+    let mut host = Host::greeted(address, VERSION).await;
+    let rows = u64::try_from(every_event().len()).unwrap();
+    let mut uri = "algopal://audit/tail?limit=4".to_owned();
+    let (mut pages, mut seen) = (Vec::new(), Vec::new());
+    loop {
+        let answer = host.ask(reading(&uri)).await;
+        let page = document(&uri, &answer);
+        assert_eq!(page["headSeq"], json!(rows), "{page}");
+        let seqs: Vec<u64> = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["seq"].as_u64().unwrap())
+            .collect();
+        assert!(!seqs.is_empty(), "{page}");
+        assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]), "{seqs:?}");
+        seen.extend(seqs.iter().copied());
+        if let Some(cursor) = page["next_cursor"].as_str() {
+            uri = format!("algopal://audit/tail?limit=4&cursor={cursor}");
+        } else {
+            pages.push(seqs);
+            break;
+        }
+        pages.push(seqs);
+        assert!(pages.len() <= 20, "the walk ends");
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, (1..=rows).collect::<Vec<u64>>(), "every entry once");
+    assert_eq!(pages[0][0], rows - 3, "the newest page is the last four");
+
+    let asked = daemon.asked();
+    assert_eq!(asked.len(), pages.len() * 2, "{asked:#?}");
+    for (at, seqs) in pages.iter().enumerate() {
+        assert_eq!(
+            asked[at * 2],
+            (
+                "audit.query".to_owned(),
+                json!({ "fromSeq": 1, "limit": 1 })
+            ),
+            "the newest entry first"
+        );
+        assert_eq!(
+            asked[at * 2 + 1],
+            (
+                "audit.query".to_owned(),
+                json!({
+                    "fromSeq": seqs.first().unwrap(),
+                    "toSeq": seqs.last().unwrap(),
+                    "limit": 4,
+                }),
+            ),
+            "page {at}"
+        );
+    }
+
+    // Only the entries that match the filters, and the page still ends at the newest.
+    let filtered = "algopal://audit/tail?limit=5&actor=BOT&caller_client=mcp%3Ahermes\
+                    &event_type=ORDER_FILLED&book=BOT%3A01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let answer = host.ask(reading(filtered)).await;
+    let page = document(filtered, &answer);
+    assert_eq!(page["entries"].as_array().unwrap().len(), 5, "{page}");
+    assert_eq!(page["headSeq"], json!(rows), "{page}");
+    let asked = daemon.asked();
+    assert_eq!(asked.len(), 2, "{asked:#?}");
+    assert_eq!(asked[0].1, json!({ "fromSeq": 1, "limit": 1 }));
+    assert_eq!(
+        asked[1].1,
+        json!({
+            "fromSeq": rows - 4, "toSeq": rows, "actor": "BOT", "client": "mcp:hermes",
+            "kind": "ORDER_FILLED", "book": "BOT:01ARZ3NDEKTSV4RRFFQ69G5FAV", "limit": 5,
+        })
+    );
+
+    // An empty ledger has a page and no cursor.
+    let empty = endpoint("resource-tail-empty");
+    Daemon::start(&empty, |_, _| Ok(json!({ "events": [], "headSeq": 0 })));
+    let mut blank = Host::greeted(empty, VERSION).await;
+    let uri = "algopal://audit/tail";
+    let answer = blank.ask(reading(uri)).await;
+    let page = document(uri, &answer);
+    assert_eq!(
+        page,
+        json!({ "entries": [], "headSeq": 0, "next_cursor": null })
+    );
+
+    // A cursor of a longer ledger does not belong to this one.
+    let answer = host.ask(reading("algopal://audit/tail?limit=4")).await;
+    let cursor = document("algopal://audit/tail?limit=4", &answer)["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uri = format!("algopal://audit/tail?limit=4&cursor={cursor}");
+    let answer = blank.ask(reading(&uri)).await;
+    let (code, message) = protocol_error(&answer);
+    assert_eq!(code, -32602, "{answer}");
+    assert!(message.contains("does not belong"), "{message}");
+}
+
+/// M-02: a URI without a resource, and a query that does not fit, are refused before
+/// the daemon is asked.
+#[tokio::test]
+async fn a_uri_without_a_resource_or_with_a_query_that_does_not_fit_is_refused() {
+    let address = endpoint("resource-refused");
+    let daemon = Daemon::start(&address, working);
+    let mut host = Host::greeted(address, VERSION).await;
+    for uri in [
+        "algopal://nope",
+        "algopal://",
+        "algopal://market",
+        "algopal://positions/2",
+        "algopal://health/summary",
+        "algopal://market/BTC/USD",
+        "https://example.com/health",
+        "file:///c:/algopal/health",
+    ] {
+        let answer = host.ask(reading(uri)).await;
+        let (code, message) = protocol_error(&answer);
+        assert_eq!(code, -32002, "{uri}: {answer}");
+        assert!(message.contains("there is no resource"), "{uri}: {message}");
+    }
+    for (uri, said) in [
+        (
+            "algopal://positions?limit=0",
+            "`limit` has to be a whole number from 1 to 200",
+        ),
+        (
+            "algopal://orders/open?limit=201",
+            "`limit` has to be a whole number from 1 to 200",
+        ),
+        (
+            "algopal://portfolio?cursor=7-0000000000000000",
+            "there is no query parameter `cursor`",
+        ),
+        (
+            "algopal://health?limit=1",
+            "there is no query parameter `limit`",
+        ),
+        (
+            "algopal://audit/tail?book=NOPE",
+            "`book` has to be MANUAL, or BOT: and the id of a bot",
+        ),
+        (
+            "algopal://audit/tail?actor=SOMEONE",
+            "`actor` has to be one of",
+        ),
+        (
+            "algopal://audit/tail?from_seq=1",
+            "there is no query parameter `from_seq`",
+        ),
+        (
+            "algopal://audit/tail?limit=4&limit=5",
+            "`limit` is given twice in the query",
+        ),
+        (
+            "algopal://audit/tail?from_seq",
+            "`from_seq` in the query of the URI has no value",
+        ),
+        ("algopal://strategies/unknown", "`id` has to be one of"),
+        ("algopal://strategies/", "`id` has to be one of"),
+        (
+            "algopal://market/BTC%2FUSD/1h/candles?venue=NOPE",
+            "`venue` has to be one of",
+        ),
+        (
+            "algopal://market/BTC%2FUSD/nope/candles",
+            "`timeframe` has to be one of",
+        ),
+        (
+            "algopal://market/BTC%2FUSD/1h/candles?start=yesterday",
+            "`start` has to be a date and time",
+        ),
+        (
+            "algopal://market/BTC%2FUSD/1h/candles?symbol=ETH",
+            "there is no query parameter `symbol`",
+        ),
+        (
+            "algopal://market/BTC%2GUSD/1h/candles",
+            "not percent-encoded properly",
+        ),
+    ] {
+        let answer = host.ask(reading(uri)).await;
+        let (code, message) = protocol_error(&answer);
+        assert_eq!(code, -32602, "{uri}: {answer}");
+        assert!(message.contains(said), "{uri}: {message}");
+    }
+    assert_eq!(daemon.asked(), [], "nobody asked the daemon");
+}
+
+/// M-02: a reading fails closed with the words of the failure and without a path, an
+/// answer over one mebibyte is refused, and the connection goes on after either.
+#[tokio::test]
+async fn a_reading_that_fails_closed_leaks_nothing() {
+    let nobody = endpoint("resource-nobody");
+    let mut host = Host::greeted(nobody, VERSION).await;
+    let answer = host.ask(reading("algopal://health")).await;
+    let (code, message) = protocol_error(&answer);
+    assert_eq!(code, -32603, "{answer}");
+    assert!(message.starts_with("DAEMON_UNAVAILABLE: "), "{message}");
+    assert!(!message.contains("resource-nobody"), "{message}");
+    let listed = host.ask(resources_list(None)).await;
+    assert!(listed["result"]["resources"].is_array(), "{listed}");
+
+    let shut = endpoint("resource-shut");
+    let listener = ipc::bind(&shut).unwrap();
+    tokio::spawn(listener.run(Arc::new(Daemon {
+        asked: Mutex::new(Vec::new()),
+        answer: working,
+    })));
+    let mut host = Host::greeted(shut, VERSION).await;
+    for uri in [
+        "algopal://health",
+        "algopal://portfolio",
+        "algopal://positions",
+        "algopal://orders/open",
+        "algopal://audit/tail",
+        "algopal://strategies/ema_crossover",
+        "algopal://market/BTC%2FUSD/1h/candles",
+    ] {
+        let answer = host.ask(reading(uri)).await;
+        let (code, message) = protocol_error(&answer);
+        assert_eq!(code, -32603, "{uri}: {answer}");
+        assert!(message.starts_with("FORBIDDEN_TIER: "), "{uri}: {message}");
+        assert!(!message.contains("someone"), "{uri}: {message}");
+    }
+    let listed = host.ask(resources_list(None)).await;
+    assert!(listed["result"]["resources"].is_array(), "{listed}");
+
+    let huge = endpoint("resource-huge");
+    Daemon::start(&huge, |method, params| {
+        if method == "system.health" {
+            return Ok(json!({ "ok": true, "version": "x".repeat(1_100_000) }));
+        }
+        working(method, params)
+    });
+    let mut host = Host::greeted(huge, VERSION).await;
+    let answer = host.ask(reading("algopal://health")).await;
+    let (code, message) = protocol_error(&answer);
+    assert_eq!(code, -32602, "{code}: {message}");
+    assert!(message.starts_with("VALIDATION_ERROR: "), "{message}");
+    assert!(message.contains("1048576"), "{message}");
+    assert!(answer.to_string().len() < 1024, "the answer is short");
+    let listed = host.ask(resources_list(None)).await;
+    assert!(listed["result"]["resources"].is_array(), "{listed}");
 }

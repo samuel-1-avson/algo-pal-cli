@@ -805,6 +805,160 @@ fn the_market_is_what_is_stored(sandbox: &Sandbox, host: &mut Host) -> [Value; 2
     [quote, newest]
 }
 
+/// The JSON document of one reading of the resource at `uri`, checked against
+/// `resources/read`.
+fn resource(host: &mut Host, uri: &str) -> Value {
+    let answer = host.ask("resources/read", &json!({ "uri": uri }));
+    assert!(answer.get("error").is_none(), "{uri}: {answer}");
+    let contents = answer["result"]["contents"].as_array().unwrap();
+    assert_eq!(contents.len(), 1, "{uri}: {answer}");
+    assert_eq!(contents[0]["uri"], uri, "{answer}");
+    assert_eq!(contents[0]["mimeType"], "application/json", "{answer}");
+    serde_json::from_str(contents[0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// M-02: what a host reads by a resource URI is what the tools give, the tail goes
+/// back from the newest entry of the ledger page by page, and reading leaves no trace.
+fn the_resources_are_what_the_tools_give(
+    sandbox: &Sandbox,
+    host: &mut Host,
+    account: &Value,
+) -> Vec<Value> {
+    let listed = host.ask("resources/list", &json!({}));
+    let listed = listed["result"]["resources"].as_array().unwrap();
+    let uris: Vec<&str> = listed
+        .iter()
+        .map(|resource| resource["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris,
+        [
+            "algopal://health",
+            "algopal://portfolio",
+            "algopal://positions",
+            "algopal://orders/open",
+            "algopal://audit/tail",
+        ],
+        "{listed:?}"
+    );
+    let templated = host.ask("resources/templates/list", &json!({}));
+    let templated = templated["result"]["resourceTemplates"].as_array().unwrap();
+    let template_uris: Vec<&str> = templated
+        .iter()
+        .map(|template| template["uriTemplate"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        template_uris,
+        [
+            "algopal://strategies/{id}",
+            "algopal://market/{symbol}/{timeframe}/candles",
+        ],
+        "{templated:?}"
+    );
+
+    let health = host.data("daemon_health", &json!({}));
+    let (mut read, mut shown) = (resource(host, "algopal://health"), health.clone());
+    assert!(read["uptimeMs"].is_u64(), "{read}");
+    for health in [&mut read, &mut shown] {
+        let fields = health.as_object_mut().unwrap();
+        fields.remove("uptimeMs");
+        fields.remove("heartbeatAt");
+    }
+    assert_eq!(read, shown);
+    assert_eq!(resource(host, "algopal://portfolio"), *account);
+    assert_eq!(
+        resource(host, "algopal://positions?limit=2"),
+        account["positions"]
+    );
+    assert_eq!(
+        resource(host, "algopal://orders/open?limit=2"),
+        account["openOrders"]
+    );
+    let strategy = host.data("strategy_get", &json!({ "id": "ema_crossover" }));
+    assert_eq!(
+        resource(host, "algopal://strategies/ema_crossover"),
+        strategy
+    );
+
+    let (one, two) = the_candles_resource_pages_like_market_bars(host);
+    the_audit_tail_walks_the_ledger(sandbox, host);
+
+    // Reading leaves no trace in the ledger.
+    let reader = "algopal://audit/tail?limit=5&caller_client=mcp%3Ahermes";
+    let page = resource(host, reader);
+    assert_eq!(page["entries"], json!([]), "reading leaves no trace");
+
+    vec![health, strategy, one, two]
+}
+
+/// The bars resource pages with the cursors of `market_bars` and gives the same pages.
+fn the_candles_resource_pages_like_market_bars(host: &mut Host) -> (Value, Value) {
+    let start = "2026-01-01T00:00:00Z";
+    let first = format!("algopal://market/BTC%2FUSD/1h/candles?limit=2&start={start}");
+    let one = resource(host, &first);
+    let ask = json!({ "symbol": "BTC/USD", "timeframe": "1h", "start": start, "limit": 2 });
+    let same_as_tool = |read: &Value, mut tool: Value| {
+        let (mut read, tool_as_of) = (read.clone(), tool["asOf"].take());
+        assert!(read["asOf"].is_u64(), "{read}");
+        assert!(tool_as_of.is_u64(), "{read}");
+        read.as_object_mut().unwrap().remove("asOf");
+        tool.as_object_mut().unwrap().remove("asOf");
+        assert_eq!(read, tool);
+        read["next_cursor"].as_str().map(str::to_owned)
+    };
+    let cursor = same_as_tool(&one, host.data("market_bars", &ask)).unwrap();
+    assert_eq!(one["bars"].as_array().unwrap().len(), 2, "{one}");
+    let second = format!("{first}&cursor={cursor}");
+    let two = resource(host, &second);
+    let mut next = ask;
+    next["cursor"] = json!(cursor);
+    assert_eq!(
+        same_as_tool(&two, host.data("market_bars", &next)),
+        two["next_cursor"].as_str().map(str::to_owned)
+    );
+    (one, two)
+}
+
+/// The audit tail resource goes back from the newest ledger entry to the oldest,
+/// and every entry matches `algopal audit tail`.
+fn the_audit_tail_walks_the_ledger(sandbox: &Sandbox, host: &mut Host) {
+    let shown = sandbox.data(&["audit", "tail", "--limit", "500"]);
+    let shown = shown["events"].as_array().unwrap();
+    let mut found = Vec::new();
+    let mut uri = "algopal://audit/tail?limit=7".to_owned();
+    loop {
+        let page = resource(host, &uri);
+        assert_eq!(page["headSeq"], shown.len(), "{page}");
+        found.extend(page["entries"].as_array().unwrap().iter().cloned());
+        match page["next_cursor"].as_str() {
+            Some(cursor) => uri = format!("algopal://audit/tail?limit=7&cursor={cursor}"),
+            None => break,
+        }
+    }
+    assert_eq!(found.len(), shown.len(), "every entry once");
+    found.sort_by_key(|entry| entry["seq"].as_u64().unwrap());
+    let rows = u64::try_from(shown.len()).unwrap();
+    let seqs: Vec<u64> = found
+        .iter()
+        .map(|entry| entry["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, (1..=rows).collect::<Vec<u64>>(), "every entry once");
+    for (entry, shown) in found.iter().zip(shown) {
+        for (name, column) in [
+            ("seq", "seq"),
+            ("at", "at"),
+            ("eventType", "kind"),
+            ("actor", "actor"),
+            ("book", "book"),
+            ("epoch", "epoch"),
+        ] {
+            assert_eq!(entry[name], shown[column], "{name}: {entry}");
+        }
+        let client = entry["callerClient"].as_str().unwrap_or("unknown");
+        assert_eq!(client, shown["client"], "{entry}");
+    }
+}
+
 /// M-02: `research_backtest` runs in memory on stored closed bars, states its
 /// assumptions, changes neither the history nor the ledger, and leaks no paths.
 fn a_backtest_runs_with_stated_assumptions(sandbox: &Sandbox, host: &mut Host) -> Value {
@@ -1035,6 +1189,7 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     a_strategy_text_gets_the_verdict_of_the_command(&sandbox, &mut host);
     let history = json!(the_history_is_that_of_the_ledger(&sandbox, &mut host));
     let market = json!(the_market_is_what_is_stored(&sandbox, &mut host));
+    let resources = the_resources_are_what_the_tools_give(&sandbox, &mut host, &account);
     let backtest = a_backtest_runs_with_stated_assumptions(&sandbox, &mut host);
     let [walk_forward, cpcv, reality_check] =
         research_studies_run_with_stated_assumptions(&sandbox, &mut host);
@@ -1055,7 +1210,10 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
         &cpcv,
         &reality_check,
         &can,
-    ] {
+    ]
+    .into_iter()
+    .chain(resources.iter())
+    {
         let answer = answer.to_string();
         assert!(!answer.contains("ledger.sqlite"), "{answer}");
         assert!(
@@ -1145,6 +1303,27 @@ fn every_tool_is_refused_after_revoke(host: &mut Host) {
         let said = result["content"][0]["text"].as_str().unwrap();
         assert!(said.starts_with("FORBIDDEN_TIER: "), "{tool}: {said}");
     }
+    for uri in [
+        "algopal://health",
+        "algopal://portfolio",
+        "algopal://positions",
+        "algopal://orders/open",
+        "algopal://audit/tail",
+        "algopal://strategies/ema_crossover",
+        "algopal://market/BTC%2FUSD/1h/candles",
+    ] {
+        let answer = host.ask("resources/read", &json!({ "uri": uri }));
+        let said = answer["error"]["message"].as_str().unwrap_or("");
+        assert_eq!(answer["error"]["code"], -32603, "{uri}: {answer}");
+        assert!(said.starts_with("FORBIDDEN_TIER: "), "{uri}: {said}");
+    }
+    // The lists say only what this server has, and need no daemon.
+    let listed = host.ask("resources/list", &json!({}));
+    assert_eq!(
+        listed["result"]["resources"].as_array().unwrap().len(),
+        5,
+        "{listed}"
+    );
 }
 
 /// A server without a daemon, and one whose client is shut out, say so for each call.

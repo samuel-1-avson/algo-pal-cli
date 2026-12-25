@@ -543,10 +543,15 @@ Nobody has access until you give it:
 3. Start the daemon as always. The host does not start it.
 
 The host then has the tools that [COMMANDS.md](../COMMANDS.md#mcp-tools-and-plugin-kinds)
-lists. They give the health of the daemon, the paper account with its positions, orders
-and fills, the risk limits, and the built-in strategies, and they check and explain a
-strategy that the host sends as text. They read and change nothing. What the host does with
-the answers is not up to Algo Pal: see [PRIVACY.md](../PRIVACY.md).
+lists. They give the health of the daemon, the last recorded price of a symbol, the
+stored bars, the paper account with its positions, orders and fills, the history in the
+ledger, the risk limits, and the built-in strategies; they check and explain a strategy
+that the host sends as text; and they run bounded in-memory historical backtests,
+walk-forward validation, CPCV and reality checks of a built-in strategy. It can also
+read resources under `algopal://`: the health, the paper account, the newest entries of
+the ledger, one strategy, and stored price bars page by page. Tools and resources read
+and change nothing. What the host does with the answers is not up to Algo Pal: see
+[PRIVACY.md](../PRIVACY.md).
 
 **An update can bring more tools that read, and every client that you let in before can use
 them.** Look at `algopal mcp clients list` after an update, and take the access of a client

@@ -74,6 +74,8 @@ The path of the ledger and the number of the account are not in it. Neither are 
 
 The program can also send the text of a strategy to have it checked or explained. That text stays in the memory of `mcp serve`: it is not stored, not written to a log, and not sent to the daemon. No tool reads the strategy files on your disk.
 
+The same data can also be read by an address under `algopal://` that the host asks for as a resource: the health, the paper account with its positions and open orders, the newest entries of the ledger, one strategy, and stored price bars. A resource asks the daemon in the same way as the tool of that data.
+
 An update can bring more tools that read, and a program that you let in before can use them. `algopal mcp clients list` shows who has access.
 
 ## What Algo Pal stores locally

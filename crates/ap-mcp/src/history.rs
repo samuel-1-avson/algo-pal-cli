@@ -170,12 +170,7 @@ pub fn question(page: &Page, arguments: &JsonObject) -> Result<AuditQueryParams,
     if last.is_some_and(|last| last < first) {
         return Err(Failure::invalid("`to_seq` has to be at least `from_seq`"));
     }
-    let book = text("book");
-    if book.is_some_and(|book| book.parse::<BookId>().is_err()) {
-        return Err(Failure::invalid(
-            "`book` has to be MANUAL, or BOT: and the id of a bot",
-        ));
-    }
+    let book = book(arguments)?;
     // A position is a `seq`.
     let from = if arguments.contains_key("cursor") {
         if page.first < first || last.is_some_and(|last| page.first > last) {
@@ -191,9 +186,20 @@ pub fn question(page: &Page, arguments: &JsonObject) -> Result<AuditQueryParams,
         actor: text("actor").map(str::to_owned),
         client: text("caller_client").map(str::to_owned),
         kind: text("event_type").map(str::to_owned),
-        book: book.map(str::to_owned),
+        book,
         limit: usize::try_from(page.rows).ok(),
     })
+}
+
+/// The `book` argument of checked arguments, read as a [`BookId`].
+pub fn book(arguments: &JsonObject) -> Result<Option<String>, Failure> {
+    let book = arguments.get("book").and_then(Value::as_str);
+    if book.is_some_and(|book| book.parse::<BookId>().is_err()) {
+        return Err(Failure::invalid(
+            "`book` has to be MANUAL, or BOT: and the id of a bot",
+        ));
+    }
+    Ok(book.map(str::to_owned))
 }
 
 /// What a host gets of the daemon's `answer`.
@@ -220,7 +226,7 @@ pub fn answer(page: &Page, answer: &JsonObject) -> Result<Value, Failure> {
 }
 
 /// One entry, without the number of the account.
-fn entry(event: &Value) -> Value {
+pub fn entry(event: &Value) -> Value {
     let stored = &event["entry"];
     json!({
         "seq": event["seq"],
