@@ -90,8 +90,8 @@ use ap_api::{
     METHOD_BOTS_CREATE, METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP,
     METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS,
     METHOD_MARK_SET, METHOD_MARKET_CANDLES, METHOD_MARKET_QUOTE, METHOD_ORDER_CANCEL,
-    METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW, METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH,
-    OrderCancelParams, SeriesView,
+    METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW, METHOD_RESEARCH_BACKTEST, METHOD_RISK_STATUS,
+    METHOD_SYSTEM_HEALTH, OrderCancelParams, SeriesView,
 };
 use ap_config::AppPaths;
 use ap_config::logging::{LoggingConfig, LoggingGuard, init_logging};
@@ -677,6 +677,7 @@ pub struct Core {
     context: LedgerContext,
     endpoint: Endpoint,
     history_root: Option<std::path::PathBuf>,
+    research: super::daemon_research::ResearchLimiter,
     started_at: Timestamp,
     health: Mutex<Health>,
     alerts: Mutex<Alerts>,
@@ -760,6 +761,7 @@ impl Core {
             context: parts.context,
             endpoint: parts.endpoint,
             history_root: parts.history_root,
+            research: super::daemon_research::ResearchLimiter::default(),
             started_at,
             health: Mutex::new(Health::default()),
             alerts: Mutex::default(),
@@ -2000,11 +2002,22 @@ impl feed::Ingest for Core {
 
 impl Handler for Core {
     fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.handle_cancellable(caller, method, params, &cancel)
+    }
+
+    fn handle_cancellable(
+        &self,
+        caller: Client,
+        method: &str,
+        params: Value,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Value, RpcError> {
         let Client::Mcp(client) = caller else {
-            return self.answer(caller, method, &params);
+            return self.answer(caller, method, &params, cancel);
         };
         let began = Instant::now();
-        let answer = self.answer(caller, method, &params);
+        let answer = self.answer(caller, method, &params, cancel);
         let status = match &answer {
             Ok(reply) => reply["outcome"].as_str().unwrap_or("ok").to_owned(),
             Err(error) => error.code.to_string(),
@@ -2025,7 +2038,13 @@ impl Handler for Core {
 
 impl Core {
     /// Does what `caller` asks for, if it may.
-    fn answer(&self, caller: Client, method: &str, params: &Value) -> Result<Value, RpcError> {
+    fn answer(
+        &self,
+        caller: Client,
+        method: &str,
+        params: &Value,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Value, RpcError> {
         // Who may call what is decided here, before any method runs (AP-023).
         let Some(access) = method_access(method, params) else {
             return Err(RpcError::method_not_found(method));
@@ -2055,6 +2074,16 @@ impl Core {
             METHOD_MARKET_CANDLES => {
                 let limits = sql_limits(&self.context.config);
                 daemon_market::candles(self.history_root.as_deref(), limits, params)
+            }
+            METHOD_RESEARCH_BACKTEST => {
+                let limits = sql_limits(&self.context.config);
+                super::daemon_research::backtest(
+                    self.history_root.as_deref(),
+                    limits,
+                    &self.research,
+                    params,
+                    cancel,
+                )
             }
             METHOD_BOTS_CREATE => Ok(self.bots_create(params)),
             METHOD_BOTS_LIST => Ok(self.bots_list()),

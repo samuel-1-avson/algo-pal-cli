@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "method": "research.backtest",
+  "params": {
+    "strategyRef": "ema_crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "start": 1767225600000,
+    "end": 1767405600000,
+    "initialCash": "100000.00",
+    "feeBps": "4.0",
+    "slippageBps": "3.0"
+  },
+  "auth": "fixture-proof"
+}

@@ -286,6 +286,105 @@
         }
       },
       {
+        "name": "research_backtest",
+        "title": "Backtest one built-in strategy",
+        "description": "Runs an in-memory historical backtest of one built-in strategy over stored closed bars in the daemon, without writing to the ledger or disk. Signals observe closed bars only and fill at the next bar's open, with the stated fee and slippage assumptions. At most 20,000 bars may be tested per run, within a 4 s compute budget (at most 2 concurrent runs and 10 per minute). Equity curves are downsampled to at most 500 points and trade lists are capped at 200 entries; totals and truncation flags are included. Built-in strategy parameters are fixed, and draft strategies (`draft:<name>`) are not enabled yet. Historical simulation is not indicative of future performance. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy_ref",
+            "symbol",
+            "timeframe",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "strategy_ref": {
+              "type": "string",
+              "maxLength": 64,
+              "examples": [
+                "ema_crossover"
+              ],
+              "description": "Built-in strategy id from `strategy_list` (for example `ema_crossover`). Draft references (`draft:<name>`) are not enabled yet."
+            },
+            "symbol": {
+              "type": "string",
+              "pattern": "^[A-Z0-9._/-]{2,24}$",
+              "examples": [
+                "BTC/USD"
+              ],
+              "description": "The market, as base and quote currency. `BTC` stands for `BTC/USD`."
+            },
+            "timeframe": {
+              "type": "string",
+              "enum": [
+                "1m",
+                "5m",
+                "15m",
+                "1h",
+                "4h",
+                "1d"
+              ],
+              "examples": [
+                "1h"
+              ],
+              "description": "Bar width of stored closed candles to simulate."
+            },
+            "start": {
+              "type": "string",
+              "format": "date-time",
+              "examples": [
+                "2026-01-01T00:00:00Z"
+              ],
+              "description": "Inclusive start of the historical window, in RFC 3339 with `Z` or an offset."
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time",
+              "examples": [
+                "2026-01-31T00:00:00Z"
+              ],
+              "description": "Inclusive end of the historical window, in RFC 3339 with `Z` or an offset. Has to be after `start` and is clamped at the current time so only closed bars are tested."
+            },
+            "initial_cash": {
+              "type": "string",
+              "maxLength": 32,
+              "default": "100000.00",
+              "examples": [
+                "100000.00"
+              ],
+              "description": "Starting cash in exact decimal text (default `100000.00`, greater than 0 and at most 1000000000000)."
+            },
+            "fee_bps": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "4.0",
+              "examples": [
+                "4.0"
+              ],
+              "description": "Taker fee per fill in basis points as decimal text (default `4.0`, between 0 and 10000)."
+            },
+            "slippage_bps": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "3.0",
+              "examples": [
+                "3.0"
+              ],
+              "description": "Adverse slippage per fill in basis points as decimal text (default `3.0`, between 0 and 10000)."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
         "name": "portfolio_state",
         "title": "The paper account",
         "description": "The paper account: equity, cash, the trading day, the result of each book, the kill switch, open positions, open orders and the newest fills. Prices and amounts are exact decimal texts in USD, `qty` is in units of the asset, and times are Unix milliseconds. `total` counts all rows of a list, and `rows` has at most `limit` of them: the newest orders and fills, oldest first, and positions by book and symbol. When `total` is larger, rows are missing. The parts are read one after the other, so a trade in between can be in some of them only. This tool reads and changes nothing.",

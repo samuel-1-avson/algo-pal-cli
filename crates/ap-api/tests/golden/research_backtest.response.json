@@ -1,0 +1,87 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "id": "BT-MJUOHS00",
+    "strategyId": "ema_crossover",
+    "strategyName": "EMA Crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "venue": "KRAKEN",
+    "candleCount": 50,
+    "startTime": 1767225600000,
+    "endTime": 1767402000000,
+    "initialCapital": "100000.00",
+    "finalEquity": 100420.5,
+    "assumptions": {
+      "bars": "closed_only",
+      "fillTiming": "next_bar_open",
+      "feeBps": "4.0",
+      "slippageBps": "3.0",
+      "riskPerTradePct": 1.0,
+      "stopLossAtrMult": 2.0,
+      "executionModel": "Signals on bar t fill at bar t+1 open; intrabar stop checks conservative low; 1x spot long-only",
+      "annualizationBasis": "8760 periods/yr (1h)",
+      "disclaimer": "Historical simulation is not indicative of future performance. Real trading involves additional liquidity, latency, and funding risks.",
+      "inMemoryOnly": true
+    },
+    "metrics": {
+      "totalReturnPct": 0.42,
+      "netPnl": 420.5,
+      "cagrPct": 76.25,
+      "benchmarkBuyHoldPct": 0.85,
+      "excessReturnPct": -0.43,
+      "sharpeRatio": 1.45,
+      "sortinoRatio": 2.1,
+      "calmarRatio": 3.2,
+      "maxDrawdownPct": 0.65,
+      "avgDrawdownPct": 0.18,
+      "profitFactor": 1.85,
+      "winRatePct": 50.0,
+      "totalTrades": 2,
+      "avgWin": 620.5,
+      "avgLoss": -200.0,
+      "expectancy": 210.25,
+      "exposurePct": 42.0,
+      "var95Pct": 0.35,
+      "expectedShortfall95Pct": 0.48
+    },
+    "equityCurve": [
+      {
+        "time": 1767225600000,
+        "equity": 100000.0,
+        "drawdownPct": 0.0,
+        "benchmark": 100000.0
+      },
+      {
+        "time": 1767402000000,
+        "equity": 100420.5,
+        "drawdownPct": 0.0,
+        "benchmark": 100850.0
+      }
+    ],
+    "equityPointsTotal": 50,
+    "equityCurveDownsampled": true,
+    "trades": [
+      {
+        "id": "BT-1",
+        "entryTime": 1767276000000,
+        "exitTime": 1767312000000,
+        "side": "LONG",
+        "entryPrice": 60018.0,
+        "exitPrice": 60650.0,
+        "qty": 1.0,
+        "grossPnl": 632.0,
+        "fees": 11.5,
+        "slippageCost": 36.0,
+        "netPnl": 620.5,
+        "returnPct": 1.05,
+        "exitReason": "SIGNAL"
+      }
+    ],
+    "tradesTotal": 2,
+    "tradesTruncated": true,
+    "generatedAt": 1767225600000
+  }
+}

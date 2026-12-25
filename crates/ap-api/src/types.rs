@@ -8,7 +8,7 @@
 //! returned by the in-process client today and by the JSON-RPC client in
 //! Phase 5.
 
-use ap_backtest::{BacktestRequest, BacktestResult};
+use ap_backtest::{BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade, EquityPoint};
 use ap_core::Price;
 use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
 use ap_core::ledger::{BookId, LedgerEntry};
@@ -72,6 +72,9 @@ pub const METHOD_MARKET_QUOTE: &str = "market.quote";
 /// Stored closed bars of one symbol, read only: [`MarketCandlesParams`] →
 /// [`MarketCandlesResponse`].
 pub const METHOD_MARKET_CANDLES: &str = "market.candles";
+/// In-memory historical backtest over stored closed bars, read only:
+/// [`ResearchBacktestParams`] → [`ResearchBacktestResponse`].
+pub const METHOD_RESEARCH_BACKTEST: &str = "research.backtest";
 
 /// Create a bot: [`BotCreateParams`] → [`BotResponse`].
 pub const METHOD_BOTS_CREATE: &str = "bots.create";
@@ -991,6 +994,109 @@ pub struct EngineControlResponse {
     /// saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+}
+
+/// Parameters of [`METHOD_RESEARCH_BACKTEST`]: an in-memory historical simulation over
+/// stored closed bars.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchBacktestParams {
+    /// Built-in strategy id (or later `draft:<name>` in `M-03`).
+    pub strategy_ref: String,
+    /// Instrument symbol, for example `BTC/USD` or `BTC`.
+    pub symbol: String,
+    /// Bar interval of the candle series.
+    pub timeframe: Timeframe,
+    /// Inclusive start of the candle window, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start: Timestamp,
+    /// Exclusive end of the candle window, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end: Timestamp,
+    /// Starting cash in quote currency (defaults to `100000.00`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_cash: Option<Decimal>,
+    /// Taker fee in basis points, applied to entry and exit (defaults to `4.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_bps: Option<Decimal>,
+    /// Adverse slippage in basis points, applied to entry and exit (defaults to `3.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slippage_bps: Option<Decimal>,
+}
+
+/// Explicit simulation assumptions returned with every [`ResearchBacktestResponse`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchBacktestAssumptions {
+    /// Bar source policy (`"closed_only"` — stored closed venue bars, never ticker-built or mixed).
+    pub bars: String,
+    /// Fill timing policy (`"next_bar_open"` — signals on bar `t` fill at bar `t+1`'s open).
+    pub fill_timing: String,
+    /// Taker fee in basis points applied on entry and exit.
+    pub fee_bps: Decimal,
+    /// Adverse slippage in basis points applied on entry and exit.
+    pub slippage_bps: Decimal,
+    /// Risk budget per trade in percent of cash (spot reference sizing).
+    pub risk_per_trade_pct: f64,
+    /// ATR multiple for the initial stop-loss.
+    pub stop_loss_atr_mult: f64,
+    /// Execution model description from `ap-backtest`.
+    pub execution_model: String,
+    /// Annualization basis used for Sharpe and Sortino.
+    pub annualization_basis: String,
+    /// Standing research disclaimer.
+    pub disclaimer: String,
+    /// Always `true`: the run ran in memory only, with no write to the ledger or disk.
+    pub in_memory_only: bool,
+}
+
+/// Result of [`METHOD_RESEARCH_BACKTEST`]: bounded report of one in-memory backtest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchBacktestResponse {
+    /// Deterministic run id (`BT-<base36>`).
+    pub id: String,
+    /// Built-in strategy id that ran.
+    pub strategy_id: StrategyId,
+    /// Display name of the strategy.
+    pub strategy_name: String,
+    /// Canonical instrument symbol.
+    pub symbol: String,
+    /// Bar interval of the replayed bars.
+    pub timeframe: Timeframe,
+    /// Single venue whose stored closed bars were replayed.
+    pub venue: ProviderId,
+    /// Number of closed bars replayed (`35..=20000`).
+    pub candle_count: usize,
+    /// Open time of the first replayed bar, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start_time: Timestamp,
+    /// Open time of the last replayed bar, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end_time: Timestamp,
+    /// Starting cash in quote currency.
+    pub initial_capital: Decimal,
+    /// Ending equity after the final mark and forced close (simulator report value).
+    pub final_equity: f64,
+    /// Stated assumptions under which the simulation ran.
+    pub assumptions: ResearchBacktestAssumptions,
+    /// Full-sample performance metrics computed over all `candle_count` bars.
+    pub metrics: BacktestMetrics,
+    /// Mark-to-market equity curve, downsampled to at most 500 points when longer.
+    pub equity_curve: Vec<EquityPoint>,
+    /// Total points in the full equity curve before downsampling (`== candle_count`).
+    pub equity_points_total: usize,
+    /// `true` when `equity_curve` was downsampled to keep the response bounded.
+    pub equity_curve_downsampled: bool,
+    /// Realized round-trip trades in close order, capped at 200.
+    pub trades: Vec<BacktestTrade>,
+    /// Total realized trades (`== metrics.total_trades`).
+    pub trades_total: usize,
+    /// `true` when `trades` was truncated to the first 200 trades.
+    pub trades_truncated: bool,
+    /// Generation instant in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub generated_at: Timestamp,
 }
 
 #[cfg(test)]

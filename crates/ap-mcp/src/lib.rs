@@ -37,6 +37,7 @@ mod failure;
 mod history;
 mod market;
 mod page;
+mod research;
 mod server;
 mod strategy_text;
 mod tools;

@@ -16,8 +16,9 @@ use std::time::Duration;
 use ap_api::ipc::{self, Client, Endpoint};
 use ap_api::{
     AccountListParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS,
-    METHOD_AUDIT_QUERY, METHOD_MARKET_CANDLES, METHOD_MARKET_QUOTE, METHOD_RISK_STATUS,
-    METHOD_SYSTEM_HEALTH, McpClient, RiskStatusResponse, StrategyDetail, StrategySummary,
+    METHOD_AUDIT_QUERY, METHOD_MARKET_CANDLES, METHOD_MARKET_QUOTE, METHOD_RESEARCH_BACKTEST,
+    METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH, McpClient, RiskStatusResponse, StrategyDetail,
+    StrategySummary,
 };
 use ap_strategy::{StrategyDefinition, StrategyId, StrategyRegistry};
 use rmcp::model::{self, JsonObject, ToolAnnotations};
@@ -28,6 +29,7 @@ use crate::failure::{Code, Failure};
 use crate::history;
 use crate::market;
 use crate::page::{self, Page};
+use crate::research;
 use crate::server::MAX_LINE_BYTES;
 use crate::strategy_text;
 
@@ -137,6 +139,8 @@ pub enum Tool {
     StrategyValidate,
     /// What a strategy that the host wrote does, in words.
     StrategyExplain,
+    /// Historical simulation of one built-in strategy in memory.
+    ResearchBacktest,
     /// The paper account with its positions, open orders and newest fills.
     PortfolioState,
     /// The limits that every order is checked against.
@@ -147,7 +151,7 @@ pub enum Tool {
 
 impl Tool {
     /// All of them, in the order of the list.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Capabilities,
         Self::DaemonHealth,
         Self::MarketQuote,
@@ -156,6 +160,7 @@ impl Tool {
         Self::StrategyGet,
         Self::StrategyValidate,
         Self::StrategyExplain,
+        Self::ResearchBacktest,
         Self::PortfolioState,
         Self::RiskPolicy,
         Self::AuditQuery,
@@ -176,6 +181,7 @@ impl Tool {
             Self::StrategyGet => "strategy_get",
             Self::StrategyValidate => "strategy_validate",
             Self::StrategyExplain => "strategy_explain",
+            Self::ResearchBacktest => "research_backtest",
             Self::PortfolioState => "portfolio_state",
             Self::RiskPolicy => "risk_policy",
             Self::AuditQuery => "audit_query",
@@ -193,6 +199,7 @@ impl Tool {
             | Self::StrategyGet
             | Self::StrategyValidate
             | Self::StrategyExplain
+            | Self::ResearchBacktest
             | Self::PortfolioState
             | Self::RiskPolicy
             | Self::AuditQuery => "T0",
@@ -252,6 +259,7 @@ impl Tool {
                  whether the strategy makes money. For a built-in strategy use `strategy_get`. \
                  This tool stores and changes nothing.",
             ),
+            Self::ResearchBacktest => research::BACKTEST_WORDS,
             Self::PortfolioState => (
                 "The paper account",
                 "The paper account: equity, cash, the trading day, the result of each book, \
@@ -353,6 +361,12 @@ impl Tool {
                 add(strategy_text::SOURCE, strategy_text::to_explain());
                 required.push(strategy_text::SOURCE);
             }
+            Self::ResearchBacktest => {
+                for (name, rule) in research::backtest_properties() {
+                    add(name, rule);
+                }
+                required.extend(["strategy_ref", "symbol", "timeframe", "start", "end"]);
+            }
             Self::PortfolioState => {
                 add(
                     "limit",
@@ -443,6 +457,13 @@ impl Tool {
                 let explanation = strategy_text::explanation(arguments)?;
                 daemon.ask(METHOD_SYSTEM_HEALTH, json!({})).await?;
                 Ok(explanation)
+            }
+            Self::ResearchBacktest => {
+                let question = research::backtest_question(arguments)?;
+                let answer = daemon
+                    .ask(METHOD_RESEARCH_BACKTEST, json!(question))
+                    .await?;
+                research::backtest_answer(answer)
             }
             Self::PortfolioState => daemon.portfolio(page::rows(arguments)).await,
             Self::RiskPolicy => daemon.risk().await.map(|status| risk_policy(&status)),

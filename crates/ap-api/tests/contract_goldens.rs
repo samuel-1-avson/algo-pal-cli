@@ -24,7 +24,7 @@ use ap_api::{
     EngineControlParams, EngineControlResponse, EngineStatusResponse, FillView, KillSetParams,
     KillStatusParams, METHOD_SYSTEM_HEALTH, MarketCandlesParams, MarketCandlesResponse,
     MarketQuoteParams, MarketQuoteResponse, OrderCancelParams, OrderView, PositionView,
-    RiskStatusResponse,
+    ResearchBacktestParams, ResearchBacktestResponse, RiskStatusResponse,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -292,6 +292,10 @@ fn validate_contract_params(method: &str, params: &Value) {
             let typed: MarketCandlesParams = parse_contract("market.candles params", params);
             assert_eq!(json!(typed), *params);
         }
+        "research.backtest" => {
+            let typed: ResearchBacktestParams = parse_contract("research.backtest params", params);
+            assert_eq!(json!(typed), *params);
+        }
         "order.cancel" => {
             let _: OrderCancelParams = parse_contract("order.cancel params", params);
         }
@@ -352,6 +356,11 @@ fn validate_contract_result(method: &str, result: &Value) {
         }
         "market.candles" => {
             let typed: MarketCandlesResponse = parse_contract("market.candles result", result);
+            assert_eq!(json!(typed), *result, "a client knows all of it");
+        }
+        "research.backtest" => {
+            let typed: ResearchBacktestResponse =
+                parse_contract("research.backtest result", result);
             assert_eq!(json!(typed), *result, "a client knows all of it");
         }
         "account.positions" => {

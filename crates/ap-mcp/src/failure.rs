@@ -87,6 +87,17 @@ impl Failure {
             IpcError::Rpc(refusal) if refusal.code == ipc::BUSY => {
                 fixed(Code::Unavailable, "the daemon is busy; try again later")
             }
+            IpcError::Rpc(refusal) if refusal.code == ipc::INVALID_PARAMS => fixed(
+                Code::Validation,
+                "the daemon refused the request arguments (for example a window over 20,000 \
+                 bars); narrow the request or check the log of this server",
+            ),
+            IpcError::Rpc(refusal) if refusal.code == ipc::DOMAIN_ERROR => fixed(
+                Code::Validation,
+                "the daemon could not run the request against current local data (for example \
+                 missing or too few stored closed bars); check `market_bars` or the log of this \
+                 server",
+            ),
             IpcError::Io { .. } | IpcError::Closed => fixed(
                 Code::Unavailable,
                 "the connection to the daemon broke; the log of this server says why",

@@ -88,7 +88,8 @@ pub use research::{
     run_walk_forward_validation_with, walk_forward_splits,
 };
 pub use sim::{
-    LiveConditions, run_backtest_under, run_historical_backtest, run_historical_backtest_with,
+    LiveConditions, run_backtest_under, run_historical_backtest,
+    run_historical_backtest_cancellable, run_historical_backtest_with,
 };
 pub use tearsheet::{
     MAX_SCATTER_TRADES, MAX_TABLE_ROWS, MAX_TEARSHEET_BYTES, RealityCheckSection, TearsheetExport,

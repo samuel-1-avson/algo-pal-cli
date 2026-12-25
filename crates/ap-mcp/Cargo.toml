@@ -15,6 +15,7 @@ ap-core = { path = "../ap-core" }
 ap-strategy = { path = "../ap-strategy" }
 jiff.workspace = true
 rmcp.workspace = true
+rust_decimal.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util"] }

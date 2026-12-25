@@ -805,6 +805,77 @@ fn the_market_is_what_is_stored(sandbox: &Sandbox, host: &mut Host) -> [Value; 2
     [quote, newest]
 }
 
+/// M-02: `research_backtest` runs in memory on stored closed bars, states its
+/// assumptions, changes neither the history nor the ledger, and leaks no paths.
+fn a_backtest_runs_with_stated_assumptions(sandbox: &Sandbox, host: &mut Host) -> Value {
+    const QUARTER_MS: i64 = 900_000;
+    let time =
+        |bar: i64| Timestamp::from_millisecond(1_767_225_600_000 + bar * QUARTER_MS).unwrap();
+    let bars: Vec<ap_data::Bar> = (0..80_i64)
+        .map(|bar| {
+            let wave = ((bar % 24) - 12).abs();
+            let base = 59_000_i64 + wave * 300;
+            ap_data::Bar {
+                symbol: "BTC/USD".to_owned(),
+                venue: ProviderId::Kraken,
+                timeframe: Timeframe::M15,
+                open_time: time(bar),
+                open: format!("{base}.00").parse().unwrap(),
+                high: format!("{}.00", base + 180).parse().unwrap(),
+                low: format!("{}.00", base - 180).parse().unwrap(),
+                close: format!("{}.00", base + if bar % 2 == 0 { 75 } else { -55 })
+                    .parse()
+                    .unwrap(),
+                volume: "12.5".parse().unwrap(),
+                trades: Some(180),
+                received_at: time(bar + 1),
+            }
+        })
+        .collect();
+    let store = ap_data::HistoryStore::new(sandbox.root.join("data").join("history"));
+    store.append(&bars).unwrap();
+    let files = stored_history(sandbox);
+
+    let report = host.data(
+        "research_backtest",
+        &json!({
+            "strategy_ref": "ema_crossover",
+            "symbol": "BTC",
+            "timeframe": "15m",
+            "start": time(0).to_string(),
+            "end": time(80).to_string(),
+            "initial_cash": "100000.00",
+            "fee_bps": "4.0",
+            "slippage_bps": "3.0"
+        }),
+    );
+    assert_eq!(report["strategyId"], "ema_crossover", "{report}");
+    assert_eq!(report["symbol"], "BTC/USD", "{report}");
+    assert_eq!(report["timeframe"], "15m", "{report}");
+    assert_eq!(report["venue"], "KRAKEN", "{report}");
+    assert_eq!(report["candleCount"], 80, "{report}");
+    assert_eq!(report["initialCapital"], "100000.00", "{report}");
+    assert_eq!(report["assumptions"]["bars"], "closed_only", "{report}");
+    assert_eq!(
+        report["assumptions"]["fillTiming"], "next_bar_open",
+        "{report}"
+    );
+    assert_eq!(report["assumptions"]["inMemoryOnly"], true, "{report}");
+    assert_eq!(report["assumptions"]["feeBps"], "4.0", "{report}");
+    assert_eq!(report["assumptions"]["slippageBps"], "3.0", "{report}");
+    assert!(report["metrics"]["sharpeRatio"].is_number(), "{report}");
+    assert_eq!(
+        report["equityCurve"].as_array().unwrap().len(),
+        80,
+        "{report}"
+    );
+    assert!(
+        stored_history(sandbox) == files,
+        "backtesting changed the history"
+    );
+    report
+}
+
 /// What a host reads of the account, the limits and the strategies is what the owner sees
 /// with the commands, digit for digit, and reading it changes nothing.
 #[test]
@@ -858,6 +929,7 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     a_strategy_text_gets_the_verdict_of_the_command(&sandbox, &mut host);
     let history = json!(the_history_is_that_of_the_ledger(&sandbox, &mut host));
     let market = json!(the_market_is_what_is_stored(&sandbox, &mut host));
+    let backtest = a_backtest_runs_with_stated_assumptions(&sandbox, &mut host);
     let can = host.data("capabilities", &json!({}));
     assert_eq!(can["client"]["name"], "hermes", "{can}");
     assert_eq!(can["daemon"]["version"], env!("CARGO_PKG_VERSION"));
@@ -870,6 +942,7 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
         &strategy,
         &history,
         &market,
+        &backtest,
         &can,
     ] {
         let answer = answer.to_string();
@@ -901,6 +974,10 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     // Also what is built into the server is not for a client that is shut out.
     let mut host = Host::greeted(&sandbox, "2025-11-25");
     sandbox.data(&["mcp", "clients", "revoke", "hermes"]);
+    every_tool_is_refused_after_revoke(&mut host);
+}
+
+fn every_tool_is_refused_after_revoke(host: &mut Host) {
     for (tool, arguments) in [
         ("capabilities", json!({})),
         ("strategy_list", json!({})),
@@ -910,6 +987,16 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
         ("audit_query", json!({})),
         ("market_quote", json!({ "symbol": "BTC" })),
         ("market_bars", json!({ "symbol": "BTC", "timeframe": "1h" })),
+        (
+            "research_backtest",
+            json!({
+                "strategy_ref": "ema_crossover",
+                "symbol": "BTC",
+                "timeframe": "15m",
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-01-02T00:00:00Z"
+            }),
+        ),
     ] {
         let result = host.call(tool, &arguments);
         assert_eq!(result["isError"], true, "{tool}: {result}");

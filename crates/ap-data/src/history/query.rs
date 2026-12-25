@@ -244,15 +244,49 @@ impl HistoryStore {
         query: &HistoryQuery,
         end: PageEnd,
     ) -> Result<Option<HistorySeries>, HistoryError> {
+        self.page_inner(query, end, None)
+    }
+
+    /// Like [`HistoryStore::page`], but stops promptly when `cancel` becomes `true`.
+    ///
+    /// Checks `cancel` before opening `DuckDB`, between month partitions, and from the
+    /// watchdog thread so an in-flight Parquet scan is interrupted within ~20 ms when
+    /// a caller disconnects or cancels.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`HistoryStore::page`], and [`HistoryError::Cancelled`]
+    /// when `cancel` is set before the read completes.
+    pub fn page_cancellable(
+        &self,
+        query: &HistoryQuery,
+        end: PageEnd,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Option<HistorySeries>, HistoryError> {
+        self.page_inner(query, end, Some(cancel))
+    }
+
+    fn page_inner(
+        &self,
+        query: &HistoryQuery,
+        end: PageEnd,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Option<HistorySeries>, HistoryError> {
         query.validate()?;
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(HistoryError::Cancelled);
+        }
         let venues = self.stored_months(query, end)?;
         if venues.is_empty() {
             return Ok(None);
         }
         let connection = page_connection(self.sql_limits)?;
-        in_time(&connection, self.sql_limits, |connection| {
+        in_time_cancellable(&connection, self.sql_limits, cancel, |connection| {
             let mut found: Option<HistorySeries> = None;
             for (venue, months) in venues {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    return Err(HistoryError::Cancelled);
+                }
                 let bars = read_months(connection, query, venue, &months, end)?;
                 let Some(newest) = bars.last().map(|bar| bar.open_time) else {
                     continue;
@@ -602,11 +636,26 @@ fn in_time<T>(
     limits: SqlLimits,
     read: impl FnOnce(&Connection) -> Result<T, HistoryError>,
 ) -> Result<T, HistoryError> {
+    in_time_cancellable(connection, limits, None, read)
+}
+
+/// Runs `read` on `connection` and interrupts it when the time of `limits` is over or
+/// when `cancel` becomes `true`.
+fn in_time_cancellable<T>(
+    connection: &Connection,
+    limits: SqlLimits,
+    cancel: Option<&Arc<AtomicBool>>,
+    read: impl FnOnce(&Connection) -> Result<T, HistoryError>,
+) -> Result<T, HistoryError> {
     let started = Instant::now();
-    let watchdog = InterruptAfter::start(connection, limits.timeout_ms)?;
+    let watchdog =
+        InterruptAfter::start_cancellable(connection, limits.timeout_ms, cancel.cloned())?;
     let outcome = read(connection);
     let interrupted = watchdog.stop();
+    let cancelled = cancel.is_some_and(|flag| flag.load(Ordering::Acquire));
     match outcome {
+        Err(HistoryError::Cancelled) => Err(HistoryError::Cancelled),
+        Err(error) if cancelled && is_interrupt_error(&error) => Err(HistoryError::Cancelled),
         Err(error) if interrupted && is_interrupt_error(&error) => {
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             tracing::warn!(
@@ -723,8 +772,13 @@ struct InterruptAfter {
 }
 
 impl InterruptAfter {
-    /// Starts the timer thread for `connection` with a `timeout_ms` budget.
-    fn start(connection: &Connection, timeout_ms: u64) -> Result<Self, HistoryError> {
+    /// Starts the timer thread for `connection`, watching both `timeout_ms` and an
+    /// optional cooperative cancellation flag.
+    fn start_cancellable(
+        connection: &Connection,
+        timeout_ms: u64,
+        external_cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Self, HistoryError> {
         let interrupt = connection.interrupt_handle();
         let fired = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&fired);
@@ -732,11 +786,35 @@ impl InterruptAfter {
         let timer = std::thread::Builder::new()
             .name("ap-duckdb-timeout".to_owned())
             .spawn(move || {
-                let mut wait = Duration::from_millis(timeout_ms);
-                while matches!(receiver.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
-                    flag.store(true, Ordering::SeqCst);
-                    interrupt.interrupt();
-                    wait = INTERRUPT_AGAIN;
+                let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+                loop {
+                    let wait = match &external_cancel {
+                        Some(_) => {
+                            INTERRUPT_AGAIN.min(deadline.saturating_duration_since(Instant::now()))
+                        }
+                        None => deadline.saturating_duration_since(Instant::now()),
+                    };
+                    if !matches!(receiver.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                        break;
+                    }
+                    let cancelled = external_cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(Ordering::Acquire));
+                    if cancelled || Instant::now() >= deadline {
+                        if !cancelled {
+                            flag.store(true, Ordering::SeqCst);
+                        }
+                        interrupt.interrupt();
+                        // Keep interrupting until the query stops, in case an interrupt
+                        // arrived between two statements.
+                        while matches!(
+                            receiver.recv_timeout(INTERRUPT_AGAIN),
+                            Err(RecvTimeoutError::Timeout)
+                        ) {
+                            interrupt.interrupt();
+                        }
+                        break;
+                    }
                 }
             })
             .map_err(|error| HistoryError::Sql {
@@ -1275,5 +1353,38 @@ mod sql_tests {
             "expected an out-of-memory failure, got: {text}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn in_time_cancellable_interrupts_when_external_cancel_fires() {
+        let connection = Connection::open_in_memory().expect("open");
+        connection.execute_batch("SELECT 1").expect("warm");
+        let limits = SqlLimits {
+            timeout_ms: 10_000,
+            ..SqlLimits::default()
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&cancel);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            trigger.store(true, Ordering::Release);
+        });
+        let started = Instant::now();
+        let outcome = in_time_cancellable(&connection, limits, Some(&cancel), |connection| {
+            let long = "SELECT COUNT(*) FROM range(1000000) a, range(300) b \
+                        WHERE hash(a.range, b.range) % 7 = 3";
+            let count = connection.query_row(long, [], |row| row.get::<usize, i64>(0))?;
+            Ok(count)
+        });
+        handle.join().expect("trigger joined");
+        assert!(
+            matches!(outcome, Err(HistoryError::Cancelled)),
+            "expected Cancelled, got {outcome:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "cancellation should stop well before the 10s SQL timeout: {:?}",
+            started.elapsed()
+        );
     }
 }

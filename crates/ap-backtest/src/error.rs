@@ -39,4 +39,10 @@ pub enum BacktestError {
         /// Which computation failed.
         context: &'static str,
     },
+    /// The caller cancelled the run before it finished.
+    #[error("Backtest cancelled by caller.")]
+    Cancelled,
+    /// The run exceeded its wall-clock time budget.
+    #[error("Backtest exceeded the time budget.")]
+    TimedOut,
 }

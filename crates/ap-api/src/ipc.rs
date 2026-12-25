@@ -91,9 +91,12 @@
 //! binds before it opens the ledger, so a CLI that probes with [`is_live`] sees
 //! the claim before the daemon writes anything.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -1223,6 +1226,23 @@ pub trait Handler: Send + Sync + 'static {
     ///
     /// Returns the error object to send back to the caller.
     fn handle(&self, caller: Client, method: &str, params: Value) -> Result<Value, RpcError>;
+
+    /// Like [`Handler::handle`], with a cooperative cancellation flag that turns
+    /// `true` if the peer disconnects before the call finishes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error object to send back to the caller.
+    fn handle_cancellable(
+        &self,
+        caller: Client,
+        method: &str,
+        params: Value,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Value, RpcError> {
+        let _ = cancel;
+        self.handle(caller, method, params)
+    }
 }
 
 /// Bounds on what one client can make the server hold (AP-023).
@@ -1942,7 +1962,10 @@ where
                     Next::Close,
                 )
             }
-            Line::Text(text) => answer(&text, &handler, &keys).await,
+            Line::Text(text) => match answer(&text, &handler, &keys, &mut reader).await {
+                Some(pair) => pair,
+                None => break,
+            },
         };
         let mut frame = serde_json::to_vec(&reply).map_err(|error| IpcError::Protocol {
             message: error.to_string(),
@@ -2144,8 +2167,34 @@ pub fn fuzz_parse_request_line(line: &str) -> bool {
     parse_request_fields(line, false).is_ok()
 }
 
+/// Waits until `reader` sees peer disconnect (EOF or I/O error) without consuming
+/// any pipelined request bytes. Returns `true` on disconnect, `false` when buffered
+/// bytes are waiting for the next request.
+async fn wait_for_peer_close<R>(reader: &mut R) -> bool
+where
+    R: AsyncBufRead + Unpin,
+{
+    match reader.fill_buf().await {
+        Ok(bytes) => bytes.is_empty(),
+        Err(_) => true,
+    }
+}
+
 /// Builds the response for one request line, and what happens next.
-async fn answer<H: Handler>(line: &str, handler: &Arc<H>, keys: &Keys) -> (Value, Next) {
+///
+/// Returns `None` when the peer disconnects while the handler is still running; in
+/// that case the cancellation flag is raised and the blocking task is awaited so
+/// any bounded resources it holds are released cleanly.
+async fn answer<H, R>(
+    line: &str,
+    handler: &Arc<H>,
+    keys: &Keys,
+    reader: &mut R,
+) -> Option<(Value, Next)>
+where
+    H: Handler,
+    R: AsyncBufRead + Unpin,
+{
     let ParsedRequest {
         id,
         method,
@@ -2153,21 +2202,44 @@ async fn answer<H: Handler>(line: &str, handler: &Arc<H>, keys: &Keys) -> (Value
         auth,
     } = match parse_request_fields(line, true) {
         Ok(parsed) => parsed,
-        Err((reply, next)) => return (reply, next),
+        Err((reply, next)) => return Some((reply, next)),
     };
     let caller = auth.and_then(|presented| keys.identify(&presented));
     let Some(caller) = caller else {
-        return (error_reply(&id, &RpcError::unauthorized()), Next::Close);
+        return Some((error_reply(&id, &RpcError::unauthorized()), Next::Close));
     };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_worker = Arc::clone(&cancel);
     let handler = Arc::clone(handler);
-    let outcome =
-        tokio::task::spawn_blocking(move || handler.handle(caller, &method, params)).await;
+    let mut task = tokio::task::spawn_blocking(move || {
+        handler.handle_cancellable(caller, &method, params, &cancel_worker)
+    });
+    let mut watch = std::pin::pin!(wait_for_peer_close(reader));
+    let mut watch_active = true;
+    let outcome = std::future::poll_fn(|cx| {
+        if let Poll::Ready(outcome) = Pin::new(&mut task).poll(cx) {
+            return Poll::Ready(Some(outcome));
+        }
+        if watch_active && let Poll::Ready(closed) = watch.as_mut().poll(cx) {
+            if closed {
+                return Poll::Ready(None);
+            }
+            watch_active = false;
+        }
+        Poll::Pending
+    })
+    .await;
+    let Some(outcome) = outcome else {
+        cancel.store(true, Ordering::Release);
+        let _ = task.await;
+        return None;
+    };
     let reply = match outcome {
         Ok(Ok(result)) => result_reply(&id, &result),
         Ok(Err(error)) => error_reply(&id, &error),
         Err(_) => error_reply(&id, &RpcError::internal("the request handler panicked")),
     };
-    (reply, Next::Served)
+    Some((reply, Next::Served))
 }
 
 /// Compares a presented secret with the expected one without early exit.
@@ -2658,5 +2730,121 @@ mod tests {
         let known = super::oversize_record(256, true);
         assert_eq!(known["max_line_bytes"], 256);
         assert_eq!(known["authenticated"], true);
+    }
+
+    #[tokio::test]
+    async fn peer_disconnect_signals_cooperative_cancellation() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        use serde_json::Value;
+        use tokio::io::AsyncWriteExt;
+
+        struct WaitForCancel {
+            started: Arc<AtomicBool>,
+            saw_cancel: Arc<AtomicBool>,
+        }
+        impl Handler for WaitForCancel {
+            fn handle(
+                &self,
+                _caller: Client,
+                _method: &str,
+                _params: Value,
+            ) -> Result<Value, RpcError> {
+                unreachable!("server must route through handle_cancellable");
+            }
+            fn handle_cancellable(
+                &self,
+                _caller: Client,
+                _method: &str,
+                _params: Value,
+                cancel: &Arc<AtomicBool>,
+            ) -> Result<Value, RpcError> {
+                self.started.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    if cancel.load(Ordering::Acquire) {
+                        self.saw_cancel.store(true, Ordering::Release);
+                        return Err(RpcError::new(super::BUSY, "cancelled"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(serde_json::json!({ "ok": false }))
+            }
+        }
+
+        let (dir, endpoint) = rotation_endpoint("cancel");
+        let listener = bind(&endpoint).expect("bind listener");
+        let started = Arc::new(AtomicBool::new(false));
+        let saw_cancel = Arc::new(AtomicBool::new(false));
+        let handler = Arc::new(WaitForCancel {
+            started: Arc::clone(&started),
+            saw_cancel: Arc::clone(&saw_cancel),
+        });
+        let server = tokio::spawn(listener.run(handler));
+
+        let proof = read_key(&endpoint, Client::CommandLine).expect("cli key");
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","schema_version":"1.0","id":1,"method":"research.backtest","params":{{}},"auth":"{proof}"}}"#
+        );
+
+        let mut stream = {
+            #[cfg(unix)]
+            {
+                tokio::net::UnixStream::connect(endpoint.as_str())
+                    .await
+                    .expect("connect unix socket")
+            }
+            #[cfg(windows)]
+            {
+                use tokio::net::windows::named_pipe::ClientOptions;
+                let mut open = None;
+                for _ in 0..200 {
+                    match ClientOptions::new().open(endpoint.as_str()) {
+                        Ok(s) => {
+                            open = Some(s);
+                            break;
+                        }
+                        Err(err) if err.raw_os_error() == Some(231) => {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        Err(err) => {
+                            assert!(err.raw_os_error() == Some(231), "open pipe: {err}");
+                        }
+                    }
+                }
+                open.expect("named pipe opened")
+            }
+        };
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write request");
+        stream.write_all(b"\n").await.expect("write newline");
+        stream.flush().await.expect("flush request");
+
+        wait_flag(&started).await;
+        assert!(started.load(Ordering::Acquire), "handler started");
+
+        // Drop the client connection while the handler is still running.
+        drop(stream);
+
+        wait_flag(&saw_cancel).await;
+        assert!(
+            saw_cancel.load(Ordering::Acquire),
+            "dropping the peer must flip the cooperative cancellation flag"
+        );
+        server.abort();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    async fn wait_flag(flag: &std::sync::atomic::AtomicBool) {
+        for _ in 0..200 {
+            if flag.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 }

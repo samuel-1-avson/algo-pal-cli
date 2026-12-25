@@ -20,8 +20,7 @@ use support::{Host, data, endpoint, failure, hermes, list_tools, planned_for_rea
 const VERSION: &str = "2025-11-25";
 
 /// The tools of the T0 row that do not exist yet. Each slice of `M-02` takes some away.
-const MISSING: [&str; 4] = [
-    "research_backtest",
+const MISSING: [&str; 3] = [
     "research_walk_forward",
     "research_cpcv",
     "research_reality_check",
@@ -197,6 +196,20 @@ fn working(method: &str, params: &Value) -> Result<Value, RpcError> {
             Ok(quote)
         }
         "market.candles" => Ok(bars(params)),
+        "research.backtest" => {
+            let golden = include_str!("../../ap-api/tests/golden/research_backtest.response.json");
+            let mut reply = serde_json::from_str::<Value>(golden).unwrap()["result"].take();
+            if let Some(cash) = params.get("initialCash").filter(|v| !v.is_null()) {
+                reply["initialCapital"] = cash.clone();
+            }
+            if let Some(fee) = params.get("feeBps").filter(|v| !v.is_null()) {
+                reply["assumptions"]["feeBps"] = fee.clone();
+            }
+            if let Some(slip) = params.get("slippageBps").filter(|v| !v.is_null()) {
+                reply["assumptions"]["slippageBps"] = slip.clone();
+            }
+            Ok(reply)
+        }
         other => Err(RpcError::internal(format!("nobody asks for {other}"))),
     }
 }
@@ -208,6 +221,13 @@ fn smallest(tool: &str) -> Value {
         "strategy_validate" | "strategy_explain" => json!({ "source": WRITTEN }),
         "market_quote" => json!({ "symbol": "BTC/USD" }),
         "market_bars" => json!({ "symbol": "BTC/USD", "timeframe": "1h" }),
+        "research_backtest" => json!({
+            "strategy_ref": "ema_crossover",
+            "symbol": "BTC/USD",
+            "timeframe": "1h",
+            "start": "2026-01-01T00:00:00Z",
+            "end": "2026-01-03T02:00:00Z",
+        }),
         _ => json!({}),
     }
 }
@@ -1080,4 +1100,141 @@ async fn every_tool_fails_closed() {
     let said = failure(&answer);
     assert!(said.starts_with("INTERNAL_ERROR: "), "{said}");
     assert!(!said.contains("someone"), "{said}");
+}
+
+/// A backtest runs via the daemon's `research.backtest` method, validates inputs before
+/// calling the daemon, and returns stated assumptions (closed bars, next-bar open fills,
+/// fees, slippage, in-memory only) alongside metrics, equity curve, and trades.
+#[tokio::test]
+async fn a_backtest_runs_with_stated_assumptions() {
+    let endpoint = endpoint("research-backtest");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    assert!(
+        host.tools()
+            .await
+            .iter()
+            .any(|name| name == "research_backtest"),
+        "research_backtest must appear in tools/list"
+    );
+    let ask = json!({
+        "strategy_ref": "ema_crossover",
+        "symbol": "BTC/USD",
+        "timeframe": "1h",
+        "start": "2026-01-01T00:00:00Z",
+        "end": "2026-01-10T00:00:00Z",
+        "initial_cash": "50000.00",
+        "fee_bps": "5.5",
+        "slippage_bps": "2.25",
+    });
+    let answer = host.call("research_backtest", ask).await;
+    let said = data(&answer);
+    assert_eq!(said["strategyId"], "ema_crossover", "{said}");
+    assert_eq!(said["symbol"], "BTC/USD", "{said}");
+    assert_eq!(said["timeframe"], "1h", "{said}");
+    assert_eq!(said["assumptions"]["bars"], "closed_only", "{said}");
+    assert_eq!(said["assumptions"]["fillTiming"], "next_bar_open", "{said}");
+    assert_eq!(said["assumptions"]["feeBps"], "5.5", "{said}");
+    assert_eq!(said["assumptions"]["slippageBps"], "2.25", "{said}");
+    assert_eq!(said["assumptions"]["inMemoryOnly"], true, "{said}");
+    let asked = daemon.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, "research.backtest");
+    assert_eq!(asked[0].1["strategyRef"], "ema_crossover");
+    assert_eq!(asked[0].1["feeBps"], "5.5");
+    assert_eq!(asked[0].1["slippageBps"], "2.25");
+}
+
+/// Bad `research_backtest` arguments are refused before touching the daemon.
+#[tokio::test]
+async fn bad_backtest_arguments_do_not_reach_the_daemon() {
+    let endpoint = endpoint("backtest-arguments");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let base = || {
+        json!({
+            "strategy_ref": "ema_crossover",
+            "symbol": "BTC/USD",
+            "timeframe": "1h",
+            "start": "2026-01-01T00:00:00Z",
+            "end": "2026-01-03T02:00:00Z",
+        })
+    };
+    let mut wrong = vec![
+        ("research_backtest", json!({}), "`strategy_ref` is missing"),
+        (
+            "research_backtest",
+            {
+                let mut a = base();
+                a["strategy_ref"] = json!("draft:momentum");
+                a
+            },
+            "draft strategies",
+        ),
+        (
+            "research_backtest",
+            {
+                let mut a = base();
+                a["strategy_ref"] = json!("not_a_strategy");
+                a
+            },
+            "built-in strategy id",
+        ),
+        (
+            "research_backtest",
+            {
+                let mut a = base();
+                a["end"] = json!("2026-01-01T00:00:00Z");
+                a
+            },
+            "`end` has to be after `start`",
+        ),
+        (
+            "research_backtest",
+            {
+                let mut a = base();
+                a["initial_cash"] = json!("0");
+                a
+            },
+            "`initial_cash`",
+        ),
+        (
+            "research_backtest",
+            {
+                let mut a = base();
+                a["fee_bps"] = json!("-1");
+                a
+            },
+            "`fee_bps`",
+        ),
+        (
+            "research_backtest",
+            {
+                let mut a = base();
+                a["slippage_bps"] = json!("abc");
+                a
+            },
+            "`slippage_bps`",
+        ),
+        (
+            "research_backtest",
+            {
+                let mut a = base();
+                a["params"] = json!({ "fast": 9 });
+                a
+            },
+            "`params`",
+        ),
+    ];
+    wrong.push((
+        "research_backtest",
+        {
+            let mut a = base();
+            a["timeframe"] = json!("2h");
+            a
+        },
+        "1m, 5m",
+    ));
+    refused(&mut host, wrong).await;
+    assert_eq!(daemon.asked(), [], "nobody asked the daemon");
 }

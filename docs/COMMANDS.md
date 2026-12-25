@@ -153,6 +153,7 @@ and changes nothing.
 | `strategy_get` | One built-in strategy | `id` |
 | `strategy_validate` | Check of a strategy text | `source` |
 | `strategy_explain` | Explanation of a strategy text | `source` |
+| `research_backtest` | Backtest one built-in strategy | `end`, `fee_bps`, `initial_cash`, `slippage_bps`, `start`, `strategy_ref`, `symbol`, `timeframe` |
 | `portfolio_state` | The paper account | `limit` |
 | `risk_policy` | Risk limits in force | none |
 | `audit_query` | History of the ledger | `actor`, `book`, `caller_client`, `cursor`, `event_type`, `from_seq`, `limit`, `to_seq` |

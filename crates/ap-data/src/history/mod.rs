@@ -248,6 +248,9 @@ pub enum HistoryError {
         /// Time budget that was exceeded, in milliseconds.
         timeout_ms: u64,
     },
+    /// The caller cancelled the query before it finished.
+    #[error("history query cancelled by caller")]
+    Cancelled,
     /// The query is not one the store can serve.
     #[error("invalid history query: {field}: {reason}")]
     InvalidQuery {

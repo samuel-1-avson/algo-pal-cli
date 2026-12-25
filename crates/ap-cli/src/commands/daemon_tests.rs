@@ -377,6 +377,183 @@ fn bars_that_cannot_be_read_are_a_failure() {
     assert_eq!(failed.unwrap_err().code, ipc::DOMAIN_ERROR);
 }
 
+fn sample_backtest_bars(start: Timestamp, count: i64) -> Vec<ap_data::Bar> {
+    const HOUR: i64 = 3_600_000;
+    (0..count)
+        .map(|hour| {
+            let phase = ((hour % 30) - 15).abs();
+            let base = 58_000_i64 + phase * 350;
+            ap_data::Bar {
+                symbol: "BTC/USD".to_owned(),
+                venue: ProviderId::Kraken,
+                timeframe: ap_core::enums::Timeframe::H1,
+                open_time: later(start, hour * HOUR),
+                open: format!("{base}.00").parse().unwrap(),
+                high: format!("{}.00", base + 220).parse().unwrap(),
+                low: format!("{}.00", base - 220).parse().unwrap(),
+                close: format!("{}.00", base + if hour % 2 == 0 { 90 } else { -70 })
+                    .parse()
+                    .unwrap(),
+                volume: "15.0".parse().unwrap(),
+                trades: Some(210),
+                received_at: later(start, (hour + 1) * HOUR),
+            }
+        })
+        .collect()
+}
+
+fn assert_backtest_parity(bars: &[ap_data::Bar], answer: &Value) {
+    let candles: Vec<ap_core::types::Candle> = bars
+        .iter()
+        .map(crate::commands::backtest::candle_from_bar)
+        .collect();
+    let direct = ap_backtest::run_historical_backtest_with(
+        &ap_backtest::BacktestRequest {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: ap_core::enums::Timeframe::H1,
+            strategy_id: ap_strategy::StrategyId::EmaCrossover,
+            initial_capital: 100_000.0,
+            fee_bps: 4.0,
+            slippage_bps: 3.0,
+            risk_per_trade_pct: 1.0,
+            stop_loss_atr_mult: 2.0,
+        },
+        &candles,
+        ProviderId::Kraken,
+        now_ms(),
+        &ap_tui::client::annualization_of(
+            "BTC/USD",
+            ap_core::enums::Timeframe::H1,
+            ProviderId::Kraken,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["metrics"]["totalReturnPct"]
+            .as_f64()
+            .unwrap()
+            .to_bits(),
+        direct.metrics.total_return_pct.to_bits()
+    );
+    assert_eq!(
+        answer["metrics"]["sharpeRatio"].as_f64().unwrap().to_bits(),
+        direct.metrics.sharpe_ratio.to_bits()
+    );
+    assert_eq!(
+        answer["metrics"]["totalTrades"].as_u64().unwrap(),
+        direct.metrics.total_trades as u64
+    );
+}
+
+/// M-02: `research.backtest` runs in memory beside the trading loop, never writes to
+/// the ledger or history, states its assumptions, and matches `ap_backtest` directly.
+#[test]
+fn a_backtest_runs_beside_the_trading_loop_in_memory_only() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    const HOUR: i64 = 3_600_000;
+    let mut rig = Rig::new("research-backtest");
+    let root = rig.root.join("history");
+    rig.core.history_root = Some(root.clone());
+
+    let start = later(ap_engine::bars::bucket_start(now_ms(), HOUR), -90 * HOUR);
+    let end = later(start, 80 * HOUR);
+    let bars = sample_backtest_bars(start, 80);
+    ap_data::HistoryStore::new(&root).append(&bars).unwrap();
+
+    let entries_before = rig
+        .core
+        .lock_service()
+        .unwrap()
+        .store()
+        .read_range(1, 1_000)
+        .unwrap()
+        .len();
+    let files_before: Vec<_> = std::fs::read_dir(&rig.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+
+    let params = json!({
+        "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h",
+        "start": start.as_millisecond(), "end": end.as_millisecond(),
+        "initialCash": "100000.00", "feeBps": "4.0", "slippageBps": "3.0"
+    });
+    let answer = beside_the_trading_loop(&rig.core, "research.backtest", params.clone());
+    assert_eq!(answer["strategyId"], "ema_crossover", "{answer}");
+    assert_eq!(answer["symbol"], "BTC/USD", "{answer}");
+    assert_eq!(answer["venue"], "KRAKEN", "{answer}");
+    assert_eq!(answer["candleCount"], 80, "{answer}");
+    assert_eq!(answer["assumptions"]["bars"], "closed_only", "{answer}");
+    assert_eq!(
+        answer["assumptions"]["fillTiming"], "next_bar_open",
+        "{answer}"
+    );
+    assert_eq!(answer["assumptions"]["inMemoryOnly"], true, "{answer}");
+    assert_eq!(answer["assumptions"]["feeBps"], "4.0", "{answer}");
+    assert_eq!(answer["assumptions"]["slippageBps"], "3.0", "{answer}");
+    assert_eq!(answer["equityCurve"].as_array().unwrap().len(), 80);
+    assert_backtest_parity(&bars, &answer);
+
+    // Zero writes to the ledger or workspace directory.
+    let entries_after = rig
+        .core
+        .lock_service()
+        .unwrap()
+        .store()
+        .read_range(1, 1_000)
+        .unwrap()
+        .len();
+    assert_eq!(
+        entries_after, entries_before,
+        "backtest must not write to the ledger"
+    );
+    let files_after: Vec<_> = std::fs::read_dir(&rig.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(files_after, files_before, "backtest must not write files");
+
+    // Pre-cancelled caller gets BUSY immediately.
+    let cancelled = Arc::new(AtomicBool::new(true));
+    let stopped = rig
+        .core
+        .handle_cancellable(Client::App, "research.backtest", params, &cancelled)
+        .unwrap_err();
+    assert_eq!(stopped.code, ipc::BUSY, "{stopped:?}");
+
+    // Bad parameters are refused before touching DuckDB.
+    let s = start.as_millisecond();
+    let e = end.as_millisecond();
+    refused(
+        &rig.core,
+        "research.backtest",
+        &[
+            (
+                json!({ "strategyRef": "draft:my_strat", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e }),
+                "draft",
+            ),
+            (
+                json!({ "strategyRef": "no_such_strategy", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e }),
+                "unknown",
+            ),
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": e, "end": s }),
+                "`end`",
+            ),
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "feeBps": "-1.0" }),
+                "feeBps",
+            ),
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "initialCash": "0" }),
+                "initialCash",
+            ),
+        ],
+    );
+}
+
 /// M-02: the history is read page by page, as the ledger has it. That does not wait
 /// for the trading loop, and the trading loop does not wait for it.
 #[test]

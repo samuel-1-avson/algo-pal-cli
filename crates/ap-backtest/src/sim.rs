@@ -1,6 +1,9 @@
 //! The chronological, event-driven simulator: a line-for-line port of
 //! `runHistoricalBacktest` in `lib/quant/backtest.ts`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
 use ap_core::enums::ProviderId;
 use ap_core::types::Candle;
 use ap_indicators::CandleView;
@@ -92,6 +95,49 @@ pub fn run_historical_backtest_with(
         });
     }
     Ok(Session::new(request, candles, provider, generated_at, annualization).run())
+}
+
+/// [`run_historical_backtest_with`] with cooperative cancellation and a wall-clock
+/// deadline for daemon-served research runs.
+///
+/// The cancellation flag and deadline are checked before building indicator snapshots,
+/// every 64 bars in the simulation loop, and before finalization. Leaving
+/// [`run_historical_backtest_with`] untouched keeps the benchmark hot path unchanged.
+///
+/// # Errors
+///
+/// Returns [`BacktestError::InsufficientCandles`] below [`MINIMUM_CANDLES`],
+/// [`BacktestError::Cancelled`] when `cancel` is set, or [`BacktestError::TimedOut`]
+/// once `deadline` has passed.
+pub fn run_historical_backtest_cancellable(
+    request: &BacktestRequest,
+    candles: &[Candle],
+    provider: ProviderId,
+    generated_at: Timestamp,
+    annualization: &Annualization,
+    cancel: &AtomicBool,
+    deadline: Option<Instant>,
+) -> Result<BacktestResult, BacktestError> {
+    if candles.len() < MINIMUM_CANDLES {
+        return Err(BacktestError::InsufficientCandles {
+            symbol: request.symbol.clone(),
+            received: candles.len(),
+            minimum: MINIMUM_CANDLES,
+        });
+    }
+    check_budget(cancel, deadline)?;
+    let session = Session::new(request, candles, provider, generated_at, annualization);
+    session.run_cancellable(cancel, deadline)
+}
+
+fn check_budget(cancel: &AtomicBool, deadline: Option<Instant>) -> Result<(), BacktestError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(BacktestError::Cancelled);
+    }
+    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        return Err(BacktestError::TimedOut);
+    }
+    Ok(())
 }
 
 /// What a bot had to work with, for a backtest that is compared with its trades.
@@ -274,6 +320,26 @@ impl<'a> Session<'a> {
             self.mark(index);
         }
         self.finish()
+    }
+
+    /// Runs the bar loop while checking `cancel` and `deadline` every 64 bars.
+    fn run_cancellable(
+        mut self,
+        cancel: &AtomicBool,
+        deadline: Option<Instant>,
+    ) -> Result<BacktestResult, BacktestError> {
+        for index in 0..self.candles.len() {
+            if index % 64 == 0 {
+                check_budget(cancel, deadline)?;
+            }
+            let time = self.candles[index].time;
+            self.execute_pending(index, time);
+            self.check_stop(index, time);
+            self.evaluate(index);
+            self.mark(index);
+        }
+        check_budget(cancel, deadline)?;
+        Ok(self.finish())
     }
 
     /// Step 1: fills the signal queued by the previous bar at this bar's open.
@@ -643,5 +709,71 @@ mod tests {
         assert_eq!(base36_upper(1_767_225_600_000), "MJUOHS00");
         assert_eq!(base36_upper(0), "0");
         assert_eq!(base36_upper(-1), "0");
+    }
+
+    #[test]
+    fn cancellable_backtest_matches_standard_and_stops_on_cancel_or_timeout() {
+        let candles = swings(200);
+        let request = BacktestRequest {
+            symbol: "BTC/USD".to_owned(),
+            timeframe: ap_core::enums::Timeframe::H1,
+            strategy_id: ap_strategy::StrategyId::EmaCrossover,
+            initial_capital: 100_000.0,
+            fee_bps: 4.0,
+            slippage_bps: 3.0,
+            risk_per_trade_pct: 1.0,
+            stop_loss_atr_mult: 2.0,
+        };
+        let generated_at = Timestamp::from_millisecond(1_767_225_600_000).unwrap();
+        let annualization = Annualization::reference(request.timeframe);
+        let expected = run_historical_backtest_with(
+            &request,
+            &candles,
+            ProviderId::Coinbase,
+            generated_at,
+            &annualization,
+        )
+        .unwrap();
+
+        let keep_going = AtomicBool::new(false);
+        let got = run_historical_backtest_cancellable(
+            &request,
+            &candles,
+            ProviderId::Coinbase,
+            generated_at,
+            &annualization,
+            &keep_going,
+            Some(Instant::now() + std::time::Duration::from_secs(30)),
+        )
+        .unwrap();
+        assert_eq!(got, expected);
+
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(
+            run_historical_backtest_cancellable(
+                &request,
+                &candles,
+                ProviderId::Coinbase,
+                generated_at,
+                &annualization,
+                &cancelled,
+                None,
+            ),
+            Err(BacktestError::Cancelled)
+        );
+
+        let expired = Instant::now().checked_sub(std::time::Duration::from_millis(1));
+        assert_eq!(
+            run_historical_backtest_cancellable(
+                &request,
+                &candles,
+                ProviderId::Coinbase,
+                generated_at,
+                &annualization,
+                &keep_going,
+                expired,
+            ),
+            Err(BacktestError::TimedOut)
+        );
     }
 }
