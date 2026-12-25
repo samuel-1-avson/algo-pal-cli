@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "research.reality_check",
+  "params": {
+    "schemaVersion": "1.0",
+    "strategyRef": "ema_crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "start": 1767225600000,
+    "end": 1770000000000,
+    "nTrials": 24,
+    "initialCash": "100000.00",
+    "feeBps": "4.0",
+    "slippageBps": "3.0",
+    "cpcvGroups": 6,
+    "cpcvTestGroups": 2,
+    "purgeBars": 5,
+    "embargoBars": 5,
+    "costMultipliers": ["1.0", "2.0", "3.0"]
+  }
+}

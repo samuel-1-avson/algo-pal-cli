@@ -47,8 +47,9 @@ pub use cpcv::{
     CpcvConfig, CpcvError, CpcvFold, CpcvRange, CpcvResult, CpcvSegmentResult, CpcvSplit,
     DEFAULT_CPCV_EMBARGO_BARS, DEFAULT_CPCV_GROUPS, DEFAULT_CPCV_PURGE_BARS,
     DEFAULT_CPCV_TEST_GROUPS, DsrResult, MAX_CPCV_FOLDS, MAX_PBO_COMBINATIONS, PboResult,
-    cpcv_splits, cscv_pbo, deflated_sharpe_ratio, minimum_track_record_length,
-    probabilistic_sharpe_ratio, run_cpcv_validation, run_cpcv_validation_with,
+    cpcv_splits, cscv_pbo, deflated_sharpe_ratio, deflated_sharpe_ratio_with_trials,
+    minimum_track_record_length, probabilistic_sharpe_ratio, run_cpcv_validation,
+    run_cpcv_validation_cancellable, run_cpcv_validation_with,
 };
 pub mod divergence;
 pub mod error;
@@ -77,15 +78,18 @@ pub use reality_check::{
     REALITY_CHECK_PBO_PASS_MAX, REALITY_CHECK_SIGNIFICANCE_FAIL_BELOW,
     REALITY_CHECK_SIGNIFICANCE_PASS_MIN, RealityCheckAction, RealityCheckAssumptions,
     RealityCheckCheck, RealityCheckCheckCode, RealityCheckCheckStatus, RealityCheckError,
-    RealityCheckEvidence, RealityCheckInput, RealityCheckReport, RealityCheckVerdict,
-    evaluate_reality_check, run_reality_check, run_reality_check_with,
+    RealityCheckEvidence, RealityCheckInput, RealityCheckReport, RealityCheckRun,
+    RealityCheckVerdict, evaluate_reality_check, run_reality_check, run_reality_check_cancellable,
+    run_reality_check_with,
 };
 pub use research::{
     AnalysisError, DEFAULT_MONTE_CARLO_BLOCK_SIZE, DEFAULT_MONTE_CARLO_ITERATIONS, GridParameters,
-    MonteCarloResult, OBJECTIVE_NOTE, OptimizationResult, OptimizationTrial, StudyRequest,
-    WalkForwardResult, WalkForwardSplit, WalkForwardVerdict, WalkForwardWindow, robust_score,
-    run_block_bootstrap_monte_carlo, run_parameter_grid, run_walk_forward_validation,
-    run_walk_forward_validation_with, walk_forward_splits,
+    MAX_WALK_FORWARD_FOLDS, MAX_WALK_FORWARD_TRAIN_RATIO, MIN_WALK_FORWARD_FOLDS,
+    MIN_WALK_FORWARD_TRAIN_RATIO, MonteCarloResult, OBJECTIVE_NOTE, OptimizationResult,
+    OptimizationTrial, StudyRequest, WalkForwardConfig, WalkForwardResult, WalkForwardSplit,
+    WalkForwardVerdict, WalkForwardWindow, robust_score, run_block_bootstrap_monte_carlo,
+    run_parameter_grid, run_walk_forward_validation, run_walk_forward_validation_cancellable,
+    run_walk_forward_validation_with, walk_forward_splits, walk_forward_splits_for,
 };
 pub use sim::{
     LiveConditions, run_backtest_under, run_historical_backtest,

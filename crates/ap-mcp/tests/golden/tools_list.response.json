@@ -385,6 +385,444 @@
         }
       },
       {
+        "name": "research_walk_forward",
+        "title": "Walk-forward validate one built-in strategy",
+        "description": "Runs in-memory chronological walk-forward validation of one built-in strategy over stored closed bars in the daemon, without writing to the ledger or disk. Each fold optimizes the built-in 9-candidate risk/stop grid on its training slice and evaluates frozen parameters out of sample at next-bar-open fills, reporting per-window metrics, degradation ratio, and verdict (`ROBUST`, `MODERATE`, `OVERFIT_WARNING`). At most 5,000 bars may be tested per study, sharing the daemon 4 s research budget (at most 2 concurrent runs and 10 per minute). Draft strategies (`draft:<name>`) are not enabled yet. Historical simulation is not indicative of future performance. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy_ref",
+            "symbol",
+            "timeframe",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "strategy_ref": {
+              "type": "string",
+              "maxLength": 64,
+              "examples": [
+                "ema_crossover"
+              ],
+              "description": "Built-in strategy id from `strategy_list` (for example `ema_crossover`). Draft references (`draft:<name>`) are not enabled yet."
+            },
+            "symbol": {
+              "type": "string",
+              "pattern": "^[A-Z0-9._/-]{2,24}$",
+              "examples": [
+                "BTC/USD"
+              ],
+              "description": "The market, as base and quote currency. `BTC` stands for `BTC/USD`."
+            },
+            "timeframe": {
+              "type": "string",
+              "enum": [
+                "1m",
+                "5m",
+                "15m",
+                "1h",
+                "4h",
+                "1d"
+              ],
+              "examples": [
+                "1h"
+              ],
+              "description": "Bar width of stored closed candles to simulate."
+            },
+            "start": {
+              "type": "string",
+              "format": "date-time",
+              "examples": [
+                "2026-01-01T00:00:00Z"
+              ],
+              "description": "Inclusive start of the historical window, in RFC 3339 with `Z` or an offset."
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time",
+              "examples": [
+                "2026-01-31T00:00:00Z"
+              ],
+              "description": "Inclusive end of the historical window, in RFC 3339 with `Z` or an offset. Has to be after `start` and is clamped at the current time so only closed bars are tested."
+            },
+            "initial_cash": {
+              "type": "string",
+              "maxLength": 32,
+              "default": "100000.00",
+              "examples": [
+                "100000.00"
+              ],
+              "description": "Starting cash in exact decimal text (default `100000.00`, greater than 0 and at most 1000000000000)."
+            },
+            "fee_bps": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "4.0",
+              "examples": [
+                "4.0"
+              ],
+              "description": "Taker fee per fill in basis points as decimal text (default `4.0`, between 0 and 10000)."
+            },
+            "slippage_bps": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "3.0",
+              "examples": [
+                "3.0"
+              ],
+              "description": "Adverse slippage per fill in basis points as decimal text (default `3.0`, between 0 and 10000)."
+            },
+            "folds": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 12,
+              "default": 3,
+              "examples": [
+                5
+              ],
+              "description": "Number of chronological expanding walk-forward folds (`2..=12`). Omit both `folds` and `train_ratio` for the reference 3-window schedule."
+            },
+            "train_ratio": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 0.85,
+              "default": 0.7,
+              "examples": [
+                0.7
+              ],
+              "description": "Fraction of history assigned to the first expanding training window (`0.5..=0.85`, default `0.7` when custom folding is set)."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "research_cpcv",
+        "title": "Run CPCV over one built-in strategy",
+        "description": "Runs in-memory combinatorial purged cross-validation (CPCV) with purge and embargo gaps over stored closed bars in the daemon, without writing to the ledger or disk. Evaluates `C(groups, test_groups)` folds (capped at 30 folds and 5,000 bars) and reports Probability of Backtest Overfitting (`pbo`), Probabilistic Sharpe Ratio (`psr`), Deflated Sharpe Ratio (`dsr`), Minimum Track Record Length (`minTrackRecordLength`), and per-fold out-of-sample metrics. Passing session-wide `n_trials` adjusts `dsr` honestly (floored at the 9-candidate internal grid). Shares the daemon 4 s research budget (at most 2 concurrent runs and 10 per minute). Draft strategies (`draft:<name>`) are not enabled yet. Historical simulation is not indicative of future performance. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy_ref",
+            "symbol",
+            "timeframe",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "strategy_ref": {
+              "type": "string",
+              "maxLength": 64,
+              "examples": [
+                "ema_crossover"
+              ],
+              "description": "Built-in strategy id from `strategy_list` (for example `ema_crossover`). Draft references (`draft:<name>`) are not enabled yet."
+            },
+            "symbol": {
+              "type": "string",
+              "pattern": "^[A-Z0-9._/-]{2,24}$",
+              "examples": [
+                "BTC/USD"
+              ],
+              "description": "The market, as base and quote currency. `BTC` stands for `BTC/USD`."
+            },
+            "timeframe": {
+              "type": "string",
+              "enum": [
+                "1m",
+                "5m",
+                "15m",
+                "1h",
+                "4h",
+                "1d"
+              ],
+              "examples": [
+                "1h"
+              ],
+              "description": "Bar width of stored closed candles to simulate."
+            },
+            "start": {
+              "type": "string",
+              "format": "date-time",
+              "examples": [
+                "2026-01-01T00:00:00Z"
+              ],
+              "description": "Inclusive start of the historical window, in RFC 3339 with `Z` or an offset."
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time",
+              "examples": [
+                "2026-01-31T00:00:00Z"
+              ],
+              "description": "Inclusive end of the historical window, in RFC 3339 with `Z` or an offset. Has to be after `start` and is clamped at the current time so only closed bars are tested."
+            },
+            "initial_cash": {
+              "type": "string",
+              "maxLength": 32,
+              "default": "100000.00",
+              "examples": [
+                "100000.00"
+              ],
+              "description": "Starting cash in exact decimal text (default `100000.00`, greater than 0 and at most 1000000000000)."
+            },
+            "fee_bps": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "4.0",
+              "examples": [
+                "4.0"
+              ],
+              "description": "Taker fee per fill in basis points as decimal text (default `4.0`, between 0 and 10000)."
+            },
+            "slippage_bps": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "3.0",
+              "examples": [
+                "3.0"
+              ],
+              "description": "Adverse slippage per fill in basis points as decimal text (default `3.0`, between 0 and 10000)."
+            },
+            "groups": {
+              "type": "integer",
+              "minimum": 4,
+              "maximum": 12,
+              "default": 6,
+              "examples": [
+                6
+              ],
+              "description": "Number of contiguous chronological groups (`4..=12`, default `6`)."
+            },
+            "test_groups": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4,
+              "default": 2,
+              "examples": [
+                2
+              ],
+              "description": "Number of groups held out per split (`1..=4`, default `2`, strictly less than `groups`, with `C(groups, test_groups) <= 30`)."
+            },
+            "purge_bars": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 500,
+              "default": 1,
+              "examples": [
+                1
+              ],
+              "description": "Bars dropped from training on each side of a test group (`0..=500`, default `1`)."
+            },
+            "embargo_bars": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 500,
+              "default": 1,
+              "examples": [
+                1
+              ],
+              "description": "Additional embargo bars dropped after a test group (`0..=500`, default `1`)."
+            },
+            "n_trials": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "examples": [
+                18
+              ],
+              "description": "Optional session-wide trial count for Deflated Sharpe Ratio (`1..=10000`; floored at the 9-candidate internal grid)."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
+        "name": "research_reality_check",
+        "title": "Run 8-check reality check on one built-in strategy",
+        "description": "Runs the in-memory eight-check overfitting and cost-stress gate (CPCV, PBO, DSR, minimum track record length, out-of-sample Sharpe/return, and canonical 1x/2x/3x transaction-cost survival) over stored closed bars in the daemon, without writing to the ledger or disk. Requires `n_trials` (the honest count of variations tried so far in the research session; floored at the 9-candidate internal grid) and returns structured `verdict` (`PASS`, `WARN`, `FAIL`), `nextAction` (`PROCEED_TO_PAPER`, `REVIEW`, `REJECT`), all eight checks, and cost-stress results. At most 5,000 bars and 30 CPCV folds may be tested per study, sharing the daemon 4 s research budget (at most 2 concurrent runs and 10 per minute). Draft strategies (`draft:<name>`) are not enabled yet. Historical simulation is not indicative of future performance. This tool reads and changes nothing.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "strategy_ref",
+            "symbol",
+            "timeframe",
+            "start",
+            "end",
+            "n_trials"
+          ],
+          "properties": {
+            "strategy_ref": {
+              "type": "string",
+              "maxLength": 64,
+              "examples": [
+                "ema_crossover"
+              ],
+              "description": "Built-in strategy id from `strategy_list` (for example `ema_crossover`). Draft references (`draft:<name>`) are not enabled yet."
+            },
+            "symbol": {
+              "type": "string",
+              "pattern": "^[A-Z0-9._/-]{2,24}$",
+              "examples": [
+                "BTC/USD"
+              ],
+              "description": "The market, as base and quote currency. `BTC` stands for `BTC/USD`."
+            },
+            "timeframe": {
+              "type": "string",
+              "enum": [
+                "1m",
+                "5m",
+                "15m",
+                "1h",
+                "4h",
+                "1d"
+              ],
+              "examples": [
+                "1h"
+              ],
+              "description": "Bar width of stored closed candles to simulate."
+            },
+            "start": {
+              "type": "string",
+              "format": "date-time",
+              "examples": [
+                "2026-01-01T00:00:00Z"
+              ],
+              "description": "Inclusive start of the historical window, in RFC 3339 with `Z` or an offset."
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time",
+              "examples": [
+                "2026-01-31T00:00:00Z"
+              ],
+              "description": "Inclusive end of the historical window, in RFC 3339 with `Z` or an offset. Has to be after `start` and is clamped at the current time so only closed bars are tested."
+            },
+            "initial_cash": {
+              "type": "string",
+              "maxLength": 32,
+              "default": "100000.00",
+              "examples": [
+                "100000.00"
+              ],
+              "description": "Starting cash in exact decimal text (default `100000.00`, greater than 0 and at most 1000000000000)."
+            },
+            "fee_bps": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "4.0",
+              "examples": [
+                "4.0"
+              ],
+              "description": "Taker fee per fill in basis points as decimal text (default `4.0`, between 0 and 10000)."
+            },
+            "slippage_bps": {
+              "type": "string",
+              "maxLength": 16,
+              "default": "3.0",
+              "examples": [
+                "3.0"
+              ],
+              "description": "Adverse slippage per fill in basis points as decimal text (default `3.0`, between 0 and 10000)."
+            },
+            "n_trials": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "examples": [
+                24
+              ],
+              "description": "Required count of strategy/parameter variations tested in this research session (`1..=10000`; floored at the 9-candidate internal grid so DSR cannot be gamed)."
+            },
+            "cpcv_groups": {
+              "type": "integer",
+              "minimum": 4,
+              "maximum": 12,
+              "default": 6,
+              "examples": [
+                6
+              ],
+              "description": "Number of contiguous CPCV groups (`4..=12`, default `6`)."
+            },
+            "cpcv_test_groups": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4,
+              "default": 2,
+              "examples": [
+                2
+              ],
+              "description": "Number of CPCV groups held out per split (`1..=4`, default `2`, strictly less than `cpcv_groups`, with `C(cpcv_groups, cpcv_test_groups) <= 30`)."
+            },
+            "purge_bars": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 500,
+              "default": 5,
+              "examples": [
+                5
+              ],
+              "description": "Bars dropped from training on each side of a test group (`0..=500`, default `5`)."
+            },
+            "embargo_bars": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 500,
+              "default": 5,
+              "examples": [
+                5
+              ],
+              "description": "Additional embargo bars dropped after a test group (`0..=500`, default `5`)."
+            },
+            "cost_multipliers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 16
+              },
+              "minItems": 1,
+              "maxItems": 5,
+              "default": [
+                "1.0",
+                "2.0",
+                "3.0"
+              ],
+              "examples": [
+                [
+                  "1.0",
+                  "2.0",
+                  "3.0"
+                ]
+              ],
+              "description": "Fee and slippage multipliers as exact decimal texts (`1..=5` entries, each `0.5..=10.0`, default `[\"1.0\", \"2.0\", \"3.0\"]`). Canonical 1x/2x/3x stress is always evaluated for the verdict."
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        }
+      },
+      {
         "name": "portfolio_state",
         "title": "The paper account",
         "description": "The paper account: equity, cash, the trading day, the result of each book, the kill switch, open positions, open orders and the newest fills. Prices and amounts are exact decimal texts in USD, `qty` is in units of the asset, and times are Unix milliseconds. `total` counts all rows of a list, and `rows` has at most `limit` of them: the newest orders and fills, oldest first, and positions by book and symbol. When `total` is larger, rows are missing. The parts are read one after the other, so a trade in between can be in some of them only. This tool reads and changes nothing.",

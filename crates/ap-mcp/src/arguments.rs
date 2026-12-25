@@ -59,6 +59,7 @@ pub fn check(schema: &JsonObject, arguments: &JsonObject) -> Result<(), Failure>
 /// A rule that this function cannot read lets nothing pass.
 fn mismatch(rule: &Value, value: &Value) -> Option<String> {
     let bound = |name: &str| rule[name].as_u64();
+    let float_bound = |name: &str| rule[name].as_f64().filter(|n| n.is_finite());
     let (fits, wish) = if let Some(words) = rule["enum"].as_array() {
         let all: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
         (words.contains(value), format!("one of {}", all.join(", ")))
@@ -70,11 +71,47 @@ fn mismatch(rule: &Value, value: &Value) -> Option<String> {
                     .is_some_and(|it| (least..=most).contains(&it)),
                 format!("a whole number from {least} to {most}"),
             ),
+            (Some("number"), _, _) => match (float_bound("minimum"), float_bound("maximum")) {
+                (Some(least), Some(most)) if least <= most => (
+                    value
+                        .as_f64()
+                        .is_some_and(|it| it.is_finite() && (least..=most).contains(&it)),
+                    format!("a number from {least} to {most}"),
+                ),
+                _ => unknown(),
+            },
+            (Some("array"), None, None) => {
+                match (bound("minItems"), bound("maxItems"), rule.get("items")) {
+                    (Some(least), Some(most), Some(item_rule))
+                        if least <= most && item_rule.is_object() =>
+                    {
+                        array_check(item_rule, least, most, value)
+                    }
+                    _ => unknown(),
+                }
+            }
             (Some("string"), None, None) => text(rule, value.as_str()),
             _ => unknown(),
         }
     };
     (!fits).then_some(wish)
+}
+
+/// Checks a bounded JSON array against its element rule.
+fn array_check(item_rule: &Value, least: u64, most: u64, value: &Value) -> (bool, String) {
+    let Some(items) = value.as_array() else {
+        return (false, format!("a list of {least} to {most} entries"));
+    };
+    let count = items.len() as u64;
+    if !(least..=most).contains(&count) {
+        return (false, format!("a list of {least} to {most} entries"));
+    }
+    for item in items {
+        if let Some(wish) = mismatch(item_rule, item) {
+            return (false, format!("a list where every entry is {wish}"));
+        }
+    }
+    (true, String::new())
 }
 
 /// Whether `text` fits a `rule` for a text, and what it would have to be.
@@ -119,13 +156,23 @@ mod tests {
         for rule in [
             json!({}),
             json!({ "type": "number" }),
+            json!({ "type": "number", "minimum": 0.5 }),
+            json!({ "type": "array" }),
+            json!({ "type": "array", "minItems": 1, "maxItems": 5 }),
+            json!({ "type": "array", "minItems": 1, "maxItems": 5, "items": { "type": "number" } }),
             json!({ "type": "integer", "minimum": 0 }),
             json!({ "type": "string" }),
             json!({ "type": "string", "pattern": "^.*$" }),
             json!({ "type": "string", "pattern": SYMBOL, "maxLength": 9 }),
             json!({ "type": "string", "format": "date" }),
         ] {
-            for value in [json!("AB"), json!("2026-01-31"), json!(1), json!(null)] {
+            for value in [
+                json!("AB"),
+                json!("2026-01-31"),
+                json!(1),
+                json!(["1.0"]),
+                json!(null),
+            ] {
                 assert!(mismatch(&rule, &value).is_some(), "{rule} {value}");
             }
         }

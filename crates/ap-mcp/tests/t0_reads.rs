@@ -19,12 +19,8 @@ use support::{Host, data, endpoint, failure, hermes, list_tools, planned_for_rea
 
 const VERSION: &str = "2025-11-25";
 
-/// The tools of the T0 row that do not exist yet. Each slice of `M-02` takes some away.
-const MISSING: [&str; 3] = [
-    "research_walk_forward",
-    "research_cpcv",
-    "research_reality_check",
-];
+/// The tools of the T0 row that do not exist yet. Slice 6 completes all 15 T0 tools.
+const MISSING: [&str; 0] = [];
 
 type Answer = fn(&str, &Value) -> Result<Value, RpcError>;
 
@@ -196,22 +192,57 @@ fn working(method: &str, params: &Value) -> Result<Value, RpcError> {
             Ok(quote)
         }
         "market.candles" => Ok(bars(params)),
-        "research.backtest" => {
-            let golden = include_str!("../../ap-api/tests/golden/research_backtest.response.json");
-            let mut reply = serde_json::from_str::<Value>(golden).unwrap()["result"].take();
-            if let Some(cash) = params.get("initialCash").filter(|v| !v.is_null()) {
-                reply["initialCapital"] = cash.clone();
+        "research.backtest" => Ok(research_reply(
+            include_str!("../../ap-api/tests/golden/research_backtest.response.json"),
+            params,
+        )),
+        "research.walk_forward" => {
+            let mut reply = research_reply(
+                include_str!("../../ap-api/tests/golden/research_walk_forward.response.json"),
+                params,
+            );
+            if let Some(ratio) = params.get("trainRatio").filter(|v| !v.is_null()) {
+                reply["trainRatio"] = ratio.clone();
             }
-            if let Some(fee) = params.get("feeBps").filter(|v| !v.is_null()) {
-                reply["assumptions"]["feeBps"] = fee.clone();
+            Ok(reply)
+        }
+        "research.cpcv" => {
+            let mut reply = research_reply(
+                include_str!("../../ap-api/tests/golden/research_cpcv.response.json"),
+                params,
+            );
+            if let Some(n_trials) = params.get("nTrials").and_then(Value::as_u64) {
+                reply["trialCount"] = json!(n_trials.max(9));
             }
-            if let Some(slip) = params.get("slippageBps").filter(|v| !v.is_null()) {
-                reply["assumptions"]["slippageBps"] = slip.clone();
+            Ok(reply)
+        }
+        "research.reality_check" => {
+            let mut reply = research_reply(
+                include_str!("../../ap-api/tests/golden/research_reality_check.response.json"),
+                params,
+            );
+            if let Some(n_trials) = params.get("nTrials").and_then(Value::as_u64) {
+                reply["reportedTrials"] = json!(n_trials);
+                reply["effectiveTrialCount"] = json!(n_trials.max(9));
             }
             Ok(reply)
         }
         other => Err(RpcError::internal(format!("nobody asks for {other}"))),
     }
+}
+
+fn research_reply(golden: &str, params: &Value) -> Value {
+    let mut reply = serde_json::from_str::<Value>(golden).unwrap()["result"].take();
+    if let Some(cash) = params.get("initialCash").filter(|v| !v.is_null()) {
+        reply["initialCapital"] = cash.clone();
+    }
+    if let Some(fee) = params.get("feeBps").filter(|v| !v.is_null()) {
+        reply["assumptions"]["feeBps"] = fee.clone();
+    }
+    if let Some(slip) = params.get("slippageBps").filter(|v| !v.is_null()) {
+        reply["assumptions"]["slippageBps"] = slip.clone();
+    }
+    reply
 }
 
 /// The smallest arguments that `tool` takes.
@@ -221,12 +252,20 @@ fn smallest(tool: &str) -> Value {
         "strategy_validate" | "strategy_explain" => json!({ "source": WRITTEN }),
         "market_quote" => json!({ "symbol": "BTC/USD" }),
         "market_bars" => json!({ "symbol": "BTC/USD", "timeframe": "1h" }),
-        "research_backtest" => json!({
+        "research_backtest" | "research_walk_forward" | "research_cpcv" => json!({
             "strategy_ref": "ema_crossover",
             "symbol": "BTC/USD",
             "timeframe": "1h",
             "start": "2026-01-01T00:00:00Z",
             "end": "2026-01-03T02:00:00Z",
+        }),
+        "research_reality_check" => json!({
+            "strategy_ref": "ema_crossover",
+            "symbol": "BTC/USD",
+            "timeframe": "1h",
+            "start": "2026-01-01T00:00:00Z",
+            "end": "2026-01-03T02:00:00Z",
+            "n_trials": 24,
         }),
         _ => json!({}),
     }
@@ -1235,6 +1274,197 @@ async fn bad_backtest_arguments_do_not_reach_the_daemon() {
         },
         "1m, 5m",
     ));
+    refused(&mut host, wrong).await;
+    assert_eq!(daemon.asked(), [], "nobody asked the daemon");
+}
+
+/// `research_walk_forward`, `research_cpcv`, and `research_reality_check` appear in
+/// `tools/list`, forward validated parameters to their daemon methods, and return
+/// structured studies with closed-bar/next-open/in-memory assumptions.
+#[tokio::test]
+async fn research_studies_forward_parameters_and_return_structured_reports() {
+    let endpoint = endpoint("research-studies");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let listed = host.tools().await;
+    for name in [
+        "research_walk_forward",
+        "research_cpcv",
+        "research_reality_check",
+    ] {
+        assert!(
+            listed.iter().any(|it| it == name),
+            "{name} must appear in tools/list"
+        );
+    }
+
+    let wf_reply = host
+        .call(
+            "research_walk_forward",
+            json!({
+                "strategy_ref": "ema_crossover",
+                "symbol": "BTC/USD",
+                "timeframe": "1h",
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-02-01T00:00:00Z",
+                "folds": 4,
+                "train_ratio": 0.65,
+                "fee_bps": "5.0",
+            }),
+        )
+        .await;
+    let wf = data(&wf_reply);
+    assert_eq!(wf["assumptions"]["bars"], "closed_only", "{wf}");
+    assert_eq!(wf["assumptions"]["fillTiming"], "next_bar_open", "{wf}");
+    assert_eq!(wf["assumptions"]["inMemoryOnly"], true, "{wf}");
+    assert_eq!(wf["assumptions"]["feeBps"], "5.0", "{wf}");
+    assert_eq!(wf["trainRatio"], 0.65, "{wf}");
+
+    let cpcv_reply = host
+        .call(
+            "research_cpcv",
+            json!({
+                "strategy_ref": "ema_crossover",
+                "symbol": "BTC/USD",
+                "timeframe": "1h",
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-02-01T00:00:00Z",
+                "groups": 6,
+                "test_groups": 2,
+                "purge_bars": 2,
+                "embargo_bars": 3,
+                "n_trials": 20,
+            }),
+        )
+        .await;
+    let cpcv = data(&cpcv_reply);
+    assert_eq!(cpcv["assumptions"]["inMemoryOnly"], true, "{cpcv}");
+    assert_eq!(cpcv["trialCount"], 20, "{cpcv}");
+    assert_eq!(cpcv["gridTrialCount"], 9, "{cpcv}");
+
+    let rc_reply = host
+        .call(
+            "research_reality_check",
+            json!({
+                "strategy_ref": "ema_crossover",
+                "symbol": "BTC/USD",
+                "timeframe": "1h",
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-02-01T00:00:00Z",
+                "n_trials": 24,
+                "cpcv_groups": 6,
+                "cpcv_test_groups": 2,
+                "purge_bars": 5,
+                "embargo_bars": 5,
+                "cost_multipliers": ["1.0", "2.0", "3.0"],
+            }),
+        )
+        .await;
+    let rc = data(&rc_reply);
+    assert_eq!(rc["assumptions"]["inMemoryOnly"], true, "{rc}");
+    assert_eq!(rc["reportedTrials"], 24, "{rc}");
+    assert_eq!(rc["effectiveTrialCount"], 24, "{rc}");
+
+    let asked = daemon.asked();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked[0].0, "research.walk_forward");
+    assert_eq!(asked[0].1["folds"], 4);
+    assert_eq!(asked[0].1["trainRatio"], 0.65);
+    assert_eq!(asked[1].0, "research.cpcv");
+    assert_eq!(asked[1].1["groups"], 6);
+    assert_eq!(asked[1].1["testGroups"], 2);
+    assert_eq!(asked[1].1["nTrials"], 20);
+    assert_eq!(asked[2].0, "research.reality_check");
+    assert_eq!(asked[2].1["nTrials"], 24);
+    assert_eq!(asked[2].1["costMultipliers"], json!(["1.0", "2.0", "3.0"]));
+}
+
+/// Bad study arguments (including missing `n_trials`, excessive CPCV combinations,
+/// invalid `train_ratio`, and malformed `cost_multipliers`) are refused before touching
+/// the daemon.
+#[tokio::test]
+async fn bad_study_arguments_do_not_reach_the_daemon() {
+    let endpoint = endpoint("study-arguments");
+    let daemon = Daemon::start(&endpoint, working);
+    let mut host = Host::greeted(endpoint, VERSION).await;
+    let base = || {
+        json!({
+            "strategy_ref": "ema_crossover",
+            "symbol": "BTC/USD",
+            "timeframe": "1h",
+            "start": "2026-01-01T00:00:00Z",
+            "end": "2026-02-01T00:00:00Z",
+        })
+    };
+    let with = |mut obj: Value, pairs: &[(&str, Value)]| {
+        for (key, value) in pairs {
+            obj[*key] = value.clone();
+        }
+        obj
+    };
+    let rc_base = || with(base(), &[("n_trials", json!(18))]);
+    let wrong = vec![
+        (
+            "research_walk_forward",
+            with(base(), &[("folds", json!(1))]),
+            "`folds`",
+        ),
+        (
+            "research_walk_forward",
+            with(base(), &[("train_ratio", json!(0.95))]),
+            "`train_ratio`",
+        ),
+        (
+            "research_cpcv",
+            with(base(), &[("groups", json!(4)), ("test_groups", json!(4))]),
+            "`test_groups`",
+        ),
+        (
+            "research_cpcv",
+            with(base(), &[("groups", json!(12)), ("test_groups", json!(4))]),
+            "30 folds",
+        ),
+        (
+            "research_cpcv",
+            with(base(), &[("n_trials", json!(0))]),
+            "`n_trials`",
+        ),
+        ("research_reality_check", base(), "`n_trials`"),
+        (
+            "research_reality_check",
+            with(
+                rc_base(),
+                &[("cpcv_groups", json!(10)), ("cpcv_test_groups", json!(3))],
+            ),
+            "30 folds",
+        ),
+        (
+            "research_reality_check",
+            with(rc_base(), &[("cost_multipliers", json!([]))]),
+            "`cost_multipliers`",
+        ),
+        (
+            "research_reality_check",
+            with(rc_base(), &[("cost_multipliers", json!(["0.1"]))]),
+            "0.5 and 10.0",
+        ),
+        (
+            "research_reality_check",
+            with(
+                rc_base(),
+                &[(
+                    "cost_multipliers",
+                    json!(["1.0", "2.0", "3.0", "4.0", "5.0", "6.0"]),
+                )],
+            ),
+            "`cost_multipliers`",
+        ),
+        (
+            "research_reality_check",
+            with(rc_base(), &[("cost_multipliers", json!(["not_a_number"]))]),
+            "`cost_multipliers`",
+        ),
+    ];
     refused(&mut host, wrong).await;
     assert_eq!(daemon.asked(), [], "nobody asked the daemon");
 }

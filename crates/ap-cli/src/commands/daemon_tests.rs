@@ -554,6 +554,293 @@ fn a_backtest_runs_beside_the_trading_loop_in_memory_only() {
     );
 }
 
+/// M-02 (Slice 6): `research.walk_forward`, `research.cpcv`, and `research.reality_check`
+/// run in memory beside the trading loop, never write to the ledger or history, match
+/// `ap_backtest` directly, respect cancellation, and refuse bad parameters before `DuckDB`.
+#[test]
+fn research_studies_run_beside_the_trading_loop_in_memory_only() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    const HOUR: i64 = 3_600_000;
+    let mut rig = Rig::new("research-studies");
+    let root = rig.root.join("history");
+    rig.core.history_root = Some(root.clone());
+
+    let start = later(ap_engine::bars::bucket_start(now_ms(), HOUR), -340 * HOUR);
+    let end = later(start, 320 * HOUR);
+    let bars = sample_backtest_bars(start, 320);
+    ap_data::HistoryStore::new(&root).append(&bars).unwrap();
+
+    let entries_before = rig
+        .core
+        .lock_service()
+        .unwrap()
+        .store()
+        .read_range(1, 1_000)
+        .unwrap()
+        .len();
+    let files_before: Vec<_> = std::fs::read_dir(&rig.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+
+    let s = start.as_millisecond();
+    let e = end.as_millisecond();
+    let candles: Vec<ap_core::types::Candle> = bars
+        .iter()
+        .map(crate::commands::backtest::candle_from_bar)
+        .collect();
+    let direct_req = ap_backtest::StudyRequest {
+        symbol: "BTC/USD".to_owned(),
+        timeframe: ap_core::enums::Timeframe::H1,
+        strategy_id: ap_strategy::StrategyId::EmaCrossover,
+        initial_capital: 100_000.0,
+        fee_bps: 4.0,
+        slippage_bps: 3.0,
+    };
+    let annualization = ap_tui::client::annualization_of(
+        "BTC/USD",
+        ap_core::enums::Timeframe::H1,
+        ProviderId::Kraken,
+    );
+
+    let wf_params =
+        assert_walk_forward_parity(&rig.core, &direct_req, &candles, &annualization, s, e);
+    let cpcv_params = assert_cpcv_parity(&rig.core, &direct_req, &candles, &annualization, s, e);
+    let rc_params =
+        assert_reality_check_parity(&rig.core, &direct_req, &candles, &annualization, s, e);
+
+    let entries_after = rig
+        .core
+        .lock_service()
+        .unwrap()
+        .store()
+        .read_range(1, 1_000)
+        .unwrap()
+        .len();
+    assert_eq!(
+        entries_after, entries_before,
+        "studies must not write to the ledger"
+    );
+    let files_after: Vec<_> = std::fs::read_dir(&rig.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(files_after, files_before, "studies must not write files");
+
+    let cancelled = Arc::new(AtomicBool::new(true));
+    for (method, params) in [
+        ("research.walk_forward", wf_params),
+        ("research.cpcv", cpcv_params),
+        ("research.reality_check", rc_params),
+    ] {
+        let stopped = rig
+            .core
+            .handle_cancellable(Client::App, method, params, &cancelled)
+            .unwrap_err();
+        assert_eq!(stopped.code, ipc::BUSY, "{method}: {stopped:?}");
+    }
+
+    assert_bad_study_params_refused(&rig.core, s, e);
+}
+
+fn assert_walk_forward_parity(
+    core: &Core,
+    direct_req: &ap_backtest::StudyRequest,
+    candles: &[ap_core::types::Candle],
+    annualization: &ap_backtest::Annualization,
+    s: i64,
+    e: i64,
+) -> Value {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let wf_params = json!({
+        "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h",
+        "start": s, "end": e,
+        "initialCash": "100000.00", "feeBps": "4.0", "slippageBps": "3.0",
+        "folds": 3, "trainRatio": 0.65
+    });
+    let wf = beside_the_trading_loop(core, "research.walk_forward", wf_params.clone());
+    assert_eq!(wf["strategyId"], "ema_crossover", "{wf}");
+    assert_eq!(wf["candleCount"], 320, "{wf}");
+    assert_eq!(wf["folds"], 3, "{wf}");
+    assert_eq!(wf["assumptions"]["bars"], "closed_only", "{wf}");
+    assert_eq!(wf["assumptions"]["fillTiming"], "next_bar_open", "{wf}");
+    assert_eq!(wf["assumptions"]["inMemoryOnly"], true, "{wf}");
+    let direct_wf = ap_backtest::run_walk_forward_validation_cancellable(
+        direct_req,
+        candles,
+        ProviderId::Kraken,
+        now_ms(),
+        annualization,
+        Some(ap_backtest::WalkForwardConfig {
+            folds: 3,
+            train_ratio: 0.65,
+        }),
+        &never,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        wf["windows"].as_array().unwrap().len(),
+        direct_wf.windows.len()
+    );
+    assert_eq!(
+        wf["avgOutOfSampleSharpe"].as_f64().unwrap().to_bits(),
+        direct_wf.avg_out_of_sample_sharpe.to_bits()
+    );
+    wf_params
+}
+
+fn assert_cpcv_parity(
+    core: &Core,
+    direct_req: &ap_backtest::StudyRequest,
+    candles: &[ap_core::types::Candle],
+    annualization: &ap_backtest::Annualization,
+    s: i64,
+    e: i64,
+) -> Value {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let cpcv_params = json!({
+        "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h",
+        "start": s, "end": e,
+        "initialCash": "100000.00", "feeBps": "4.0", "slippageBps": "3.0",
+        "groups": 6, "testGroups": 2, "purgeBars": 1, "embargoBars": 1, "nTrials": 25
+    });
+    let cpcv = beside_the_trading_loop(core, "research.cpcv", cpcv_params.clone());
+    assert_eq!(cpcv["candleCount"], 320, "{cpcv}");
+    assert_eq!(cpcv["trialCount"], 25, "{cpcv}");
+    assert_eq!(cpcv["gridTrialCount"], 9, "{cpcv}");
+    assert_eq!(cpcv["assumptions"]["inMemoryOnly"], true, "{cpcv}");
+    let direct_cpcv = ap_backtest::run_cpcv_validation_cancellable(
+        direct_req,
+        candles,
+        ProviderId::Kraken,
+        now_ms(),
+        &ap_backtest::CpcvConfig {
+            groups: 6,
+            test_groups: 2,
+            purge_bars: 1,
+            embargo_bars: 1,
+        },
+        annualization,
+        Some(25),
+        &never,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        cpcv["pbo"].as_f64().unwrap().to_bits(),
+        direct_cpcv.pbo.to_bits()
+    );
+    assert_eq!(
+        cpcv["dsr"].as_f64().unwrap().to_bits(),
+        direct_cpcv.dsr.to_bits()
+    );
+    cpcv_params
+}
+
+fn assert_reality_check_parity(
+    core: &Core,
+    direct_req: &ap_backtest::StudyRequest,
+    candles: &[ap_core::types::Candle],
+    annualization: &ap_backtest::Annualization,
+    s: i64,
+    e: i64,
+) -> Value {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let rc_params = json!({
+        "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h",
+        "start": s, "end": e, "nTrials": 24,
+        "initialCash": "100000.00", "feeBps": "4.0", "slippageBps": "3.0",
+        "cpcvGroups": 6, "cpcvTestGroups": 2, "purgeBars": 5, "embargoBars": 5,
+        "costMultipliers": ["1.0", "2.0", "3.0"]
+    });
+    let rc = beside_the_trading_loop(core, "research.reality_check", rc_params.clone());
+    assert_eq!(rc["candleCount"], 320, "{rc}");
+    assert_eq!(rc["reportedTrials"], 24, "{rc}");
+    assert_eq!(rc["effectiveTrialCount"], 24, "{rc}");
+    assert_eq!(rc["checks"].as_array().unwrap().len(), 8, "{rc}");
+    assert_eq!(rc["costStress"].as_array().unwrap().len(), 3, "{rc}");
+    assert_eq!(rc["assumptions"]["inMemoryOnly"], true, "{rc}");
+    let direct_rc = ap_backtest::run_reality_check_cancellable(
+        direct_req,
+        candles,
+        ProviderId::Kraken,
+        now_ms(),
+        &ap_backtest::CpcvConfig {
+            groups: 6,
+            test_groups: 2,
+            purge_bars: 5,
+            embargo_bars: 5,
+        },
+        annualization,
+        24,
+        &[1.0, 2.0, 3.0],
+        &never,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        rc["pbo"].as_f64().unwrap().to_bits(),
+        direct_rc.report.pbo.to_bits()
+    );
+    assert_eq!(
+        rc["dsr"].as_f64().unwrap().to_bits(),
+        direct_rc.report.dsr.to_bits()
+    );
+    rc_params
+}
+
+fn assert_bad_study_params_refused(core: &Core, s: i64, e: i64) {
+    refused(
+        core,
+        "research.walk_forward",
+        &[
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "folds": 1 }),
+                "folds",
+            ),
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "trainRatio": 0.95 }),
+                "trainRatio",
+            ),
+        ],
+    );
+    refused(
+        core,
+        "research.cpcv",
+        &[
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "groups": 12, "testGroups": 4 }),
+                "30",
+            ),
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "nTrials": 0 }),
+                "nTrials",
+            ),
+        ],
+    );
+    refused(
+        core,
+        "research.reality_check",
+        &[
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "nTrials": 0 }),
+                "nTrials",
+            ),
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "nTrials": 12, "costMultipliers": [] }),
+                "costMultipliers",
+            ),
+            (
+                json!({ "strategyRef": "ema_crossover", "symbol": "BTC", "timeframe": "1h", "start": s, "end": e, "nTrials": 12, "costMultipliers": ["0.1"] }),
+                "costMultipliers",
+            ),
+        ],
+    );
+}
+
 /// M-02: the history is read page by page, as the ledger has it. That does not wait
 /// for the trading loop, and the trading loop does not wait for it.
 #[test]

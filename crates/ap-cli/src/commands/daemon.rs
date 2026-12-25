@@ -90,7 +90,8 @@ use ap_api::{
     METHOD_BOTS_CREATE, METHOD_BOTS_INFO, METHOD_BOTS_LIST, METHOD_DAEMON_STOP,
     METHOD_ENGINE_CONTROL, METHOD_ENGINE_STATUS, METHOD_KILL_SET, METHOD_KILL_STATUS,
     METHOD_MARK_SET, METHOD_MARKET_CANDLES, METHOD_MARKET_QUOTE, METHOD_ORDER_CANCEL,
-    METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW, METHOD_RESEARCH_BACKTEST, METHOD_RISK_STATUS,
+    METHOD_ORDER_CONFIRM, METHOD_ORDER_PREVIEW, METHOD_RESEARCH_BACKTEST, METHOD_RESEARCH_CPCV,
+    METHOD_RESEARCH_REALITY_CHECK, METHOD_RESEARCH_WALK_FORWARD, METHOD_RISK_STATUS,
     METHOD_SYSTEM_HEALTH, OrderCancelParams, SeriesView,
 };
 use ap_config::AppPaths;
@@ -2078,6 +2079,36 @@ impl Core {
             METHOD_RESEARCH_BACKTEST => {
                 let limits = sql_limits(&self.context.config);
                 super::daemon_research::backtest(
+                    self.history_root.as_deref(),
+                    limits,
+                    &self.research,
+                    params,
+                    cancel,
+                )
+            }
+            METHOD_RESEARCH_WALK_FORWARD => {
+                let limits = sql_limits(&self.context.config);
+                super::daemon_research::walk_forward(
+                    self.history_root.as_deref(),
+                    limits,
+                    &self.research,
+                    params,
+                    cancel,
+                )
+            }
+            METHOD_RESEARCH_CPCV => {
+                let limits = sql_limits(&self.context.config);
+                super::daemon_research::cpcv(
+                    self.history_root.as_deref(),
+                    limits,
+                    &self.research,
+                    params,
+                    cancel,
+                )
+            }
+            METHOD_RESEARCH_REALITY_CHECK => {
+                let limits = sql_limits(&self.context.config);
+                super::daemon_research::reality_check(
                     self.history_root.as_deref(),
                     limits,
                     &self.research,

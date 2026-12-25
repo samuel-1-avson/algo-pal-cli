@@ -1,0 +1,76 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "strategyId": "ema_crossover",
+    "strategyName": "EMA Crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "venue": "HYPERLIQUID",
+    "candleCount": 600,
+    "startTime": 1735689600000,
+    "endTime": 1737846000000,
+    "initialCapital": "100000.00",
+    "assumptions": {
+      "bars": "closed_only",
+      "fillTiming": "next_bar_open",
+      "feeBps": "4.0",
+      "slippageBps": "3.0",
+      "annualizationBasis": "crypto 365 days/year (8760 periods/year for 1h)",
+      "disclaimer": "Historical simulation is not indicative of future performance. In-memory study only; no ledger or disk write.",
+      "inMemoryOnly": true
+    },
+    "config": {
+      "groups": 6,
+      "testGroups": 2,
+      "purgeBars": 1,
+      "embargoBars": 1
+    },
+    "trialCount": 18,
+    "gridTrialCount": 9,
+    "pbo": 0.4,
+    "psr": 0.62,
+    "dsr": 0.31,
+    "expectedMaxSharpe": 0.14,
+    "minTrackRecordLength": 1420.5,
+    "avgInSampleSharpe": 0.85,
+    "avgOutOfSampleSharpe": 0.22,
+    "combinedOosReturnPct": 1.8,
+    "profitableFolds": 9,
+    "foldsTotal": 15,
+    "folds": [
+      {
+        "pathIndex": 1,
+        "testGroups": [1, 2],
+        "trainRanges": [
+          { "start": 202, "end": 600 }
+        ],
+        "testRanges": [
+          { "start": 0, "end": 100 },
+          { "start": 100, "end": 200 }
+        ],
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 2.0
+        },
+        "inSampleScore": 0.75,
+        "inSampleSharpe": 0.85,
+        "outOfSampleReturnPct": 0.9,
+        "outOfSampleSharpe": 0.22,
+        "outOfSampleMaxDrawdownPct": 1.9,
+        "outOfSampleTrades": 5,
+        "testSegments": [
+          {
+            "range": { "start": 0, "end": 100 },
+            "totalReturnPct": 0.45,
+            "sharpeRatio": 0.21,
+            "maxDrawdownPct": 1.9,
+            "totalTrades": 3
+          }
+        ]
+      }
+    ],
+    "generatedAt": 1738281600000
+  }
+}

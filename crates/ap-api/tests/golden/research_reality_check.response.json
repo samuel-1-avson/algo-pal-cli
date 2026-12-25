@@ -1,0 +1,80 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "strategyId": "ema_crossover",
+    "strategyName": "EMA Crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "venue": "HYPERLIQUID",
+    "candleCount": 600,
+    "startTime": 1735689600000,
+    "endTime": 1737846000000,
+    "initialCapital": "100000.00",
+    "assumptions": {
+      "bars": "closed_only",
+      "fillTiming": "next_bar_open",
+      "feeBps": "4.0",
+      "slippageBps": "3.0",
+      "annualizationBasis": "crypto 365 days/year (8760 periods/year for 1h)",
+      "disclaimer": "Historical simulation is not indicative of future performance. In-memory study only; no ledger or disk write.",
+      "inMemoryOnly": true
+    },
+    "verdict": "FAIL",
+    "nextAction": "REJECT",
+    "summary": "FAIL (REJECT): 3 checks failed, 1 warned, 4 passed.",
+    "reportedTrials": 24,
+    "effectiveTrialCount": 24,
+    "gridTrialCount": 9,
+    "cpcvConfig": {
+      "groups": 6,
+      "testGroups": 2,
+      "purgeBars": 5,
+      "embargoBars": 5
+    },
+    "cpcvFolds": 15,
+    "pbo": 0.6,
+    "psr": 0.55,
+    "dsr": 0.18,
+    "expectedMaxSharpe": 0.16,
+    "minTrackRecordLength": null,
+    "avgInSampleSharpe": 0.85,
+    "avgOutOfSampleSharpe": 0.05,
+    "combinedOosReturnPct": -0.4,
+    "oosObservations": 580,
+    "checks": [
+      {
+        "code": "OVERFITTING_PBO",
+        "status": "FAIL",
+        "value": 0.6,
+        "threshold": 0.5,
+        "message": "PBO 0.60 exceeds 0.50 overfitting limit."
+      }
+    ],
+    "costStress": [
+      {
+        "multiplier": 1.0,
+        "feeBps": 4.0,
+        "slippageBps": 3.0,
+        "totalReturnPct": -0.4,
+        "sharpeRatio": 0.05,
+        "maxDrawdownPct": 3.2,
+        "totalTrades": 14
+      }
+    ],
+    "canonicalCostStress": [
+      {
+        "multiplier": 1.0,
+        "feeBps": 4.0,
+        "slippageBps": 3.0,
+        "totalReturnPct": -0.4,
+        "sharpeRatio": 0.05,
+        "maxDrawdownPct": 3.2,
+        "totalTrades": 14
+      }
+    ],
+    "canonicalMultipliersAdded": false,
+    "generatedAt": 1738281600000
+  }
+}

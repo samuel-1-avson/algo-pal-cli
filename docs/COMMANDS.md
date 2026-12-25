@@ -154,6 +154,9 @@ and changes nothing.
 | `strategy_validate` | Check of a strategy text | `source` |
 | `strategy_explain` | Explanation of a strategy text | `source` |
 | `research_backtest` | Backtest one built-in strategy | `end`, `fee_bps`, `initial_cash`, `slippage_bps`, `start`, `strategy_ref`, `symbol`, `timeframe` |
+| `research_walk_forward` | Walk-forward validate one built-in strategy | `end`, `fee_bps`, `folds`, `initial_cash`, `slippage_bps`, `start`, `strategy_ref`, `symbol`, `timeframe`, `train_ratio` |
+| `research_cpcv` | Run CPCV over one built-in strategy | `embargo_bars`, `end`, `fee_bps`, `groups`, `initial_cash`, `n_trials`, `purge_bars`, `slippage_bps`, `start`, `strategy_ref`, `symbol`, `test_groups`, `timeframe` |
+| `research_reality_check` | Run 8-check reality check on one built-in strategy | `cost_multipliers`, `cpcv_groups`, `cpcv_test_groups`, `embargo_bars`, `end`, `fee_bps`, `initial_cash`, `n_trials`, `purge_bars`, `slippage_bps`, `start`, `strategy_ref`, `symbol`, `timeframe` |
 | `portfolio_state` | The paper account | `limit` |
 | `risk_policy` | Risk limits in force | none |
 | `audit_query` | History of the ledger | `actor`, `book`, `caller_client`, `cursor`, `event_type`, `from_seq`, `limit`, `to_seq` |

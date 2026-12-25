@@ -18,18 +18,23 @@
     clippy::too_many_lines
 )]
 
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::types::Candle;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::cpcv::{CpcvConfig, CpcvError, CpcvResult, run_cpcv_validation_with};
+use crate::cpcv::{CpcvConfig, CpcvError, CpcvResult, run_cpcv_validation_cancellable};
 use crate::error::BacktestError;
 use crate::metrics::Annualization;
 use crate::model::{BacktestRequest, BacktestResult};
-use crate::research::StudyRequest;
-use crate::sim::run_historical_backtest_with;
+use crate::research::{
+    StudyRequest, WALK_FORWARD_RISK_PER_TRADE_PCT, WALK_FORWARD_STOP_LOSS_ATR_MULT,
+};
+use crate::sim::run_historical_backtest_cancellable;
 
 /// Fee and slippage multipliers that every reality check must sweep.
 pub const REALITY_CHECK_FEE_MULTIPLIERS: [f64; 3] = [1.0, 2.0, 3.0];
@@ -384,6 +389,27 @@ pub fn run_reality_check(
     )
 }
 
+/// Output of [`run_reality_check_cancellable`]: the canonical verdict report
+/// alongside the caller-requested cost-stress sweep and CPCV context (`D-204`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RealityCheckRun {
+    /// Canonical reality-check verdict report (always evaluated against the
+    /// canonical `[1.0, 2.0, 3.0]` fee/slippage gates).
+    pub report: RealityCheckReport,
+    /// Number of CPCV folds evaluated.
+    pub cpcv_folds: usize,
+    /// Size of the internal candidate grid evaluated during CPCV (`9`).
+    pub grid_trial_count: usize,
+    /// Bailey/López de Prado expected maximum Sharpe under the effective trial count.
+    pub expected_max_sharpe: f64,
+    /// Cost-stress results for the exact multipliers requested by the caller,
+    /// in caller order.
+    pub requested_cost_stress: Vec<CostStressResult>,
+    /// True when the caller omitted one or more of `[1.0, 2.0, 3.0]` and the
+    /// engine added them to enforce the canonical verdict gates.
+    pub canonical_multipliers_added: bool,
+}
+
 /// [`run_reality_check`] with the market's own number of bars in a year.
 ///
 /// # Errors
@@ -397,6 +423,51 @@ pub fn run_reality_check_with(
     config: &CpcvConfig,
     annualization: &Annualization,
 ) -> Result<RealityCheckReport, RealityCheckError> {
+    let never = AtomicBool::new(false);
+    let run = run_reality_check_cancellable(
+        request,
+        candles,
+        provider,
+        generated_at,
+        config,
+        annualization,
+        WALK_FORWARD_RISK_PER_TRADE_PCT.len() * WALK_FORWARD_STOP_LOSS_ATR_MULT.len(),
+        &REALITY_CHECK_FEE_MULTIPLIERS,
+        &never,
+        None,
+    )?;
+    Ok(run.report)
+}
+
+/// [`run_reality_check_with`] with an explicit session-wide `n_trials` count
+/// for DSR, custom `cost_multipliers`, cooperative cancellation, and a
+/// wall-clock deadline (`D-204`).
+///
+/// Canonical `[1.0, 2.0, 3.0]` cost stress is always evaluated for the
+/// eight-check verdict so omitting `2.0` or `3.0` cannot bypass the cost
+/// survival gates. Any additional multipliers in `cost_multipliers` are
+/// replayed over the same out-of-sample CPCV path and returned in
+/// [`RealityCheckRun::requested_cost_stress`].
+///
+/// # Errors
+///
+/// Returns [`RealityCheckError`] when `n_trials` is outside `1..=1_000_000`,
+/// `cost_multipliers` is empty, has more than 5 entries, or contains a
+/// non-finite value outside `0.5..=10.0`, or when CPCV / a stressed replay /
+/// cancellation / deadline triggers.
+#[allow(clippy::too_many_arguments)]
+pub fn run_reality_check_cancellable(
+    request: &StudyRequest,
+    candles: &[Candle],
+    provider: ProviderId,
+    generated_at: Timestamp,
+    config: &CpcvConfig,
+    annualization: &Annualization,
+    n_trials: usize,
+    cost_multipliers: &[f64],
+    cancel: &AtomicBool,
+    deadline: Option<Instant>,
+) -> Result<RealityCheckRun, RealityCheckError> {
     if !request.fee_bps.is_finite() || request.fee_bps < 0.0 {
         return Err(invalid(
             "baseFeeBps",
@@ -409,22 +480,85 @@ pub fn run_reality_check_with(
             "base slippage must be finite and non-negative".to_owned(),
         ));
     }
-    let cpcv = run_cpcv_validation_with(
+    if n_trials == 0 || n_trials > 1_000_000 {
+        return Err(invalid(
+            "nTrials",
+            "nTrials must be between 1 and 1_000_000".to_owned(),
+        ));
+    }
+    if cost_multipliers.is_empty() || cost_multipliers.len() > 5 {
+        return Err(invalid(
+            "costMultipliers",
+            "costMultipliers must contain between 1 and 5 multipliers".to_owned(),
+        ));
+    }
+    if cost_multipliers
+        .iter()
+        .any(|multiplier| !multiplier.is_finite() || !(0.5..=10.0).contains(multiplier))
+    {
+        return Err(invalid(
+            "costMultipliers",
+            "each cost multiplier must be finite and between 0.5 and 10.0".to_owned(),
+        ));
+    }
+
+    let cpcv = run_cpcv_validation_cancellable(
         request,
         candles,
         provider,
         generated_at,
         config,
         annualization,
+        Some(n_trials),
+        cancel,
+        deadline,
     )?;
-    let cost_stress = run_cost_stress(
+
+    let mut unique_multipliers: Vec<f64> = REALITY_CHECK_FEE_MULTIPLIERS.to_vec();
+    for &multiplier in cost_multipliers {
+        if !unique_multipliers
+            .iter()
+            .any(|existing| (*existing - multiplier).abs() <= 1e-9)
+        {
+            unique_multipliers.push(multiplier);
+        }
+    }
+    let canonical_multipliers_added = REALITY_CHECK_FEE_MULTIPLIERS.iter().any(|canonical| {
+        !cost_multipliers
+            .iter()
+            .any(|requested| (*requested - *canonical).abs() <= 1e-9)
+    });
+
+    let all_stress = run_cost_stress_multipliers(
         request,
         candles,
         provider,
         generated_at,
         &cpcv,
         annualization,
+        &unique_multipliers,
+        cancel,
+        deadline,
     )?;
+    let canonical_stress: Vec<CostStressResult> = REALITY_CHECK_FEE_MULTIPLIERS
+        .iter()
+        .filter_map(|canonical| {
+            all_stress
+                .iter()
+                .find(|entry| (entry.multiplier - *canonical).abs() <= 1e-9)
+                .cloned()
+        })
+        .collect();
+    let requested_cost_stress: Vec<CostStressResult> = cost_multipliers
+        .iter()
+        .filter_map(|requested| {
+            all_stress
+                .iter()
+                .find(|entry| (entry.multiplier - *requested).abs() <= 1e-9)
+                .cloned()
+        })
+        .collect();
+
     let assumptions = RealityCheckAssumptions {
         trial_count: cpcv.trial_count,
         fee_multipliers: REALITY_CHECK_FEE_MULTIPLIERS,
@@ -442,7 +576,7 @@ pub fn run_reality_check_with(
         combined_oos_return_pct: cpcv.combined_oos_return_pct,
         oos_observations: candles.len().saturating_sub(config.groups),
         min_track_record_length: cpcv.min_track_record_length,
-        cost_stress,
+        cost_stress: canonical_stress,
     };
     let input = RealityCheckInput {
         symbol: cpcv.symbol.clone(),
@@ -452,20 +586,33 @@ pub fn run_reality_check_with(
         evidence,
         generated_at,
     };
-    evaluate_reality_check(&input)
+    let report = evaluate_reality_check(&input)?;
+    Ok(RealityCheckRun {
+        report,
+        cpcv_folds: cpcv.folds.len(),
+        grid_trial_count: WALK_FORWARD_RISK_PER_TRADE_PCT.len()
+            * WALK_FORWARD_STOP_LOSS_ATR_MULT.len(),
+        expected_max_sharpe: cpcv.expected_max_sharpe,
+        requested_cost_stress,
+        canonical_multipliers_added,
+    })
 }
 
-fn run_cost_stress(
+#[allow(clippy::too_many_arguments)]
+fn run_cost_stress_multipliers(
     request: &StudyRequest,
     candles: &[Candle],
     provider: ProviderId,
     generated_at: Timestamp,
     cpcv: &CpcvResult,
     annualization: &Annualization,
+    multipliers: &[f64],
+    cancel: &AtomicBool,
+    deadline: Option<Instant>,
 ) -> Result<Vec<CostStressResult>, RealityCheckError> {
     let groups = cpcv.config.groups;
-    let mut results = Vec::with_capacity(REALITY_CHECK_FEE_MULTIPLIERS.len());
-    for multiplier in REALITY_CHECK_FEE_MULTIPLIERS {
+    let mut results = Vec::with_capacity(multipliers.len());
+    for &multiplier in multipliers {
         let fee_bps = request.fee_bps * multiplier;
         let slippage_bps = request.slippage_bps * multiplier;
         let mut compounded = 1.0_f64;
@@ -497,12 +644,14 @@ fn run_cost_stress(
                 risk_per_trade_pct: params.risk_per_trade_pct,
                 stop_loss_atr_mult: params.stop_loss_atr_mult,
             };
-            let result: BacktestResult = run_historical_backtest_with(
+            let result: BacktestResult = run_historical_backtest_cancellable(
                 &trial,
                 &candles[start..end],
                 provider,
                 generated_at,
                 annualization,
+                cancel,
+                deadline,
             )?;
             let metrics = &result.metrics;
             compounded *= 1.0 + metrics.total_return_pct / 100.0;

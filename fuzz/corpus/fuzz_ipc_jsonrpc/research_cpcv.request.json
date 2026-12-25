@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "research.cpcv",
+  "params": {
+    "schemaVersion": "1.0",
+    "strategyRef": "ema_crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "start": 1767225600000,
+    "end": 1770000000000,
+    "initialCash": "100000.00",
+    "feeBps": "4.0",
+    "slippageBps": "3.0",
+    "groups": 6,
+    "testGroups": 2,
+    "purgeBars": 1,
+    "embargoBars": 1,
+    "nTrials": 18
+  }
+}

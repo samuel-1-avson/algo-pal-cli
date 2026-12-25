@@ -1,0 +1,50 @@
+{
+  "jsonrpc": "2.0",
+  "schema_version": "1.0",
+  "id": 1,
+  "result": {
+    "strategyId": "ema_crossover",
+    "strategyName": "EMA Crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "venue": "HYPERLIQUID",
+    "candleCount": 600,
+    "startTime": 1735689600000,
+    "endTime": 1737846000000,
+    "initialCapital": "100000.00",
+    "folds": 3,
+    "trainRatio": 0.7,
+    "assumptions": {
+      "bars": "closed_only",
+      "fillTiming": "next_bar_open",
+      "feeBps": "4.0",
+      "slippageBps": "3.0",
+      "annualizationBasis": "crypto 365 days/year (8760 periods/year for 1h)",
+      "disclaimer": "Historical simulation is not indicative of future performance. In-memory study only; no ledger or disk write.",
+      "inMemoryOnly": true
+    },
+    "verdict": "MODERATE",
+    "avgInSampleSharpe": 0.82,
+    "avgOutOfSampleSharpe": 0.14,
+    "combinedOosReturnPct": 1.25,
+    "degradationRatio": 0.17,
+    "profitableWindows": 2,
+    "windows": [
+      {
+        "windowIndex": 1,
+        "inSampleReturnPct": 3.4,
+        "inSampleSharpe": 0.82,
+        "outOfSampleReturnPct": 0.65,
+        "outOfSampleSharpe": 0.14,
+        "oosMaxDrawdownPct": 2.1,
+        "oosTrades": 6,
+        "selectedParams": {
+          "riskPerTradePct": 1.0,
+          "stopLossAtrMult": 2.0
+        }
+      }
+    ],
+    "objectiveNote": "In-sample parameter selection uses the reference robust score (Sharpe penalized for drawdown and too few trades).",
+    "generatedAt": 1738281600000
+  }
+}

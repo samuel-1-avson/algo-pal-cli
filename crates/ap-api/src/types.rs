@@ -8,7 +8,11 @@
 //! returned by the in-process client today and by the JSON-RPC client in
 //! Phase 5.
 
-use ap_backtest::{BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade, EquityPoint};
+use ap_backtest::{
+    BacktestMetrics, BacktestRequest, BacktestResult, BacktestTrade, CostStressResult, CpcvConfig,
+    CpcvFold, EquityPoint, RealityCheckAction, RealityCheckCheck, RealityCheckVerdict,
+    WalkForwardVerdict, WalkForwardWindow,
+};
 use ap_core::Price;
 use ap_core::enums::{OperationalMode, ProviderId, Timeframe};
 use ap_core::ledger::{BookId, LedgerEntry};
@@ -75,6 +79,16 @@ pub const METHOD_MARKET_CANDLES: &str = "market.candles";
 /// In-memory historical backtest over stored closed bars, read only:
 /// [`ResearchBacktestParams`] → [`ResearchBacktestResponse`].
 pub const METHOD_RESEARCH_BACKTEST: &str = "research.backtest";
+/// In-memory walk-forward validation over stored closed bars, read only:
+/// [`ResearchWalkForwardParams`] → [`ResearchWalkForwardResponse`].
+pub const METHOD_RESEARCH_WALK_FORWARD: &str = "research.walk_forward";
+/// In-memory combinatorial purged cross-validation over stored closed bars, read only:
+/// [`ResearchCpcvParams`] → [`ResearchCpcvResponse`].
+pub const METHOD_RESEARCH_CPCV: &str = "research.cpcv";
+/// In-memory eight-check reality check (CPCV + PBO + DSR + cost stress) over stored
+/// closed bars, read only:
+/// [`ResearchRealityCheckParams`] → [`ResearchRealityCheckResponse`].
+pub const METHOD_RESEARCH_REALITY_CHECK: &str = "research.reality_check";
 
 /// Create a bot: [`BotCreateParams`] → [`BotResponse`].
 pub const METHOD_BOTS_CREATE: &str = "bots.create";
@@ -1099,6 +1113,335 @@ pub struct ResearchBacktestResponse {
     pub generated_at: Timestamp,
 }
 
+/// Explicit simulation assumptions returned with walk-forward, CPCV, and reality-check
+/// research studies (`D-204`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchStudyAssumptions {
+    /// Bar source policy (`"closed_only"` — stored closed venue bars, never ticker-built or mixed).
+    pub bars: String,
+    /// Fill timing policy (`"next_bar_open"` — signals on bar `t` fill at bar `t+1`'s open).
+    pub fill_timing: String,
+    /// Base taker fee in basis points applied on entry and exit.
+    pub fee_bps: Decimal,
+    /// Base adverse slippage in basis points applied on entry and exit.
+    pub slippage_bps: Decimal,
+    /// Annualization basis used for Sharpe and Sortino.
+    pub annualization_basis: String,
+    /// Standing research disclaimer.
+    pub disclaimer: String,
+    /// Always `true`: the study ran in memory only, with no write to the ledger or disk.
+    pub in_memory_only: bool,
+}
+
+/// Parameters of [`METHOD_RESEARCH_WALK_FORWARD`]: in-memory chronological walk-forward
+/// validation over stored closed bars.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchWalkForwardParams {
+    /// Built-in strategy id (or later `draft:<name>` in `M-03`).
+    pub strategy_ref: String,
+    /// Instrument symbol, for example `BTC/USD` or `BTC`.
+    pub symbol: String,
+    /// Bar interval of the candle series.
+    pub timeframe: Timeframe,
+    /// Inclusive start of the candle window, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start: Timestamp,
+    /// Exclusive end of the candle window, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end: Timestamp,
+    /// Starting cash in quote currency (defaults to `100000.00`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_cash: Option<Decimal>,
+    /// Taker fee in basis points (defaults to `4.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_bps: Option<Decimal>,
+    /// Adverse slippage in basis points (defaults to `3.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slippage_bps: Option<Decimal>,
+    /// Number of chronological walk-forward folds (`2..=12`; defaults to the reference 3-window plan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folds: Option<usize>,
+    /// Fraction of history assigned to the first training window (`0.5..=0.85`; defaults to `0.7`
+    /// when `folds` is given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub train_ratio: Option<f64>,
+}
+
+/// Result of [`METHOD_RESEARCH_WALK_FORWARD`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchWalkForwardResponse {
+    /// Built-in strategy id that ran.
+    pub strategy_id: StrategyId,
+    /// Display name of the strategy.
+    pub strategy_name: String,
+    /// Canonical instrument symbol.
+    pub symbol: String,
+    /// Bar interval of the replayed bars.
+    pub timeframe: Timeframe,
+    /// Single venue whose stored closed bars were replayed.
+    pub venue: ProviderId,
+    /// Number of closed bars replayed.
+    pub candle_count: usize,
+    /// Open time of the first replayed bar, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start_time: Timestamp,
+    /// Open time of the last replayed bar, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end_time: Timestamp,
+    /// Starting cash in quote currency.
+    pub initial_capital: Decimal,
+    /// Number of walk-forward windows evaluated.
+    pub folds: usize,
+    /// Effective `trainRatio` when custom folding was requested (`None` for reference 3-window plan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub train_ratio: Option<f64>,
+    /// Stated assumptions under which the study ran.
+    pub assumptions: ResearchStudyAssumptions,
+    /// Overall walk-forward verdict (`ROBUST`, `MODERATE`, `OVERFIT_WARNING`).
+    pub verdict: WalkForwardVerdict,
+    /// Mean in-sample Sharpe across windows.
+    pub avg_in_sample_sharpe: f64,
+    /// Mean out-of-sample Sharpe across windows.
+    pub avg_out_of_sample_sharpe: f64,
+    /// Compounded out-of-sample return across windows, in percent.
+    pub combined_oos_return_pct: f64,
+    /// Out-of-sample to in-sample Sharpe ratio.
+    pub degradation_ratio: f64,
+    /// Number of windows with positive out-of-sample return.
+    pub profitable_windows: usize,
+    /// Per-window train/test metrics and frozen parameters.
+    pub windows: Vec<WalkForwardWindow>,
+    /// Explanation of the in-sample objective function.
+    pub objective_note: String,
+    /// Generation instant in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub generated_at: Timestamp,
+}
+
+/// Parameters of [`METHOD_RESEARCH_CPCV`]: in-memory combinatorial purged cross-validation
+/// over stored closed bars.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchCpcvParams {
+    /// Built-in strategy id (or later `draft:<name>` in `M-03`).
+    pub strategy_ref: String,
+    /// Instrument symbol, for example `BTC/USD` or `BTC`.
+    pub symbol: String,
+    /// Bar interval of the candle series.
+    pub timeframe: Timeframe,
+    /// Inclusive start of the candle window, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start: Timestamp,
+    /// Exclusive end of the candle window, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end: Timestamp,
+    /// Starting cash in quote currency (defaults to `100000.00`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_cash: Option<Decimal>,
+    /// Taker fee in basis points (defaults to `4.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_bps: Option<Decimal>,
+    /// Adverse slippage in basis points (defaults to `3.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slippage_bps: Option<Decimal>,
+    /// Number of contiguous chronological groups (`4..=12`, default `6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<usize>,
+    /// Number of groups held out per split (`1..=4`, default `2`, `C(groups, testGroups) <= 30`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_groups: Option<usize>,
+    /// Bars purged on each side of a test group (`0..=500`, default `1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_bars: Option<usize>,
+    /// Additional embargo bars dropped after a test group (`0..=500`, default `1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embargo_bars: Option<usize>,
+    /// Optional session-wide trial count for Deflated Sharpe (`1..=10000`; floored at internal grid size `9`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n_trials: Option<usize>,
+}
+
+/// Result of [`METHOD_RESEARCH_CPCV`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchCpcvResponse {
+    /// Built-in strategy id that ran.
+    pub strategy_id: StrategyId,
+    /// Display name of the strategy.
+    pub strategy_name: String,
+    /// Canonical instrument symbol.
+    pub symbol: String,
+    /// Bar interval of the replayed bars.
+    pub timeframe: Timeframe,
+    /// Single venue whose stored closed bars were replayed.
+    pub venue: ProviderId,
+    /// Number of closed bars replayed.
+    pub candle_count: usize,
+    /// Open time of the first replayed bar, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start_time: Timestamp,
+    /// Open time of the last replayed bar, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end_time: Timestamp,
+    /// Starting cash in quote currency.
+    pub initial_capital: Decimal,
+    /// Stated assumptions under which the study ran.
+    pub assumptions: ResearchStudyAssumptions,
+    /// Effective CPCV split configuration.
+    pub config: CpcvConfig,
+    /// Effective trial count used for DSR (`max(gridTrialCount, nTrials)`).
+    pub trial_count: usize,
+    /// Size of the internal candidate parameter grid (`9`).
+    pub grid_trial_count: usize,
+    /// Probability of backtest overfitting (`0..=1`).
+    pub pbo: f64,
+    /// Probabilistic Sharpe ratio (`0..=1`).
+    pub psr: f64,
+    /// Deflated Sharpe ratio adjusted for `trial_count` (`0..=1`).
+    pub dsr: f64,
+    /// Expected maximum Sharpe under the null hypothesis across `trial_count` trials.
+    pub expected_max_sharpe: f64,
+    /// Minimum track record length in bars, or `None` when Sharpe does not clear the benchmark.
+    pub min_track_record_length: Option<f64>,
+    /// Mean in-sample Sharpe across all CPCV folds.
+    pub avg_in_sample_sharpe: f64,
+    /// Mean out-of-sample Sharpe across all CPCV folds.
+    pub avg_out_of_sample_sharpe: f64,
+    /// Compounded out-of-sample return across the base groups, in percent.
+    pub combined_oos_return_pct: f64,
+    /// Folds with positive out-of-sample return.
+    pub profitable_folds: usize,
+    /// Total CPCV folds evaluated (`C(groups, testGroups)`).
+    pub folds_total: usize,
+    /// Completed CPCV fold results.
+    pub folds: Vec<CpcvFold>,
+    /// Generation instant in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub generated_at: Timestamp,
+}
+
+/// Parameters of [`METHOD_RESEARCH_REALITY_CHECK`]: in-memory eight-check overfitting and
+/// cost-stress gate over stored closed bars (Plan §9.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchRealityCheckParams {
+    /// Built-in strategy id (or later `draft:<name>` in `M-03`).
+    pub strategy_ref: String,
+    /// Instrument symbol, for example `BTC/USD` or `BTC`.
+    pub symbol: String,
+    /// Bar interval of the candle series.
+    pub timeframe: Timeframe,
+    /// Inclusive start of the candle window, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start: Timestamp,
+    /// Exclusive end of the candle window, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end: Timestamp,
+    /// Required session-wide count of strategy/parameter variations tested (`1..=10000`).
+    pub n_trials: usize,
+    /// Starting cash in quote currency (defaults to `100000.00`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_cash: Option<Decimal>,
+    /// Base taker fee in basis points (defaults to `4.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee_bps: Option<Decimal>,
+    /// Base adverse slippage in basis points (defaults to `3.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slippage_bps: Option<Decimal>,
+    /// Number of contiguous CPCV groups (`4..=12`, default `6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpcv_groups: Option<usize>,
+    /// Number of CPCV test groups held out per split (`1..=4`, default `2`, `C(groups, testGroups) <= 30`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpcv_test_groups: Option<usize>,
+    /// Purge bars dropped on each side of a test group (`0..=500`, default `5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_bars: Option<usize>,
+    /// Embargo bars dropped after a test group (`0..=500`, default `5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embargo_bars: Option<usize>,
+    /// Cost multipliers to stress-test (`1..=5` entries, each `0.5..=10.0`, default `["1.0", "2.0", "3.0"]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_multipliers: Option<Vec<Decimal>>,
+}
+
+/// Result of [`METHOD_RESEARCH_REALITY_CHECK`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResearchRealityCheckResponse {
+    /// Built-in strategy id that ran.
+    pub strategy_id: StrategyId,
+    /// Display name of the strategy.
+    pub strategy_name: String,
+    /// Canonical instrument symbol.
+    pub symbol: String,
+    /// Bar interval of the replayed bars.
+    pub timeframe: Timeframe,
+    /// Single venue whose stored closed bars were replayed.
+    pub venue: ProviderId,
+    /// Number of closed bars replayed.
+    pub candle_count: usize,
+    /// Open time of the first replayed bar, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub start_time: Timestamp,
+    /// Open time of the last replayed bar, in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub end_time: Timestamp,
+    /// Starting cash in quote currency.
+    pub initial_capital: Decimal,
+    /// Stated assumptions under which the study ran.
+    pub assumptions: ResearchStudyAssumptions,
+    /// Structured verdict (`PASS`, `WARN`, `FAIL`).
+    pub verdict: RealityCheckVerdict,
+    /// Recommended next step (`PROCEED_TO_PAPER`, `REVIEW`, `REJECT`).
+    pub next_action: RealityCheckAction,
+    /// Deterministic one-line summary of the verdict.
+    pub summary: String,
+    /// Trial count reported by the caller.
+    pub reported_trials: usize,
+    /// Effective trial count used in DSR (`max(gridTrialCount, reportedTrials)`).
+    pub effective_trial_count: usize,
+    /// Size of the internal candidate parameter grid (`9`).
+    pub grid_trial_count: usize,
+    /// Effective CPCV configuration used for the check.
+    pub cpcv_config: CpcvConfig,
+    /// Total CPCV folds evaluated.
+    pub cpcv_folds: usize,
+    /// Probability of backtest overfitting (`0..=1`).
+    pub pbo: f64,
+    /// Probabilistic Sharpe ratio (`0..=1`).
+    pub psr: f64,
+    /// Deflated Sharpe ratio (`0..=1`).
+    pub dsr: f64,
+    /// Expected maximum Sharpe under the null hypothesis across `effectiveTrialCount` trials.
+    pub expected_max_sharpe: f64,
+    /// Minimum track record length in bars, or `None` when Sharpe does not clear the benchmark.
+    pub min_track_record_length: Option<f64>,
+    /// Mean in-sample Sharpe across CPCV folds.
+    pub avg_in_sample_sharpe: f64,
+    /// Mean out-of-sample Sharpe across CPCV folds.
+    pub avg_out_of_sample_sharpe: f64,
+    /// Compounded out-of-sample return at base costs, in percent.
+    pub combined_oos_return_pct: f64,
+    /// Out-of-sample return observations compared against minimum track record length.
+    pub oos_observations: usize,
+    /// All eight named criteria with measured values, thresholds, and explanations.
+    pub checks: Vec<RealityCheckCheck>,
+    /// Cost-stress outcomes for the exact multipliers requested by the caller.
+    pub cost_stress: Vec<CostStressResult>,
+    /// Canonical `[1.0, 2.0, 3.0]` cost-stress outcomes evaluated by the verdict gates.
+    pub canonical_cost_stress: Vec<CostStressResult>,
+    /// `true` when the caller omitted one or more of `[1.0, 2.0, 3.0]` and the engine added
+    /// them so the canonical 2x/3x cost-survival gates could not be bypassed.
+    pub canonical_multipliers_added: bool,
+    /// Generation instant in Unix milliseconds.
+    #[serde(with = "jiff::fmt::serde::timestamp::millisecond::required")]
+    pub generated_at: Timestamp,
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -1256,6 +1599,10 @@ mod tests {
         assert_eq!(METHOD_ACCOUNT_ORDERS, "account.orders");
         assert_eq!(METHOD_ACCOUNT_FILLS, "account.fills");
         assert_eq!(METHOD_ORDER_CANCEL, "order.cancel");
+        assert_eq!(METHOD_RESEARCH_BACKTEST, "research.backtest");
+        assert_eq!(METHOD_RESEARCH_WALK_FORWARD, "research.walk_forward");
+        assert_eq!(METHOD_RESEARCH_CPCV, "research.cpcv");
+        assert_eq!(METHOD_RESEARCH_REALITY_CHECK, "research.reality_check");
     }
 
     #[test]

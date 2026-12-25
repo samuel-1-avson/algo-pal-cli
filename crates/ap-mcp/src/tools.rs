@@ -17,6 +17,7 @@ use ap_api::ipc::{self, Client, Endpoint};
 use ap_api::{
     AccountListParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS,
     METHOD_AUDIT_QUERY, METHOD_MARKET_CANDLES, METHOD_MARKET_QUOTE, METHOD_RESEARCH_BACKTEST,
+    METHOD_RESEARCH_CPCV, METHOD_RESEARCH_REALITY_CHECK, METHOD_RESEARCH_WALK_FORWARD,
     METHOD_RISK_STATUS, METHOD_SYSTEM_HEALTH, McpClient, RiskStatusResponse, StrategyDetail,
     StrategySummary,
 };
@@ -141,6 +142,12 @@ pub enum Tool {
     StrategyExplain,
     /// Historical simulation of one built-in strategy in memory.
     ResearchBacktest,
+    /// Chronological walk-forward validation of one built-in strategy in memory.
+    ResearchWalkForward,
+    /// Combinatorial purged cross-validation of one built-in strategy in memory.
+    ResearchCpcv,
+    /// Eight-check overfitting and cost-stress reality check in memory.
+    ResearchRealityCheck,
     /// The paper account with its positions, open orders and newest fills.
     PortfolioState,
     /// The limits that every order is checked against.
@@ -151,7 +158,7 @@ pub enum Tool {
 
 impl Tool {
     /// All of them, in the order of the list.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::Capabilities,
         Self::DaemonHealth,
         Self::MarketQuote,
@@ -161,6 +168,9 @@ impl Tool {
         Self::StrategyValidate,
         Self::StrategyExplain,
         Self::ResearchBacktest,
+        Self::ResearchWalkForward,
+        Self::ResearchCpcv,
+        Self::ResearchRealityCheck,
         Self::PortfolioState,
         Self::RiskPolicy,
         Self::AuditQuery,
@@ -182,6 +192,9 @@ impl Tool {
             Self::StrategyValidate => "strategy_validate",
             Self::StrategyExplain => "strategy_explain",
             Self::ResearchBacktest => "research_backtest",
+            Self::ResearchWalkForward => "research_walk_forward",
+            Self::ResearchCpcv => "research_cpcv",
+            Self::ResearchRealityCheck => "research_reality_check",
             Self::PortfolioState => "portfolio_state",
             Self::RiskPolicy => "risk_policy",
             Self::AuditQuery => "audit_query",
@@ -200,6 +213,9 @@ impl Tool {
             | Self::StrategyValidate
             | Self::StrategyExplain
             | Self::ResearchBacktest
+            | Self::ResearchWalkForward
+            | Self::ResearchCpcv
+            | Self::ResearchRealityCheck
             | Self::PortfolioState
             | Self::RiskPolicy
             | Self::AuditQuery => "T0",
@@ -260,6 +276,9 @@ impl Tool {
                  This tool stores and changes nothing.",
             ),
             Self::ResearchBacktest => research::BACKTEST_WORDS,
+            Self::ResearchWalkForward => research::WALK_FORWARD_WORDS,
+            Self::ResearchCpcv => research::CPCV_WORDS,
+            Self::ResearchRealityCheck => research::REALITY_CHECK_WORDS,
             Self::PortfolioState => (
                 "The paper account",
                 "The paper account: equity, cash, the trading day, the result of each book, \
@@ -361,11 +380,15 @@ impl Tool {
                 add(strategy_text::SOURCE, strategy_text::to_explain());
                 required.push(strategy_text::SOURCE);
             }
-            Self::ResearchBacktest => {
-                for (name, rule) in research::backtest_properties() {
+            Self::ResearchBacktest
+            | Self::ResearchWalkForward
+            | Self::ResearchCpcv
+            | Self::ResearchRealityCheck => {
+                let (props, req) = self.research_schema();
+                for (name, rule) in props {
                     add(name, rule);
                 }
-                required.extend(["strategy_ref", "symbol", "timeframe", "start", "end"]);
+                required.extend(req);
             }
             Self::PortfolioState => {
                 add(
@@ -391,6 +414,25 @@ impl Tool {
             schema.insert("required".to_owned(), json!(required));
         }
         schema
+    }
+
+    fn research_schema(self) -> (Vec<(&'static str, Value)>, &'static [&'static str]) {
+        const BASE: &[&str] = &["strategy_ref", "symbol", "timeframe", "start", "end"];
+        const REALITY: &[&str] = &[
+            "strategy_ref",
+            "symbol",
+            "timeframe",
+            "start",
+            "end",
+            "n_trials",
+        ];
+        match self {
+            Self::ResearchBacktest => (research::backtest_properties(), BASE),
+            Self::ResearchWalkForward => (research::walk_forward_properties(), BASE),
+            Self::ResearchCpcv => (research::cpcv_properties(), BASE),
+            Self::ResearchRealityCheck => (research::reality_check_properties(), REALITY),
+            _ => (Vec::new(), &[]),
+        }
     }
 
     /// What a host is told about it.
@@ -464,6 +506,25 @@ impl Tool {
                     .ask(METHOD_RESEARCH_BACKTEST, json!(question))
                     .await?;
                 research::backtest_answer(answer)
+            }
+            Self::ResearchWalkForward => {
+                let question = research::walk_forward_question(arguments)?;
+                let answer = daemon
+                    .ask(METHOD_RESEARCH_WALK_FORWARD, json!(question))
+                    .await?;
+                research::walk_forward_answer(answer)
+            }
+            Self::ResearchCpcv => {
+                let question = research::cpcv_question(arguments)?;
+                let answer = daemon.ask(METHOD_RESEARCH_CPCV, json!(question)).await?;
+                research::cpcv_answer(answer)
+            }
+            Self::ResearchRealityCheck => {
+                let question = research::reality_check_question(arguments)?;
+                let answer = daemon
+                    .ask(METHOD_RESEARCH_REALITY_CHECK, json!(question))
+                    .await?;
+                research::reality_check_answer(answer)
             }
             Self::PortfolioState => daemon.portfolio(page::rows(arguments)).await,
             Self::RiskPolicy => daemon.risk().await.map(|status| risk_policy(&status)),
@@ -678,7 +739,7 @@ mod tests {
     /// would promise a host a check that nobody makes.
     #[test]
     fn every_word_of_a_schema_is_checked() {
-        const KNOWN: [&str; 10] = [
+        const KNOWN: [&str; 13] = [
             "type",
             "description",
             "enum",
@@ -689,6 +750,9 @@ mod tests {
             "format",
             "examples",
             "default",
+            "items",
+            "minItems",
+            "maxItems",
         ];
         // What a rule names as an example of itself.
         let example = |rule: &Value| {

@@ -28,6 +28,8 @@
 )]
 
 use std::cmp::Ordering;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::types::Candle;
@@ -42,7 +44,7 @@ use crate::research::{
     GridParameters, StudyRequest, WALK_FORWARD_RISK_PER_TRADE_PCT, WALK_FORWARD_STOP_LOSS_ATR_MULT,
     robust_score,
 };
-use crate::sim::run_historical_backtest_with;
+use crate::sim::run_historical_backtest_cancellable;
 
 /// Default number of contiguous groups in CPCV.
 pub const DEFAULT_CPCV_GROUPS: usize = 6;
@@ -703,14 +705,91 @@ pub fn deflated_sharpe_ratio(
     }
 
     let (sharpe, skewness, kurtosis) = return_moments(returns);
-    let trial_count = trial_sharpes.len();
-    let expected_max_sharpe = if trial_count > 1 {
-        let mean = trial_sharpes.iter().sum::<f64>() / trial_count as f64;
+    deflated_sharpe_ratio_core(
+        returns.len(),
+        sharpe,
+        skewness,
+        kurtosis,
+        trial_sharpes,
+        trial_sharpes.len(),
+    )
+}
+
+/// [`deflated_sharpe_ratio`] with an explicit session-wide trial count (`D-204`).
+///
+/// The effective trial count is `max(trial_sharpes.len(), effective_trials)` so
+/// callers can report a wider research session without deflating below the
+/// empirical candidate grid evaluated inside CPCV. `effective_trials` must lie
+/// in `1..=1_000_000` so `1 - 1 / (N * e)` stays well within IEEE-754 precision.
+///
+/// # Errors
+///
+/// Returns [`CpcvError::InvalidStatisticInput`] when the returns, trial
+/// Sharpes, or `effective_trials` are invalid.
+pub fn deflated_sharpe_ratio_with_trials(
+    returns: &[f64],
+    trial_sharpes: &[f64],
+    effective_trials: usize,
+) -> Result<DsrResult, CpcvError> {
+    if effective_trials == 0 || effective_trials > 1_000_000 {
+        return Err(CpcvError::InvalidStatisticInput {
+            context: "DSR trials",
+            reason: "effective trial count must be between 1 and 1_000_000".to_owned(),
+        });
+    }
+    if returns.len() < 3 {
+        return Err(CpcvError::InvalidStatisticInput {
+            context: "DSR returns",
+            reason: "at least three return observations are required".to_owned(),
+        });
+    }
+    if returns.iter().any(|value| !value.is_finite()) {
+        return Err(CpcvError::InvalidStatisticInput {
+            context: "DSR returns",
+            reason: "returns must be finite".to_owned(),
+        });
+    }
+    if trial_sharpes.is_empty() {
+        return Err(CpcvError::InvalidStatisticInput {
+            context: "DSR trials",
+            reason: "at least one trial Sharpe is required".to_owned(),
+        });
+    }
+    if trial_sharpes.iter().any(|value| !value.is_finite()) {
+        return Err(CpcvError::InvalidStatisticInput {
+            context: "DSR trials",
+            reason: "trial Sharpes must be finite".to_owned(),
+        });
+    }
+
+    let (sharpe, skewness, kurtosis) = return_moments(returns);
+    let effective = trial_sharpes.len().max(effective_trials);
+    deflated_sharpe_ratio_core(
+        returns.len(),
+        sharpe,
+        skewness,
+        kurtosis,
+        trial_sharpes,
+        effective,
+    )
+}
+
+fn deflated_sharpe_ratio_core(
+    observations: usize,
+    sharpe: f64,
+    skewness: f64,
+    kurtosis: f64,
+    trial_sharpes: &[f64],
+    trial_count: usize,
+) -> Result<DsrResult, CpcvError> {
+    let sample_count = trial_sharpes.len();
+    let expected_max_sharpe = if sample_count > 1 && trial_count > 1 {
+        let mean = trial_sharpes.iter().sum::<f64>() / sample_count as f64;
         let variance = trial_sharpes
             .iter()
             .map(|value| (value - mean).powi(2))
             .sum::<f64>()
-            / (trial_count - 1) as f64;
+            / (sample_count - 1) as f64;
         let standard_deviation = variance.max(0.0).sqrt();
         let gamma = EULER_MASCHERONI;
         let z_one = inverse_normal_cdf(1.0 - 1.0 / trial_count as f64);
@@ -720,11 +799,11 @@ pub fn deflated_sharpe_ratio(
         0.0
     };
 
-    let psr = probabilistic_sharpe_ratio(sharpe, 0.0, returns.len(), skewness, kurtosis)?;
+    let psr = probabilistic_sharpe_ratio(sharpe, 0.0, observations, skewness, kurtosis)?;
     let dsr = probabilistic_sharpe_ratio(
         sharpe,
         expected_max_sharpe,
-        returns.len(),
+        observations,
         skewness,
         kurtosis,
     )?;
@@ -741,7 +820,7 @@ pub fn deflated_sharpe_ratio(
         psr,
         expected_max_sharpe,
         min_track_record_length,
-        observations: returns.len(),
+        observations,
         trial_count,
     })
 }
@@ -930,10 +1009,55 @@ pub fn run_cpcv_validation_with(
     config: &CpcvConfig,
     annualization: &Annualization,
 ) -> Result<CpcvResult, CpcvError> {
+    let never = AtomicBool::new(false);
+    run_cpcv_validation_cancellable(
+        request,
+        candles,
+        provider,
+        generated_at,
+        config,
+        annualization,
+        None,
+        &never,
+        None,
+    )
+}
+
+/// [`run_cpcv_validation_with`] with optional session-wide trial count for DSR,
+/// cooperative cancellation, and wall-clock deadline (`D-204`).
+///
+/// When `reported_trials` is `Some(n)`, DSR uses `max(grid.len(), n)` trials
+/// (never deflating below the internal 9-candidate grid).
+///
+/// # Errors
+///
+/// Returns [`CpcvError`] for an invalid configuration, too little history,
+/// invalid `reported_trials`, or a backtest failure (including
+/// [`BacktestError::Cancelled`] and [`BacktestError::TimedOut`]).
+#[allow(clippy::too_many_arguments)]
+pub fn run_cpcv_validation_cancellable(
+    request: &StudyRequest,
+    candles: &[Candle],
+    provider: ProviderId,
+    generated_at: Timestamp,
+    config: &CpcvConfig,
+    annualization: &Annualization,
+    reported_trials: Option<usize>,
+    cancel: &AtomicBool,
+    deadline: Option<Instant>,
+) -> Result<CpcvResult, CpcvError> {
     if !config.groups.is_multiple_of(2) {
         return Err(CpcvError::InvalidConfig {
             field: "groups",
             message: "PBO's CSCV requires an even number of groups".to_owned(),
+        });
+    }
+    if let Some(n) = reported_trials
+        && (n == 0 || n > 1_000_000)
+    {
+        return Err(CpcvError::InvalidStatisticInput {
+            context: "DSR trials",
+            reason: "reported trial count must be between 1 and 1_000_000".to_owned(),
         });
     }
     // PBO comes after the replays, so its limit is checked before them.
@@ -948,7 +1072,7 @@ pub fn run_cpcv_validation_with(
     }
     let splits = cpcv_splits(candles.len(), config)?;
     let grid = candidate_grid();
-    let trial_count = grid.len();
+    let grid_trial_count = grid.len();
     let group_ranges: Vec<CpcvRange> = (0..config.groups)
         .map(|index| CpcvRange {
             start: index * candles.len() / config.groups,
@@ -958,16 +1082,18 @@ pub fn run_cpcv_validation_with(
 
     // Precompute every candidate on every base group. These results are both
     // the PBO performance matrix and every fold's out-of-sample answer.
-    let mut group_results: Vec<Vec<BacktestResult>> = Vec::with_capacity(trial_count);
+    let mut group_results: Vec<Vec<BacktestResult>> = Vec::with_capacity(grid_trial_count);
     for params in &grid {
         let mut row = Vec::with_capacity(config.groups);
         for range in &group_ranges {
-            row.push(run_historical_backtest_with(
+            row.push(run_historical_backtest_cancellable(
                 &trial_request(request, *params),
                 &candles[range.start..range.end],
                 provider,
                 generated_at,
                 annualization,
+                cancel,
+                deadline,
             )?);
         }
         group_results.push(row);
@@ -1004,6 +1130,8 @@ pub fn run_cpcv_validation_with(
                 generated_at,
                 annualization,
                 &grid,
+                cancel,
+                deadline,
             )?;
 
         let mut compounded = 1.0;
@@ -1075,14 +1203,17 @@ pub fn run_cpcv_validation_with(
         oos_returns.extend(bar_returns(result));
     }
 
-    let stats = deflated_sharpe_ratio(&oos_returns, &trial_sharpes)?;
+    let stats = match reported_trials {
+        Some(n) => deflated_sharpe_ratio_with_trials(&oos_returns, &trial_sharpes, n)?,
+        None => deflated_sharpe_ratio(&oos_returns, &trial_sharpes)?,
+    };
     Ok(CpcvResult {
         symbol: request.symbol.clone(),
         timeframe: request.timeframe,
         strategy_id: request.strategy_id,
         config: config.clone(),
         folds,
-        trial_count,
+        trial_count: stats.trial_count,
         pbo,
         psr: stats.psr,
         dsr: stats.dsr,
@@ -1124,6 +1255,7 @@ fn trial_index(grid: &[GridParameters], params: GridParameters) -> usize {
         .unwrap_or(0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn select_cpcv_parameters(
     request: &StudyRequest,
     candles: &[Candle],
@@ -1132,6 +1264,8 @@ fn select_cpcv_parameters(
     generated_at: Timestamp,
     annualization: &Annualization,
     grid: &[GridParameters],
+    cancel: &AtomicBool,
+    deadline: Option<Instant>,
 ) -> Result<(GridParameters, f64, f64, usize), CpcvError> {
     let mut best: Option<(f64, GridParameters, f64, usize)> = None;
     for (index, params) in grid.iter().copied().enumerate() {
@@ -1139,12 +1273,14 @@ fn select_cpcv_parameters(
         let mut sharpe_sum = 0.0;
         let mut weight = 0.0;
         for range in train_ranges {
-            let result = run_historical_backtest_with(
+            let result = run_historical_backtest_cancellable(
                 &trial_request(request, params),
                 &candles[range.start..range.end],
                 provider,
                 generated_at,
                 annualization,
+                cancel,
+                deadline,
             )?;
             let range_weight = range.len() as f64;
             score_sum += robust_score(&result.metrics) * range_weight;
@@ -1249,6 +1385,7 @@ mod tests {
         let annualization = Annualization::reference(Timeframe::H1);
         let grid = candidate_grid();
         let generated_at = Timestamp::from_millisecond(1_767_225_600_000).unwrap();
+        let never = AtomicBool::new(false);
         let baseline = select_cpcv_parameters(
             &request,
             &candles,
@@ -1257,6 +1394,8 @@ mod tests {
             generated_at,
             &annualization,
             &grid,
+            &never,
+            None,
         )
         .unwrap();
 
@@ -1284,6 +1423,8 @@ mod tests {
             generated_at,
             &annualization,
             &grid,
+            &never,
+            None,
         )
         .unwrap();
         assert_eq!(baseline.0, changed.0);
@@ -1301,6 +1442,7 @@ mod tests {
             fee_bps: 4.0,
             slippage_bps: 3.0,
         };
+        let never = AtomicBool::new(false);
         let chosen = select_cpcv_parameters(
             &request,
             &synthetic_candles(480),
@@ -1309,6 +1451,8 @@ mod tests {
             Timestamp::from_millisecond(1_767_225_600_000).unwrap(),
             &Annualization::reference(Timeframe::H1),
             &candidate_grid(),
+            &never,
+            None,
         );
         assert!(
             matches!(chosen, Err(CpcvError::InvalidStatisticInput { .. })),

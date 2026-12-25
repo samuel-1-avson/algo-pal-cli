@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "research.walk_forward",
+  "params": {
+    "schemaVersion": "1.0",
+    "strategyRef": "ema_crossover",
+    "symbol": "BTC/USD",
+    "timeframe": "1h",
+    "start": 1767225600000,
+    "end": 1770000000000,
+    "initialCash": "100000.00",
+    "feeBps": "4.0",
+    "slippageBps": "3.0",
+    "folds": 4,
+    "trainRatio": 0.65
+  }
+}

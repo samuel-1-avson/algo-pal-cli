@@ -33,6 +33,8 @@
 //! out-of-sample evaluation never sees a bar that parameter selection saw.
 
 use std::cmp::Ordering;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use ap_core::enums::{ProviderId, Timeframe};
 use ap_core::types::Candle;
@@ -44,7 +46,7 @@ use thiserror::Error;
 use crate::error::{BacktestError, MINIMUM_CANDLES};
 use crate::metrics::Annualization;
 use crate::model::{BacktestMetrics, BacktestRequest, BacktestResult};
-use crate::sim::{run_historical_backtest, run_historical_backtest_with};
+use crate::sim::{run_historical_backtest, run_historical_backtest_cancellable};
 
 /// Risk-per-trade grid of the optimizer, in percent of cash.
 pub const GRID_RISK_PER_TRADE_PCT: [f64; 4] = [0.5, 1.0, 1.5, 2.0];
@@ -113,6 +115,37 @@ pub enum AnalysisError {
         /// Requested block length in bars.
         block_size: usize,
     },
+    /// A custom walk-forward configuration violated its parameter bounds.
+    #[error("Invalid walk-forward configuration for `{field}`: {message}")]
+    InvalidWalkForwardConfig {
+        /// Configuration field that failed validation.
+        field: &'static str,
+        /// Human-readable reason.
+        message: String,
+    },
+}
+
+/// Minimum supported fold count for parameterized walk-forward studies.
+pub const MIN_WALK_FORWARD_FOLDS: usize = 2;
+/// Maximum supported fold count for parameterized walk-forward studies.
+pub const MAX_WALK_FORWARD_FOLDS: usize = 12;
+/// Minimum training share of each walk-forward window (`train / (train + test)`).
+pub const MIN_WALK_FORWARD_TRAIN_RATIO: f64 = 0.5;
+/// Maximum training share of each walk-forward window (`train / (train + test)`).
+pub const MAX_WALK_FORWARD_TRAIN_RATIO: f64 = 0.85;
+
+/// Configuration for a parameterized rolling walk-forward study (`D-204`).
+///
+/// Produces `folds` chronological windows with contiguous, non-overlapping
+/// out-of-sample test slices and per-window training share close to
+/// `train_ratio`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkForwardConfig {
+    /// Number of rolling out-of-sample windows (`2..=12`).
+    pub folds: usize,
+    /// Fraction of each window allocated to in-sample training (`0.5..=0.85`).
+    pub train_ratio: f64,
 }
 
 /// Grid-search inputs shared by the three studies.
@@ -388,6 +421,76 @@ pub fn walk_forward_splits(candle_count: usize) -> Result<Vec<WalkForwardSplit>,
     Ok(splits)
 }
 
+/// Computes a parameterized rolling walk-forward window plan with `config.folds`
+/// contiguous, non-overlapping out-of-sample test slices and per-window
+/// training share `config.train_ratio` (`train / (train + test)`).
+///
+/// Each test slice begins immediately after its training slice (`test_start ==
+/// train_end`), preserving zero look-ahead, and every training/test slice meets
+/// the minimum bar thresholds (`train >= 55`, `test >= 36`).
+///
+/// # Errors
+///
+/// Returns [`AnalysisError::InvalidWalkForwardConfig`] when `folds` is outside
+/// `2..=12` or `train_ratio` is non-finite or outside `0.5..=0.85`, and
+/// [`AnalysisError::InsufficientWalkForwardCandles`] when `candle_count` cannot
+/// fit `folds` windows meeting the minimum slice lengths.
+pub fn walk_forward_splits_for(
+    candle_count: usize,
+    config: WalkForwardConfig,
+) -> Result<Vec<WalkForwardSplit>, AnalysisError> {
+    if !(MIN_WALK_FORWARD_FOLDS..=MAX_WALK_FORWARD_FOLDS).contains(&config.folds) {
+        return Err(AnalysisError::InvalidWalkForwardConfig {
+            field: "folds",
+            message: format!(
+                "folds must be between {MIN_WALK_FORWARD_FOLDS} and {MAX_WALK_FORWARD_FOLDS} (got {})",
+                config.folds
+            ),
+        });
+    }
+    if !config.train_ratio.is_finite()
+        || !(MIN_WALK_FORWARD_TRAIN_RATIO..=MAX_WALK_FORWARD_TRAIN_RATIO)
+            .contains(&config.train_ratio)
+    {
+        return Err(AnalysisError::InvalidWalkForwardConfig {
+            field: "trainRatio",
+            message: format!(
+                "trainRatio must be finite and between {MIN_WALK_FORWARD_TRAIN_RATIO} and {MAX_WALK_FORWARD_TRAIN_RATIO}"
+            ),
+        });
+    }
+
+    let ratio = config.train_ratio / (1.0 - config.train_ratio);
+    let min_test = 36_usize;
+    let min_train = 55_usize;
+    let minimum = min_train.max(floor_to_usize(count(min_test) * ratio)) + config.folds * min_test;
+    let test_size = floor_to_usize(count(candle_count) / (ratio + count(config.folds)));
+    let train_size = floor_to_usize(count(test_size) * ratio);
+    if test_size < min_test
+        || train_size < min_train
+        || train_size.saturating_add(config.folds.saturating_mul(test_size)) > candle_count
+    {
+        return Err(AnalysisError::InsufficientWalkForwardCandles {
+            received: candle_count,
+            minimum,
+        });
+    }
+
+    let mut splits = Vec::with_capacity(config.folds);
+    for window in 0..config.folds {
+        let start = window * test_size;
+        let train_end = start + train_size;
+        splits.push(WalkForwardSplit {
+            window_index: window + 1,
+            train_start: start,
+            train_end,
+            test_start: train_end,
+            test_end: train_end + test_size,
+        });
+    }
+    Ok(splits)
+}
+
 /// Runs the 4 x 4 risk/stop grid over `candles` and ranks it.
 ///
 /// Trials are generated with risk in the outer loop and the ATR stop in the
@@ -494,17 +597,64 @@ pub fn run_walk_forward_validation_with(
     generated_at: Timestamp,
     annualization: &Annualization,
 ) -> Result<WalkForwardResult, AnalysisError> {
-    let splits = walk_forward_splits(candles.len())?;
+    let never = AtomicBool::new(false);
+    run_walk_forward_validation_cancellable(
+        request,
+        candles,
+        provider,
+        generated_at,
+        annualization,
+        None,
+        &never,
+        None,
+    )
+}
+
+/// [`run_walk_forward_validation_with`] with optional custom fold configuration,
+/// cooperative cancellation, and wall-clock deadline (`D-204`).
+///
+/// When `config` is `None`, uses the reference three-window split plan
+/// ([`walk_forward_splits`]). When `config` is `Some`, uses
+/// [`walk_forward_splits_for`].
+///
+/// # Errors
+///
+/// Returns [`AnalysisError::InvalidWalkForwardConfig`],
+/// [`AnalysisError::InsufficientWalkForwardCandles`], or
+/// [`AnalysisError::Backtest`] (including [`BacktestError::Cancelled`] and
+/// [`BacktestError::TimedOut`]).
+#[allow(clippy::too_many_arguments)]
+pub fn run_walk_forward_validation_cancellable(
+    request: &StudyRequest,
+    candles: &[Candle],
+    provider: ProviderId,
+    generated_at: Timestamp,
+    annualization: &Annualization,
+    config: Option<WalkForwardConfig>,
+    cancel: &AtomicBool,
+    deadline: Option<Instant>,
+) -> Result<WalkForwardResult, AnalysisError> {
+    let splits = match config {
+        Some(cfg) => walk_forward_splits_for(candles.len(), cfg)?,
+        None => walk_forward_splits(candles.len())?,
+    };
     let mut windows = Vec::with_capacity(splits.len());
     let mut compounded_oos = 1.0_f64;
 
     for split in splits {
         let train_slice = &candles[split.train_start..split.train_end];
         let test_slice = &candles[split.test_start..split.test_end];
-        let (selected_params, best_train) =
-            select_in_sample(request, train_slice, provider, generated_at, annualization)?;
+        let (selected_params, best_train) = select_in_sample(
+            request,
+            train_slice,
+            provider,
+            generated_at,
+            annualization,
+            cancel,
+            deadline,
+        )?;
 
-        let out_of_sample = run_historical_backtest_with(
+        let out_of_sample = run_historical_backtest_cancellable(
             &request.trial(
                 selected_params.risk_per_trade_pct,
                 selected_params.stop_loss_atr_mult,
@@ -513,6 +663,8 @@ pub fn run_walk_forward_validation_with(
             provider,
             generated_at,
             annualization,
+            cancel,
+            deadline,
         )?;
         compounded_oos *= 1.0 + out_of_sample.metrics.total_return_pct / 100.0;
 
@@ -572,6 +724,8 @@ fn select_in_sample(
     provider: ProviderId,
     generated_at: Timestamp,
     annualization: &Annualization,
+    cancel: &AtomicBool,
+    deadline: Option<Instant>,
 ) -> Result<(GridParameters, Option<BacktestResult>), AnalysisError> {
     let mut best_score = f64::NEG_INFINITY;
     let mut best_params = GridParameters::default();
@@ -579,12 +733,14 @@ fn select_in_sample(
 
     for risk_per_trade_pct in WALK_FORWARD_RISK_PER_TRADE_PCT {
         for stop_loss_atr_mult in WALK_FORWARD_STOP_LOSS_ATR_MULT {
-            let result = run_historical_backtest_with(
+            let result = run_historical_backtest_cancellable(
                 &request.trial(risk_per_trade_pct, stop_loss_atr_mult),
                 train_slice,
                 provider,
                 generated_at,
                 annualization,
+                cancel,
+                deadline,
             )?;
             let score = robust_score(&result.metrics);
             if score > best_score {

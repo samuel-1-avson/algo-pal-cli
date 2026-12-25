@@ -24,7 +24,9 @@ use ap_api::{
     EngineControlParams, EngineControlResponse, EngineStatusResponse, FillView, KillSetParams,
     KillStatusParams, METHOD_SYSTEM_HEALTH, MarketCandlesParams, MarketCandlesResponse,
     MarketQuoteParams, MarketQuoteResponse, OrderCancelParams, OrderView, PositionView,
-    ResearchBacktestParams, ResearchBacktestResponse, RiskStatusResponse,
+    ResearchBacktestParams, ResearchBacktestResponse, ResearchCpcvParams, ResearchCpcvResponse,
+    ResearchRealityCheckParams, ResearchRealityCheckResponse, ResearchWalkForwardParams,
+    ResearchWalkForwardResponse, RiskStatusResponse,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -296,6 +298,20 @@ fn validate_contract_params(method: &str, params: &Value) {
             let typed: ResearchBacktestParams = parse_contract("research.backtest params", params);
             assert_eq!(json!(typed), *params);
         }
+        "research.walk_forward" => {
+            let typed: ResearchWalkForwardParams =
+                parse_contract("research.walk_forward params", params);
+            assert_eq!(json!(typed), *params);
+        }
+        "research.cpcv" => {
+            let typed: ResearchCpcvParams = parse_contract("research.cpcv params", params);
+            assert_eq!(json!(typed), *params);
+        }
+        "research.reality_check" => {
+            let typed: ResearchRealityCheckParams =
+                parse_contract("research.reality_check params", params);
+            assert_eq!(json!(typed), *params);
+        }
         "order.cancel" => {
             let _: OrderCancelParams = parse_contract("order.cancel params", params);
         }
@@ -361,6 +377,20 @@ fn validate_contract_result(method: &str, result: &Value) {
         "research.backtest" => {
             let typed: ResearchBacktestResponse =
                 parse_contract("research.backtest result", result);
+            assert_eq!(json!(typed), *result, "a client knows all of it");
+        }
+        "research.walk_forward" => {
+            let typed: ResearchWalkForwardResponse =
+                parse_contract("research.walk_forward result", result);
+            assert_eq!(json!(typed), *result, "a client knows all of it");
+        }
+        "research.cpcv" => {
+            let typed: ResearchCpcvResponse = parse_contract("research.cpcv result", result);
+            assert_eq!(json!(typed), *result, "a client knows all of it");
+        }
+        "research.reality_check" => {
+            let typed: ResearchRealityCheckResponse =
+                parse_contract("research.reality_check result", result);
             assert_eq!(json!(typed), *result, "a client knows all of it");
         }
         "account.positions" => {

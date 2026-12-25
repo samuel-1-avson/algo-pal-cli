@@ -876,6 +876,112 @@ fn a_backtest_runs_with_stated_assumptions(sandbox: &Sandbox, host: &mut Host) -
     report
 }
 
+/// M-02 (Slice 6): `research_walk_forward`, `research_cpcv`, and
+/// `research_reality_check` run in memory on stored closed bars, state their
+/// assumptions, change neither the history nor the ledger, and leak no paths.
+fn research_studies_run_with_stated_assumptions(sandbox: &Sandbox, host: &mut Host) -> [Value; 3] {
+    const HOUR_MS: i64 = 3_600_000;
+    let time = |bar: i64| Timestamp::from_millisecond(1_767_225_600_000 + bar * HOUR_MS).unwrap();
+    let bars: Vec<ap_data::Bar> = (0..320_i64)
+        .map(|bar| {
+            let wave = ((bar % 28) - 14).abs();
+            let base = 58_500_i64 + wave * 320;
+            ap_data::Bar {
+                symbol: "ETH/USD".to_owned(),
+                venue: ProviderId::Kraken,
+                timeframe: Timeframe::H1,
+                open_time: time(bar),
+                open: format!("{base}.00").parse().unwrap(),
+                high: format!("{}.00", base + 200).parse().unwrap(),
+                low: format!("{}.00", base - 200).parse().unwrap(),
+                close: format!("{}.00", base + if bar % 2 == 0 { 85 } else { -65 })
+                    .parse()
+                    .unwrap(),
+                volume: "14.0".parse().unwrap(),
+                trades: Some(195),
+                received_at: time(bar + 1),
+            }
+        })
+        .collect();
+    let store = ap_data::HistoryStore::new(sandbox.root.join("data").join("history"));
+    store.append(&bars).unwrap();
+    let files = stored_history(sandbox);
+
+    let wf = host.data(
+        "research_walk_forward",
+        &json!({
+            "strategy_ref": "ema_crossover",
+            "symbol": "ETH",
+            "timeframe": "1h",
+            "start": time(0).to_string(),
+            "end": time(320).to_string(),
+            "folds": 3,
+            "train_ratio": 0.65
+        }),
+    );
+    assert_eq!(wf["strategyId"], "ema_crossover", "{wf}");
+    assert_eq!(wf["symbol"], "ETH/USD", "{wf}");
+    assert_eq!(wf["candleCount"], 320, "{wf}");
+    assert_eq!(wf["folds"], 3, "{wf}");
+    assert_eq!(wf["assumptions"]["bars"], "closed_only", "{wf}");
+    assert_eq!(wf["assumptions"]["fillTiming"], "next_bar_open", "{wf}");
+    assert_eq!(wf["assumptions"]["inMemoryOnly"], true, "{wf}");
+    assert!(wf["verdict"].is_string(), "{wf}");
+
+    let cpcv = host.data(
+        "research_cpcv",
+        &json!({
+            "strategy_ref": "ema_crossover",
+            "symbol": "ETH",
+            "timeframe": "1h",
+            "start": time(0).to_string(),
+            "end": time(320).to_string(),
+            "groups": 6,
+            "test_groups": 2,
+            "purge_bars": 1,
+            "embargo_bars": 1,
+            "n_trials": 20
+        }),
+    );
+    assert_eq!(cpcv["candleCount"], 320, "{cpcv}");
+    assert_eq!(cpcv["trialCount"], 20, "{cpcv}");
+    assert_eq!(cpcv["gridTrialCount"], 9, "{cpcv}");
+    assert_eq!(cpcv["assumptions"]["inMemoryOnly"], true, "{cpcv}");
+    assert!(cpcv["pbo"].is_number(), "{cpcv}");
+    assert!(cpcv["dsr"].is_number(), "{cpcv}");
+
+    let rc = host.data(
+        "research_reality_check",
+        &json!({
+            "strategy_ref": "ema_crossover",
+            "symbol": "ETH",
+            "timeframe": "1h",
+            "start": time(0).to_string(),
+            "end": time(320).to_string(),
+            "n_trials": 24,
+            "cpcv_groups": 6,
+            "cpcv_test_groups": 2,
+            "purge_bars": 5,
+            "embargo_bars": 5,
+            "cost_multipliers": ["1.0", "2.0", "3.0"]
+        }),
+    );
+    assert_eq!(rc["candleCount"], 320, "{rc}");
+    assert_eq!(rc["reportedTrials"], 24, "{rc}");
+    assert_eq!(rc["effectiveTrialCount"], 24, "{rc}");
+    assert_eq!(rc["checks"].as_array().unwrap().len(), 8, "{rc}");
+    assert_eq!(rc["costStress"].as_array().unwrap().len(), 3, "{rc}");
+    assert_eq!(rc["assumptions"]["inMemoryOnly"], true, "{rc}");
+    assert!(rc["verdict"].is_string(), "{rc}");
+    assert!(rc["nextAction"].is_string(), "{rc}");
+
+    assert!(
+        stored_history(sandbox) == files,
+        "research studies changed the history"
+    );
+    [wf, cpcv, rc]
+}
+
 /// What a host reads of the account, the limits and the strategies is what the owner sees
 /// with the commands, digit for digit, and reading it changes nothing.
 #[test]
@@ -930,6 +1036,8 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     let history = json!(the_history_is_that_of_the_ledger(&sandbox, &mut host));
     let market = json!(the_market_is_what_is_stored(&sandbox, &mut host));
     let backtest = a_backtest_runs_with_stated_assumptions(&sandbox, &mut host);
+    let [walk_forward, cpcv, reality_check] =
+        research_studies_run_with_stated_assumptions(&sandbox, &mut host);
     let can = host.data("capabilities", &json!({}));
     assert_eq!(can["client"]["name"], "hermes", "{can}");
     assert_eq!(can["daemon"]["version"], env!("CARGO_PKG_VERSION"));
@@ -943,6 +1051,9 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
         &history,
         &market,
         &backtest,
+        &walk_forward,
+        &cpcv,
+        &reality_check,
         &can,
     ] {
         let answer = answer.to_string();
@@ -995,6 +1106,37 @@ fn every_tool_is_refused_after_revoke(host: &mut Host) {
                 "timeframe": "15m",
                 "start": "2026-01-01T00:00:00Z",
                 "end": "2026-01-02T00:00:00Z"
+            }),
+        ),
+        (
+            "research_walk_forward",
+            json!({
+                "strategy_ref": "ema_crossover",
+                "symbol": "ETH",
+                "timeframe": "1h",
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-01-10T00:00:00Z"
+            }),
+        ),
+        (
+            "research_cpcv",
+            json!({
+                "strategy_ref": "ema_crossover",
+                "symbol": "ETH",
+                "timeframe": "1h",
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-01-10T00:00:00Z"
+            }),
+        ),
+        (
+            "research_reality_check",
+            json!({
+                "strategy_ref": "ema_crossover",
+                "symbol": "ETH",
+                "timeframe": "1h",
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-01-10T00:00:00Z",
+                "n_trials": 24
             }),
         ),
     ] {
