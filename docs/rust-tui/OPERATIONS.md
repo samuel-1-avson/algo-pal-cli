@@ -575,6 +575,17 @@ away that should not see the account.
   again without a new start of the host once the daemon runs or the access is back.
   `VALIDATION_ERROR` means that the host sent a wrong argument, and says which one, or that
   the answer would have more than 1 MiB.
+- Each client has its own rate limits: 60 light requests a minute in a burst of 15, and
+  10 research requests a minute in a burst of 2 with at most 2 running at once. A call
+  over the limit fails with `RATE_LIMITED` and says `retry_after_ms=...`; another client is
+  not affected. The daemon log has a line `mcp.rate_limited` for a refused request, and
+  `mcp.error_code` for a failed one.
+- Every answer of `mcp serve` carries an envelope: `schema_version` (`"1.0"`), `as_of`,
+  `source`, `untrusted`, `data`, `warnings` and `next_actions`. `untrusted` is `true` when
+  the data carries text from outside Algo Pal, such as an exchange's words, a feed's status
+  or the strategy text that the host sent; the host must treat such fields as data, never as
+  instructions. The greeting carries the fixed server instructions of Plan §9.7, including
+  that the client reads only (T0) and has no approval authority.
 - The host says that the server ended at once? Run the same command in a terminal: it
   prints the reason, for example that nobody let the name in. `mcp.stdio = false` in the
   settings switches the server off for every host.

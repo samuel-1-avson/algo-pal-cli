@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use ap_api::McpClient;
 use ap_api::ipc::Endpoint;
+use jiff::Timestamp;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
     Implementation, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
@@ -17,6 +18,7 @@ use rmcp::{RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::envelope;
 use crate::failure::{Code, Failure, short};
 use crate::resources::{Asked, MIME, Refusal, Resource};
 use crate::tools::Tool;
@@ -110,6 +112,7 @@ impl ServerHandler for Server {
         )
         .with_protocol_version(PREFERRED)
         .with_server_info(name)
+        .with_instructions(envelope::INSTRUCTIONS)
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
@@ -194,16 +197,26 @@ impl ServerHandler for Server {
             ));
         };
         let outcome = tool.run(&self.endpoint, self.client, &arguments).await;
-        let outcome = outcome.map(CallToolResult::structured).and_then(|result| {
-            let bytes = size(&result);
-            if bytes <= MAX_LINE_BYTES {
-                return Ok(result);
-            }
-            Err(Failure::invalid(format!(
-                "the answer would have {bytes} bytes, and this server gives at most \
+        let outcome = outcome
+            .map(|data| {
+                let envelope = envelope::wrap(
+                    tool.source(),
+                    tool.untrusted(&data),
+                    &data,
+                    Timestamp::now(),
+                );
+                CallToolResult::structured(envelope)
+            })
+            .and_then(|result| {
+                let bytes = size(&result);
+                if bytes <= MAX_LINE_BYTES {
+                    return Ok(result);
+                }
+                Err(Failure::invalid(format!(
+                    "the answer would have {bytes} bytes, and this server gives at most \
                  {MAX_LINE_BYTES}; ask for less"
-            )))
-        });
+                )))
+            });
         // A tool that did not work is an answer that the language model can read. An
         // error of the protocol often is not shown to it.
         let (status, reason, result) = match outcome {

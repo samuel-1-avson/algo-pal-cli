@@ -8,7 +8,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 
 use ap_config::AppConfig;
 use ap_core::enums::ProviderId;
@@ -2693,4 +2694,71 @@ fn bar_fidelity_mid_config_flag_restores_legacy_mid_bar_building() {
         core.lock_engine().unwrap().needs_history(),
         "mid rollback mode must fold ingest_mark into forming bars"
     );
+}
+
+fn mcp_caller(name: &str) -> Client {
+    Client::Mcp(ap_api::ipc::McpClient {
+        name: name.parse().unwrap(),
+        id: ap_core::ClientId::from_bytes([9; 16]),
+    })
+}
+
+/// M-03: the daemon keeps a light bucket per MCP client (Plan §9.4). The 16th read
+/// inside the burst is refused with `RATE_LIMITED` and a wait, and another client
+/// is not affected.
+#[test]
+fn rate_limit_mcp_reads_are_refused_per_client_with_retry_after_ms() {
+    let rig = Rig::new("mcp-light-limit");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let hermes = mcp_caller("hermes");
+    for call in 0..ap_api::limit::LIGHT_BURST {
+        rig.core
+            .handle_cancellable(hermes, "system.health", json!({}), &cancelled)
+            .unwrap_or_else(|error| panic!("call {call} inside the burst: {error:?}"));
+    }
+    let refused = rig
+        .core
+        .handle_cancellable(hermes, "system.health", json!({}), &cancelled)
+        .unwrap_err();
+    assert_eq!(refused.code, ipc::RATE_LIMITED, "{refused:?}");
+    let retry = refused.retry_after_ms().expect("retry_after_ms in data");
+    assert!(retry > 0 && retry <= 1_000, "{retry}");
+
+    let other = mcp_caller("claude-code");
+    rig.core
+        .handle_cancellable(other, "system.health", json!({}), &cancelled)
+        .expect("another client has its own bucket");
+}
+
+/// M-03: heavy T0 compute has its own bucket per client. After the burst of two,
+/// a third heavy request is refused, while light reads and other clients go on.
+#[test]
+fn rate_limit_mcp_heavy_compute_has_a_separate_bucket() {
+    let rig = Rig::new("mcp-heavy-limit");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let hermes = mcp_caller("hermes");
+    for call in 0..ap_api::limit::HEAVY_BURST {
+        let error = rig
+            .core
+            .handle_cancellable(hermes, "research.backtest", json!({}), &cancelled)
+            .unwrap_err();
+        assert_ne!(error.code, ipc::RATE_LIMITED, "call {call}: {error:?}");
+    }
+    let refused = rig
+        .core
+        .handle_cancellable(hermes, "research.backtest", json!({}), &cancelled)
+        .unwrap_err();
+    assert_eq!(refused.code, ipc::RATE_LIMITED, "{refused:?}");
+    let retry = refused.retry_after_ms().expect("retry_after_ms in data");
+    assert!(retry > 1_000, "heavy refill is slower: {retry}");
+
+    rig.core
+        .handle_cancellable(hermes, "system.health", json!({}), &cancelled)
+        .expect("light reads keep their bucket");
+    let other = mcp_caller("claude-code");
+    let other_error = rig
+        .core
+        .handle_cancellable(other, "research.backtest", json!({}), &cancelled)
+        .unwrap_err();
+    assert_ne!(other_error.code, ipc::RATE_LIMITED, "{other_error:?}");
 }

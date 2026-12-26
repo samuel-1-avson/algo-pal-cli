@@ -134,13 +134,15 @@ pub fn failure(answer: &Value) -> &str {
     answer["result"]["content"][0]["text"].as_str().unwrap()
 }
 
-/// The data of a tool that worked. A host that knows only text sees the same.
+/// The data of a tool that worked, inside the envelope of Plan §9.4. A host that knows
+/// only text sees the same envelope.
 pub fn data(answer: &Value) -> &Value {
     assert_eq!(answer["result"]["isError"], false, "{answer}");
-    let data = &answer["result"]["structuredContent"];
+    let envelope = &answer["result"]["structuredContent"];
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-    assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), data);
-    data
+    assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), envelope);
+    assert_eq!(envelope["schema_version"], "1.0", "{envelope}");
+    &envelope["data"]
 }
 
 /// The T0 row of the one list of the tools (`D-195`).

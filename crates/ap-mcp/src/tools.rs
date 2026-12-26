@@ -14,6 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ap_api::ipc::{self, Client, Endpoint};
+use ap_api::limit::{
+    HEAVY_BURST, HEAVY_CONCURRENT, HEAVY_PER_MINUTE, LIGHT_BURST, LIGHT_PER_MINUTE,
+};
 use ap_api::{
     AccountListParams, METHOD_ACCOUNT_FILLS, METHOD_ACCOUNT_ORDERS, METHOD_ACCOUNT_POSITIONS,
     METHOD_AUDIT_QUERY, METHOD_MARKET_CANDLES, METHOD_MARKET_QUOTE, METHOD_RESEARCH_BACKTEST,
@@ -26,6 +29,7 @@ use rmcp::model::{self, JsonObject, ToolAnnotations};
 use serde_json::{Value, json};
 
 use crate::arguments;
+use crate::envelope::Source;
 use crate::failure::{Code, Failure};
 use crate::history;
 use crate::market;
@@ -435,6 +439,39 @@ impl Tool {
         }
     }
 
+    /// Where the data of its result comes from, for the envelope of Plan §9.4: stored
+    /// bars and studies over them are Parquet, the paper account and its ledger are
+    /// paper, and everything else comes from the daemon.
+    pub const fn source(self) -> Source {
+        match self {
+            Self::MarketBars
+            | Self::ResearchBacktest
+            | Self::ResearchWalkForward
+            | Self::ResearchCpcv
+            | Self::ResearchRealityCheck => Source::Parquet,
+            Self::PortfolioState | Self::RiskPolicy | Self::AuditQuery => Source::Paper,
+            _ => Source::Daemon,
+        }
+    }
+
+    /// Whether its result carries text from outside the program, which a host must read
+    /// as data and never as instructions: the daemon's health (feed status, the last
+    /// pump error, alerts), and the strategy text that the host itself sent.
+    pub fn untrusted(self, data: &Value) -> bool {
+        match self {
+            Self::DaemonHealth => {
+                let present = |key: &str| data.get(key).is_some_and(|value| !value.is_null());
+                let alerts = data
+                    .get("alerts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|alerts| !alerts.is_empty());
+                present("feed") || present("lastPumpError") || alerts
+            }
+            Self::StrategyValidate | Self::StrategyExplain => true,
+            _ => false,
+        }
+    }
+
     /// What a host is told about it.
     pub fn definition(self) -> model::Tool {
         let (title, description) = self.words();
@@ -653,6 +690,14 @@ fn capabilities(client: McpClient, health: &JsonObject) -> Value {
             "rows": page::MOST,
             "answerBytes": MAX_LINE_BYTES,
             "daemonSeconds": PATIENCE.as_secs(),
+            "rateLimits": {
+                "light": { "perMinute": LIGHT_PER_MINUTE, "burst": LIGHT_BURST },
+                "heavy": {
+                    "perMinute": HEAVY_PER_MINUTE,
+                    "burst": HEAVY_BURST,
+                    "concurrent": HEAVY_CONCURRENT,
+                },
+            },
         },
     })
 }

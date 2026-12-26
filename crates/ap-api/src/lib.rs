@@ -35,6 +35,7 @@ pub mod client;
 pub mod control;
 pub mod error;
 pub mod ipc;
+pub mod limit;
 pub mod monitor;
 pub mod types;
 

@@ -679,6 +679,7 @@ pub struct Core {
     endpoint: Endpoint,
     history_root: Option<std::path::PathBuf>,
     research: super::daemon_research::ResearchLimiter,
+    mcp_limits: super::mcp_limits::McpLimiter,
     started_at: Timestamp,
     health: Mutex<Health>,
     alerts: Mutex<Alerts>,
@@ -763,6 +764,7 @@ impl Core {
             endpoint: parts.endpoint,
             history_root: parts.history_root,
             research: super::daemon_research::ResearchLimiter::default(),
+            mcp_limits: super::mcp_limits::McpLimiter::new(),
             started_at,
             health: Mutex::new(Health::default()),
             alerts: Mutex::default(),
@@ -2018,7 +2020,44 @@ impl Handler for Core {
             return self.answer(caller, method, &params, cancel);
         };
         let began = Instant::now();
-        let answer = self.answer(caller, method, &params, cancel);
+        let safe_method = DAEMON_METHODS
+            .iter()
+            .find(|it| **it == method)
+            .unwrap_or(&"unknown");
+        let class = super::mcp_limits::Class::of(method);
+        let (answer, retry_after_ms) = match self.mcp_limits.acquire(client.name, class) {
+            Ok(permit) => {
+                let answer = self.answer(caller, method, &params, cancel);
+                drop(permit);
+                (answer, None)
+            }
+            Err(retry_after_ms) => (
+                Err(RpcError::rate_limited(retry_after_ms)),
+                Some(retry_after_ms),
+            ),
+        };
+        if let Some(retry_after_ms) = retry_after_ms {
+            tracing::warn!(
+                event = "mcp.rate_limited",
+                mcp_client = %client.name,
+                actor = %caller.actor(),
+                method = safe_method,
+                tier = ?caller.tier(),
+                retry_after_ms,
+                "mcp.rate_limited"
+            );
+        }
+        if let Err(error) = &answer {
+            tracing::warn!(
+                event = "mcp.error_code",
+                mcp_client = %client.name,
+                actor = %caller.actor(),
+                method = safe_method,
+                code = error.code,
+                error_code = ipc_code_name(error.code),
+                "mcp.error_code"
+            );
+        }
         let status = match &answer {
             Ok(reply) => reply["outcome"].as_str().unwrap_or("ok").to_owned(),
             Err(error) => error.code.to_string(),
@@ -2027,13 +2066,30 @@ impl Handler for Core {
             mcp_client = %client.name,
             actor = %caller.actor(),
             // One that there is not can be as long as a whole message.
-            method = DAEMON_METHODS.iter().find(|it| **it == method).unwrap_or(&"unknown"),
+            method = safe_method,
             tier = ?caller.tier(),
             duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
             status,
             "mcp request"
         );
         answer
+    }
+}
+
+/// The name of an IPC error code, for the `mcp.error_code` log event.
+fn ipc_code_name(code: i64) -> &'static str {
+    match code {
+        ipc::PARSE_ERROR => "PARSE_ERROR",
+        ipc::INVALID_REQUEST => "INVALID_REQUEST",
+        ipc::METHOD_NOT_FOUND => "METHOD_NOT_FOUND",
+        ipc::INVALID_PARAMS => "INVALID_PARAMS",
+        ipc::INTERNAL_ERROR => "INTERNAL_ERROR",
+        ipc::DOMAIN_ERROR => "DOMAIN_ERROR",
+        ipc::UNAUTHORIZED => "UNAUTHORIZED",
+        ipc::FORBIDDEN => "FORBIDDEN",
+        ipc::BUSY => "BUSY",
+        ipc::RATE_LIMITED => "RATE_LIMITED",
+        _ => "UNKNOWN",
     }
 }
 

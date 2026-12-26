@@ -213,10 +213,17 @@ async fn the_health_tool_asks_the_daemon_and_names_no_path() {
         "ok": true, "version": "0.1.0", "feed": null, "pumpFailing": false,
         "alerts": [{ "id": "feed", "critical": true, "title": "No prices" }],
     });
-    assert_eq!(result["structuredContent"], expected, "{answer}");
+    let envelope = &result["structuredContent"];
+    assert_eq!(envelope["data"], expected, "{answer}");
+    assert_eq!(envelope["source"], "daemon", "{answer}");
+    assert_eq!(envelope["untrusted"], true, "an alert is text from outside");
     let text = result["content"][0]["text"].as_str().unwrap();
     let text: Value = serde_json::from_str(text).unwrap();
-    assert_eq!(text, expected, "a host that knows only text sees the same");
+    assert_eq!(
+        text,
+        envelope.clone(),
+        "a host that knows only text sees the same"
+    );
 
     // The arguments can be left out.
     let bare = json!({
@@ -224,7 +231,10 @@ async fn the_health_tool_asks_the_daemon_and_names_no_path() {
         "params": { "name": "daemon_health" },
     });
     let answer = host.ask(bare).await;
-    assert_eq!(answer["result"]["structuredContent"], expected, "{answer}");
+    assert_eq!(
+        answer["result"]["structuredContent"]["data"], expected,
+        "{answer}"
+    );
     assert_eq!(daemon.asked.load(Ordering::Relaxed), 2);
 }
 

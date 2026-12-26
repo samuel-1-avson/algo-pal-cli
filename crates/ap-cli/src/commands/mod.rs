@@ -64,6 +64,7 @@ mod live_history;
 mod mark;
 mod mcp;
 mod mcp_file;
+mod mcp_limits;
 mod order;
 mod paper;
 mod quote;

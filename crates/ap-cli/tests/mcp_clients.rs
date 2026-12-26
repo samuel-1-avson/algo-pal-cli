@@ -475,7 +475,12 @@ impl Host {
 
     /// Starts a server for hermes and greets it.
     fn greeted(sandbox: &Sandbox, version: &str) -> Self {
-        let serve = ["mcp", "serve", "--stdio", "--client", "hermes"];
+        Self::greeted_for(sandbox, version, "hermes")
+    }
+
+    /// Starts a server for one client and greets it.
+    fn greeted_for(sandbox: &Sandbox, version: &str, client: &str) -> Self {
+        let serve = ["mcp", "serve", "--stdio", "--client", client];
         let mut host = Self::start(sandbox, &serve);
         let greeting = host.ask(
             "initialize",
@@ -513,11 +518,11 @@ impl Host {
         self.ask("tools/call", &call)["result"].clone()
     }
 
-    /// The data of a tool that has to work.
+    /// The data of a tool that has to work, inside the envelope of Plan §9.4.
     fn data(&mut self, tool: &str, arguments: &Value) -> Value {
         let result = self.call(tool, arguments);
         assert_eq!(result["isError"], false, "{tool}: {result}");
-        result["structuredContent"].clone()
+        result["structuredContent"]["data"].clone()
     }
 
     fn health(&mut self) -> Value {
@@ -575,7 +580,7 @@ fn an_mcp_host_reads_the_health_of_the_daemon_and_changes_nothing() {
 
         let health = host.health();
         assert_eq!(health["isError"], false, "{health}");
-        let data = &health["structuredContent"];
+        let data = &health["structuredContent"]["data"];
         assert_eq!(data["ok"], true, "{health}");
         assert_eq!(data["version"], env!("CARGO_PKG_VERSION"), "{health}");
         assert!(data["uptimeMs"].is_u64(), "{health}");
@@ -822,6 +827,8 @@ fn resource(host: &mut Host, uri: &str) -> Value {
 fn the_resources_are_what_the_tools_give(
     sandbox: &Sandbox,
     host: &mut Host,
+    candles_host: &mut Host,
+    audit_host: &mut Host,
     account: &Value,
 ) -> Vec<Value> {
     let listed = host.ask("resources/list", &json!({}));
@@ -880,8 +887,8 @@ fn the_resources_are_what_the_tools_give(
         strategy
     );
 
-    let (one, two) = the_candles_resource_pages_like_market_bars(host);
-    the_audit_tail_walks_the_ledger(sandbox, host);
+    let (one, two) = the_candles_resource_pages_like_market_bars(candles_host);
+    the_audit_tail_walks_the_ledger(sandbox, audit_host);
 
     // Reading leaves no trace in the ledger.
     let reader = "algopal://audit/tail?limit=5&caller_client=mcp%3Ahermes";
@@ -1033,7 +1040,12 @@ fn a_backtest_runs_with_stated_assumptions(sandbox: &Sandbox, host: &mut Host) -
 /// M-02 (Slice 6): `research_walk_forward`, `research_cpcv`, and
 /// `research_reality_check` run in memory on stored closed bars, state their
 /// assumptions, change neither the history nor the ledger, and leak no paths.
-fn research_studies_run_with_stated_assumptions(sandbox: &Sandbox, host: &mut Host) -> [Value; 3] {
+fn research_studies_run_with_stated_assumptions(
+    sandbox: &Sandbox,
+    walk_forward_host: &mut Host,
+    cpcv_host: &mut Host,
+    reality_check_host: &mut Host,
+) -> [Value; 3] {
     const HOUR_MS: i64 = 3_600_000;
     let time = |bar: i64| Timestamp::from_millisecond(1_767_225_600_000 + bar * HOUR_MS).unwrap();
     let bars: Vec<ap_data::Bar> = (0..320_i64)
@@ -1061,7 +1073,7 @@ fn research_studies_run_with_stated_assumptions(sandbox: &Sandbox, host: &mut Ho
     store.append(&bars).unwrap();
     let files = stored_history(sandbox);
 
-    let wf = host.data(
+    let wf = walk_forward_host.data(
         "research_walk_forward",
         &json!({
             "strategy_ref": "ema_crossover",
@@ -1082,7 +1094,7 @@ fn research_studies_run_with_stated_assumptions(sandbox: &Sandbox, host: &mut Ho
     assert_eq!(wf["assumptions"]["inMemoryOnly"], true, "{wf}");
     assert!(wf["verdict"].is_string(), "{wf}");
 
-    let cpcv = host.data(
+    let cpcv = cpcv_host.data(
         "research_cpcv",
         &json!({
             "strategy_ref": "ema_crossover",
@@ -1104,7 +1116,7 @@ fn research_studies_run_with_stated_assumptions(sandbox: &Sandbox, host: &mut Ho
     assert!(cpcv["pbo"].is_number(), "{cpcv}");
     assert!(cpcv["dsr"].is_number(), "{cpcv}");
 
-    let rc = host.data(
+    let rc = reality_check_host.data(
         "research_reality_check",
         &json!({
             "strategy_ref": "ema_crossover",
@@ -1136,6 +1148,75 @@ fn research_studies_run_with_stated_assumptions(sandbox: &Sandbox, host: &mut Ho
     [wf, cpcv, rc]
 }
 
+fn grant_clients(sandbox: &Sandbox) {
+    for client in [
+        "hermes",
+        "claude-code",
+        "codex",
+        "cursor",
+        "windsurf",
+        "cline",
+        "qwen",
+        "vscode",
+        "gemini",
+        "zed",
+    ] {
+        sandbox.grant(client);
+    }
+}
+
+/// Runs the read surfaces over separate client identities, so each gets its own
+/// per-client rate-limit bucket (Plan §9.4).
+fn the_other_surfaces_with_their_own_clients(
+    sandbox: &Sandbox,
+    account: &Value,
+) -> (Value, Value, Vec<Value>, Value, [Value; 3]) {
+    let mut history_host = Host::greeted_for(sandbox, "2025-11-25", "claude-code");
+    let history = json!(the_history_is_that_of_the_ledger(
+        sandbox,
+        &mut history_host
+    ));
+    assert_eq!(history_host.end().0, Some(0));
+    let mut market_host = Host::greeted_for(sandbox, "2025-11-25", "codex");
+    let market = json!(the_market_is_what_is_stored(sandbox, &mut market_host));
+    assert_eq!(market_host.end().0, Some(0));
+    let mut resource_host = Host::greeted_for(sandbox, "2025-11-25", "cursor");
+    let mut candles_host = Host::greeted_for(sandbox, "2025-11-25", "gemini");
+    let mut audit_host = Host::greeted_for(sandbox, "2025-11-25", "zed");
+    let resources = the_resources_are_what_the_tools_give(
+        sandbox,
+        &mut resource_host,
+        &mut candles_host,
+        &mut audit_host,
+        account,
+    );
+    assert_eq!(resource_host.end().0, Some(0));
+    assert_eq!(candles_host.end().0, Some(0));
+    assert_eq!(audit_host.end().0, Some(0));
+    let mut backtest_host = Host::greeted_for(sandbox, "2025-11-25", "windsurf");
+    let backtest = a_backtest_runs_with_stated_assumptions(sandbox, &mut backtest_host);
+    assert_eq!(backtest_host.end().0, Some(0));
+    let mut walk_forward_host = Host::greeted_for(sandbox, "2025-11-25", "cline");
+    let mut cpcv_host = Host::greeted_for(sandbox, "2025-11-25", "qwen");
+    let mut reality_check_host = Host::greeted_for(sandbox, "2025-11-25", "vscode");
+    let [walk_forward, cpcv, reality_check] = research_studies_run_with_stated_assumptions(
+        sandbox,
+        &mut walk_forward_host,
+        &mut cpcv_host,
+        &mut reality_check_host,
+    );
+    assert_eq!(walk_forward_host.end().0, Some(0));
+    assert_eq!(cpcv_host.end().0, Some(0));
+    assert_eq!(reality_check_host.end().0, Some(0));
+    (
+        history,
+        market,
+        resources,
+        backtest,
+        [walk_forward, cpcv, reality_check],
+    )
+}
+
 /// What a host reads of the account, the limits and the strategies is what the owner sees
 /// with the commands, digit for digit, and reading it changes nothing.
 #[test]
@@ -1150,7 +1231,7 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     let rests = wait_until(|| sandbox.data(&["orders"])["orders"][0]["status"] == "ACCEPTED");
     assert!(rests, "the order never rested: {}", sandbox.log());
     sandbox.data(&["mark", "set", "BTC", "61000"]);
-    sandbox.grant("hermes");
+    grant_clients(&sandbox);
     let entries = || sandbox.data(&["audit", "verify"])["checked"].clone();
     let before = entries();
 
@@ -1187,12 +1268,10 @@ fn an_mcp_host_reads_the_account_as_the_commands_show_it() {
     let shown = sandbox.data(&["strategy", "show", "ema_crossover"]);
     assert_eq!(strategy["entryRules"], shown["rules"]["entry"]);
     a_strategy_text_gets_the_verdict_of_the_command(&sandbox, &mut host);
-    let history = json!(the_history_is_that_of_the_ledger(&sandbox, &mut host));
-    let market = json!(the_market_is_what_is_stored(&sandbox, &mut host));
-    let resources = the_resources_are_what_the_tools_give(&sandbox, &mut host, &account);
-    let backtest = a_backtest_runs_with_stated_assumptions(&sandbox, &mut host);
-    let [walk_forward, cpcv, reality_check] =
-        research_studies_run_with_stated_assumptions(&sandbox, &mut host);
+    // Each read host has its own bucket: one host that made every read would hit
+    // the per-client rate limit (Plan §9.4).
+    let (history, market, resources, backtest, [walk_forward, cpcv, reality_check]) =
+        the_other_surfaces_with_their_own_clients(&sandbox, &account);
     let can = host.data("capabilities", &json!({}));
     assert_eq!(can["client"]["name"], "hermes", "{can}");
     assert_eq!(can["daemon"]["version"], env!("CARGO_PKG_VERSION"));

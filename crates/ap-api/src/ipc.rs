@@ -82,8 +82,10 @@
 //! [`INVALID_PARAMS`], [`METHOD_NOT_FOUND`], [`DOMAIN_ERROR`], or
 //! [`INTERNAL_ERROR`] (a handler panic). `-32000..=-32099` is reserved for the
 //! daemon: `-32000` is [`DOMAIN_ERROR`], `-32001` [`UNAUTHORIZED`], `-32002`
-//! [`FORBIDDEN`] (the caller's tier does not allow the method) and `-32003`
-//! [`BUSY`].
+//! [`FORBIDDEN`] (the caller's tier does not allow the method), `-32003`
+//! [`BUSY`] and `-32004` [`RATE_LIMITED`] (the caller sent too many requests;
+//! the error object then carries `data` with `retry_after_ms`, added by D-208;
+//! every other error leaves `data` out).
 //!
 //! # Ownership
 //!
@@ -146,6 +148,10 @@ pub const FORBIDDEN: i64 = -32002;
 /// The server already serves as many connections as it allows (AP-023).
 pub const BUSY: i64 = -32003;
 
+/// The caller sent too many requests and must wait (`M-03`). The error's `data`
+/// carries `retry_after_ms`.
+pub const RATE_LIMITED: i64 = -32004;
+
 /// Windows `ERROR_PIPE_BUSY`: every instance of the pipe is serving a client.
 #[cfg(windows)]
 const PIPE_BUSY: i32 = 231;
@@ -157,6 +163,10 @@ pub struct RpcError {
     pub code: i64,
     /// Human-readable message. Carries no secret material.
     pub message: String,
+    /// Structured details of a refusal, such as `{ "retry_after_ms": 850 }` of
+    /// [`RATE_LIMITED`]. Left out of the frame when it is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl RpcError {
@@ -166,6 +176,7 @@ impl RpcError {
         Self {
             code,
             message: message.into(),
+            data: None,
         }
     }
 
@@ -228,6 +239,22 @@ impl RpcError {
     #[must_use]
     pub fn domain(message: impl Into<String>) -> Self {
         Self::new(DOMAIN_ERROR, message)
+    }
+
+    /// The caller sent too many requests; `retry_after_ms` says how long to wait.
+    #[must_use]
+    pub fn rate_limited(retry_after_ms: u64) -> Self {
+        Self {
+            code: RATE_LIMITED,
+            message: format!("the client sent too many requests; try again in {retry_after_ms} ms"),
+            data: Some(json!({ "retry_after_ms": retry_after_ms })),
+        }
+    }
+
+    /// How long [`RATE_LIMITED`] asks the caller to wait, if the frame carries it.
+    #[must_use]
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        self.data.as_ref()?.get("retry_after_ms")?.as_u64()
     }
 
     /// The server itself failed, for example a panicking handler.
@@ -2266,24 +2293,32 @@ fn result_reply(id: &Value, result: &Value) -> Value {
 }
 
 fn error_reply(id: &Value, error: &RpcError) -> Value {
+    let mut payload = json!({ "code": error.code, "message": error.message });
+    if let Some(data) = &error.data
+        && let Some(object) = payload.as_object_mut()
+    {
+        object.insert("data".to_owned(), data.clone());
+    }
     json!({
         "jsonrpc": JSONRPC_VERSION,
         IPC_SCHEMA_FIELD: IPC_SCHEMA_VERSION,
         "id": id,
-        "error": { "code": error.code, "message": error.message },
+        "error": payload,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use std::path::PathBuf;
 
+    use serde_json::json;
+
     use super::{
-        Client, Endpoint, Handler, IpcError, Keys, Line, MAX_SOCKET_PATH, RpcError, bind, call,
-        call_on, connect, parse_response, read_key, read_line, request_frame, request_rotation,
-        socket_dirs, socket_path, write_token,
+        Client, Endpoint, Handler, IpcError, Keys, Line, MAX_SOCKET_PATH, McpClient, RATE_LIMITED,
+        RpcError, bind, call, call_on, connect, parse_response, read_key, read_line, request_frame,
+        request_rotation, socket_dirs, socket_path, write_token,
     };
 
     /// A key file that is missing or empty is no key, and the error names the
@@ -2846,5 +2881,37 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+    }
+
+    #[test]
+    fn rate_limit_error_carries_retry_after_ms_in_data() {
+        let error = RpcError::rate_limited(850);
+        assert_eq!(error.code, RATE_LIMITED);
+        assert_eq!(error.retry_after_ms(), Some(850));
+        assert_eq!(
+            serde_json::to_value(&error).unwrap(),
+            json!({
+                "code": RATE_LIMITED,
+                "message": "the client sent too many requests; try again in 850 ms",
+                "data": { "retry_after_ms": 850 },
+            })
+        );
+        let back: RpcError = serde_json::from_value(serde_json::to_value(&error).unwrap()).unwrap();
+        assert_eq!(back, error);
+        assert_eq!(back.retry_after_ms(), Some(850));
+    }
+
+    #[test]
+    fn other_errors_leave_the_data_member_out() {
+        let client = McpClient {
+            name: "hermes".parse().unwrap(),
+            id: ap_core::ClientId::from_bytes([7; 16]),
+        };
+        let error = RpcError::forbidden(Client::Mcp(client), "kill.set");
+        let frame = serde_json::to_value(&error).unwrap();
+        assert!(frame.get("data").is_none(), "{frame}");
+        assert_eq!(error.retry_after_ms(), None);
+        let back: RpcError = serde_json::from_value(frame).unwrap();
+        assert_eq!(back, error);
     }
 }

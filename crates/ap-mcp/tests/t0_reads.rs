@@ -332,7 +332,15 @@ async fn capabilities_name_the_tools_and_promise_no_more() {
         })
         .collect();
     assert_eq!(listed, tools, "the same list as `tools/list`");
-    let limits = json!({ "rows": 200, "answerBytes": 1_048_576, "daemonSeconds": 5 });
+    let limits = json!({
+        "rows": 200,
+        "answerBytes": 1_048_576,
+        "daemonSeconds": 5,
+        "rateLimits": {
+            "light": { "perMinute": 60, "burst": 15 },
+            "heavy": { "perMinute": 10, "burst": 2, "concurrent": 2 },
+        },
+    });
     assert_eq!(said["limits"], limits);
 }
 
@@ -363,7 +371,7 @@ async fn strategies_come_in_pages() {
             ask["limit"] = json!(size);
             let answer = host.call("strategy_list", ask.clone()).await;
             let again = host.call("strategy_list", ask.clone()).await;
-            assert_eq!(answer, again, "the same page twice");
+            assert_eq!(data(&answer), data(&again), "the same page twice");
             let said = data(&answer);
             assert_eq!(said["total"], 14, "{said}");
             let rows = said["strategies"].as_array().unwrap();

@@ -33,6 +33,7 @@
 //! envelope (`M-03`), drafts (`M-04`) and the MCP client for external servers.
 
 mod arguments;
+mod envelope;
 mod failure;
 mod history;
 mod market;
